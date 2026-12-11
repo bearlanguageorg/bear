@@ -1,0 +1,50 @@
+// 64-bit division and remainder by variables, unsigned and signed: dividends
+// and divisors of all lengths and at the edges of one and two words (32-bit
+// words with multiplication divide by the reciprocal of the divisor, others
+// bit by bit). The expected values are x86-64's.
+// modes: soft
+u32 seed = 0x2545f491;
+
+fn u32 next() {
+    seed = seed * 1664525 + 1013904223;
+    seed
+}
+
+fn u64 rand64(u32 bits) {
+    u64 x = (next() as u64) << 32 | next() as u64;
+    x >> (64 - bits)
+}
+
+u64 hu = 0, hs = 0;
+u32 count = 0;
+
+fn divide(u64 a, u64 b) {
+    i64 x = a as i64, y = b as i64;
+    hu = (hu * 31 + a / b) * 31 + a % b;
+    if (y != -1 || a != 0x8000000000000000)
+        hs = (hs * 31 + (x / y) as u64) * 31 + (x % y) as u64;
+    count += 1;
+}
+
+fn main() {
+    [14]u64 edge = [1, 2, 3, 0xffff, 0x10000, 0x7fffffff, 0x80000000, 0xffffffff, 0x100000000,
+        0x100000001, 0x7fffffffffffffff, 0x8000000000000000, 0xfffffffeffffffff,
+        0xffffffffffffffff];
+    for (isize i = 0; i < countof(edge); i += 1) {
+        for (isize j = 0; j < countof(edge); j += 1) {
+            for (isize k = 0; k < 9; k += 1) {
+                u64 a = edge[i] + (k / 3) as u64 - 1, b = edge[j] + (k % 3) as u64 - 1;
+                if (b != 0)
+                    divide(a, b);
+            }
+        }
+    }
+    printf("%u edges %x %x %x %x\n", count as u64, hu >> 32, hu & 0xffffffff, hs >> 32,
+        hs & 0xffffffff);
+    for (isize i = 0; i < 20000; i += 1) {
+        u64 a = rand64(1 + next() % 64);
+        divide(a, rand64(1 + next() % 64) | 1);
+    }
+    printf("%u in all %x %x %x %x\n", count as u64, hu >> 32, hu & 0xffffffff, hs >> 32,
+        hs & 0xffffffff);
+}

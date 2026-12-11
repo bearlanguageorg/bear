@@ -8,7 +8,8 @@
 #include "util.h"
 #include <string>
 
-const char* prelude32 = R"RIVR(
+// words without multiplication and 16-bit ones divide two words bit by bit
+static const char* div64Bits = R"RIVR(
 fn u64 __udivmoddi4(u64 n, u64 d, *u64 rem) {
     if (d == 0) { *rem = n; return 0xffff_ffff_ffff_ffff; }
     if (n >> 32 == 0 && d >> 32 == 0) {
@@ -28,7 +29,66 @@ fn u64 __udivmoddi4(u64 n, u64 d, *u64 rem) {
     *rem = r;
     return q;
 }
+)RIVR";
 
+// 32-bit words with multiplication divide by the reciprocal of the divisor
+// (Möller and Granlund, "Improved division by invariant integers", IEEE
+// Trans. Computers 60(2), 2011): __rv_recip is floor((2^64 - 1) / d) - 2^32
+// for a d with its top bit set (algorithm 3, from the table __rv_rtab of
+// floor((2^24 - 2^14 + 2^9) / d9) for d's top 10 bits d9), __rv_div21 the
+// quotient (high word) and remainder of the two words (u1 u0), u1 < d, by d
+// and its reciprocal v (algorithm 4). A divisor of two words takes its top 32
+// bits for an estimate that one multiplication corrects (Warren, "Hacker's
+// Delight", 2nd edition, 9-5); n / 0 is ~0, n % 0 n
+static const char* div64Recip = R"RIVR(
+inline fn u32 __rv_recip(u32 d) {
+    u32 v0 = __rv_rtab[(d >> 22) - 512] as u32, d0 = d & 1;
+    u32 v1 = (v0 << 4) - ((v0 * v0) as u64 * ((d >> 11) + 1) as u64 >> 32) as u32 - 1;
+    u32 e = ((v1 >> 1) & (0 - d0)) - v1 * ((d >> 1) + d0);
+    u32 v2 = (v1 << 15) + ((v1 as u64 * e as u64 >> 32) as u32 >> 1);
+    v2 - ((v2 as u64 * d as u64 + d as u64 >> 32) as u32 + d)
+}
+
+inline fn u64 __rv_div21(u32 u1, u32 u0, u32 d, u32 v) {
+    u64 q = v as u64 * u1 as u64 + (u1 as u64 << 32 | u0 as u64);
+    u32 q1 = (q >> 32) as u32 + 1, r = u0 - q1 * d;
+    if (r > q as u32) { q1 -= 1; r += d; }
+    if (r >= d) { q1 += 1; r -= d; }
+    q1 as u64 << 32 | r as u64
+}
+
+fn u64 __udivmoddi4(u64 n, u64 d, *u64 rem) {
+    u32 dh = (d >> 32) as u32, dl = d as u32, nh = (n >> 32) as u32, nl = n as u32;
+    if (dh == 0) {
+        if (dl == 0) { *rem = n; return 0xffff_ffff_ffff_ffff; }
+        if (nh == 0) { *rem = (nl % dl) as u64; return (nl / dl) as u64; }
+        u32 s = clz(dl), x = dl << s, v = __rv_recip(x);
+        u64 h = __rv_div21((nh >> 1) >> (31 - s), nh << s | (nl >> 1) >> (31 - s), x, v);
+        u64 l = __rv_div21(h as u32, nl << s, x, v);
+        *rem = (l as u32 >> s) as u64;
+        return h >> 32 << 32 | l >> 32;
+    }
+    if (n < d) { *rem = n; return 0; }
+    u32 s = clz(dh), x = dh << s | (dl >> 1) >> (31 - s);
+    u32 q = (__rv_div21(nh >> 1, nh << 31 | nl >> 1, x, __rv_recip(x)) >> 32) as u32 >> (31 - s);
+    if (q != 0) q -= 1;
+    u64 m = n - q as u64 * d;
+    if (m >= d) { q += 1; m -= d; }
+    *rem = m;
+    return q as u64;
+}
+)RIVR";
+
+std::string preludeDiv64(bool recip) {
+  if (!recip)
+    return div64Bits;
+  std::string s = "const [512]u16 __rv_rtab = [";
+  for (u32 d9 = 512; d9 < 1024; d9++)
+    s += std::to_string(0xffc200u / d9) + (d9 < 1023 ? "," : "];\n");
+  return s + div64Recip;
+}
+
+const char* prelude32 = R"RIVR(
 fn u64 __udivdi3(u64 a, u64 b) { u64 r = 0; return __udivmoddi4(a, b, &r); }
 fn u64 __umoddi3(u64 a, u64 b) { u64 r = 0; __udivmoddi4(a, b, &r); return r; }
 
@@ -198,12 +258,42 @@ fn i64 __moddi3(i64 a, i64 b) {
 }
 )RIVR";
 
-std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div) {
+// 32-bit words with multiplication: by __rv_recip and __rv_div21, the
+// quotient (high word) and remainder of a / b from __rv_udivmod
+static const char* recipDiv32 = R"RIVR(
+inline fn u64 __rv_udivmod(u32 a, u32 b) {
+    if b == 0 { return 0xffff_ffff_0000_0000 | a as u64; }
+    u32 s = clz(b), x = b << s;
+    u64 t = __rv_div21((a >> 1) >> (31 - s), a << s, x, __rv_recip(x));
+    t >> 32 << 32 | (t as u32 >> s) as u64
+}
+
+fn u32 __udivsi3(u32 a, u32 b) { if a < b { return 0; } (__rv_udivmod(a, b) >> 32) as u32 }
+fn u32 __umodsi3(u32 a, u32 b) { if a < b { return a; } __rv_udivmod(a, b) as u32 }
+
+fn i32 __divsi3(i32 a, i32 b) {
+    u32 ua = if a < 0 { 0 - a as u32 } else a as u32;
+    u32 ub = if b < 0 { 0 - b as u32 } else b as u32;
+    if ua < ub { return 0; }
+    u32 q = (__rv_udivmod(ua, ub) >> 32) as u32;
+    if (a ^ b) < 0 { 0 - q as i32 } else q as i32
+}
+
+fn i32 __modsi3(i32 a, i32 b) {
+    u32 ua = if a < 0 { 0 - a as u32 } else a as u32;
+    u32 ub = if b < 0 { 0 - b as u32 } else b as u32;
+    if ua < ub { return a; }
+    u32 r = __rv_udivmod(ua, ub) as u32;
+    if a < 0 { 0 - r as i32 } else r as i32
+}
+)RIVR";
+
+std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div, bool recip) {
   std::string s;
   if (mul)
     instantiate(s, softMul, wordBits);
-  if (div && wordBits == 64 && !mul)
-    s += recipDiv;
+  if (div && (recip || (wordBits == 64 && !mul)))
+    s += recip ? recipDiv32 : recipDiv;
   else if (div)
     instantiate(s, softDiv, wordBits);
   // wider products and 32-bit division of narrower words, called by legalization

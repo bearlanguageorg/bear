@@ -158,7 +158,8 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
   }
 }
 
-std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div);
+std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div, bool recip);
+std::string preludeDiv64(bool recip);
 std::string preludeFloat(bool sqrt, bool fma, bool round);
 
 // every virtual register an instruction reads is defined somewhere in the
@@ -383,14 +384,15 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   } owner{&m, opt.freeAtExit};
   u64 features = T.features & ~opt.noFeatures;
   u32 W = T.wordBits();
+  bool recip = W == 32 && (features & FT_MUL);
   loadedPath.clear();
   clearGenerics();
   bool lib = opt.object || opt.shared;
   // targets of narrower words get the runtime helpers for 64-bit integers
+  std::string rt;
   if (W < 64) {
     extern const char *prelude32, *prelude32Float;
-    std::string p = std::string(prelude32) + (T.fpu ? prelude32Float : "");
-    parseSource(m, "<builtin>", dupStr(p.c_str(), p.size()), (u32)p.size(), true);
+    rt = preludeDiv64(recip) + prelude32 + (T.fpu ? prelude32Float : "");
   }
   // and targets without multiplication or division those for words, 16-bit
   // targets those for 32-bit division; the target's own helpers replace the
@@ -403,10 +405,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   bool softMul = !(features & FT_MUL) && !ownFn("__mul" + sfx + "3");
   bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !ownFn("__muldi3");
   bool softDiv = !(features & FT_DIV) && !ownFn("__udiv" + sfx + "3");
-  if (softMul || softWide || softDiv || W < 32) {
-    std::string soft = preludeSoft(W, softMul, softWide, softDiv);
-    parseSource(m, "<builtin>", dupStr(soft.c_str(), soft.size()), (u32)soft.size(), true);
-  }
+  if (softMul || softWide || softDiv || W < 32)
+    rt += preludeSoft(W, softMul, softWide, softDiv, recip);
+  if (rt.size())
+    parseSource(m, "<builtin>", dupStr(rt.c_str(), rt.size()), (u32)rt.size(), true);
   // and those without square root or fused multiply-add the float helpers
   if (own)
     parseSource(m, "<builtin>", ownSrc, (u32)std::string_view(ownSrc).size());
