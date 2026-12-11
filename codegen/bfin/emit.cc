@@ -681,6 +681,7 @@ struct BfinEmit : Emitter {
     countBytes = aside([&] { countDown(); });
     loopEndBlock.resize(f.blocks.n);
     loopEndBlock.fill(~0u);
+    Vec<u32> apart;  // the latch blocks of loops with a conditional jump to their last instruction
     for (u32 b = 0; b + 1 < f.blocks.n; b++) {
       MBlock& mb = f.blocks[b];
       if (!mb.insts.n)
@@ -753,23 +754,25 @@ struct BfinEmit : Emitter {
         if (!ok || brBlk >= 0)
           break;
       }
-      // Need at least 1 real instruction in the loop body, not ending in a branch,
-      // and its last instruction in LSETUP's reach whatever the encodings
-      if (!ok || brBlk < 0 || estInsts == 0 || estInsts * MAX_INST_BYTES > LSETUP_REACH - LSETUP_START)
+      // Need at least 1 real instruction in the loop body, and its last one
+      // (with a nop after a branch) in LSETUP's reach whatever the encodings
+      if (!ok || brBlk < 0 || estInsts == 0 || (estInsts + 1) * MAX_INST_BYTES > LSETUP_REACH - LSETUP_START)
         continue;
       // the loop's only latch (a second one, of a duplicated tail, would count
-      // by itself), which no branch enters past the last instruction
+      // by itself); entered: a branch reaches it past the last instruction
       bool latchOnly = true;
       for (i32 j = 0; j < brIdx; j++)
         latchOnly &= f.blocks[brBlk].insts[j].op == OP_DBG || f.blocks[brBlk].insts[j].op == P_CFI;
       u32 latches = 0;
-      bool entered = false;
+      bool entered = false, enteredCond = false;
       for (MBlock& ob : f.blocks)
         for (MInst& x : ob.insts) {
           latches += x.op == LC0_BR && x.sym == top;
-          entered |= latchOnly && (x.op == JMPX || ((x.op == P_J || x.op == BRCC) && x.sym == (u32)brBlk));
+          enteredCond |= latchOnly && x.op == BRCC && x.sym == (u32)brBlk;
+          entered |= latchOnly && (x.op == JMPX || (x.op == P_J && x.sym == (u32)brBlk));
         }
-      if (latches != 1 || entered)
+      entered |= enteredCond;
+      if (latches != 1)
         continue;
       // Find last real instruction before LC0_BR in [top..brBlk]
       MInst* lastBody = nullptr;
@@ -783,21 +786,44 @@ struct BfinEmit : Emitter {
           }
         }
       }
-      if (!lastBody || lastBody->op == P_J || lastBody->op == BRCC || lastBody->op == JMPX || lastBody->op == P_RET)
+      if (!lastBody)
         continue;
-      // anomaly 05000506: no conditional jump to the loop's last instruction
-      bool toLast = false;
-      if (T.ext & WA_506)
-        for (MBlock& ob : f.blocks)
-          for (MInst& x : ob.insts)
-            toLast |= x.op == BRCC && first(x.sym) == lastBody;
-      if (toLast)
-        continue;
+      bool toLast = enteredCond;
+      for (MBlock& ob : f.blocks)
+        for (MInst& x : ob.insts)
+          toLast |= x.op == BRCC && first(x.sym) == lastBody;
+      if (toLast && (T.ext & WA_506))
+        apart.push((u32)brBlk);
+      // the loop ends where its last instruction falls through: after a branch,
+      // and where branches reach the latch, that is a nop
+      if (entered || lastBody->op == P_J || lastBody->op == BRCC || lastBody->op == JMPX || lastBody->op == P_RET) {
+        MInst pad = nop(f.blocks[brBlk].insts[brIdx]);
+        f.blocks[brBlk].insts.insert((u32)brIdx++, pad);
+      }
       mb.insts[lastIdx].aux = 1;
       mb.insts[lastIdx].sym = (u32)brBlk;
       mb.insts[lastIdx].imm = top;
       f.blocks[brBlk].insts[brIdx].aux = 1;
       loopEndBlock[b] = (u32)brBlk;
+    }
+    // anomaly 05000506: a loop with a conditional jump to its last instruction
+    // can underflow when the next LSETUP of its loop registers follows after
+    // exactly one instruction (a stall on it). Then a nop makes it two, where
+    // the instruction after the loop is not that LSETUP itself and the one
+    // after it may be: the next instruction, or unknown past a control transfer
+    for (u32 b : apart) {
+      const MInst *x1 = nullptr, *x2 = nullptr;
+      for (u32 k = b + 1; k < f.blocks.n && !x2; k++)
+        for (const MInst& x : f.blocks[k].insts)
+          if (slots(x) && !x2)
+            (x1 ? x2 : x1) = &x;
+      auto setup = [](const MInst* x) { return x && x->op == LC0_SET && x->aux == 1; };
+      bool flows = x1 && x1->op != P_J && x1->op != BRCC && x1->op != JMPX && x1->op != CALL && x1->op != CALLR &&
+                   x1->op != P_RET && x1->op != EXCPT && x1->op != LC0_BR;
+      if (b + 1 < f.blocks.n && !setup(x1) && !(flows && x2 && !setup(x2))) {
+        MInst pad = nop(f.blocks[b].insts.back());
+        f.blocks[b + 1].insts.insert(0, pad);
+      }
     }
     for (u32 b = 0; b < f.blocks.n; b++)
       for (MInst& m : f.blocks[b].insts)

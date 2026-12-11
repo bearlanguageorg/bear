@@ -36,10 +36,10 @@ constexpr u32 DWARF_RETS = 35;
 // writes the loop registers, which Analog Devices' compiler, library sources
 // and assembler (its anomaly detection) leave as it is
 enum Ext : u32 {
-  WA_245 = 1,   // no load of an unknown address in a conditional branch's shadow
-  WA_371 = 4,   // no RTS within four instructions of a function's start
-  WA_426 = 8,   // no indirect jump or call in a conditional branch's shadow
-  WA_506 = 16,  // no conditional jump to a hardware loop's last instruction
+  WA_245 = 1,  // no load of an unknown address in a conditional branch's shadow
+  WA_371 = 2,  // no RTS within four instructions of a function's start
+  WA_426 = 4,  // no indirect jump or call in a conditional branch's shadow
+  WA_506 = 8,  // after a loop with a conditional jump to its last instruction, no LSETUP one instruction on
 };
 
 // Linux Blackfin syscall ABI (EXCPT 0): number in P0, args in R0-R5, result in R0
