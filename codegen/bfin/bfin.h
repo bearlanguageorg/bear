@@ -119,7 +119,9 @@ enum Op : u16 {
   // Hardware loop (FT_CLOOP)
   LC0_SET,  // count = Psrc; LSETUP (...) LC0 = Psrc when aux = 1 (sym = loop end block, imm = first)
   LC0_BR,   // count down, branch to sym while > 0 (0 bytes when aux = 1)
-  // Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset)
+  // Memory loads (r[0] = dst, r[1] = base Preg; imm = byte offset). aux 1:
+  // [Preg++], the base stepped by the access size, defined and read by the
+  // access as ISel::updateRegs lays it out (stores: the value in r[2])
   LD8U,
   LD8S,
   LD16U,

@@ -126,6 +126,8 @@ BFIN::BFIN() {
   vec.align = 4;
   vec.regs = 4;
   vec.caps[IT_V16 - IT_V8] = VC_ADD | VC_LOGIC | VC_ABS | VC_SMIN;
+  // [Preg++]: loads and stores of 1, 2 and 4 bytes step by their size
+  addr.post = 0x77;
 
   for (u32 r = 0; r < NFILE; r++) {
     ri.cls[R0 + r] = RC_INT;
@@ -609,10 +611,12 @@ struct BfinEmit : Emitter {
     }
   }
 
-  void loadStore(bool store, u32 sz, u32 Z, u32 base, u32 val, i64 off) {
+  void loadStore(bool store, u32 sz, u32 Z, u32 base, u32 val, i64 off, bool post = false) {
     u32 W = store ? 1 : 0;
-    // [Preg]: size, W, the indirect mode (2), Z
-    auto ind = [&](u32 p) { e16((u16)(0x9100 | (sz << 10) | (W << 9) | (Z << 6) | ((p & 7) << 3) | (val & 7))); };
+    // [Preg]: size, W, the indirect mode (2; 0 is [Preg++]), Z
+    auto ind = [&](u32 p) {
+      e16((u16)((post ? 0x9000 : 0x9100) | (sz << 10) | (W << 9) | (Z << 6) | ((p & 7) << 3) | (val & 7)));
+    };
     if (off == 0) {
       ind(base);
       return;
@@ -1071,14 +1075,18 @@ struct BfinEmit : Emitter {
       }
       break;
     }
-    case LD8U: loadStore(false, 2, 0, m.r[1], m.r[0], m.imm); break;
-    case LD8S: loadStore(false, 2, 1, m.r[1], m.r[0], m.imm); break;
-    case LD16U: loadStore(false, 1, 0, m.r[1], m.r[0], m.imm); break;
-    case LD16S: loadStore(false, 1, 1, m.r[1], m.r[0], m.imm); break;
-    case LD32: loadStore(false, 0, isP(m.r[0]) ? 1 : 0, m.r[1], m.r[0], m.imm); break;
-    case ST8: loadStore(true, 2, 0, m.r[0], m.r[1], m.imm); break;
-    case ST16: loadStore(true, 1, 0, m.r[0], m.r[1], m.imm); break;
-    case ST32: loadStore(true, 0, isP(m.r[1]) ? 1 : 0, m.r[0], m.r[1], m.imm); break;
+    case LD8U: loadStore(false, 2, 0, m.r[1], m.r[0], m.imm, m.aux); break;
+    case LD8S: loadStore(false, 2, 1, m.r[1], m.r[0], m.imm, m.aux); break;
+    case LD16U: loadStore(false, 1, 0, m.r[1], m.r[0], m.imm, m.aux); break;
+    case LD16S: loadStore(false, 1, 1, m.r[1], m.r[0], m.imm, m.aux); break;
+    case LD32: loadStore(false, 0, isP(m.r[0]) ? 1 : 0, m.r[1], m.r[0], m.imm, m.aux); break;
+    case ST8:
+    case ST16:
+    case ST32: {
+      u32 val = m.r[m.aux ? 2 : 1];
+      loadStore(true, accSize(m.op), m.op == ST32 && isP(val), m.r[0], val, m.imm, m.aux);
+      break;
+    }
     case PUSH:
       e16((u16)(0x0140 | (m.aux & 0x3F)));
       break;

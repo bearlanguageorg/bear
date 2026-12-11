@@ -152,7 +152,15 @@ struct Sel : ISel {
     put(m);
   }
 
-  void emitLoad(u32 d, const Addr& r, u32 size, bool sgn, bool vol) {
+  // [Preg++]: the step and its operand in pointer registers; a store of the
+  // base itself would read it while it steps
+  bool updateOk(Inst* m, Inst* u, i64 c, bool pre) override {
+    Inst* p = u->args[0];
+    return ISel::updateOk(m, u, c, pre) && inP[u->id] && inP[p->id] && !(m->op == ::Op::Store && m->args[1] == p);
+  }
+
+  // up: the access steps its base (r is unused)
+  void emitLoad(u32 d, const Addr& r, u32 size, bool sgn, bool vol, const Update* up = nullptr) {
     Op op = size == 1 ? (sgn ? LD8S : LD8U) : size == 2 ? (sgn ? LD16S : LD16U)
                                                         : LD32;
     u32 ldDst = (op != LD32 && rc(d) != RC_INT) ? newV(RC_INT) : d;
@@ -161,7 +169,10 @@ struct Sel : ISel {
     m.nd = 1;
     m.nu = 1;
     m.r[0] = ldDst;
-    if (r.slot >= 0) {
+    if (up) {
+      updateRegs(m, *up, false);
+      m.aux = 1;
+    } else if (r.slot >= 0) {
       m.r[1] = SP;
       m.sym = (u32)r.slot;
       m.flags = MF_FRAME;
@@ -176,7 +187,7 @@ struct Sel : ISel {
       put(mMV(d, ldDst));
   }
 
-  void emitStore(const Addr& r, Inst* val, u32 size, bool vol) {
+  void emitStore(const Addr& r, Inst* val, u32 size, bool vol, const Update* up = nullptr) {
     Op op = size == 1 ? ST8 : size == 2 ? ST16
                                         : ST32;
     u32 vr = op == ST32 ? (isC(val) ? toR(val) : v(val)) : toR(val);
@@ -184,14 +195,17 @@ struct Sel : ISel {
     m.op = op;
     m.nd = 0;
     m.nu = 2;
-    if (r.slot >= 0) {
+    m.r[1] = vr;
+    if (up) {
+      updateRegs(m, *up, true);
+      m.aux = 1;
+    } else if (r.slot >= 0) {
       m.r[0] = SP;
       m.sym = (u32)r.slot;
       m.flags = MF_FRAME;
     } else {
       m.r[0] = toP(r.base);
     }
-    m.r[1] = vr;
     m.imm = r.disp;
     if (vol)
       m.flags |= MF_VOL;
@@ -513,13 +527,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Load: {
-      Addr r = address(a, i->size);
-      emitLoad(v(i), r, i->size, i->sign, i->vol);
+      Update up = update(i);
+      emitLoad(v(i), up.u ? Addr() : address(a, i->size), i->size, i->sign, i->vol, up.u ? &up : nullptr);
       break;
     }
     case ::Op::Store: {
-      Addr r = address(a, i->size);
-      emitStore(r, b, i->size, i->vol);
+      Update up = update(i);
+      emitStore(up.u ? Addr() : address(a, i->size), b, i->size, i->vol, up.u ? &up : nullptr);
       break;
     }
     case ::Op::Call:
