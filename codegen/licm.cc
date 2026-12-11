@@ -256,6 +256,10 @@ struct Licm {
     for (u32 c = 0; c < RC_COUNT; c++)
       for (u32 r : f.order[c].n ? f.order[c] : T.ri.order[c])
         room[c] += !calls || !(T.ri.callerSaved.has(r) || (c == RC_VEC && T.ri.vecClobbered.has(r)));
+    // and the scratch registers the allocator takes while nothing spills
+    for (u32 c = 0; c < RC_COUNT; c++)
+      for (u32 k = 0; k < countof(T.ri.scratch[c]) && T.ri.scratch[c][0] != T.ri.scratch[c][1]; k++)
+        room[c] += (T.ri.scratchFree[c] >> k & 1) && (!calls || !T.ri.callerSaved.has(T.ri.scratch[c][k]));
     // a one-instruction chain equal to a held one merges into it: no register
     Vec<u32> kept;
     for (u32 c = cand.n; c-- > 0;) {
