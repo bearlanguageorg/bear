@@ -156,8 +156,8 @@ BFIN::BFIN() {
   ri.scratch[RC_INT][1] = R7;
   ri.scratch[RC_ADDR][0] = P4;
   ri.scratch[RC_ADDR][1] = P5;
-  // R7 and P5 stay reserved for SPADD/large-offset/LC0_BR scratch
-  ri.scratchFree[RC_INT] = 1;
+  // P5 stays reserved: the encoder builds offsets out of reach in it
+  ri.scratchFree[RC_INT] = 3;
   ri.scratchFree[RC_ADDR] = 1;
 }
 
@@ -290,7 +290,7 @@ void BFIN::finalize(MFunc& f) {
           f.usedRegs.set(m.r[k]);
       if (m.op == LC0_BR) {
         f.usedRegs.set(R7);
-        p5 |= !idxFits(0, localSize + maxSave);  // its count in the home area
+        p5 |= !idxFits(0, localSize + maxSave + 4);  // its count and R7 in the home area
       }
       i64 off = m.imm + (m.flags & MF_FRAME ? f.slots[m.sym].offset : m.flags & MF_INARG ? localSize + maxSave
                                                                                          : 0);
@@ -675,13 +675,19 @@ struct BfinEmit : Emitter {
   // A counted loop without LSETUP counts in the first word of the incoming
   // arguments' home area, which no code of rivr's uses: a write of LC0 takes a
   // ten-cycle replay (Programming Reference 4-30) and must not be interrupted
-  // (anomaly 05000312). R7 = count; R7 += -1; count = R7; CC = R7 == 0
+  // (anomaly 05000312). R7 = count; R7 += -1; count = R7; CC = R7 == 0, R7
+  // kept in the area's second word where the code uses it
   u32 countBytes = 0;
+  bool keepR7 = false;
   void countDown() {
+    if (keepR7)
+      loadStore(true, 0, 0, SP, R7, f.frameSize + 4);
     loadStore(false, 0, 0, SP, R7, f.frameSize);
     e16((u16)(0x6400 | ((-1 & 0x7F) << 3) | (R7 & 7)));
     loadStore(true, 0, 0, SP, R7, f.frameSize);
     e16((u16)(0x0C00 | (R7 & 7)));
+    if (keepR7)
+      loadStore(false, 0, 0, SP, R7, f.frameSize + 4);
   }
 
   // Detect simple contiguous counted loops eligible for zero-overhead LSETUP
@@ -690,6 +696,8 @@ struct BfinEmit : Emitter {
     for (MBlock& mb : f.blocks)
       for (u32 i = 0; i < mb.insts.n; i++) {
         MInst& mv = mb.insts[i];
+        for (u32 k = 0; k < (u32)mv.nd + mv.nu && !(mv.flags & MF_DBG); k++)
+          keepR7 |= mv.r[k] == R7;
         u32 j = i + 1;
         while (j < mb.insts.n && !slots(mb.insts[j]))
           j++;
