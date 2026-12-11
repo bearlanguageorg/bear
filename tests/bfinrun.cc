@@ -605,6 +605,19 @@ struct Cpu {
       R[(hw0 >> 9) & 7] = ((uint32_t)hi << 16) | lo;
       return;
     }
+    // dsp32shiftimm of a Dreg (sopcde 2): sop 2 logical, 0 arithmetic; the
+    // six-bit count negative to the right
+    if (hw1 == 0xC682 && !(hw0 & 0x7000)) {
+      uint32_t s = R[hw0 & 7], n = (hw0 >> 3) & 63;
+      uint32_t& d = R[(hw0 >> 9) & 7];
+      if (n < 32)
+        d = s << n;
+      else if (hw0 & 0x8000)
+        d = n == 32 ? 0 : s >> (64 - n);
+      else
+        d = (uint32_t)((int32_t)s >> (n == 32 ? 31 : 64 - n));
+      return;
+    }
     // dsp32mult (0xC200) with a 32-bit result: 1100 M01 mmod(4) MM P w1 op1(2);
     // h01 h11 w0 op0(2) h00 h10 dst src0 src1. mmod 4 (FU) unsigned, 8 (IS)
     // signed; MAC0 (w0) writes the even register of dst, MAC1 (w1) the odd one

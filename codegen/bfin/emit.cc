@@ -683,6 +683,21 @@ struct BfinEmit : Emitter {
 
   // Detect simple contiguous counted loops eligible for zero-overhead LSETUP
   void prepare() override {
+    // Rd = Rs; Rd <<= n in one instruction and cycle: Rd = Rs << n
+    for (MBlock& mb : f.blocks)
+      for (u32 i = 0; i < mb.insts.n; i++) {
+        MInst& mv = mb.insts[i];
+        u32 j = i + 1;
+        while (j < mb.insts.n && !slots(mb.insts[j]))
+          j++;
+        if (mv.op != P_MV || mv.r[0] > R7 || mv.r[1] > R7 || j == mb.insts.n)
+          continue;
+        MInst& sh = mb.insts[j];
+        if ((sh.op == SHLI || sh.op == SHRLI || sh.op == SHRAI) && sh.r[0] == mv.r[0] && sh.r[1] == mv.r[0]) {
+          sh.r[1] = mv.r[1];
+          mv.r[1] = mv.r[0];
+        }
+      }
     countBytes = aside([&] { countDown(); });
     loopEndBlock.resize(f.blocks.n);
     loopEndBlock.fill(~0u);
@@ -900,7 +915,12 @@ struct BfinEmit : Emitter {
     case SHLI: {
       u32 opc = m.op == SHRAI ? 5 : m.op == SHRLI ? 6
                                                   : 7;
-      e16((u16)(0x4800 | (opc << 8) | (((u32)m.imm & 31) << 3) | (m.r[0] & 7)));
+      u32 n = (u32)m.imm & 31;
+      if (m.r[1] == m.r[0])
+        e16((u16)(0x4800 | (opc << 8) | (n << 3) | (m.r[0] & 7)));
+      else  // Dreg = Dreg << n (dsp32shiftimm): the count negative to the right, sop 2 logical
+        e32(0xC682, (u16)((m.op == SHRAI ? 0 : 0x8000) | ((m.r[0] & 7) << 9) | (((m.op == SHLI ? n : 0 - n) & 63) << 3) |
+                          (m.r[1] & 7)));
       break;
     }
     case PSUB:

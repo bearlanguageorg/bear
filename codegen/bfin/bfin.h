@@ -87,7 +87,7 @@ enum Op : u16 {
   SHL,
   SHRL,
   SHRA,
-  SHLI,
+  SHLI,  // shifts by imm; r[1] another register than r[0]: Rdst = Rsrc << imm (prepare)
   SHRLI,
   SHRAI,
   PSUB,  // Pdst -= Psrc
