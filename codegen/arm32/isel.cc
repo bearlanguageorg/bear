@@ -1509,6 +1509,18 @@ struct Sel : ISel {
     }
     case ::Op::Neg: put(mI(RSBI, v(i), reg(a), 0)); break;
     case ::Op::Not: put(mI(MVNR, v(i), reg(a), 0)); break;
+    case ::Op::Clz: {
+      // a narrower field goes to the top, with a one below it so that 0 counts its width
+      u32 n = (u32)i->imm, ra = reg(a);
+      if (n < 32) {
+        u32 t = newV(), s = newV();
+        put(mI(LSLI, t, ra, 32 - n));
+        put(mI(ORRI, s, t, 1u << (31 - n)));
+        ra = s;
+      }
+      put(mI(CLZ, v(i), ra, 0));
+      break;
+    }
     case ::Op::Bswap:
       if (i->imm == 16) {
         u32 t = newV();
