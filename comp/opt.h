@@ -61,6 +61,11 @@ struct Opt {
       u32 a = arg(0), b = arg(1);
       return cap((a > b ? a : b) + 1);
     }
+    case Op::Sub: {  // c - x of an x at most c is at most c
+      u32 b = arg(1);
+      Inst* c = x->args[0];
+      return isC(c) && c->imm >= 0 && b < W && (u64)c->imm >= lowMask(b) ? bitsOf((u64)c->imm) : W;
+    }
     case Op::UAddSat: {
       u32 a = arg(0), b = arg(1), n = (a > b ? a : b) + 1;
       return cap(n < (u32)x->imm ? n : (u32)x->imm);
