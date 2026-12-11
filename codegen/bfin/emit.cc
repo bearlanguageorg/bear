@@ -752,10 +752,10 @@ struct BfinEmit : Emitter {
               ok = false;
               break;
             }
-            // Must be the last non-dbg instruction in block k (fallthrough to k+1)
+            // Must end block k (the loop leaves to k+1) but for a jump
             bool tail = true;
             for (u32 t = j + 1; t < f.blocks[k].insts.n; t++)
-              if (f.blocks[k].insts[t].op != OP_DBG && f.blocks[k].insts[t].op != P_CFI)
+              if (f.blocks[k].insts[t].op != OP_DBG && f.blocks[k].insts[t].op != P_CFI && f.blocks[k].insts[t].op != P_J)
                 tail = false;
             if (!tail) {
               ok = false;
@@ -832,17 +832,21 @@ struct BfinEmit : Emitter {
     // the instruction after the loop is not that LSETUP itself and the one
     // after it may be: the next instruction, or unknown past a control transfer
     for (u32 b : apart) {
+      Vec<MInst>& in = f.blocks[b].insts;
+      u32 end = 0;
+      while (!(in[end].op == LC0_BR && in[end].aux == 1))
+        end++;
       const MInst *x1 = nullptr, *x2 = nullptr;
-      for (u32 k = b + 1; k < f.blocks.n && !x2; k++)
-        for (const MInst& x : f.blocks[k].insts)
-          if (slots(x) && !x2)
-            (x1 ? x2 : x1) = &x;
+      for (u32 k = b, i = end + 1; k < f.blocks.n && !x2; k++, i = 0)
+        for (; i < f.blocks[k].insts.n && !x2; i++)
+          if (slots(f.blocks[k].insts[i]))
+            (x1 ? x2 : x1) = &f.blocks[k].insts[i];
       auto setup = [](const MInst* x) { return x && x->op == LC0_SET && x->aux == 1; };
       bool flows = x1 && x1->op != P_J && x1->op != BRCC && x1->op != JMPX && x1->op != CALL && x1->op != CALLR &&
                    x1->op != P_RET && x1->op != EXCPT && x1->op != LC0_BR;
-      if (b + 1 < f.blocks.n && !setup(x1) && !(flows && x2 && !setup(x2))) {
-        MInst pad = nop(f.blocks[b].insts.back());
-        f.blocks[b + 1].insts.insert(0, pad);
+      if (!setup(x1) && !(flows && x2 && !setup(x2))) {
+        MInst pad = nop(in[end]);
+        in.insert(end + 1, pad);
       }
     }
     for (u32 b = 0; b < f.blocks.n; b++)
@@ -1059,20 +1063,26 @@ struct BfinEmit : Emitter {
       } else {
         // LSETUP (top, bot) LC0 = Preg (rop = 1): all three loop registers at
         // once. top is the start of block imm, bot the last instruction before
-        // the LC0_BR of block sym.
+        // the LC0_BR of block sym (a jump may follow it).
         i64 topPC = here + LSETUP_BYTES, botPC = topPC;
         if (list.n && m.sym < boff.n) {
           if (boff[(u32)m.imm] > here)
             topPC = boff[(u32)m.imm];
-          u32 endOff = m.sym + 1 < boff.n ? boff[m.sym + 1] : buf->n;
-          for (i32 k = (i32)list.n - 1; k >= 0; k--) {
-            if (off[k] >= (u32)topPC && off[k] < endOff && size[k] > 0) {
-              u32 saved = lastInstOff;
-              aside([&] { encode(*list[k], state[k], off[k]); });
-              botPC = off[k] + lastInstOff;
-              lastInstOff = saved;
-              break;
-            }
+          const MInst* br = nullptr;
+          for (const MInst& x : f.blocks[m.sym].insts)
+            if (x.op == LC0_BR)
+              br = &x;
+          i32 k = (i32)list.n - 1;
+          while (k >= 0 && list[k] != br)
+            k--;
+          while (--k >= 0 && !size[k]) {
+          }
+          // (its last hardware instruction, where the macro is several)
+          if (k >= 0 && off[k] >= (u32)topPC) {
+            u32 saved = lastInstOff;
+            aside([&] { encode(*list[k], state[k], off[k]); });
+            botPC = off[k] + lastInstOff;
+            lastInstOff = saved;
           }
         }
         if (topPC - here > LSETUP_START || botPC - here > LSETUP_REACH)
