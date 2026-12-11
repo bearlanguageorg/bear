@@ -752,7 +752,9 @@ struct Unroller {
 // copies exceed UNROLL_OPS operations or their pointers the registers left
 // (Davidson and Jinturkar: unrolling bounded by register pressure); loops of
 // a known constant trip count divisible by K need no remainder and allow a
-// larger body
+// larger body. A count register that counts for free at the latch (CL_LATCH)
+// leaves a test nothing to save: only those are unrolled, for what their
+// copies share
 const u32 UNROLL_BODY = 16, UNROLL_OPS = 64, UNROLL_CONST_BODY = 48, UNROLL_CONST_OPS = 192;
 
 bool unrollRuntime(IRModule& m, IRFunc* f) {
@@ -766,7 +768,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
   }
   if (!heads.n)
     return false;
-  bool any = false, stale = true;
+  bool any = false, stale = true, free = (m.features & FT_CLOOP) && (m.cloop & CL_LATCH);
   Unroller u(m, f);
   for (Block* h : heads) {
     if (!h->reachable || h->rem || h->preds.n != 2)
@@ -779,7 +781,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       continue;
     u64 ctc = u.constTrips();
     bool exact = ctc >= 2 && u.ops <= UNROLL_CONST_BODY;
-    if (!exact && u.ops > UNROLL_BODY)
+    if (!exact && (free || u.ops > UNROLL_BODY))
       continue;
     u32 maxOps = exact ? UNROLL_CONST_OPS : UNROLL_OPS;
     u32 K = m.unroll;
@@ -804,7 +806,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       while (K >= 2 && (ctc < K || (ctc % K) != 0))
         K /= 2;
       if (K < 2) {
-        if (u.ops > UNROLL_BODY)
+        if (free || u.ops > UNROLL_BODY)
           continue;
         exact = false;
         K = m.unroll;
