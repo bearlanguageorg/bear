@@ -1002,10 +1002,22 @@ bool Opt::unrollLoops() {
   return any;
 }
 
+// the block whose branch closes a loop at latch L: L, or its predecessor
+// where L only passes the edge on (splitCritical)
+static Block* latchEnd(Block* L) {
+  for (Inst* i : L->insts)
+    if (!i->dead && i != L->term() && i->op != Op::DbgValue)
+      return L;
+  return L->preds.n == 1 && L->term()->op == Op::Br ? L->preds[0] : L;
+}
+
 // A loop tested at its top, header H of phis and a few operations that
 // branches into the loop or out of it, gets a copy H2 of the test at its
 // end: H runs once as the guard, H2 branches back into the loop, so an
-// iteration takes one branch instead of a branch and a jump.
+// iteration takes one branch instead of a branch and a jump. For a count
+// register that counts at the latch only (CL_LATCH), a latch that leaves the
+// loop itself stays the test at its end: rotating again would save no branch
+// and take a counted test off the latch.
 bool Opt::rotate(Block* H) {
   Inst* t = H->term();
   if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0] || H->preds.n < 2)
@@ -1041,6 +1053,10 @@ bool Opt::rotate(Block* H) {
   u32 bk = in[t->tgt[0]->id] ? 0 : 1;
   Block *B = t->tgt[bk], *X = t->tgt[1 - bk];
   if (!in[B->id] || in[X->id] || B == H)
+    return false;
+  Inst* lt = latchEnd(latches[0])->term();
+  if ((M.features & FT_CLOOP) && (M.cloop & CL_LATCH) && latches.n == 1 && lt->op == Op::CondBr &&
+      !(in[lt->tgt[0]->id] && in[lt->tgt[1]->id]))
     return false;
   u32 ops = 0;
   for (Inst* i : H->insts) {
@@ -4507,7 +4523,7 @@ bool Opt::countedLoops() {
         break;
       }
     }
-    if (!T)
+    if (!T || ((M.cloop & CL_LATCH) && T != latchEnd(H->preds[lk])))
       continue;
     bool w32 = c->imm == 32;
     bool split = false;

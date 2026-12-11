@@ -118,7 +118,7 @@ BFIN::BFIN() {
   // 32-bit multiply, conditional move (Select), hardware counted loop (LSETUP),
   // 2x16-bit DSP SIMD in R0-R7. No hardware divider or FPU.
   features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC;
-  cloop = CL_NOCALL | CL_DEC;
+  cloop = CL_NOCALL | CL_DEC | CL_LATCH;
   // correct code for every silicon revision of the anomaly lists
   baseExts = "wa245,wa371,wa426,wa506";
   vec.bytes = 4;

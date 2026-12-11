@@ -545,11 +545,13 @@ const char* featureName(u64 bit);
 // the runtime helpers of the generic expansion too), one decremented
 // before its test (PowerPC's bdnz: CountSet takes the count plus one,
 // which may wrap to 0 for 2^w), one indirect jumps use (PowerPC's ctr: no
-// loops with a Switch)
+// loops with a Switch), one that only counts at the loop's latch (a
+// hardware loop's end: Blackfin's LSETUP)
 enum CloopLimit : u8 { CL_SIGNED = 1,
                        CL_NOCALL = 2,
                        CL_DEC = 4,
-                       CL_NOJUMP = 8 };
+                       CL_NOJUMP = 8,
+                       CL_LATCH = 16 };
 
 // lane operations of a vector unit, per lane type; of float lanes VC_CMP
 // and VC_LT are FEq and FLt, FLe masks, VC_LOGIC the bit operations on
