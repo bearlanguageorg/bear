@@ -20,6 +20,7 @@ static const char* names[] = {
     "addi",
     "mul",
     "mul16",
+    "mulhu",
     "shl",
     "shrl",
     "shra",
@@ -33,6 +34,7 @@ static const char* names[] = {
     "zextb",
     "sextw",
     "zextw",
+    "signbits",
     "li",
     "la",
     "laf",
@@ -117,8 +119,9 @@ BFIN::BFIN() {
   symPrefix = "_";  // gcc's user label prefix: main is _main, the entry __start
   softFloat = true;
   // 32-bit multiply, conditional move (Select), hardware counted loop (LSETUP),
-  // 2x16-bit DSP SIMD in R0-R7. No hardware divider or FPU.
-  features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC;
+  // leading zeros (SIGNBITS), 2x16-bit DSP SIMD in R0-R7. No hardware divider
+  // or FPU.
+  features = FT_MUL | FT_SELECT | FT_CLOOP | FT_VEC | FT_CLZ;
   cloop = CL_NOCALL | CL_DEC | CL_LATCH;
   // correct code for every silicon revision of the anomaly lists
   baseExts = "wa245,wa371,wa426,wa506";
@@ -769,7 +772,7 @@ struct BfinEmit : Emitter {
             ok = false;
             break;
           }
-          estInsts += 1 + ((T.ext & WA_245) && wildLoad(x));  // a nop before it
+          estInsts += 1 + (x.op == MULHU) + ((T.ext & WA_245) && wildLoad(x));  // a nop before it
         }
         if (!ok || brBlk >= 0)
           break;
@@ -906,6 +909,28 @@ struct BfinEmit : Emitter {
       e32((u16)((m.aux ? 0xC308 : 0xC288) | (odd ? 4 : 0)), (u16)(h | ((m.r[0] & 6) << 6) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
       break;
     }
+    case MULHU: {
+      // the accumulator of the destination's MAC (A1: odd registers) sums the
+      // halves' products, zero extended to its 40 bits by (FU): A = L * L,
+      // A >>= 16, A += H * L, A += L * H, A >>= 16, Dreg = (A += H * H)
+      // (Programming Reference, 15-53 and 15-69). MAC1's operation is in hw1's bits 1
+      // and 0 and its halves in hw0's bits 15 and 14, MAC0's in hw0's bits 12
+      // and 11, 10 and 9; operation 3 is none
+      bool odd = m.r[0] & 1;
+      auto mac = [&](u32 op, u32 ha, u32 hb, bool w) {
+        u32 hw1 = 0xC080 | (odd ? op | (w ? 0xC : 0) : 3 | (w ? 8 : 0));
+        u32 hw0 = odd ? 0x1800 | ha << 15 | hb << 14 : op << 11 | ha << 10 | hb << 9 | (w ? 0x2000 : 0);
+        e32((u16)hw1, (u16)(hw0 | (w ? (m.r[0] & 6) << 6 : 0) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      };
+      u16 shr = (u16)(odd ? 0x5180 : 0x4180);  // An = An >> 16
+      mac(0, 0, 0, false);
+      e32(0xC683, shr);
+      mac(1, 1, 0, false);
+      mac(1, 0, 1, false);
+      e32(0xC683, shr);
+      mac(1, 1, 1, true);
+      break;
+    }
     case SHRA:
     case SHRL:
     case SHL: {
@@ -947,6 +972,9 @@ struct BfinEmit : Emitter {
       break;
     case ZEXTB:
       e16((u16)(0x4000 | (13 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
+      break;
+    case SIGNBITS:
+      e32(0xC605, (u16)(((m.r[0] & 7) << 9) | (m.r[1] & 7)));
       break;
     case LI:
       li(m.r[0], (i32)m.imm);

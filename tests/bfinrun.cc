@@ -618,6 +618,48 @@ struct Cpu {
         d = (uint32_t)((int32_t)s >> (n == 32 ? 31 : 64 - n));
       return;
     }
+    // dsp32shift (0xC600) SIGNBITS of a Dreg (sopcde 5, sop 0) into a low half
+    if (hw1 == 0xC605 && !(hw0 & 0xF1F8)) {
+      uint32_t s = R[hw0 & 7], n = 0;
+      while (n < 31 && ((s >> (30 - n)) & 1) == s >> 31)
+        n++;
+      uint32_t& d = R[(hw0 >> 9) & 7];
+      d = (d & 0xFFFF0000) | n;
+      return;
+    }
+    // dsp32shiftimm of an accumulator (sopcde 3), sop 1: An = An >> count
+    if (hw1 == 0xC683 && (hw0 & 0xEE07) == 0x4000) {
+      uint32_t &x = hw0 & 0x1000 ? A1X : A0X, &w = hw0 & 0x1000 ? A1W : A0W;
+      uint64_t a = ((uint64_t)(x & 0xFF) << 32 | w) >> ((64 - ((hw0 >> 3) & 63)) & 63);
+      x = (uint32_t)(a >> 32), w = (uint32_t)a;
+      return;
+    }
+    // dsp32mac (0xC000), unsigned (mmod 4, FU): 1100 M00 mmod(4) MM P w1 op1(2);
+    // h01 h11 w0 op0(2) h00 h10 dst src0 src1. Each MAC's op: 0 An = product,
+    // 1 +=, 2 -=, 3 none, saturating at 40 bits; w with P copies the
+    // accumulator, saturated to 32 bits, to its register of the pair dst
+    if ((hw1 & 0xFFF0) == 0xC080 && (!(hw1 & 4) || (hw1 & 8)) && (!(hw0 & 0x2000) || (hw1 & 8))) {
+      uint32_t s0 = R[(hw0 >> 3) & 7], s1 = R[hw0 & 7];
+      auto mac = [&](uint32_t op, bool h0, bool h1, bool w, uint32_t d, uint32_t& x, uint32_t& lo) {
+        if (op == 3)
+          return;
+        uint64_t p = (uint64_t)(h0 ? s0 >> 16 : s0 & 0xFFFF) * (h1 ? s1 >> 16 : s1 & 0xFFFF);
+        uint64_t a = (uint64_t)(x & 0xFF) << 32 | lo, top = (1ull << 40) - 1;
+        if (op == 0)
+          a = p;
+        else if (op == 1)
+          a = a + p > top ? top : a + p;
+        else
+          a = a < p ? 0 : a - p;
+        x = (uint32_t)(a >> 32), lo = (uint32_t)a;
+        if (w)
+          R[d] = a >> 32 ? 0xFFFFFFFF : (uint32_t)a;
+      };
+      uint32_t d = (hw0 >> 6) & 6;
+      mac(hw1 & 3, hw0 & 0x8000, hw0 & 0x4000, hw1 & 4, d | 1, A1X, A1W);
+      mac((hw0 >> 11) & 3, hw0 & 0x400, hw0 & 0x200, hw0 & 0x2000, d, A0X, A0W);
+      return;
+    }
     // dsp32mult (0xC200) with a 32-bit result: 1100 M01 mmod(4) MM P w1 op1(2);
     // h01 h11 w0 op0(2) h00 h10 dst src0 src1. mmod 4 (FU) unsigned, 8 (IS)
     // signed; MAC0 (w0) writes the even register of dst, MAC1 (w1) the odd one

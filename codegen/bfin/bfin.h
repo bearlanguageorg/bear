@@ -84,6 +84,9 @@ enum Op : u16 {
   // Rdst = half of r[1] * half of r[2], the 32-bit product in one cycle (*= takes
   // three, EE-197): imm bit 0 the high half of r[1], bit 1 of r[2]; aux 1 signed
   MUL16,
+  // Rdst = the high word of the unsigned product r[1] * r[2]: six
+  // instructions that sum the halves' products in an accumulator
+  MULHU,
   SHL,
   SHRL,
   SHRA,
@@ -98,6 +101,7 @@ enum Op : u16 {
   ZEXTB,
   SEXTW,
   ZEXTW,
+  SIGNBITS,  // Rdst.L = the sign bits of Rsrc less one, the high half kept
   // Immediate and address materialization
   LI,   // d = imm
   LA,   // d = global sym + imm
@@ -174,7 +178,7 @@ struct BFIN : Target {
   bool enableExt(std::string_view name) override;
   u32 constCost(i64 v) const override;
   u32 immCost(::Op op, i64 v) const override;
-  u32 mulHighCost() const override { return 12; }
+  u32 mulHighCost() const override { return 6; }
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   bool addImm(const MInst& m, u32& r, i64& k) override;

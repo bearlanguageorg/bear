@@ -287,32 +287,36 @@ struct Sel : ISel {
     return sgn && ((x->op == ::Op::SExt && x->imm <= 16) || (x->op == ::Op::Load && x->size <= 2 && x->sign));
   }
 
-  // Unsigned 32x32 -> high 32-bit product using 16-bit schoolbook multiply
-  void mulhu(Inst* i) {
-    u32 a = toR(i->args[0]), b = toR(i->args[1]);
-    u32 p0 = newV(), p1 = newV(), p2 = newV(), p3 = newV();
-    mul16(p0, a, b, 0, false);
-    mul16(p1, a, b, 2, false);
-    mul16(p2, a, b, 1, false);
-    mul16(p3, a, b, 3, false);
-
-    u32 p0h = newV(), p1l = newV(), p2l = newV(), mid = newV();
-    put(mMV(p0h, p0));
-    put(mI(SHRLI, p0h, p0h, 16));
-    put(m2(ZEXTW, p1l, p1));
-    put(m2(ZEXTW, p2l, p2));
-    put(mR(ADD, mid, p0h, p1l));
-    put(mR(ADD, mid, mid, p2l));
-    put(mI(SHRLI, mid, mid, 16));
-
-    u32 p1h = newV(), p2h = newV(), t = newV();
-    put(mMV(p1h, p1));
-    put(mI(SHRLI, p1h, p1h, 16));
-    put(mMV(p2h, p2));
-    put(mI(SHRLI, p2h, p2h, 16));
-    put(mR(ADD, t, p3, p1h));
-    put(mR(ADD, t, t, p2h));
-    put(mR(ADD, v(i), t, mid));
+  // SIGNBITS counts a word's sign bits less one, the leading zeros of half its
+  // value: a narrower field goes to the top with a one below it, so that 0
+  // counts its width; a whole word's 0 is counted by a compare
+  void clz(Inst* i) {
+    u32 n = (u32)i->imm, x = toR(i->args[0]), t = newV(), c = newV();
+    put(mMV(t, x));
+    if (n < 32) {
+      put(mI(SHLI, t, t, 1));
+      put(mI(ADDI, t, t, 1));
+      if (n < 31)
+        put(mI(SHLI, t, t, 31 - n));
+    }
+    put(mI(SHRLI, t, t, 1));
+    put(m2(SIGNBITS, c, t));
+    if (n < 32) {
+      put(m2(ZEXTW, v(i), c));
+      return;
+    }
+    u32 lo = newV(), z = newV();
+    put(m2(ZEXTW, lo, c));
+    MInst m = mP(CMPI);
+    m.nu = 1;
+    m.r[0] = x;
+    m.aux = CC_EQ;
+    put(m);
+    m = mP(CC2D);
+    m.nd = 1;
+    m.r[0] = z;
+    put(m);
+    put(mR(ADD, v(i), lo, z));
   }
 
   void addP(u32 d, Inst* a, Inst* b) {
@@ -432,8 +436,13 @@ struct Sel : ISel {
       put(m2T(MUL, d, rb));
       break;
     }
-    case ::Op::MulHU:
-      mulhu(i);
+    case ::Op::MulHU: {
+      u32 ra = toR(i->args[0]);
+      put(mR(MULHU, v(i), ra, toR(i->args[1])));
+      break;
+    }
+    case ::Op::Clz:
+      clz(i);
       break;
     case ::Op::And:
     case ::Op::Or:
