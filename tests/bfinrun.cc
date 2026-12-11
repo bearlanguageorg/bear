@@ -605,6 +605,22 @@ struct Cpu {
       R[(hw0 >> 9) & 7] = ((uint32_t)hi << 16) | lo;
       return;
     }
+    // dsp32mult (0xC200) with a 32-bit result: 1100 M01 mmod(4) MM P w1 op1(2);
+    // h01 h11 w0 op0(2) h00 h10 dst src0 src1. mmod 4 (FU) unsigned, 8 (IS)
+    // signed; MAC0 (w0) writes the even register of dst, MAC1 (w1) the odd one
+    uint32_t mmod = (hw1 >> 5) & 0xF;
+    if ((hw1 & 0xF61B) == 0xC208 && (mmod == 4 || mmod == 8) && ((hw1 & 4) || (hw0 & 0x2000))) {
+      uint32_t s0 = R[(hw0 >> 3) & 7], s1 = R[hw0 & 7], d = (hw0 >> 6) & 6;
+      auto mul = [&](bool h0, bool h1) -> uint32_t {
+        uint32_t a = h0 ? s0 >> 16 : s0 & 0xFFFF, b = h1 ? s1 >> 16 : s1 & 0xFFFF;
+        return mmod == 4 ? a * b : (uint32_t)((int32_t)(int16_t)a * (int16_t)b);
+      };
+      if (hw0 & 0x2000)
+        R[d] = mul(hw0 & 0x400, hw0 & 0x200);
+      if (hw1 & 4)
+        R[d | 1] = mul(hw0 & 0x8000, hw0 & 0x4000);
+      return;
+    }
     if ((hw1 & 0xF000) == 0xC000) {
       fprintf(stderr, "bfinrun: unimplemented DSP32 %04x %04x at 0x%08x\n", hw1, hw0, instPC);
       halted = true;

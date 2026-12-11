@@ -19,6 +19,7 @@ static const char* names[] = {
     "padd2",
     "addi",
     "mul",
+    "mul16",
     "shl",
     "shrl",
     "shra",
@@ -874,6 +875,14 @@ struct BfinEmit : Emitter {
     case MUL:
       e16((u16)(0x4000 | (3 << 6) | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
       break;
+    case MUL16: {
+      // Dreg = Dreg_lo_hi * Dreg_lo_hi (FU) or (IS): MAC1 writes the odd
+      // registers, its half selects in bits 15 and 14; MAC0's in 10 and 9
+      bool odd = m.r[0] & 1;
+      u32 h = odd ? (u32)(m.imm & 1) << 15 | (u32)(m.imm & 2) << 13 : 0x2000 | (u32)(m.imm & 1) << 10 | (u32)(m.imm & 2) << 8;
+      e32((u16)((m.aux ? 0xC308 : 0xC288) | (odd ? 4 : 0)), (u16)(h | ((m.r[0] & 6) << 6) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    }
     case SHRA:
     case SHRL:
     case SHL: {

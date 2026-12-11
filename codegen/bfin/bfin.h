@@ -81,6 +81,9 @@ enum Op : u16 {
   // 2-address ALU (r[0] = def, r[1] = tied use, r[2] = src)
   ADDI,  // dst += imm (R or P)
   MUL,   // Rdst *= Rsrc
+  // Rdst = half of r[1] * half of r[2], the 32-bit product in one cycle (*= takes
+  // three, EE-197): imm bit 0 the high half of r[1], bit 1 of r[2]; aux 1 signed
+  MUL16,
   SHL,
   SHRL,
   SHRA,

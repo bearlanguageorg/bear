@@ -256,26 +256,31 @@ struct Sel : ISel {
     return 0;  // IF !CC (i.e. != 0)
   }
 
+  // the product of two halves (bit 0 of hi: a's high half, bit 1: b's)
+  void mul16(u32 d, u32 a, u32 b, u32 hi, bool sgn) {
+    MInst m = mR(MUL16, d, a, b);
+    m.imm = hi;
+    m.aux = sgn;
+    put(m);
+  }
+
+  // x is the extension of its low 16 bits (zero, or sign with sgn)
+  static bool half(Inst* x, bool sgn) {
+    if (isC(x))
+      return sgn ? fits16((i32)x->imm) : (u32)x->imm <= 0xFFFF;
+    if (x->zeroAbove && x->zeroAbove <= (sgn ? 15u : 16u))
+      return true;
+    return sgn && ((x->op == ::Op::SExt && x->imm <= 16) || (x->op == ::Op::Load && x->size <= 2 && x->sign));
+  }
+
   // Unsigned 32x32 -> high 32-bit product using 16-bit schoolbook multiply
   void mulhu(Inst* i) {
     u32 a = toR(i->args[0]), b = toR(i->args[1]);
-    u32 al = newV(), ah = newV(), bl = newV(), bh = newV();
-    put(m2(ZEXTW, al, a));
-    put(mMV(ah, a));
-    put(mI(SHRLI, ah, ah, 16));
-    put(m2(ZEXTW, bl, b));
-    put(mMV(bh, b));
-    put(mI(SHRLI, bh, bh, 16));
-
     u32 p0 = newV(), p1 = newV(), p2 = newV(), p3 = newV();
-    put(mMV(p0, al));
-    put(m2T(MUL, p0, bl));
-    put(mMV(p1, al));
-    put(m2T(MUL, p1, bh));
-    put(mMV(p2, ah));
-    put(m2T(MUL, p2, bl));
-    put(mMV(p3, ah));
-    put(m2T(MUL, p3, bh));
+    mul16(p0, a, b, 0, false);
+    mul16(p1, a, b, 2, false);
+    mul16(p2, a, b, 1, false);
+    mul16(p3, a, b, 3, false);
 
     u32 p0h = newV(), p1l = newV(), p2l = newV(), mid = newV();
     put(mMV(p0h, p0));
@@ -404,6 +409,11 @@ struct Sel : ISel {
     case ::Op::Mul: {
       u32 d = v(i);
       u32 ra = toR(a), rb = toR(b);
+      bool sgn = !(half(a, false) && half(b, false));
+      if (half(a, sgn) && half(b, sgn)) {
+        mul16(d, ra, rb, 0, sgn);
+        break;
+      }
       put(mMV(d, ra));
       put(m2T(MUL, d, rb));
       break;
