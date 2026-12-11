@@ -29,7 +29,8 @@ struct ISel {
   // computes (prepare), 8 a not its logical user takes or a logical
   // operation its not inverts, 9 a mask, shift or extension its bit field
   // insertion takes, 10 a shift, not, mask or extension its single bit
-  // operation takes
+  // operation takes, 11 a product, sum or difference its sum of products
+  // takes
   enum : u8 { F_COND = 1,
               F_EXT32 = 2,
               F_MEM = 3,
@@ -39,7 +40,8 @@ struct ISel {
               F_PART = 7,
               F_NOT = 8,
               F_INS = 9,
-              F_BIT = 10 };
+              F_BIT = 10,
+              F_MAC = 11 };
   u32 newV(u8 cls = RC_INT) { return mf.newVreg(cls); }
   u32 line = 0;
   u32 file = 0;

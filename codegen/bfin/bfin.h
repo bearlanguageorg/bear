@@ -87,6 +87,11 @@ enum Op : u16 {
   // Rdst = the high word of the unsigned product r[1] * r[2]: six
   // instructions that sum the halves' products in an accumulator
   MULHU,
+  // both accumulators take the product of the low halves of two registers:
+  // imm 0 as their value, 1 added, 2 subtracted; aux bit 0 signed, bit 1 the
+  // high half of the second. With a destination it gets the sum, saturated
+  // to 32 bits
+  MAC,
   SHL,
   SHRL,
   SHRA,

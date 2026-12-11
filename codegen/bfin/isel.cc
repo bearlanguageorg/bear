@@ -287,6 +287,141 @@ struct Sel : ISel {
     return sgn && ((x->op == ::Op::SExt && x->imm <= 16) || (x->op == ::Op::Load && x->size <= 2 && x->sign));
   }
 
+  // The operands of sum or difference i through the sums and differences only
+  // it uses, their products of 16-bit values first: true if an accumulator
+  // sums two or more of these without saturating, sgn as signed values
+  // (multiply-accumulate; a difference's left side may wrap below 0 only there)
+  struct Term {
+    Inst* x;
+    bool neg, mul;
+  };
+  Vec<Term> terms;
+  Vec<Inst*> inner;
+
+  bool macTerms(Inst* i, bool& sgn) {
+    terms.clear();
+    inner.clear();
+    if (!M.level || i->ty != IT_W || inP[i->id])
+      return false;
+    terms.push(Term{i, false, false});
+    u32 np = 0, pos = 0;
+    bool uns = true, sg = true;
+    for (u32 k = 0; k < terms.n;) {
+      Term t = terms[k];
+      Inst *x = t.x, *a = x->args.n > 1 ? x->args[0] : nullptr, *b = a ? x->args[1] : nullptr;
+      bool own = x == i || (x->ty == IT_W && x->bb == i->bb && realUsers(x) == 1 && !inP[x->id]);
+      if (own && (x->op == ::Op::Add || x->op == ::Op::Sub)) {
+        if (x != i)
+          inner.push(x);
+        terms[k] = {a, t.neg, false};
+        terms.push(Term{b, t.neg != (x->op == ::Op::Sub), false});
+        continue;
+      }
+      if (own && x->op == ::Op::Mul && ((half(a, false) && half(b, false)) || (half(a, true) && half(b, true)))) {
+        uns &= half(a, false) && half(b, false) && !t.neg;
+        sg &= half(a, true) && half(b, true);
+        pos += !t.neg;
+        terms[k] = terms[np];
+        terms[np++] = {x, t.neg, true};
+      }
+      k++;
+    }
+    sgn = !uns;
+    if (np < 2 || (sgn && !sg))
+      return false;
+    // a sum of subtracted products is subtracted from an added operand
+    bool add = pos;
+    for (u32 k = np; !add && k < terms.n; k++)
+      add = !terms[k].neg;
+    u64 sum = 0;
+    for (u32 k = 0; k < np; k++)
+      sum += mag(terms[k].x->args[0], sgn) * mag(terms[k].x->args[1], sgn);
+    return add && sum <= (sgn ? 0x7FFFFFFFu : 0xFFFFFFFFu);
+  }
+
+  // the largest magnitude of a 16-bit operand
+  static u64 mag(Inst* x, bool sgn) {
+    if (isC(x))
+      return sgn && (i32)x->imm < 0 ? -(i64)(i32)x->imm : (u32)x->imm;
+    return x->zeroAbove ? lowOnes(x->zeroAbove) : 0x8000;
+  }
+
+  void prepare(Block* b) override {
+    for (u32 k = b->insts.n; k--;) {
+      Inst* i = b->insts[k];
+      bool sgn;
+      if (i->dead || folded[i->id] || (i->op != ::Op::Add && i->op != ::Op::Sub) || !macTerms(i, sgn))
+        continue;
+      for (Inst* x : inner)
+        folded[x->id] = F_MAC;
+      for (u32 j = 0; j < terms.n && terms[j].mul; j++)
+        folded[terms[j].x->id] = F_MAC;
+    }
+  }
+
+  // the sum prepare found: its products, with only constants and copies
+  // between the accumulator's instructions, then the other operands. Two
+  // constant factors share a register, the second in its high half
+  void mac(Inst* i) {
+    bool sgn;
+    macTerms(i, sgn);
+    u32 np = 0, first = 0;
+    while (np < terms.n && terms[np].mul)
+      np++;
+    while (first + 1 < np && terms[first].neg)
+      first++;
+    bool neg = terms[first].neg;
+    Term t0 = terms[first];
+    terms[first] = terms[0];
+    terms[0] = t0;
+    u32 left = terms.n - np, cur = left ? newV() : v(i), two = 0;
+    bool high = false;
+    for (u32 k = 0; k < np; k++) {
+      Inst* b = terms[k].x->args[1];
+      u32 ra = toR(terms[k].x->args[0]), j = k + 1, hi = high;
+      while (j < np && !isC(terms[j].x->args[1]))
+        j++;
+      if (isC(b) && !high && j < np) {
+        two = newV();
+        put(mLI(two, (i32)((u32)b->imm & 0xFFFF) | (i32)((u32)terms[j].x->args[1]->imm << 16)));
+      }
+      if (isC(b))
+        high = !high && j < np;
+      MInst m = mR(MAC, cur, ra, isC(b) && (hi || high) ? two : toR(b));
+      if (k + 1 < np) {
+        m.nd = 0;
+        m.r[0] = m.r[1];
+        m.r[1] = m.r[2];
+      }
+      m.imm = k ? 1 + (terms[k].neg != neg) : 0;
+      m.aux = sgn | (isC(b) && hi) << 1;
+      put(m);
+    }
+    for (u32 k = np; neg && k < terms.n; k++)
+      if (!terms[k].neg) {
+        Term t = terms[k];
+        terms[k] = terms[np];
+        terms[np] = t;
+        break;
+      }
+    for (u32 k = np; k < terms.n; k++) {
+      Inst* x = terms[k].x;
+      u32 d = --left ? newV() : v(i);
+      i64 c = isC(x) ? (terms[k].neg ? -(i64)(i32)x->imm : (i32)x->imm) : 64;
+      if (neg) {
+        put(mR(SUB, d, toR(x), cur));
+        neg = false;
+      } else if (fits7(c)) {
+        put(mMV(d, cur));
+        if (c)
+          put(mI(ADDI, d, d, c));
+      } else {
+        put(mR(terms[k].neg ? SUB : ADD, d, cur, toR(x)));
+      }
+      cur = d;
+    }
+  }
+
   // SIGNBITS counts a word's sign bits less one, the leading zeros of half its
   // value: a narrower field goes to the top with a one below it, so that 0
   // counts its width; a whole word's 0 is counted by a compare
@@ -391,6 +526,8 @@ struct Sel : ISel {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
         put(mR(VADD16, d, toR(a), toR(b)));
+      } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
+        mac(i);
       } else if (rc(d) == RC_ADDR) {
         addP(d, a, b);
       } else if (isC(b) && fits7((i32)b->imm)) {
@@ -406,6 +543,8 @@ struct Sel : ISel {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
         put(mR(VSUB16, d, toR(a), toR(b)));
+      } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
+        mac(i);
       } else if (rc(d) == RC_ADDR) {
         if (isC(b) && fits7(-(i32)b->imm)) {
           put(mMV(d, toP(a)));

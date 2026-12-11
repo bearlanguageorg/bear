@@ -21,6 +21,7 @@ static const char* names[] = {
     "mul",
     "mul16",
     "mulhu",
+    "mac",
     "shl",
     "shrl",
     "shra",
@@ -915,6 +916,19 @@ struct BfinEmit : Emitter {
       bool odd = m.r[0] & 1;
       u32 h = odd ? (u32)(m.imm & 1) << 15 | (u32)(m.imm & 2) << 13 : 0x2000 | (u32)(m.imm & 1) << 10 | (u32)(m.imm & 2) << 8;
       e32((u16)((m.aux ? 0xC308 : 0xC288) | (odd ? 4 : 0)), (u16)(h | ((m.r[0] & 6) << 6) | ((m.r[1] & 7) << 3) | (m.r[2] & 7)));
+      break;
+    }
+    case MAC: {
+      // as MULHU's, (IS) signed; the sum is read from the accumulator of its
+      // register's MAC
+      u32 hw1 = m.aux & 1 ? 0xC100 : 0xC080, op = (u32)m.imm, s = (m.r[m.nd] & 7) << 3 | (m.r[m.nd + 1] & 7);
+      u32 h1 = (m.aux & 2) << 13, h0 = (m.aux & 2) << 8;
+      if (!m.nd)
+        e32((u16)(hw1 | op), (u16)(h1 | op << 11 | h0 | s));
+      else if (m.r[0] & 1)
+        e32((u16)(hw1 | 0xC | op), (u16)(h1 | 0x1800 | (m.r[0] & 6) << 6 | s));
+      else
+        e32((u16)(hw1 | 0xB), (u16)(0x2000 | op << 11 | h0 | (m.r[0] & 6) << 6 | s));
       break;
     }
     case MULHU: {

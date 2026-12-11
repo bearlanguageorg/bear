@@ -1,0 +1,113 @@
+// sums of products of 16-bit values (the Blackfin's multiply-accumulate):
+// unsigned and signed, with differences, a subtracted sum and other operands,
+// at the largest values an accumulator sums without saturating and beyond.
+// The expected values are x86-64's.
+// modes: soft cpu
+[64]u8 px;
+[64]i16 sa;
+[64]u16 ua;
+u32 seed = 0x2545f491;
+
+fn u32 next() {
+    seed = seed * 1664525 + 1013904223;
+    seed
+}
+
+fn u32 gray(*u8 p) {
+    (p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29 + 128) >> 8
+}
+
+fn i32 blue(*u8 p) {
+    (p[0] as i32 * -11059 - p[1] as i32 * 21709 + (p[2] as i32 << 15) + 8421376) >> 16
+}
+
+fn i32 red(*u8 p) {
+    ((p[0] as i32 << 15) - p[1] as i32 * 27439 - p[2] as i32 * 5329 + 8421376) >> 16
+}
+
+fn i32 taps(*i16 a) {
+    a[0] as i32 * 3 - a[1] as i32 * 1000 + a[2] as i32 * 32767 - 5
+}
+
+fn i32 full(*i16 a) {
+    a[0] as i32 * 32767 + a[1] as i32 * 32767
+}
+
+fn i32 dot(*i16 a, *i16 b) {
+    a[0] as i32 * b[0] as i32 + a[1] as i32 * b[1] as i32 - a[2] as i32 * b[2] as i32
+}
+
+fn i32 less(*i16 a, i32 x) {
+    x - a[0] as i32 * 100 - a[1] as i32 * -200
+}
+
+fn u32 top(*u16 a) {
+    a[0] as u32 * 65535 + a[1] as u32 + a[2] as u32 * 0 + 7
+}
+
+fn u32 wide(*u16 a) {
+    a[0] as u32 * a[1] as u32 + a[2] as u32 * a[3] as u32
+}
+
+fn u32 mixed(*u16 a, u32 x) {
+    x - a[0] as u32 * 40000 + a[1] as u32 * 50000
+}
+
+fn show(*u8 name, u32 h) {
+    printf("%s %x\n", name, h as u64);
+}
+
+fn main() {
+    isize i;
+    for (i = 0; i < countof(px); i += 1) {
+        px[i] = (next() >> 24) as u8;
+        sa[i] = (next() >> 16) as i16;
+        ua[i] = (next() >> 16) as u16;
+    }
+    px[0] = 255;
+    px[1] = 255;
+    px[2] = 255;
+    px[3] = 0;
+    px[4] = 0;
+    sa[0] = -32768;
+    sa[1] = -32768;
+    sa[2] = -32768;
+    sa[3] = 32767;
+    sa[4] = 32767;
+    sa[5] = 32767;
+    ua[0] = 65535;
+    ua[1] = 65535;
+    ua[2] = 65535;
+    ua[3] = 65535;
+    ua[4] = 0;
+    printf("%x %x %x %x %x\n", gray(&px[0]) as u64, blue(&px[0]) as u32 as u64,
+        red(&px[0]) as u32 as u64, blue(&px[2]) as u32 as u64, red(&px[2]) as u32 as u64);
+    printf("%x %x %x %x %x %x\n", taps(&sa[0]) as u32 as u64, taps(&sa[3]) as u32 as u64,
+        full(&sa[0]) as u32 as u64, full(&sa[3]) as u32 as u64, dot(&sa[0], &sa[0]) as u32 as u64,
+        less(&sa[2], -2147483647) as u32 as u64);
+    printf("%x %x %x %x\n", top(&ua[0]) as u64, wide(&ua[0]) as u64, mixed(&ua[0], 5) as u64,
+        top(&ua[2]) as u64);
+    u32 g = 0, b = 0, r = 0, t = 0, f = 0, d = 0, l = 0, p = 0, w = 0, m = 0;
+    for (i = 0; i + 6 <= countof(px); i += 1) {
+        g = g * 31 + gray(&px[i]);
+        b = b * 31 + blue(&px[i]) as u32;
+        r = r * 31 + red(&px[i]) as u32;
+        t = t * 31 + taps(&sa[i]) as u32;
+        f = f * 31 + full(&sa[i]) as u32;
+        d = d * 31 + dot(&sa[i], &sa[i + 3]) as u32;
+        l = l * 31 + less(&sa[i], next() as i32) as u32;
+        p = p * 31 + top(&ua[i]);
+        w = w * 31 + wide(&ua[i]);
+        m = m * 31 + mixed(&ua[i], next());
+    }
+    show("gray", g);
+    show("blue", b);
+    show("red", r);
+    show("taps", t);
+    show("full", f);
+    show("dot", d);
+    show("less", l);
+    show("top", p);
+    show("wide", w);
+    show("mixed", m);
+}

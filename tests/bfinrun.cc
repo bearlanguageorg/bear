@@ -634,26 +634,34 @@ struct Cpu {
       x = (uint32_t)(a >> 32), w = (uint32_t)a;
       return;
     }
-    // dsp32mac (0xC000), unsigned (mmod 4, FU): 1100 M00 mmod(4) MM P w1 op1(2);
-    // h01 h11 w0 op0(2) h00 h10 dst src0 src1. Each MAC's op: 0 An = product,
-    // 1 +=, 2 -=, 3 none, saturating at 40 bits; w with P copies the
-    // accumulator, saturated to 32 bits, to its register of the pair dst
-    if ((hw1 & 0xFFF0) == 0xC080 && (!(hw1 & 4) || (hw1 & 8)) && (!(hw0 & 0x2000) || (hw1 & 8))) {
+    // dsp32mac (0xC000), unsigned (mmod 4, FU) or signed (8, IS): 1100 M00
+    // mmod(4) MM P w1 op1(2); h01 h11 w0 op0(2) h00 h10 dst src0 src1. Each
+    // MAC's op: 0 An = product, 1 +=, 2 -=, 3 none, saturating at 40 bits; w
+    // with P copies the accumulator, saturated to 32 bits, to its register of
+    // the pair dst
+    bool is = (hw1 & 0xFFF0) == 0xC100;
+    if ((is || (hw1 & 0xFFF0) == 0xC080) && (!(hw1 & 4) || (hw1 & 8)) && (!(hw0 & 0x2000) || (hw1 & 8))) {
       uint32_t s0 = R[(hw0 >> 3) & 7], s1 = R[hw0 & 7];
+      auto half = [&](uint32_t s, bool h) -> int64_t {
+        uint32_t x = h ? s >> 16 : s & 0xFFFF;
+        return is ? (int16_t)x : (int64_t)x;
+      };
+      auto clamp = [](int64_t a, int64_t lo, int64_t hi) {
+        if (a < lo)
+          return lo;
+        return a < hi ? a : hi;
+      };
       auto mac = [&](uint32_t op, bool h0, bool h1, bool w, uint32_t d, uint32_t& x, uint32_t& lo) {
         if (op == 3)
           return;
-        uint64_t p = (uint64_t)(h0 ? s0 >> 16 : s0 & 0xFFFF) * (h1 ? s1 >> 16 : s1 & 0xFFFF);
-        uint64_t a = (uint64_t)(x & 0xFF) << 32 | lo, top = (1ull << 40) - 1;
-        if (op == 0)
-          a = p;
-        else if (op == 1)
-          a = a + p > top ? top : a + p;
-        else
-          a = a < p ? 0 : a - p;
-        x = (uint32_t)(a >> 32), lo = (uint32_t)a;
+        int64_t p = half(s0, h0) * half(s1, h1), a = (int64_t)(x & 0xFF) << 32 | lo, top = 1ll << 39;
+        if (is)
+          a = (a ^ top) - top;
+        a = (op ? a : 0) + (op == 2 ? -p : p);
+        a = is ? clamp(a, -top, top - 1) : clamp(a, 0, 2 * top - 1);
+        x = (uint32_t)(a >> 32) & 0xFF, lo = (uint32_t)a;
         if (w)
-          R[d] = a >> 32 ? 0xFFFFFFFF : (uint32_t)a;
+          R[d] = (uint32_t)(is ? clamp(a, INT32_MIN, INT32_MAX) : clamp(a, 0, UINT32_MAX));
       };
       uint32_t d = (hw0 >> 6) & 6;
       mac(hw1 & 3, hw0 & 0x8000, hw0 & 0x4000, hw1 & 4, d | 1, A1X, A1W);
