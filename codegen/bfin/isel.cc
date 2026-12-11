@@ -27,7 +27,9 @@ struct Sel : ISel {
 
   // Classify values that naturally live in pointer registers P0-P5:
   // slots, globals, functions, bases of memory accesses, indirect call targets,
-  // and phi webs containing them (when all ops in the web are P-capable).
+  // and what they are computed from: phi webs and the sums and differences
+  // feeding them. A pointer register read after a move from a data register
+  // stalls four cycles (EE-197, register move latencies).
   static bool canP(Inst* x) {
     if (x->ty != IT_W)
       return false;
@@ -77,7 +79,7 @@ struct Sel : ISel {
             inP[i->id] = 1;
             again = true;
           }
-          if (i->op == ::Op::Phi && inP[i->id]) {
+          if ((i->op == ::Op::Phi || i->op == ::Op::Add || i->op == ::Op::Sub) && inP[i->id]) {
             for (Inst* a : i->args)
               if (canP(a) && !inP[a->id]) {
                 inP[a->id] = 1;
