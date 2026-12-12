@@ -1481,6 +1481,13 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("invalid IR type", b, i);
       if (i->op == Op::Const && isVecTy(i->ty))
         fail("vector-typed Const", b, i);
+      if (i->op == Op::Switch) {
+        if (!i->args.n || b->succs.n != i->args.n)
+          fail("switch succ/arg count mismatch", b, i);
+        for (u32 a = 1; a < i->args.n; a++)
+          if (!i->args[a] || i->args[a]->op != Op::Const)
+            fail("switch case operand is not Const", b, i);
+      }
     }
   }
   for (Block* b : rpo)

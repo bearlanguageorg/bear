@@ -457,6 +457,34 @@ struct Opt {
           seen[u->id] = seenGen;
           us.push(u);
         }
+      if (v->op == Op::Const) {
+        if (v->bb == o.f->blocks[0])
+          return;
+        Inst* c = nullptr;
+        auto entryConst = [&]() -> Inst* {
+          if (!c) {
+            Block* e = o.f->blocks[0];
+            u32 at = 0;
+            while (at < e->insts.n && (e->insts[at]->op == Op::Arg || e->insts[at]->op == Op::Slot))
+              at++;
+            c = o.insertAt(e, at, Op::Const, v->ty, v->loc);
+            c->imm = v->imm;
+          }
+          return c;
+        };
+        for (Inst* u : us) {
+          if (u->dead)
+            continue;
+          if (u->op == Op::Phi) {
+            for (u32 k = 0; k < u->args.n; k++)
+              if (u->args[k] == v)
+                o.setArg(u, k, entryConst());
+          } else if (!isDef(u->bb->id)) {
+            o.swapArg(u, v, entryConst());
+          }
+        }
+        return;
+      }
       for (Inst* u : us) {
         if (u->dead || u->op == Op::Phi)
           continue;
@@ -1168,7 +1196,7 @@ struct Opt {
   static bool sameAddr(Inst* a, Inst* b);
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
   bool affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth = 0);
-  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, const Vec<u8>* flush = nullptr);
+  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
   bool unswitchLoops();
@@ -1179,6 +1207,7 @@ struct Opt {
     u8 ty;
     u32 c0, cn;  // chk[c0 ..] the cn accesses that may alias X
     u8 tc;       // the TypeClass of all accesses of X, else TC_ANY
+    u8 aux;      // misaligned flag OR'd across accesses of X
   };
   bool countedTest(const Loop& L, Inst*& i0, Inst*& n, bool& down);
 

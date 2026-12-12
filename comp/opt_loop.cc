@@ -2637,7 +2637,7 @@ bool Opt::affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G
 
 // the loads of X in blocks bs become the value reaching them, its stores
 // define it: loaded at the end of pre, stored on every edge leaving bs
-void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, const Vec<u8>* flush) {
+void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux, const Vec<u8>* flush) {
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<u8> in;
@@ -2660,6 +2660,7 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
   Inst* v0 = insertAt(pre, j, Op::Load, ty, pre->term()->loc);
   v0->size = (u8)sz;
   v0->tc = tc;
+  v0->aux = aux;
   addArg(v0, A);
   Repair r(*this, ty);
   r.define(pre, v0);
@@ -2674,6 +2675,7 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
     Inst* st = insertAt(E, 0, Op::Store, IT_VOID, E->term()->loc);
     st->size = (u8)sz;
     st->tc = tc;
+    st->aux = aux;
     addArg(st, A);
     addArg(st, r.atEnd(E));
   }
@@ -2705,6 +2707,7 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
         Inst* st = insertAt(b, p, Op::Store, IT_VOID, i->loc);
         st->size = (u8)sz;
         st->tc = tc;
+        st->aux = aux;
         addArg(st, A);
         addArg(st, v);
         k = p + 1;
@@ -3102,10 +3105,13 @@ bool Opt::promoteLoop(Loop& L) {
       seen |= sameAddr(p.X, X);
     if (s->op != Op::Store || !invariant(L, X) || seen)
       continue;
-    Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc};
+    Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc, (u8)s->aux};
     for (Inst* i : acc)
-      if (sameAddr(i->args[0], X) && i->tc != p.tc)
-        p.tc = TC_ANY;
+      if (sameAddr(i->args[0], X)) {
+        if (i->tc != p.tc)
+          p.tc = TC_ANY;
+        p.aux |= (u8)i->aux;
+      }
     bool ok = isFloatTy(p.ty) ? floatBits(p.ty) == p.sz * 8 : p.ty == IT_W && p.sz * 8 <= M.wordBits;
     for (Inst* i : acc) {
       Inst* a = i->args[0];
@@ -3154,7 +3160,7 @@ bool Opt::promoteLoop(Loop& L) {
     L.P = splitEdge(H, L.pk);
   if (!chk.n) {
     for (Promo& p : ps)
-      promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc);
+      promoteIn(body, L.P, p.X, p.sz, p.ty, p.tc, p.aux);
     return true;
   }
   // the checks before that loop (or P), then P enters the loop (P1) or
@@ -3169,8 +3175,8 @@ bool Opt::promoteLoop(Loop& L) {
   versionLoop(L, body, bad, P1, P2, cb);
   for (Promo& p : ps) {
     if (!p.cn)
-      promoteIn(body, P1, p.X, p.sz, p.ty, p.tc);
-    promoteIn(cb, P2, p.X, p.sz, p.ty, p.tc);
+      promoteIn(body, P1, p.X, p.sz, p.ty, p.tc, p.aux);
+    promoteIn(cb, P2, p.X, p.sz, p.ty, p.tc, p.aux);
   }
   return true;
 }
@@ -3260,13 +3266,16 @@ bool Opt::sinkLoopStores() {
     for (Inst* s : cands) {
       Inst* X = s->args[0];
       u32 sz = s->size;
-      u8 ty = s->args[1]->ty, tc = s->tc;
+      u8 ty = s->args[1]->ty, tc = s->tc, aux = (u8)s->aux;
       i64 off = 0;
       Inst* base = addrBase(X, off);
       for (Block* b : body)
         for (Inst* i : b->insts)
-          if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X) && i->tc != tc)
-            tc = TC_ANY;
+          if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X)) {
+            if (i->tc != tc)
+              tc = TC_ANY;
+            aux |= (u8)i->aux;
+          }
       Vec<Inst*> flushes;
       u32 nStores = 0;
       bool ok = true;
@@ -3328,7 +3337,7 @@ bool Opt::sinkLoopStores() {
         isFlush[fl->id] = 1;
       if (L.P->succs.n != 1)
         L.P = splitEdge(H, L.pk);
-      promoteIn(body, L.P, X, sz, ty, tc, &isFlush);
+      promoteIn(body, L.P, X, sz, ty, tc, aux, &isFlush);
       any = changed = true;
       fresh = false;
       hi--;

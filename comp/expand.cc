@@ -221,6 +221,8 @@ struct Expander {
   }
   // a misaligned load that its byte swap reads in reversed order
   bool swappedLoad(Inst* ld, Inst* next) {
+    if (ld->vol)
+      return false;
     Inst* u = onlyUser(ld);
     return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
   }
