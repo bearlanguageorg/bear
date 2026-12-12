@@ -247,11 +247,12 @@ void Opt::promote() {
   Vec<u32> mark, bseen;
   Vec<Block*> blks;
   u32 mgen = 0;
+  Repair r(*this);
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !acc[s].n)
       continue;
     u8 ty = (u8)(kind[s] - 1);
-    Repair r(*this, ty);
+    r.reset(ty);
     Block* entry = f->blocks[0];
     Inst* zero = M.A.make<Inst>();
     zero->op = Op::Const;

@@ -1519,9 +1519,12 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
 
   // rewrite operands, insert spill code; spilled operands use the scratch
   // registers of their class, a spilled def the first one like its first use
+  bool anySpill = false;
   for (u32 x = 0; x < nv; x++)
     if (assign[x] >= 0)
       f.usedRegs.set((u32)assign[x]);
+    else
+      anySpill = true;
   auto spilled = [&](u32 r) { return isVreg(r) && assign[r - VREG0] < 0; };
   // the load of spilled vreg r into reg: its constant again, or from its slot
   auto reload = [&](u32 reg, u32 r, const MInst& at) {
@@ -1665,6 +1668,33 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         }
       }
     }
+  }
+  if (!anySpill && !splitVregs.n && !sp.isHome.n) {
+    for (u32 b = 0; b < nb; b++) {
+      MBlock& mb = f.blocks[b];
+      u32 w = 0;
+      for (u32 i = 0; i < mb.insts.n; i++) {
+        MInst& m = mb.insts[i];
+        if (m.flags & MF_DBG) {
+          mapDbg(m, nullptr);
+          if (w != i)
+            mb.insts[w] = m;
+          w++;
+          continue;
+        }
+        for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
+          if (isVreg(m.r[j]))
+            m.r[j] = (u32)assign[m.r[j] - VREG0];
+        u32 d, s;
+        if (!(T.isCopy(m, d, s) && d == s)) {
+          if (w != i)
+            mb.insts[w] = m;
+          w++;
+        }
+      }
+      mb.insts.resize(w);
+    }
+    return true;
   }
   Vec<i32> curDbg, splitDbg;
   u32 csIdx = 0;
@@ -2099,25 +2129,10 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   u32 ns = f.slots.n - first, W = (ns + 63) / 64, nb = f.blocks.n;
   if (ns < 2)
     return;
-  Vec<u32> depth;
-  loopDepth(f, depth);
-  // the block's slots read before a store (gen) and stored (kill); per
-  // instruction the slot a store copies, the copies (to, from) and their depth
-  Vec<u64> gen, kill, lin, lout;
-  for (Vec<u64>* v : {&gen, &kill, &lin, &lout}) {
-    v->resize(nb * W);
-    v->fill(0);
-  }
-  auto set = [](u64* s, u32 x) { s[x / 64] |= 1ull << (x % 64); };
-  auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
   Vec<u32> at;
   Vec<i32> src;
   Vec<std::pair<u32, u32>> cp;
-  Vec<u32> cpDepth;
-  // slots with spill stores: the others (written otherwise) keep their own
-  Vec<u8> known;
-  known.resize(ns);
-  known.fill(0);
+  Vec<u32> cpBlock;
   Holds h(f, T);
   for (u32 b = 0; b < nb; b++) {
     at.push(src.n);
@@ -2131,7 +2146,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
         c = h.slot[(u32)r];
         if (c >= 0 && c != s && f.slots[(u32)c].size == f.slots[(u32)s].size && f.slots[(u32)c].align == f.slots[(u32)s].align) {
           cp.push(std::make_pair((u32)s - first, (u32)c - first));
-          cpDepth.push(depth[b]);
+          cpBlock.push(b);
         }
         h.written(s);
         h.slot[(u32)r] = s;
@@ -2139,6 +2154,24 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
         h.after(m, s);
       src.push(c >= 0 ? c - (i32)first : -1);
     }
+  }
+  if (!cp.n)
+    return;
+  Vec<u32> depth;
+  loopDepth(f, depth);
+  // the block's slots read before a store (gen) and stored (kill)
+  Vec<u64> gen, kill, lin, lout;
+  for (Vec<u64>* v : {&gen, &kill, &lin, &lout}) {
+    v->resize(nb * W);
+    v->fill(0);
+  }
+  auto set = [](u64* s, u32 x) { s[x / 64] |= 1ull << (x % 64); };
+  auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
+  // slots with spill stores: the others (written otherwise) keep their own
+  Vec<u8> known;
+  known.resize(ns);
+  known.fill(0);
+  for (u32 b = 0; b < nb; b++) {
     u64 *g = gen.p + b * W, *k = kill.p + b * W;
     for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
       const MInst& m = f.blocks[b].insts[j];
@@ -2251,7 +2284,8 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   for (u32 k = 0; k < cp.n; k++)
     order.push(k);
   msort(order, [&](u32 a, u32 b) {
-    return cpDepth[a] != cpDepth[b] ? cpDepth[a] > cpDepth[b] : rank[cp[a].second] < rank[cp[b].second];
+    u32 da = depth[cpBlock[a]], db = depth[cpBlock[b]];
+    return da != db ? da > db : rank[cp[a].second] < rank[cp[b].second];
   });
   rep.resize(ns);
   for (u32 x = 0; x < ns; x++) {

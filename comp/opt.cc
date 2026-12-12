@@ -2371,7 +2371,8 @@ void Opt::forward(const Vec<u8>* only) {
 
 // after loop passes and splitCritical: collapse blocks of only phis (and
 // debug/slot markers) + br S into S along unconditional incoming edges
-void Opt::collapsePhiBlocks() {
+bool Opt::collapsePhiBlocks() {
+  bool any = false;
   for (bool again = true; again;) {
     again = false;
     for (Block* X : f->blocks) {
@@ -2460,7 +2461,7 @@ void Opt::collapsePhiBlocks() {
             px->args.erase(k);
           }
         irEpoch++;
-        again = true;
+        any = again = true;
       }
       if (!X->preds.n) {
         for (Inst* i : X->insts)
@@ -2481,6 +2482,7 @@ void Opt::collapsePhiBlocks() {
       }
     }
   }
+  return any;
 }
 
 void Opt::dominators() {
@@ -4023,6 +4025,10 @@ void Opt::postDominators() {
     if (order[b->id] >= 0 && !b->succs.n)
       exits.push(b->id);
   ipdom[nb] = (i32)nb;
+  pdomIn.resize(nb + 1);
+  pdomOut.resize(nb + 1);
+  pdomIn.fill(0);
+  pdomOut.fill(0);
   if (!exits.n)
     return;
   // Semi-NCA on the reverse CFG rooted at the virtual exit node nb
@@ -4131,15 +4137,36 @@ void Opt::postDominators() {
       snP[w].parent = d;
       ipdomP[vertexP[w]] = (i32)vertexP[d];
     }
+    static Vec<i32> pFirstKid, pNextSib;
+    static Vec<std::pair<u32, i32>> pStk;
+    pFirstKid.resize(nb + 1);
+    pFirstKid.fill(-1);
+    pNextSib.resize(nb + 1);
+    pNextSib.fill(-1);
+    for (u32 w = N; w >= 2; w--) {
+      u32 v = vertexP[w];
+      i32 p = ipdomP[v];
+      pNextSib[v] = pFirstKid[p];
+      pFirstKid[p] = (i32)v;
+    }
+    pStk.clear();
+    u32 t = 1;
+    pdomIn[nb] = t++;
+    pStk.push(std::make_pair(nb, pFirstKid[nb]));
+    while (pStk.n) {
+      auto& top = pStk.back();
+      u32 u = top.first;
+      i32 v = top.second;
+      if (v >= 0) {
+        top.second = pNextSib[v];
+        pdomIn[v] = t++;
+        pStk.push(std::make_pair((u32)v, pFirstKid[v]));
+      } else {
+        pdomOut[u] = t;
+        pStk.pop();
+      }
+    }
   }
-}
-
-bool Opt::postdominates(Block* a, Block* b) {
-  u32 nb = f->blocks.n;
-  for (i32 x = ipdom[b->id]; x >= 0 && (u32)x != nb; x = ipdom[(u32)x])
-    if ((u32)x == a->id)
-      return true;
-  return false;
 }
 
 // the probability of two-way branch b to its successor succs[0]
@@ -4310,30 +4337,39 @@ void Opt::loopDepth(Vec<u32>& depth) {
   u32 nb = f->blocks.n;
   depth.resize(nb);
   depth.fill(0);
-  Vec<u8> in;
+  Vec<u32> in;
   in.resize(nb);
+  in.fill(0);
+  u32 gen = 0;
   Vec<Block*> work;
   for (Block* h : rpo) {
-    in.fill(0);
-    in[h->id] = 1;
+    bool hasBack = false;
     for (Block* p : h->preds)
-      if (order[p->id] >= 0 && dominates(h, p) && !in[p->id]) {
-        in[p->id] = 1;
+      if (p != h && order[p->id] >= 0 && dominates(h, p)) {
+        hasBack = true;
+        break;
+      }
+    if (!hasBack)
+      continue;
+    gen++;
+    in[h->id] = gen;
+    depth[h->id]++;
+    for (Block* p : h->preds)
+      if (order[p->id] >= 0 && dominates(h, p) && in[p->id] != gen) {
+        in[p->id] = gen;
+        depth[p->id]++;
         work.push(p);
       }
-    if (!work.n)
-      continue;
     while (work.n) {
       Block* x = work.back();
       work.pop();
       for (Block* p : x->preds)
-        if (order[p->id] >= 0 && !in[p->id]) {
-          in[p->id] = 1;
+        if (order[p->id] >= 0 && in[p->id] != gen) {
+          in[p->id] = gen;
+          depth[p->id]++;
           work.push(p);
         }
     }
-    for (u32 k = 0; k < nb; k++)
-      depth[k] += in[k];
   }
 }
 
@@ -5237,7 +5273,8 @@ void Opt::fixpoint(bool late) {
 // Factors common constant left-shifts and groups unshifted terms in integer Add
 // trees within a block: (a<<k)+(b<<k) -> (a+b)<<k, building balanced trees so
 // vectorization and widening-add selection fuse pairs and cut critical-path depth.
-void Opt::factorAddShifts() {
+bool Opt::factorAddShifts() {
+  bool any = false;
   for (Block* b : f->blocks) {
     for (u32 idx = 0; idx < b->insts.n; idx++) {
       Inst* root = b->insts[idx];
@@ -5408,8 +5445,10 @@ void Opt::factorAddShifts() {
       idx += created.n;
       replace(root, res);
       kill(root);
+      any = true;
     }
   }
+  return any;
 }
 
 // -Os and -O1 leave out what copies code for speed: vector loops (with their
@@ -5417,8 +5456,8 @@ void Opt::factorAddShifts() {
 void Opt::run() {
   fixpoint();
   if (!lean()) {
-    factorAddShifts();
-    irCleanup(f);
+    if (factorAddShifts())
+      irCleanup(f);
     changed = false;
     for (Block* b : f->blocks) {
       combineLoads(b);
@@ -5547,8 +5586,8 @@ void Opt::run() {
     if (changed)
       irCleanup(f);
   }
-  splitCritical();
-  irCleanup(f);
+  if (splitCritical())
+    irCleanup(f);
 }
 
 static Opt& getOpt(IRModule& m, IRFunc* f) {
@@ -5642,8 +5681,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     o.forward(&emptied);
     irCleanup(f);
   }
-  o.collapsePhiBlocks();
-  irCleanup(f);
+  if (o.collapsePhiBlocks())
+    irCleanup(f);
   o.layout();
   o.sinkCompares();
 }
@@ -5663,6 +5702,8 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
 // via coloring", 1981), colored greedily, the largest slot first.
 bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   u32 ns = f->slots.n, nb = f->blocks.n;
+  if (!ns)
+    return false;
   Vec<Inst*> addrs, work, occs;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
@@ -5848,7 +5889,7 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
       s = Slot{0, 1};
     }
   };
-  if (slot.n)
+  if (slot.n >= 2)
     color();
   // slots nothing uses need no memory
   for (u32 s = 0; s < ns; s++)

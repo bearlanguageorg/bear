@@ -283,7 +283,7 @@ struct Opt {
   void mergeConditions();
   void mergeBlocks();
   void forward(const Vec<u8>* only = nullptr);
-  void collapsePhiBlocks();
+  bool collapsePhiBlocks();
 
   // --- dominator based common subexpression elimination ---
 
@@ -858,7 +858,7 @@ struct Opt {
   void deadSlots();
   static bool loadExtends(Inst* e);
   void narrowLoads();
-  void factorAddShifts();
+  bool factorAddShifts();
   Inst* clone(Inst* i, Block* b);
   Block* blockAfter(Block* after);
   Block* funnel(Block* H, const Vec<Block*>& ps);
@@ -912,7 +912,7 @@ struct Opt {
   bool recognizeCrc32();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
-  void splitCritical();
+  bool splitCritical();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);
   bool separateNested(Block* H);
   bool rotateLoops();
@@ -1090,8 +1090,11 @@ struct Opt {
   // which no exit is reached
   Vec<i32> ipdom;
   Vec<u32> pnum;
+  Vec<u32> pdomIn, pdomOut;
   void postDominators();
-  bool postdominates(Block* a, Block* b);
+  bool postdominates(Block* a, Block* b) const {
+    return pdomIn[a->id] < pdomIn[b->id] && pdomIn[b->id] < pdomOut[a->id];
+  }
   double branchProb(Block* b);
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
@@ -1117,7 +1120,9 @@ struct Opt {
   struct Loop {
     Block *H = nullptr, *P = nullptr;
     u32 pk = 0;
+    u64 cfgEpoch = 0;
     Vec<Block*> latches;
+    Vec<Block*> blocks;
     Vec<u8> in;
   };
   bool loopAt(Block* H, Loop& L);
