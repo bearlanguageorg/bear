@@ -1551,6 +1551,12 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startSize = o.text.n - o.startOff;
 }
 
+// the nullified delay slot of the last return is still fetched: it stays in
+// the text, which may end at a page boundary
+void HPPA::finishText(Obj& o) {
+  putN(o.text, NOP, 4, true);
+}
+
 void HPPA::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   u32 a = (u32)getN(&o.text[r.off], 4, true);
   if (r.kind == REL_PCREL17 || r.kind == REL_PCREL22) {
