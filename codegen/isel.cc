@@ -1333,6 +1333,11 @@ bool ISel::foldable(Inst* c, Block* b) {
     if (u->op == Op::CondBr ? !foldsBranch(c) : sel ? !foldsSelect(c)
                                                     : !foldsUse(c, u))
       return false;
+    // an operation computes one condition itself, its other operand is a value
+    if (u->op != Op::CondBr && !sel)
+      for (Inst* a : u->args)
+        if (a != c && folded[a->id] == F_COND)
+          return false;
   }
   return true;
 }

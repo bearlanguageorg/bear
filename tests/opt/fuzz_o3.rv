@@ -1,0 +1,24 @@
+// exit: 64
+// flags: -O3
+// found by differential fuzzing: an addition computes one of two compare
+// operands itself (AArch64 csinc), the other is a value in a register
+i16 g1 = 0;
+[64]u8 ga3;
+u8 gcnt = 2;
+
+fn sumConds(u8 a) {
+    for (isize i = 0; i <= 32; i += 1)
+        ga3[i + 2] = ga3[i];
+    u64 n = a as u64;
+    u64 j = 0;
+    while j < n {
+        for (u32 k = 0; k < 32; k += 1)
+            g1 += (ga3[k] != 1) as i16;
+        j += 1;
+    }
+}
+
+fn isize main() {
+    sumConds(gcnt);
+    g1 as isize
+}
