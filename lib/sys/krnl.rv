@@ -239,11 +239,85 @@ pub fn i64 krnl_lseek(i64 fd, i64 off, i64 whence) {
     -22
 }
 
+// Keep keystrokes received alongside the terminal's cursor position report.
+[256]u8 cons_pending;
+isize cons_len;
+
+fn isize cons_number(*isize pos) {
+    isize v = 0;
+    while *pos < cons_len {
+        u8 c = cons_pending[*pos];
+        if (c < '0' || c > '9' || v >= 100)
+            break;
+        v = v * 10 + (c - '0') as isize;
+        *pos += 1;
+    }
+    v
+}
+
+// In raw mode, move to the bottom right and ask for the cursor position.
+// Offset zero polls cons-srv without waiting for a key on a silent serial line.
+pub fn bool krnl_winsize(*u16 size) {
+    i64 fd = krnl_console_fd();
+    if (fd < 0 || !krnl_ensure_shm())
+        return false;
+    *u8 query = "\x1b7\x1b[999;999H\x1b[6n\x1b8";
+    i64 len = krnl_cstrlen(query) as i64;
+    if (krnl_write(fd, query, len) != len)
+        return false;
+    isize start = cons_len;
+    for (isize retry = 0; retry < 15 && cons_len < sizeof(cons_pending); retry += 1) {
+        while (krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, 10) == KRNL_ERR_AGAIN) {}
+        i64 n = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY,
+            fd as u32, 0, (sizeof(cons_pending) - cons_len) as u32, 0, 0, g_krnl_shm_id as u64);
+        if (n <= 0)
+            continue;
+        for (isize i = 0; i < n as isize; i += 1) {
+            cons_pending[cons_len] = g_krnl_shm_buf[i];
+            cons_len += 1;
+        }
+        for (isize i = start; i + 5 < cons_len; i += 1) {
+            if (cons_pending[i] != 27 || cons_pending[i + 1] != '[')
+                continue;
+            isize p = i + 2;
+            isize rows = cons_number(&p);
+            if (rows == 0 || p == cons_len || cons_pending[p] != ';')
+                continue;
+            p += 1;
+            isize cols = cons_number(&p);
+            if (cols == 0 || p == cons_len || cons_pending[p] != 'R')
+                continue;
+            size[0] = rows as u16;
+            size[1] = cols as u16;
+            isize used = p + 1 - i;
+            cons_len -= used;
+            while i < cons_len {
+                cons_pending[i] = cons_pending[i + used];
+                i += 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn i64 cons_take(*u8 buf, i64 n) {
+    isize take = if (n < cons_len as i64) n as isize else cons_len;
+    for (isize i = 0; i < take; i += 1)
+        buf[i] = cons_pending[i];
+    cons_len -= take;
+    for (isize i = 0; i < cons_len; i += 1)
+        cons_pending[i] = cons_pending[i + take];
+    take as i64
+}
+
 pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     if (n <= 0)
         return 0;
     if (fd < 0 || fd >= KRNL_FDS)
         return -9;
+    if (fd == g_krnl_cons_fd && cons_len > 0)
+        return cons_take(buf, n);
     u64 foff = g_krnl_fd_off[fd];
     // Try inline read first at offset 0 (works for pipes, /proc/*, console)
     if foff == 0 && !g_krnl_fd_sized[fd] {

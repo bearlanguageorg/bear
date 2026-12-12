@@ -72,6 +72,10 @@ real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
 exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
 arguments. Child processes inherit the kernel environment.
 
+In raw mode, the krnl console obtains the terminal dimensions from an ANSI
+cursor position report. `vi` clears the display on entry and uses 24 rows
+and 80 columns if the terminal does not answer.
+
 `xargs` splits command lines at krnl's byte and argument limits. On krnl,
 `install` rejects ownership and timestamp options before copying because
 the filesystem services cannot apply them.

@@ -388,7 +388,7 @@ pub fn i64 statfs(*u8 path, *StatFs out) return -38;
 // std.termios probes the generic Linux requests first. Only an unbound
 // standard descriptor uses /dev/cons. Pipes must never switch console mode.
 pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) {
-    const u64 TCGETS = 0x5401, TCSETS = 0x5402;
+    const u64 TCGETS = 0x5401, TCSETS = 0x5402, TIOCGWINSZ = 0x5413;
     const u32 ICANON = 2, ECHO = 8;
     PollFd p = { fd as i32, 0, 0 };
     if (fd < stdin || fd > stderr || poll(&p, 1, 0) != 1 || (p.revents & POLLNVAL) == 0)
@@ -397,12 +397,17 @@ pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) {
         return -22;
     // The fourth word of the generic termios layout is c_lflag.
     *u32 flags = arg as *u32;
-    if req == TCGETS {
+    if req == TCGETS || req == TIOCGWINSZ {
         [32]u8 buf;
         i64 n = readfile("/dev/consctl", &buf[0], sizeof(buf));
         if (n < 0)
             return n;
         Str mode(&buf[0], n as isize);
+        if req == TIOCGWINSZ {
+            if (!mode.starts_with(Str("mode=raw ")) || !krnl_winsize(arg as *u16))
+                return -25;
+            return 0;
+        }
         if (mode.starts_with(Str("mode=cooked ")))
             flags[3] = ICANON | ECHO;
         else if (mode.starts_with(Str("mode=raw ")))
