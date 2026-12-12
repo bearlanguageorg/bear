@@ -32,7 +32,8 @@ inline u32 qLow(u32 r) { return D0 + 2 * (r - Q0); }
 
 enum Ext : u32 { EXT_IDIV = 1u << 0,
                  EXT_VFPV4 = 1u << 1,
-                 EXT_NEON = 1u << 2 };
+                 EXT_NEON = 1u << 2,
+                 EXT_V6 = 1u << 3 };
 
 enum Cond : u8 { EQ,
                  NE,
@@ -224,7 +225,9 @@ const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29, AUX_UREG = 1u << 28;
 enum RelKind : u16 { REL_CALL,
                      REL_JUMP,
                      REL_MOVWT,
-                     REL_MOVWT_ABS };
+                     REL_MOVWT_ABS,
+                     REL_WORD,
+                     REL_WORD_ABS };
 
 // an encodable modified immediate: rotation << 8 | imm8, or -1
 inline i32 armImm(u32 v) {

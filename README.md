@@ -149,6 +149,9 @@ arithmetic around pipeline delays. On 64-bit Linux, use
 (FP16 and CRC). On 32-bit Linux, `--target arm --cpu cortex-a7` and
 `--target arm --cpu cortex-a53` enable integer division, VFPv4 and NEON.
 The A7 model covers the original Raspberry Pi 2 and Orange Pi PC.
+For the original Raspberry Pi, `--target arm --cpu armv6` selects ARM11
+with VFPv2 and uses literal loads for addresses and large constants. The
+default `arm` target retains its ARMv7-A and VFPv3 instruction set.
 
 ## Performance Snapshot
 

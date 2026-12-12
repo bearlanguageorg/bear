@@ -253,6 +253,10 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
                 Vec<u32>& dataSym) {
   if (e.T.codeMap)
     e.local(e.T.codeMap, STT_NOTYPE, textIdx, textVA, 0);
+  for (u32 off : o.literalWords) {
+    e.local("$d", STT_NOTYPE, textIdx, textVA + off, 0);
+    e.local(e.T.codeMap, STT_NOTYPE, textIdx, textVA + off + 4, 0);
+  }
   dataSym.resize(o.dataOff.n);
   dataSym.fill(0);
   for (u32 g = 0; g < o.dataOff.n; g++)

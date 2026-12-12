@@ -1127,7 +1127,7 @@ static const CpuModel models[] = {
     {"mips32r2", "mips mipsel", "r2,pref", false, 1, 0, false, m32, 0, 0, 0, false, false, 0},
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el mips64-krnl", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
-    {"armv6", "arm", "", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},
+    {"armv6", "arm", "v6", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},
     {"cortex-a7", "arm", "idiv,vfpv4,neon", false, 2, 0, false, a7, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 5},
     {"cortex-a53", "arm", "idiv,vfpv4,neon", false, 2, 0, false, a53, 0, 0, 0, false, false, 0},
     {"armv7", "arm", "", true, 2, 0, false, a9, 0, 0, 0, false, false, 11, 0, 0, 0, 0, false, 0, 3},

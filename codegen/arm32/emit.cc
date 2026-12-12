@@ -252,6 +252,10 @@ ARM32::ARM32() {
 // vsri, lane masks by vceq; vectors in q8-q15, caller saved, apart from the
 // VFP registers d0-d15
 bool ARM32::enableExt(std::string_view name) {
+  if (name == "v6") {
+    ext |= EXT_V6;
+    return true;
+  }
   bool all = name == "all";
   if (all || name == "idiv") {
     ext |= EXT_IDIV;
@@ -1175,8 +1179,8 @@ static u32 dm(u32 r) {
 
 namespace {
 struct A32Emitter : Emitter {
-  bool pic;
-  A32Emitter(MFunc& fn, Obj& ob, bool p) : Emitter(fn, ob), pic(p) {}
+  bool pic, v6;
+  A32Emitter(MFunc& fn, Obj& ob, const ARM32& t) : Emitter(fn, ob), pic(t.pic), v6(t.ext & EXT_V6) {}
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
   bool isCondBr(const MInst& m) override { return m.op == BCC; }
@@ -1188,7 +1192,7 @@ struct A32Emitter : Emitter {
   }
   void nops(u32 bytes) override {
     for (u32 k = 0; k < bytes; k += 4)
-      b32(0xE320F000);
+      b32(v6 ? 0xE1A00000 : 0xE320F000);
   }
 
   void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
@@ -1199,6 +1203,13 @@ struct A32Emitter : Emitter {
   void dpi(u32 op, u32 d, u32 n, u32 imm12, u32 cond = AL, u32 s = 0) {
     w(cond, 1u << 25 | op << 21 | s << 20 | n << 16 | d << 12 | imm12);
   }
+  // ARMv6 has no movw/movt. The pc of the load points at the literal.
+  void literal(u32 d, u32 cond) {
+    w(cond, 0x059F0000 | d << 12);
+    w(AL, 0x0A000000);
+    if (buf == &o.text)
+      o.literalWords.push(buf->n);
+  }
   void li(u32 d, u32 v, u32 cond = AL) {
     i32 e = armImm(v);
     if (e >= 0) {
@@ -1208,6 +1219,11 @@ struct A32Emitter : Emitter {
     e = armImm(~v);
     if (e >= 0) {
       dpi(DP_MVN, d, 0, (u32)e, cond);
+      return;
+    }
+    if (v6) {
+      literal(d, cond);
+      b32(v);
       return;
     }
     w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff));  // movw
@@ -1598,16 +1614,27 @@ struct A32Emitter : Emitter {
     // absolute movw/movt unless PIC, where pc reads 8 ahead of add (16 past movw)
     case P_LA:
     case P_LAF:
-      reloc(pic ? REL_MOVWT : REL_MOVWT_ABS, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
-      movw(d, 0, cc);
-      movt(d, 0, cc);
+      if (v6) {
+        literal(d, cc);
+        reloc(pic ? REL_WORD : REL_WORD_ABS, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+        b32(0);
+      } else {
+        reloc(pic ? REL_MOVWT : REL_MOVWT_ABS, m.op == P_LAF ? RS_FUNC : RS_DATA, m.sym);
+        movw(d, 0, cc);
+        movt(d, 0, cc);
+      }
       if (pic)
         dpr(DP_ADD, d, PC, d, 0, cc);
       break;
     case P_LAB: {
       u32 off = (u32)(dest(m) - (here + 16));
-      movw(d, off, cc);
-      movt(d, off, cc);
+      if (v6) {
+        literal(d, cc);
+        b32(off - 4);
+      } else {
+        movw(d, off, cc);
+        movt(d, off, cc);
+      }
       dpr(DP_ADD, d, PC, d, 0, cc);
       break;
     }
@@ -1662,7 +1689,7 @@ void ARM32::emit(MFunc& f, Obj& o) {
       live |= u;
     }
   }
-  A32Emitter e(f, o, pic);
+  A32Emitter e(f, o, *this);
   e.run();
 }
 
@@ -1690,6 +1717,11 @@ void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
     setN(&o.text[r.off], (a & 0xff000000) | ((u32)(d >> 2) & 0xffffff), 4, false);
     return;
   }
+  // The add reads the pc 12 bytes past the literal.
+  if (r.kind == REL_WORD || r.kind == REL_WORD_ABS) {
+    setN(&o.text[r.off], r.kind == REL_WORD ? S - (P + 12) : S, 4, false);
+    return;
+  }
   // movw and movt of S (absolute) or S - (P + 16), the add's pc (PIC)
   u32 v = (u32)(r.kind == REL_MOVWT_ABS ? S : S - (P + 16)), b = (u32)getN(&o.text[r.off + 4], 4, false);
   setN(&o.text[r.off], (a & 0xfff0f000) | (v >> 12 & 15) << 16 | (v & 0xfff), 4, false);
@@ -1701,6 +1733,11 @@ void ARM32::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 void ARM32::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_CALL || r.kind == REL_JUMP) {
     out.push(ElfReloc{r.off, r.kind == REL_CALL ? 28u : 29u, -8, false});
+    return;
+  }
+  if (r.kind == REL_WORD || r.kind == REL_WORD_ABS) {
+    // R_ARM_REL32 or R_ARM_ABS32
+    out.push(ElfReloc{r.off, r.kind == REL_WORD ? 3u : 2u, r.kind == REL_WORD ? -12 : 0, false});
     return;
   }
   if (r.kind == REL_MOVWT_ABS) {

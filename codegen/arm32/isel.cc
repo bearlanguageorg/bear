@@ -396,7 +396,7 @@ struct Sel : ISel {
   void fconst(u32 d, Inst* c) {
     bool dbl = c->ty == IT_F64;
     u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
-    i32 e = c->ty == IT_F16 ? -1 : vfpImm(bits, dbl);
+    i32 e = c->ty == IT_F16 || (T.ext & EXT_V6) ? -1 : vfpImm(bits, dbl);
     if (e >= 0) {
       MInst m = mI(VMOVI, d, 0, e | (dbl ? 0x100 : 0));
       m.nu = 0;
@@ -463,7 +463,9 @@ struct Sel : ISel {
 
   // the product of a sum or difference that mla or mls takes: a
   // multiplication only it uses, in its block, not beside an immediate
-  static Inst* fusedProduct(Inst* s) {
+  Inst* fusedProduct(Inst* s) {
+    if ((T.ext & EXT_V6) && s->op == ::Op::Sub)
+      return nullptr;
     if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub) || carryUser(s))
       return nullptr;
     for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
@@ -1301,7 +1303,7 @@ struct Sel : ISel {
 
   // bfi of y's low bits, a field of y elsewhere extracted first (ubfx); a
   // constant one only where orr takes no immediate of it
-  bool insertOk(const Insert& r) override { return r.y || armImm((u32)r.k << r.lsb) < 0; }
+  bool insertOk(const Insert& r) override { return !(T.ext & EXT_V6) && (r.y || armImm((u32)r.k << r.lsb) < 0); }
   void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : newV();
     if (!r.y)
@@ -1325,7 +1327,7 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 lsb, w;
     bool sgn;
-    if (bitField(i, 32, x, lsb, w, sgn)) {
+    if (!(T.ext & EXT_V6) && bitField(i, 32, x, lsb, w, sgn)) {
       put(mI(sgn ? SBFX : UBFX, v(i), reg(x), w | lsb << 8));
       return;
     }
@@ -1489,7 +1491,7 @@ struct Sel : ISel {
         put(mI(UXTH, v(i), reg(a), 0));
         break;
       }
-      if (isC(b) && armImm(c) < 0 && c && !(c & (c + 1))) {
+      if (!(T.ext & EXT_V6) && isC(b) && armImm(c) < 0 && c && !(c & (c + 1))) {
         u32 w = 0;
         while (w < 32 && (c >> w & 1))
           w++;
@@ -1497,7 +1499,7 @@ struct Sel : ISel {
         break;
       }
       // a field of zeros no immediate takes: bfc
-      if (u32 f = ~c, l = f ? __builtin_ctz(f) : 0; isC(b) && armImm(c) < 0 && f && !((f >> l) & ((f >> l) + 1))) {
+      if (u32 f = ~c, l = f ? __builtin_ctz(f) : 0; !(T.ext & EXT_V6) && isC(b) && armImm(c) < 0 && f && !((f >> l) & ((f >> l) + 1))) {
         put(mov(v(i), reg(a), false));
         put(mI(BFC, v(i), v(i), (32 - __builtin_clz(f) - l) | l << 8));
         break;
@@ -1606,7 +1608,11 @@ struct Sel : ISel {
         put(mI(s ? SXTB : UXTB, v(i), reg(a), 0));
       else if (w == 16)
         put(mI(s ? SXTH : UXTH, v(i), reg(a), 0));
-      else
+      else if (T.ext & EXT_V6) {
+        u32 t = newV();
+        put(mI(LSLI, t, reg(a), 32 - w));
+        put(mI(s ? ASRI : LSRI, v(i), t, 32 - w));
+      } else
         put(mI(s ? SBFX : UBFX, v(i), reg(a), w));
       break;
     }

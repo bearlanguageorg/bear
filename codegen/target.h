@@ -339,6 +339,7 @@ struct DataReloc {
 
 struct Obj {
   Vec<u8> text;
+  Vec<u32> literalWords;  // offsets of inline data words for ELF mapping symbols
   Vec<Reloc> relocs;
   Vec<DataReloc> dataRelocs;
   Vec<ObjFunc> funcs;
