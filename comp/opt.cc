@@ -4455,6 +4455,9 @@ void Opt::sinkFromLoops() {
       Op o = x->op;
       if (!numberable(x) || !x->args.n || isVecTy(x->ty) || (o >= Op::DivS && o <= Op::RemU))
         continue;
+      // after the expansion a byte swap is one with its load where only loads and stores swap
+      if (expanded && o == Op::Bswap && !(M.features & FT_BSWAP))
+        continue;
       Block* l = nullptr;
       for (Inst* u : x->users) {
         if (u->op == Op::DbgValue)

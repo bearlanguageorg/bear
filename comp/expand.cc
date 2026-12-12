@@ -1186,14 +1186,16 @@ bool swapLoad(Inst* s) {
     return false;
   if (nonDbgUser(a, n) != s || n != 1)
     return false;
-  // the swap directly follows its load (debug markers aside), no store comes between
-  Block* b = a->bb;
-  for (u32 j = 0; j < b->insts.n; j++)
-    if (b->insts[j] == a) {
-      while (++j < b->insts.n && b->insts[j]->op == Op::DbgValue)
-        ;
-      return j < b->insts.n && b->insts[j] == s;
-    }
+  // the load can move to its swap: nothing between them writes memory
+  bool after = false;
+  for (Inst* x : a->bb->insts) {
+    if (x == s)
+      return after;
+    if (x == a)
+      after = true;
+    else if (after && !x->dead && x->op != Op::DbgValue && !isPure(x))
+      return false;
+  }
   return false;
 }
 

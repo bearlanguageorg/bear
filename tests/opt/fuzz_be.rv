@@ -1,0 +1,79 @@
+// exit: 42
+// found by differential fuzzing of the big-endian targets: compares with
+// the largest constant (MIPS o32), byte swaps of loads in loops whose swap
+// or address computation moves after the expansion (PowerPC, SPARC V9), a
+// loop known to run zero times (the vectorizer's value ranges, every target)
+[64]u32 ga;
+[64]u16 gh;
+[64]u64 gq;
+u32 gn = 7;
+u32 gv = 0x11223344;
+i32 gs = 5;
+
+fn i32 leU(u32 a) return (a <= 0xffffffff) as i32;
+
+fn i32 gtU(u32 a) return (a > 0xffffffff) as i32;
+
+fn i32 leS(i32 a) return (a <= 0x7fffffff) as i32;
+
+fn i32 gtS(i32 a) return (a > 0x7fffffff) as i32;
+
+fn i32 brU(u32 a) {
+    if (a <= 0xffffffff)
+        return 1;
+    0
+}
+
+// the swap of the last word read: only that one is needed after the loop
+fn i32 lastSwap(u32 n) {
+    i32 v = 1;
+    u32 i = n + 2;
+    while i > 2 {
+        v = bswap(ga[i] as i32);
+        i -= 3;
+    }
+    v
+}
+
+fn u64 lastSwaps(u32 n) {
+    u16 h = 0;
+    u64 q = 0;
+    for (u32 i = 0; i < n; i += 1) {
+        h = bswap(gh[i]);
+        q = bswap(gq[i]);
+    }
+    q ^ h as u64
+}
+
+// a swap of a value that does not change in the loop
+fn u32 sameSwap(u32 n) {
+    u32 s = 0;
+    for (u32 i = 0; i < n; i += 1)
+        s += bswap(gv) ^ ga[i];
+    s
+}
+
+// called with n = 0 only
+fn zeroTrips(*u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        a[i] = (i as u64) ^ ((i as i16) as u64);
+}
+
+fn isize main() {
+    zeroTrips(&gq[8], 0);
+    for (u32 i = 0; i < 64; i += 1) {
+        ga[i] = 0x01020304 * (i + 1);
+        gh[i] = (0x0102 + i) as u16;
+        gq[i] = 0x0102030405060708 + i as u64;
+    }
+    isize r = 0;
+    if (leU(gn) + gtU(gn) * 2 + leS(gs) * 4 + gtS(gs) * 8 + brU(gn) * 16 != 21)
+        r |= 1;
+    if (lastSwap(gn) != 0x100c0804)
+        r |= 2;
+    if (lastSwaps(gn) != 0x0e07060504030a00)
+        r |= 4;
+    if (sameSwap(gn) != 0xd98e3267)
+        r |= 8;
+    if (r == 0) 42 else r
+}

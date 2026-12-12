@@ -491,7 +491,8 @@ struct Vectorizer : VecBase {
   Range rangeOf(Inst* x, u32 depth) {
     u32 W = M.wordBits;
     i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1)), wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
-    auto mk = [&](i64 lo, i64 hi) { Range r; r.lo = lo; r.hi = hi; r.ok = lo >= wmin && hi <= wmax; return r; };
+    // an empty interval (a loop that never runs: i0 >= n) is unknown, as the rules below take lo <= hi
+    auto mk = [&](i64 lo, i64 hi) { Range r; r.lo = lo; r.hi = hi; r.ok = lo <= hi && lo >= wmin && hi <= wmax; return r; };
     auto bitsR = [&](u32 b, bool sign) {
       if (b >= W || b >= 63)
         return Range();
