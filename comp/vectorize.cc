@@ -761,7 +761,7 @@ struct Vectorizer : VecBase {
         return false;
       if (c & VC_UMIN)
         return true;
-      if ((c & VC_SMIN) && fits(range(x->args[0]), bits, true) && fits(range(x->args[1]), bits, true))
+      if ((c & VC_SMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
         return true;
       return (c & VC_LT) && (c & VC_LOGIC);
     case Op::Mul: return !fl && x->ty == IT_W && (c & (mulShift(x) >= 0 ? VC_SHL : VC_MUL));
@@ -1754,10 +1754,11 @@ struct Vectorizer : VecBase {
     step = inc;
     if ((inc->op == Op::SExt || inc->op == Op::ZExt) && inc->imm == 32 && M.wordBits == 64) {
       bool s = inc->op == Op::SExt;
-      Range rn = range(n, 4);
-      bool fits32 = cmp->imm == 32 ||
-                    (rn.ok && rn.lo >= (s ? INT32_MIN : 0ll) && rn.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX)) ||
-                    (n->zeroAbove && n->zeroAbove <= (s ? 31 : 32));
+      Range rn = range(n, 4), ri = initRange(4);
+      bool fits32 = (cmp->imm == 32 ||
+                     (rn.ok && rn.lo >= (s ? INT32_MIN : 0ll) && rn.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX)) ||
+                     (n->zeroAbove && n->zeroAbove <= (s ? 31 : 32))) &&
+                    ri.ok && ri.lo >= (s ? INT32_MIN : 0ll) && ri.hi <= (s ? (i64)INT32_MAX : (i64)UINT32_MAX);
       if (fits32)
         step = inc->args[0];
     }
@@ -2609,7 +2610,7 @@ struct Vectorizer : VecBase {
         return make(b, mn ? Op::UMin : Op::UMax, t, a, vb);
       if (c & (sg ? VC_SMIN : VC_UMIN))
         return make(b, x->op, t, a, vb);
-      if (!sg && (c & VC_SMIN) && fits(range(x->args[0]), bits, true) && fits(range(x->args[1]), bits, true))
+      if (!sg && (c & VC_SMIN) && fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))
         return make(b, mn ? Op::SMin : Op::SMax, t, a, vb);
       Inst *p = a, *q = vb;
       if (!sg && !(fits(range(x->args[0]), bits - 1, false) && fits(range(x->args[1]), bits - 1, false))) {
@@ -2884,14 +2885,33 @@ struct Vectorizer : VecBase {
     return Mem{nullptr, g.base, g.start, g.sz, nullptr, g.st};
   }
   static bool sameAt(const Mem& a, const Mem& b) { return same(a, b) && a.disp == b.disp && a.sz == b.sz && a.st == b.st; }
+  // a load after an aliasing store in the vector body: cannot pre-load ahead
+  // of later copies (VUnpack) or carry a previous aligned vector (VRealign)
+  bool loadAfterStore(u32 j) {
+    u32 pj = vpos(j);
+    const Mem& p = mem[j];
+    for (u32 s = 0; s < mem.n; s++) {
+      if (mem[s].op->op != Op::Store || vpos(s) >= pj)
+        continue;
+      const Mem& q = mem[s];
+      if (same(q, p))
+        return true;
+      Inst *oq = addrObject(q.base), *op = addrObject(p.base);
+      if (oq && op && (oq->op != op->op || oq->imm != op->imm))
+        continue;
+      if (q.sz == p.sz && q.st == 1 && p.st == 1)
+        return true;
+    }
+    return false;
+  }
   // a load of narrower elements that unpacks whole vectors: their parts
   u32 parts(u32 j) {
     const Mem& m = mem[j];
-    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S ? S / m.sz : 1;
+    return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !loadAfterStore(j) ? S / m.sz : 1;
   }
   // a load that realigns: whole vectors, one per step (unpacked: per parts vectors)
   bool realignable(u32 j) {
-    if (!U.realign || mem[j].op->op != Op::Load)
+    if (!U.realign || mem[j].op->op != Op::Load || loadAfterStore(j))
       return false;
     if (grp[j] == ~0u)
       return mem[j].st == 1 && (mem[j].sz == S || parts(j) > 1);
@@ -2927,13 +2947,14 @@ struct Vectorizer : VecBase {
   }
   // the vector at a of a load: aligned, or realigned by its stream from the
   // previous aligned vector and the one of its last byte (never a later one)
-  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY) {
+  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY, bool noStream = false) {
     if (tc == TC_ANY && m.op)
       tc = m.op->tc;
     Stream* s = nullptr;
-    for (Stream& t : streams)
-      if (sameAt(t.m, m) && t.live)
-        s = &t;
+    if (!noStream)
+      for (Stream& t : streams)
+        if (sameAt(t.m, m) && t.live)
+          s = &t;
     if (!s) {
       Inst* v = make(b, Op::VLoad, ty, a, vl);
       v->tc = tc;
@@ -3082,7 +3103,7 @@ struct Vectorizer : VecBase {
     }
     if (x->op == Op::Load) {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
-      u32 np = U.unpack && g.seg && g.sz < S && !isVecFloat(lane) ? S / g.sz : 1;
+      u32 np = U.unpack && g.seg && g.sz < S && !isVecFloat(lane) && !loadAfterStore(mi) ? S / g.sz : 1;
       if (np > 1 && curCopies >= np && curCopies % np == 0) {
         u32 part = (u32)(off / (U.bytes / S)) % np;
         if (!part) {
@@ -3106,7 +3127,8 @@ struct Vectorizer : VecBase {
         return;
       }
       if (x == g.first) {
-        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane, groupTc(grp[mi]));
+        g.v = vload(b, streamOf(mi), saddr(b, g.base, g.st * g.sz, g.start, idx, off), vl, lane, groupTc(grp[mi]),
+                    loadAfterStore(mi));
         if (g.v->op == Op::VLoad) {
           g.v->size = (u8)(g.seg ? g.sz : g.st * g.sz);
           g.v->imm = g.seg ? g.st : 0;
@@ -3342,7 +3364,8 @@ struct Vectorizer : VecBase {
             vmap[x->id] = u;
             continue;
           }
-          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl) : vload(b, m, addr(b, m, idx, off), vl, vty(x));
+          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl)
+                           : vload(b, m, addr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
