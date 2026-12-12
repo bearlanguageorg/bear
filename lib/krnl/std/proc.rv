@@ -5,6 +5,10 @@
 import sys;
 import std.io;
 import std.sys;
+import std.string;
+
+pub const isize SPAWN_ARG_COUNT = KRNL_SPAWN_ARG_COUNT;
+pub const isize SPAWN_ARG_BYTES = KRNL_SPAWN_ARG_BYTES;
 
 pub fn i64 getpid() return 0;
 pub fn i64 fork() return -38;
@@ -12,12 +16,14 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
 
 pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) {
     i64 rc = KRNL_ERR_AGAIN;
-    while (rc == KRNL_ERR_AGAIN)
+    while rc == KRNL_ERR_AGAIN {
         rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 0);
+    }
     if (rc < 0)
         return rc;
-    if (status != null)
+    if status != null {
         *status = ((rc as i32) & 0xff) << 8;
+    }
     pid
 }
 
@@ -34,30 +40,35 @@ fn isize pappend(*u8 dst, isize pos, isize cap, *u8 src) {
 
 // Spawn an ELF binary from path (or /ext2/bin/<path>) with argv and wait for its exit code.
 pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
-    if (path == null)
+    if path == null {
         return -22;
+    }
     [128]u8 full;
     *u8 resolved = path;
     KrnlStatInfo st;
     i64 sr = KRNL_ERR_AGAIN;
-    while (sr == KRNL_ERR_AGAIN)
-        sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
-            (&st) as usize as u64);
+    while sr == KRNL_ERR_AGAIN {
+        sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0,
+                            0, (&st) as usize as u64);
+    }
     if (sr != 0 || st.kind != 1) && path[0] != '/' {
         isize fp = pappend(&full[0], 0, 128, "/ext2/bin/");
         pappend(&full[0], fp, 128, path);
         resolved = &full[0];
         sr = KRNL_ERR_AGAIN;
-        while (sr == KRNL_ERR_AGAIN)
-            sr = krnl_ring_call(KRNL_OP_STAT, 0, resolved as usize as u64, krnl_cstrlen(resolved),
-                0, 0, (&st) as usize as u64);
+        while sr == KRNL_ERR_AGAIN {
+            sr = krnl_ring_call(KRNL_OP_STAT, 0, resolved as usize as u64, krnl_cstrlen(resolved), 0,
+                                0, (&st) as usize as u64);
+        }
     }
-    if (sr != 0 || st.kind != 1 || st.size < 52 || st.size > 163840)
+    if sr != 0 || st.kind != 1 || st.size < 52 || st.size > 163840 {
         return -2;
+    }
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
-    if (elf_buf == null)
+    if elf_buf == null {
         return -12;
+    }
     i64 fd = krnl_open(resolved, O_RDONLY);
     if fd < 0 {
         free(elf_buf);
@@ -66,8 +77,9 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     i64 off = 0;
     while off < total {
         i64 n = krnl_read(fd, &elf_buf[off], total - off);
-        if (n <= 0)
+        if n <= 0 {
             break;
+        }
         off += n;
     }
     krnl_close(fd);
@@ -75,28 +87,74 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
         free(elf_buf);
         return -5;
     }
-    [256]u8 arg_str;
-    isize alen = 0;
-    arg_str[0] = 0;
+    // kSpawnArgv preserves whitespace and empty arguments. Never truncate a command.
+    [KRNL_SPAWN_ARG_BYTES]u8 args;
+    isize len = 0;
     if argv != null {
         for (isize i = 0; argv[i] != null; i += 1) {
-            if alen > 0 && alen + 1 < 256 {
-                arg_str[alen] = ' ';
-                alen += 1;
+            isize n = strlen(argv[i]) as isize + 1;
+            if i >= KRNL_SPAWN_ARG_COUNT || n > countof(args) - len {
+                free(elf_buf);
+                return -7;
             }
-            alen = pappend(&arg_str[0], alen, 256, argv[i]);
+            for (isize j = 0; j < n; j += 1)
+                args[len + j] = argv[i][j];
+            len += n;
         }
     }
+    if len == 0 {
+        len = strlen(path) as isize + 1;
+        if len > countof(args) {
+            free(elf_buf);
+            return -7;
+        }
+        for (isize j = 0; j < len; j += 1)
+            args[j] = path[j];
+    }
+    // Inherit stdout and leave stdin unbound.
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF, 0, (&arg_str[0]) as usize as u64, alen as u64);
+        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64,
+        (1 << 32) | (0xffff << 16) | 1);
     free(elf_buf);
-    if (tid < 0)
+    if tid < 0 {
         return tid;
+    }
     i64 rc = KRNL_ERR_AGAIN;
-    while (rc == KRNL_ERR_AGAIN)
+    while rc == KRNL_ERR_AGAIN {
         rc = krnl_ring_call(KRNL_OP_WAIT, tid as u32, 0, 0, 0);
+    }
     rc
 }
 
 pub fn **u8 envp_of(isize argc, **u8 argv) return &argv[argc + 1];
-pub fn *u8 getenv(**u8 envp, *u8 name) return null;
+
+pub fn *u8 getenv(**u8 envp, *u8 name) {
+    if (envp == null)
+        return null;
+    for (isize i = 0; envp[i] != null; i += 1) {
+        *u8 entry = envp[i];
+        isize j = 0;
+        while (name[j] != 0 && name[j] == entry[j])
+            j += 1;
+        if (name[j] == 0 && entry[j] == '=')
+            return &entry[j + 1];
+    }
+    null
+}
+
+// The krnl shell is a boot module and reads its command from /proc/args.
+pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+    [KRNL_SPAWN_ARG_BYTES]u8 args;
+    isize n = pappend(&args[0], 0, countof(args), "sh -c ");
+    if (krnl_cstrlen(cmd) as isize >= countof(args) - n)
+        return -7;
+    n = pappend(&args[0], n, countof(args), cmd);
+    *u8 sh = "sh";
+    i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
+        (&args[0]) as usize as u64, n as u64);
+    if (tid < 0)
+        return tid;
+    i32 status = 0;
+    i64 rc = waitpid(tid, &status);
+    if (rc < 0) rc else (status >> 8) as i64
+}

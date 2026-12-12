@@ -104,8 +104,32 @@ pub const i64 CLOCK_REALTIME = 0;
 pub const i64 CLOCK_MONOTONIC = 1;
 
 pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
-    *sec = 0;
-    *nsec = 0;
+    if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
+        return -22;
+    bool rtc = clk == CLOCK_REALTIME;
+    i64 fd = krnl_open(if (rtc) "/dev/rtc" else "/dev/time", O_RDONLY);
+    if (fd < 0)
+        return fd;
+    [96]u8 buf;
+    i64 n = krnl_read(fd, &buf[0], sizeof(buf));
+    krnl_close(fd);
+    *u8 key = if (rtc) "epoch=" else "uptime_ms=";
+    isize i = 0;
+    while key[i] != 0 {
+        if (i >= n as isize || buf[i] != key[i])
+            return -5;
+        i += 1;
+    }
+    i64 v = 0;
+    isize start = i;
+    while i < n as isize && buf[i] >= '0' && buf[i] <= '9' {
+        v = v * 10 + (buf[i] - '0') as i64;
+        i += 1;
+    }
+    if (i == start)
+        return -5;
+    *sec = if (rtc) v else v / 1000;
+    *nsec = if (rtc) 0 else v % 1000 * 1000000;
     0
 }
 
@@ -115,8 +139,12 @@ pub fn i64 nanosleep(i64 sec, i64 nsec) {
     i64 ms = sec * 1000 + nsec / 1000000;
     if (ms < 1 && (sec > 0 || nsec > 0))
         ms = 1;
-    if (ms > 0)
-        krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, ms as u32);
+    if ms > 0 {
+        i64 rc = KRNL_ERR_AGAIN;
+        while (rc == KRNL_ERR_AGAIN)
+            rc = krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, ms as u32);
+        return rc;
+    }
     0
 }
 
