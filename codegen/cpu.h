@@ -66,10 +66,13 @@ struct CpuModel {
   // fast as add); lea runs in the address stage, which waits on ALU and
   // load results: only an lea fed by those becomes add
   bool incDec = false, leaAgu = false;
+  // Bytes transferred per cycle for wide memory operations (0: fixed cost).
+  u8 loadBytes = 0, storeBytes = 0;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's, x87 stores
   // the store's)
-  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_MULI  ? of(OC_MUL)
+  const OpCost& of(u8 c) const { return cost[c].lat ? cost[c] : c == OC_FMA   ? of(OC_FMUL)
+                                                            : c == OC_MULI    ? of(OC_MUL)
                                                             : c == OC_LOADEXT ? of(OC_LOAD)
                                                             : c == OC_FSTORE  ? of(OC_STORE)
                                                                               : cost[OC_ALU]; }

@@ -497,11 +497,11 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_FADD;
     s.defs.push(FLAGS);
     break;
-  case VMUL:
+  case VMUL: s.cls = OC_FMUL; break;
   case VFMA:
   case VMLA:
   case VMLS:
-  case VNMLS: s.cls = OC_FMUL; break;
+  case VNMLS: s.cls = OC_FMA; break;
   case VDIV:
   case VSQRT: s.cls = OC_FDIV; break;
   case NADD:

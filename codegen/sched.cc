@@ -166,7 +166,10 @@ struct Sched {
             addr.push(m.r[k]);
         n.r0 = regs.n;
         const OpCost& c = C.of(n.barrier ? (u8)OC_ALU : n.cls);
-        n.lat = c.lat + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
+        u32 width = n.load ? C.loadBytes : n.store ? C.storeBytes
+                                                   : 0;
+        u32 extra = width && n.bytes ? (n.bytes - 1) / width : 0;
+        n.lat = c.lat + extra + (n.load && n.cls != OC_LOAD && n.cls != OC_FLOAD ? C.of(OC_LOAD).lat : 0);
         auto pushUse = [&](u32 r, bool a) {
           regs.push(r);
           flag.push((u8)a);
@@ -242,7 +245,7 @@ struct Sched {
           track(n.sym);
         if (n.idx != NONE)
           track(n.idx);
-        n.occ = c.occ;
+        n.occ = c.occ + extra;
         n.iss = c.iss;
         n.early = c.early;
         n.units = c.units;
@@ -817,7 +820,7 @@ struct Sched {
       u8 c = nodes[k].cls;
       if ((C.vecInOrder & 1) && (c == OC_VALU || c == OC_VMUL || c == OC_VFP))
         return true;
-      if ((C.vecInOrder & 2) && (c == OC_FADD || c == OC_FMUL || c == OC_FDIV || c == OC_FLOAD))
+      if ((C.vecInOrder & 2) && (c == OC_FADD || c == OC_FMUL || c == OC_FMA || c == OC_FDIV || c == OC_FLOAD))
         return true;
     }
     return false;

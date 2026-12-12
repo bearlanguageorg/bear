@@ -1,0 +1,10 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// sched: arm cortex-a7
+// plain: ldrh bl vldr.32 vmla
+// order: ldrh vmov.sr vcvtb.f32.f16 vldr.32 vfma
+// cycles: 26 -> 20
+
+pub fn f32 k(*f16 a, *f16 b, *f32 c) {
+    a[0] as f32 * b[0] as f32 + c[0]
+}

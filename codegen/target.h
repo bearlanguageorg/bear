@@ -389,6 +389,7 @@ enum OpClass : u8 {
   OC_MULI,     // a product by an immediate (PowerPC mulli); without a cost OC_MUL's
   OC_LOADEXT,  // a load that extends its narrow value (UltraSPARC III); without a cost OC_LOAD's
   OC_FSTORE,   // an x87 store (the Pentium FPU's FST); without a cost OC_STORE's
+  OC_FMA,      // scalar multiply-accumulate, defaults to OC_FMUL
   OC_COUNT
 };
 // implicit resources of Target::schedInfo (condition codes) are RES0 + k

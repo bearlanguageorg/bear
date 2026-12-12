@@ -1,0 +1,12 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// A 128-bit load occupies the A55 load pipe for two cycles.
+// sched: arm64 cortex-a55
+// plain: ldrq fadd.v strq
+// order: ldrq fadd.v strq
+// cycles: 62 -> 60
+
+pub fn k(*f32 a, *f32 b, *f32 c) {
+    for (isize i = 0; i < 16; i += 1)
+        a[i] = b[i] + c[i];
+}

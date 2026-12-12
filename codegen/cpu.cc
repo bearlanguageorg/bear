@@ -602,6 +602,36 @@ static const OpCost a11[OC_COUNT] = {
     {},
 };
 
+// Cortex-A7, partial dual issue (Arm DEN0013D, table 2-3). Scalar f32
+// and Q-register costs: hardwarebug.org/2014/05/15/cortex-a7-instruction-cycle-timings/
+enum { A7_ALU = 3,
+       A7_MAIN = 1,
+       A7_LS = 4,
+       A7_FP = 8 };
+static const OpCost a7[OC_COUNT] = {
+    {},
+    {1, 1, 1, A7_ALU},
+    {2, 1, 1, A7_MAIN},
+    {3, 1, 1, A7_MAIN},
+    {3, 1, 1, A7_MAIN},
+    {22, 20, 1, A7_MAIN},
+    {},
+    {3, 1, 1, A7_LS},
+    {3, 1, 1, A7_LS},
+    {2, 1, 1, A7_LS},
+    {1, 1, 1, A7_ALU},
+    {4, 1, 1, A7_FP},
+    {4, 1, 1, A7_FP},
+    {18, 15, 1, A7_FP},
+    {4, 2, 1, A7_FP},
+    {4, 4, 1, A7_FP},
+    {4, 4, 1, A7_FP},
+    {},
+    {},
+    {},
+    {8, 1, 1, A7_FP},
+};
+
 // ARMv7-A, the Cortex-A9: Cortex-A9 FPU TRM (ARM DDI 0408I) table 2-1 and
 // NEON MPE TRM (DDI 0409G) tables 3-2 to 3-8 (issue cycles, result cycle);
 // the integer core by the Cortex-A9 TRM (r4p1, ARM 100511) appendix B: ALU
@@ -857,6 +887,34 @@ static const OpCost a53[OC_COUNT] = {
     {4, 1, 1, A53_V},
 };
 
+// Cortex-A55, Arm ARM-EPM-128372 issue 4, sections 3 and 4. Separate
+// 64-bit load and 128-bit store paths, dual scalar FP or one Q operation.
+enum { A55_ALU = 3,
+       A55_M = 4,
+       A55_L = 8,
+       A55_S = 16,
+       A55_FP = 96,
+       A55_V = 32 };
+static const OpCost a55[OC_COUNT] = {
+    {},
+    {1, 1, 1, A55_ALU},
+    {2, 1, 1, A55_ALU},
+    {3, 1, 1, A55_M},
+    {5, 3, 1, A55_M},
+    {12, 12, 1, A55_M, true},
+    {20, 20, 1, A55_M, true},
+    {3, 1, 1, A55_L},
+    {3, 1, 1, A55_L},
+    {1, 1, 1, A55_S},
+    {1, 1, 1, A55_ALU},
+    {4, 1, 1, A55_FP},
+    {4, 1, 1, A55_FP},
+    {22, 19, 1, A55_V},
+    {2, 1, 1, A55_V},
+    {4, 1, 1, A55_V},
+    {4, 1, 1, A55_V},
+};
+
 // AArch64 out of order, one table for the architecture levels: Arm's
 // Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0,
 // the Cortex-A76's core), section 3; the N2's (PJDOC-466751330-18256 issue
@@ -1070,6 +1128,8 @@ static const CpuModel models[] = {
     {"r10000", "mips mipsel", "", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"r10000", "mips64 mips64el mips64-krnl", "pref", true, 4, 0, false, r10k, 0, 0, 0, false, false, 0, 16, 64},
     {"armv6", "arm", "", false, 1, 0, false, a11, 0, 0, 0, false, false, 0},
+    {"cortex-a7", "arm", "idiv,vfpv4,neon", false, 2, 0, false, a7, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 5},
+    {"cortex-a53", "arm", "idiv,vfpv4,neon", false, 2, 0, false, a53, 0, 0, 0, false, false, 0},
     {"armv7", "arm", "", true, 2, 0, false, a9, 0, 0, 0, false, false, 11, 0, 0, 0, 0, false, 0, 3},
     // 32-bit sparc runs these as V8+ (their VIS implies it); the UltraSPARC
     // I takes the III's costs (no table of its own)
@@ -1082,6 +1142,7 @@ static const CpuModel models[] = {
     {"rva22", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicbop,zicclsm,zfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"rva23", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"cortex-a53", "arm64 arm64-krnl", "", false, 2, 0, false, a53, 0, 0, 0, false, false, 0},
+    {"cortex-a55", "arm64 arm64-krnl", "fp16,crc", false, 2, 0, false, a55, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, false, 8, 16},
     {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
