@@ -845,9 +845,16 @@ struct Vectorizer : VecBase {
     // f16 to and from f32 lanes: the accesses convert
     case Op::FConv:
       return lane == IT_VF32 && (c & VC_HALF) &&
-             ((x->ty == IT_F32 && x->args[0]->ty == IT_F16) || (x->ty == IT_F16 && x->args[0]->ty == IT_F32));
+             ((x->ty == IT_F32 && x->args[0]->ty == IT_F16) ||
+              (x->ty == IT_F16 && x->args[0]->ty == IT_F32 && halfStoreOnly(x)));
     default: return false;
     }
+  }
+  static bool halfStoreOnly(Inst* x) {
+    for (Inst* u : x->users)
+      if (!dbg(u) && !(u->op == Op::Store && u->size == 2 && u->args[1] == x && u->args[0] != x))
+        return false;
+    return true;
   }
   // a float compare that only branches use (no 0 or 1 in float lanes)
   static bool branchesOnly(Inst* x) {

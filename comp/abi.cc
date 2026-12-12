@@ -1230,13 +1230,12 @@ struct Abi {
     if (sig.retPtr)
       loc(sig.rets, false, false, ri++, 0);
     // AVR: rivr's several results in r24, r22, r20, r18, the others' words
-    // in 2, 4 or 8 bytes ending at r25
+    // in 2, 4, 6 or 8 bytes ending at r25
     if (M.cc == CC_AVR) {
       u32 n = 0;
       for (AbiPiece& x : sig.ret.pieces)
         n += pieceWords(x.ty);
-      u32 b = n == 1 ? 2 : n == 2 ? 4
-                                  : 8;
+      u32 b = 2 * n;
       for (u32 k = 0; k < n; k++)
         loc(sig.rets, false, false, ret.multi ? 12 - k : (26 - b) / 2 + k, 0);
       return;
