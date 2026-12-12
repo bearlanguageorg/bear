@@ -2,13 +2,22 @@
 // found by differential fuzzing of the big-endian targets: compares with
 // the largest constant (MIPS o32), byte swaps of loads in loops whose swap
 // or address computation moves after the expansion (PowerPC, SPARC V9), a
-// loop known to run zero times (the vectorizer's value ranges, every target)
+// loop known to run zero times (the vectorizer's value ranges, every target),
+// a swapped load whose value is also stored as bytes (SPARC V9)
 [64]u32 ga;
 [64]u16 gh;
 [64]u64 gq;
 u32 gn = 7;
 u32 gv = 0x11223344;
 i32 gs = 5;
+
+union Both {
+    i32 w;
+    [8]u8 b;
+}
+
+Both gu;
+u32 gw = 0x11223380;
 
 fn i32 leU(u32 a) return (a <= 0xffffffff) as i32;
 
@@ -53,6 +62,15 @@ fn u32 sameSwap(u32 n) {
     s
 }
 
+// the bytes of a word in reversed order, then read as a word
+fn i8 storedSwap() {
+    gu.b[0] = gw as u8;
+    gu.b[1] = (gw >> 8) as u8;
+    gu.b[2] = (gw >> 16) as u8;
+    gu.b[3] = (gw >> 24) as u8;
+    gu.w as i8
+}
+
 // called with n = 0 only
 fn zeroTrips(*u64 a, isize n) {
     for (isize i = 0; i < n; i += 1)
@@ -75,5 +93,8 @@ fn isize main() {
         r |= 4;
     if (sameSwap(gn) != 0xd98e3267)
         r |= 8;
+    i8 lowByte = storedSwap();
+    if (lowByte != 0x11 && lowByte != -128)
+        r |= 16;
     if (r == 0) 42 else r
 }
