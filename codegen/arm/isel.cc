@@ -1016,14 +1016,14 @@ struct Sel : ISel {
     };
     Inst *b = u->args[1], *y = u->args[2];
     if (ok(b))
-      if (u16 fop = selFoldOp(b, src)) {
+      if (u16 fop = selFoldOp(b, src); fop && !(src->id < folded.n && folded[src->id])) {
         finst = b;
         other = y;
         inv = true;
         return fop;
       }
     if (ok(y))
-      if (u16 fop = selFoldOp(y, src)) {
+      if (u16 fop = selFoldOp(y, src); fop && !(src->id < folded.n && folded[src->id])) {
         finst = y;
         other = b;
         inv = false;
@@ -1364,6 +1364,8 @@ struct Sel : ISel {
   // x - (a <u b) as cmp + sbc (sbc d, x, xzr)
   bool foldsUse(Inst* c, Inst* u) override {
     if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W)
+      return false;
+    if (fusedSelOp(u))
       return false;
     if ((u->op == ::Op::Add || u->op == ::Op::Sub) && (fusedProduct(u) || fusedShift(u)))
       return false;

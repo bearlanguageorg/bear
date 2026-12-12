@@ -347,7 +347,15 @@ struct Sel : ISel {
     vkept.resize(f.nextId);
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
-        if (i->dead || vskip[i->id])
+        if (i->dead)
+          continue;
+        if (vshrn[i->id].src)
+          vkept[vshrn[i->id].src->id] = 1;
+        if (vqmovun[i->id])
+          vkept[vqmovun[i->id]->id] = 1;
+        if (invMask[i->id] && i->op == ::Op::LtS)
+          vkept[i->args[1]->id] = 1;
+        if (vskip[i->id])
           continue;
         if (vminA[i->id]) {
           vkept[vminA[i->id]->id] = 1;

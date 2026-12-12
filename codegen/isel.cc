@@ -249,8 +249,10 @@ bool ISel::updateOk(Inst* m, Inst* u, i64 c, bool pre) {
 }
 
 bool ISel::stepAdd(Inst* u) {
-  Inst* s = u->op == Op::Add ? u->args[1] : nullptr;
-  return s && (isC(s) || (s != u->args[0] && s->ty == IT_W && s->bb != u->bb && !fixedAddr(s) && !folded[s->id]));
+  if (u->op != Op::Add || carryUser(u) || condUser(u))
+    return false;
+  Inst* s = u->args[1];
+  return isC(s) || (s != u->args[0] && s->ty == IT_W && s->bb != u->bb && !fixedAddr(s) && !folded[s->id]);
 }
 
 bool ISel::matchFunnelShift(Inst* i, Inst*& hi, Inst*& lo, u32& k, bool& w32) {
