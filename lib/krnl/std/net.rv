@@ -1,0 +1,196 @@
+// rivr - std.net overlay for krnl microkernel (/net/tcp, /net/udp, /net/dns Plan 9 ABI)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.io;
+import std.string;
+
+pub const i64 AF_INET = 2;
+pub const i64 SHUT_RD = 0;
+pub const i64 SHUT_WR = 1;
+pub const i64 SHUT_RDWR = 2;
+pub const i64 MSG_DONTWAIT = 0x40;
+pub const i64 MSG_NOSIGNAL = 0x4000;
+
+pub fn bool parse_ipv4(Str s, *u32 out) {
+    u32 acc = 0;
+    isize pos = 0;
+    for (isize oct = 0; oct < 4; oct += 1) {
+        if (pos >= s.n) return false;
+        u32 v = 0;
+        isize digs = 0;
+        while pos < s.n && s.p[pos] >= '0' && s.p[pos] <= '9' {
+            v = v * 10 + (s.p[pos] - '0') as u32;
+            if (v > 255) return false;
+            digs += 1;
+            pos += 1;
+        }
+        if (digs == 0) return false;
+        acc = (acc << 8) | v;
+        if (oct < 3) {
+            if (pos >= s.n || s.p[pos] != '.') return false;
+            pos += 1;
+        }
+    }
+    if (pos != s.n) return false;
+    *out = acc;
+    true
+}
+
+pub fn format_ipv4(u32 ip, *String out) {
+    for (isize i = 3; i >= 0; i -= 1) {
+        u32 b = (ip >> (i * 8)) & 0xff;
+        if (b >= 100) out.push(('0' as u32 + b / 100) as u8);
+        if (b >= 10) out.push(('0' as u32 + (b / 10) % 10) as u8);
+        out.push(('0' as u32 + b % 10) as u8);
+        if (i > 0) out.push('.');
+    }
+}
+
+fn isize append_cstr(*u8 dst, isize pos, isize cap, *u8 src) {
+    isize i = 0;
+    while pos + 1 < cap && src[i] != 0 {
+        dst[pos] = src[i];
+        pos += 1;
+        i += 1;
+    }
+    dst[pos] = 0;
+    pos
+}
+
+fn isize append_u32(*u8 dst, isize pos, isize cap, u32 v) {
+    [12]u8 tmp;
+    isize n = 0;
+    if v == 0 {
+        tmp[0] = '0';
+        n = 1;
+    } else {
+        while v > 0 {
+            tmp[n] = ('0' as u32 + (v % 10)) as u8;
+            v /= 10;
+            n += 1;
+        }
+    }
+    while n > 0 && pos + 1 < cap {
+        n -= 1;
+        dst[pos] = tmp[n];
+        pos += 1;
+    }
+    dst[pos] = 0;
+    pos
+}
+
+fn isize append_ipv4(*u8 dst, isize pos, isize cap, u32 ip) {
+    pos = append_u32(dst, pos, cap, (ip >> 24) & 0xff);
+    pos = append_cstr(dst, pos, cap, ".");
+    pos = append_u32(dst, pos, cap, (ip >> 16) & 0xff);
+    pos = append_cstr(dst, pos, cap, ".");
+    pos = append_u32(dst, pos, cap, (ip >> 8) & 0xff);
+    pos = append_cstr(dst, pos, cap, ".");
+    append_u32(dst, pos, cap, ip & 0xff)
+}
+
+pub fn bool resolve_ipv4(Str host, *u32 out) {
+    if (parse_ipv4(host, out)) return true;
+    if (host.eq_c("localhost")) {
+        *out = 0x7f000001;
+        return true;
+    }
+    // Query /net/dns if available
+    i64 fd = krnl_open("/net/dns", O_RDWR);
+    if (fd < 0) return false;
+    [128]u8 q;
+    isize n = if (host.n > 120) 120 else host.n;
+    for (isize i = 0; i < n; i += 1) q[i] = host.p[i];
+    q[n] = '\n';
+    krnl_write(fd, &q[0], (n + 1) as i64);
+    [64]u8 ans;
+    i64 rn = krnl_read(fd, &ans[0], 63);
+    krnl_close(fd);
+    if (rn <= 0) return false;
+    isize len = rn as isize;
+    while (len > 0 && (ans[len - 1] == '\n' || ans[len - 1] == '\r' || ans[len - 1] == ' ')) len -= 1;
+    Str s(&ans[0], len);
+    parse_ipv4(s, out)
+}
+
+pub fn i64 tcp_connect(u32 ip, u16 port) {
+    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    if (cfd < 0) return cfd;
+    [16]u8 cid;
+    i64 cn = krnl_read(cfd, &cid[0], 15);
+    if (cn <= 0) { krnl_close(cfd); return -5; }
+    isize clen = 0;
+    while clen < cn as isize && cid[clen] >= '0' && cid[clen] <= '9' { clen += 1; }
+    cid[clen] = 0;
+    if (clen == 0) { krnl_close(cfd); return -5; }
+
+    [64]u8 ctl_path;
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
+    append_cstr(&ctl_path[0], p, 64, "/ctl");
+
+    [64]u8 data_path;
+    p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&data_path[0], p, 64, &cid[0]);
+    append_cstr(&data_path[0], p, 64, "/data");
+
+    i64 ctl = krnl_open(&ctl_path[0], O_RDWR);
+    if (ctl < 0) { krnl_close(cfd); return ctl; }
+
+    [64]u8 cmd;
+    p = append_cstr(&cmd[0], 0, 64, "connect ");
+    p = append_ipv4(&cmd[0], p, 64, ip);
+    p = append_cstr(&cmd[0], p, 64, "!");
+    p = append_u32(&cmd[0], p, 64, port as u32);
+    if krnl_write(ctl, &cmd[0], p as i64) < 0 {
+        krnl_close(ctl);
+        krnl_close(cfd);
+        return -111;
+    }
+    krnl_close(ctl);
+    i64 dfd = krnl_open(&data_path[0], O_RDWR);
+    krnl_close(cfd);
+    dfd
+}
+
+pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
+    tcp_connect(ip, port)
+}
+
+pub fn i64 tcp_listen(u32 ip, u16 port) {
+    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    if (cfd < 0) return cfd;
+    [16]u8 cid;
+    i64 cn = krnl_read(cfd, &cid[0], 15);
+    if (cn <= 0) { krnl_close(cfd); return -5; }
+    isize clen = 0;
+    while clen < cn as isize && cid[clen] >= '0' && cid[clen] <= '9' { clen += 1; }
+    cid[clen] = 0;
+
+    [64]u8 ctl_path;
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
+    append_cstr(&ctl_path[0], p, 64, "/ctl");
+
+    i64 ctl = krnl_open(&ctl_path[0], O_RDWR);
+    if (ctl < 0) { krnl_close(cfd); return ctl; }
+    [64]u8 cmd;
+    p = append_cstr(&cmd[0], 0, 64, "announce *!");
+    p = append_u32(&cmd[0], p, 64, port as u32);
+    krnl_write(ctl, &cmd[0], p as i64);
+    krnl_close(ctl);
+    cfd
+}
+
+pub fn i64 tcp_accept(i64 lfd) return -38;
+pub fn i64 sock_shutdown(i64 fd, i64 how) return 0;
+pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return krnl_write(fd, buf, len as i64);
+pub fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) { *ip = 0; *port = 0; false }
+pub fn u16 sock_local_port(i64 fd) return 0;
+pub fn i64 udp_socket() return -38;
+pub fn i64 sock_set_broadcast(i64 fd, bool on) return 0;
+pub fn i64 udp_bind(u32 ip, u16 port) return -38;
+pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) return -38;
+pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 port) return -38;

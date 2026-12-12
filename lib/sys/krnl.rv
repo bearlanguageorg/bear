@@ -247,13 +247,14 @@ pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
     if (fd < 0 || fd >= 32)
         return -9;
     u64 foff = g_krnl_fd_off[fd];
+    bool is_stdin = (fd == 0) && !g_krnl_fd_opened[0];
     // Try inline read first at offset 0 (works for pipes, /proc/*, console)
-    if foff == 0 && (fd == 0 || n <= 104) {
+    if foff == 0 && (is_stdin || n <= 104) {
         i64 r = KRNL_ERR_AGAIN;
         while (r == KRNL_ERR_AGAIN)
             r = krnl_ring_call(KRNL_OP_READ, fd as u32, buf as usize as u64, n as u32, 0);
         if r >= 0 {
-            if (r > 0 && fd != 0)
+            if (r > 0 && !is_stdin)
                 g_krnl_fd_off[fd] += r as u64;
             return r;
         }
