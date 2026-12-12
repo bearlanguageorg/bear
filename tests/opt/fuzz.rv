@@ -5,7 +5,8 @@
 // whole; a compare of byte loads as the carry of adc/sbb reads no wider
 // memory operand; the address matcher leaves the sum that takes a compare as
 // its carry whole; an access replaced in one block is not available to the next;
-// AArch64 keeps the splat a narrowing shift (shrn) reads
+// AArch64 keeps the splat a narrowing shift (shrn) reads; a 64-bit sum on a
+// 32-bit target is no bitfield insertion while its carry is read
 i32 g1 = -1;
 i16 g7 = 0;
 i8 g10 = -128;
@@ -28,6 +29,9 @@ S s, t;
 u64 h;
 u64 gx = 0x1ff;
 [32]u8 gn;
+[4]i32 gin = [1, 0x80001, 1, 8];
+u8 gz = 0;
+[8]i64 gw;
 
 fn u64 signXor() {
     g1 ^= 1;
@@ -71,6 +75,12 @@ fn narrowSplat(*u8 a, u64 x, isize n) {
         a[i] = (x >> 1) as u8;
 }
 
+fn carryInsert() {
+    u8 v = gz;
+    gw[1] = (gin[1] as i64) - 2;
+    gw[3] = gw[1] + ((v as i64) & 512);
+}
+
 fn isize main() {
     isize bad = 0;
     if (signXor() != 0xfffffffffffffffe)
@@ -100,6 +110,9 @@ fn isize main() {
         if (gn[15 + i] != 0xff)
             bad |= 256;
     if (gn[15] != 0 || gn[23] != 0)
+        bad |= 256;
+    carryInsert();
+    if (gw[1] != 0x7ffff || gw[3] != 0x7ffff)
         bad |= 256;
     if (bad != 0)
         return bad;

@@ -436,7 +436,8 @@ void ISel::insertions(Block* b) {
     return;
   for (Inst* i : b->insts) {
     Insert r;
-    if (i->dead || folded[i->id] || bitIdx[i->id] || !bitInsert(i, r))
+    // a sum whose carry is read stays an addition
+    if (i->dead || folded[i->id] || bitIdx[i->id] || carryUser(i) || !bitInsert(i, r))
       continue;
     ins.push(r);
     insAt[i->id] = ins.n;
