@@ -4,10 +4,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.io;
+import std.sys;
 import std.string;
 
 // the size of reads and of the buffers at their start
-const isize BLOCK = 65536;
+const isize BLOCK = IO_BUFFER_BYTES;
 const i64 EINTR = 4;
 
 // whether s is "-" (standard input or output)

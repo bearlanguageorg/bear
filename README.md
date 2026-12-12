@@ -76,6 +76,10 @@ arguments. Child processes inherit the kernel environment.
 `install` rejects ownership and timestamp options before copying because
 the filesystem services cannot apply them.
 
+The krnl overlay supplies smaller initial stream buffers, stack scratch
+space and DEFLATE buffers to fit the guest stack and heap mapping limits.
+Linux retains its original buffer sizes.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:

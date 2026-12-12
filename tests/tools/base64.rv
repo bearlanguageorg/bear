@@ -27,7 +27,7 @@ const []Opt OPTS = [
     "wrap encoded lines after COLS character (default 76).\nUse 0 to disable line wrapping" },
 ];
 
-const isize OUT_CAP = 65536;
+const isize OUT_CAP = IO_STACK_BYTES;
 
 [256]u8 dec_tab;
 

@@ -163,7 +163,7 @@ fn isize measure_float(f64 x, isize prec) {
     s.n
 }
 
-const isize OUT_CAP = 65536;
+const isize OUT_CAP = IO_STACK_BYTES;
 const isize NUM_CAP = 32;
 
 fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) {

@@ -33,6 +33,11 @@ const i64 HEAD = 16;
 const i64 MIN_SLOT = 32;
 const i64 NCLASSES = 8;
 const i64 MAX_SMALL = (MIN_SLOT << (NCLASSES - 1)) - HEAD;
+
+pub const isize IO_STACK_BYTES = 65536;
+pub const isize IO_BUFFER_BYTES = 65536;
+pub const isize IO_BULK_BYTES = 1 << 20;
+
 const i64 SLAB_BYTES = 65536;
 
 [NCLASSES]*u8 free_head, slab_cur, slab_end;
