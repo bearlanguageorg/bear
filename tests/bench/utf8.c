@@ -1,6 +1,6 @@
 // rivr - benchmark of the UTF-8 kernels (lib/utf8.rv) against the
 // same loops in C (bench.h): checks that all agree on the data, then
-// prints MB/s, median throughput over 1 MiB buffers; argv[1] is the rivr
+// prints MB/s over 1 MiB buffers; argv[1] is the rivr
 // build's name, with argv[2] "c" also the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

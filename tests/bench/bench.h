@@ -48,7 +48,7 @@ static volatile int64_t sink;
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define STATS(row) stats(row, COUNT(row))
 static void stats(const struct Timing* row, int columns) {
-  printf("%-22s", "  sample ms");
+  printf("  %-20s", timeLabel());
   for (int i = 0; i < columns; i++) printf(" %8.1f", row[i].seconds * row[i].count * 1e3);
   printf("\n");
   printf("%-22s", "  spread %");

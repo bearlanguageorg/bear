@@ -1,7 +1,7 @@
 // rivr - LINPACK benchmark (lib/linpack.rv) against netlib's C code
 // (tests/bench/linpackk.c, bench.h's builds): MFLOPS of dgefa and dgesl,
 // rolled and unrolled, on the original 100 x 100 system (lda 200) and on
-// 500 x 500 (lda 1000), median of BENCH_RUNS; each build's solution must be all ones
+// 500 x 500 (lda 1000); each build's solution must be all ones
 // within 1e-9 (C builds may contract into fused multiply-adds, so the bits
 // differ); argv[1] names the rivr build, argv[2] "c" adds the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>

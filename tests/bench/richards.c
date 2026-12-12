@@ -2,7 +2,7 @@
 // virtual member functions) against the same classes in C++
 // (tests/bench/richardsk.cpp, bench.h's builds): every build must give the
 // packet and hold counts of the C version for 10000 and 1000000 idle task
-// runs; then milliseconds per 1000000 runs, median of BENCH_RUNS; argv[1] names the
+// runs; then milliseconds per 1000000 runs; argv[1] names the
 // rivr build, argv[2] "c" adds the C++ rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

@@ -26,15 +26,16 @@ static double run(const char* exe, const char* output, int n) {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 2 && !strcmp(argv[1], "--label")) { puts(timeLabel()); return 0; }
   if (argc != 3) return 1;
   const char* runs = getenv("RUNS");
-  int fixed = 100000000;
+  int fixed = 100000000, ms = targetMs();
   if (runs && *runs) {
     fixed = number("RUNS", runs, 1);
-    if (setenv("BENCH_MS", "0", 1)) { perror("setenv"); return 1; }
+    ms = 0;
   }
   // Start above process launch noise.
-  struct Timing t = MEASURE_FROM(100000, fixed, n, run(argv[1], argv[2], n));
+  struct Timing t = MEASURE_FROM(ms, 100000, fixed, n, run(argv[1], argv[2], n));
   printf("%d %.12g %.1f\n", t.count, t.seconds, t.spread);
   return 0;
 }

@@ -99,15 +99,16 @@ make bench                                   # SHA-256, Dhrystone, and kernel su
 
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that
-amount of work three times and reports the rate from the median elapsed time.
-The pilot and correctness checks are excluded. The `sample ms` field gives
-the actual median duration and `spread %` gives the range of elapsed times
-divided by the median. A large spread flags a noisy measurement.
+amount of work three times. Quick and default use the fastest sample
+(`best ms`). Thorough uses the median elapsed time (`median ms`). Numeric
+targets of 500 ms or more use the median and smaller targets use the best
+time. All modes report `spread %` as the range of elapsed times divided by
+the median. The pilot and correctness checks are excluded.
 
 ```sh
-BENCH_MS=quick make bench                    # target 50 ms per sample
-PIN=2 make bench                             # default 100 ms, pinned to CPU 2
-BENCH_MS=thorough make bench                 # target 500 ms per sample
+BENCH_MS=quick make bench                    # best of three, 50 ms per sample
+PIN=2 make bench                             # best of three, 100 ms on CPU 2
+BENCH_MS=thorough make bench                 # median of three, 500 ms per sample
 BENCH_MS=250 BENCH_RUNS=5 make bench         # custom duration and sample count
 BENCH_MS=0 BENCH_RUNS=1 make bench           # original workloads, one sample
 ```

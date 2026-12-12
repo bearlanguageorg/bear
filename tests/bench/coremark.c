@@ -2,7 +2,7 @@
 // port; no CoreMark scores) against EEMBC's C sources (tests/bench/coremark,
 // bench.h's builds): each build must give EEMBC's known CRCs of the 2K
 // performance and validation runs, and the C -O2 build's final CRC; then
-// iterations per second of the performance run, median of BENCH_RUNS; argv[1] names
+// iterations per second of the performance run; argv[1] names
 // the rivr build, argv[2] "c" adds the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only

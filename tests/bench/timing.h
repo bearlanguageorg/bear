@@ -25,12 +25,22 @@ static int number(const char* name, const char* value, int min) {
   return n;
 }
 
-static double targetTime(void) {
+enum { THOROUGH_MS = 500 };
+
+static int targetMs(void) {
   const char* s = getenv("BENCH_MS");
-  if (!s || !*s || !strcmp(s, "default")) return .100;
-  if (!strcmp(s, "quick")) return .050;
-  if (!strcmp(s, "thorough")) return .500;
-  return .001 * number("BENCH_MS", s, 0);
+  if (!s || !*s || !strcmp(s, "default")) return 100;
+  if (!strcmp(s, "quick")) return 50;
+  if (!strcmp(s, "thorough")) return THOROUGH_MS;
+  return number("BENCH_MS", s, 0);
+}
+
+static int useMedian(void) {
+  return targetMs() >= THOROUGH_MS;
+}
+
+static const char* timeLabel(void) {
+  return useMedian() ? "median ms" : "best ms";
 }
 
 static int samples(void) {
@@ -39,7 +49,7 @@ static int samples(void) {
 }
 
 struct Timing {
-  double seconds, spread; // median per iteration, range as a percentage of the median
+  double seconds, spread; // selected time per iteration, range as a percentage of the median
   int count;
 };
 
@@ -51,8 +61,9 @@ static int compareTimes(const void* a, const void* b) {
 static struct Timing summarize(double* times, int runs, int count) {
   qsort(times, runs, sizeof(*times), compareTimes);
   double median = (times[(runs - 1) / 2] + times[runs / 2]) * .5;
-  if (median <= 0) { fprintf(stderr, "benchmark below clock resolution\n"); exit(1); }
-  return (struct Timing){median / count, (times[runs - 1] - times[0]) * 100 / median, count};
+  double selected = useMedian() ? median : times[0];
+  if (selected <= 0) { fprintf(stderr, "benchmark below clock resolution\n"); exit(1); }
+  return (struct Timing){selected / count, (times[runs - 1] - times[0]) * 100 / median, count};
 }
 
 // Grow short pilots geometrically. Once measurable, scale to the target in one step.
@@ -65,10 +76,10 @@ static int nextCount(int n, double t, double target) {
 }
 
 // elapsed evaluates to seconds for n iterations. LINPACK supplies its own timer.
-#define MEASURE(fixed, n, elapsed) MEASURE_FROM(1, fixed, n, elapsed)
-#define MEASURE_FROM(first, fixed, n, elapsed) ({ \
+#define MEASURE(fixed, n, elapsed) MEASURE_FROM(targetMs(), 1, fixed, n, elapsed)
+#define MEASURE_FROM(ms, first, fixed, n, elapsed) ({ \
   int runs_ = samples(); \
-  double target_ = targetTime(); \
+  double target_ = .001 * (ms); \
   int n = target_ ? (first) : (fixed); \
   while (target_ && n < INT_MAX) { \
     double pilot_ = (elapsed); \

@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
     uint8_t d[32];
     times[k] = REPEAT(1, impls[k].fn(buf, size, d));
   }
-  printf("%-12s %10s %10s %8s %10s %9s\n", "impl", "MB/s", "ns/block", "vs C", "sample ms", "spread %");
+  printf("%-12s %10s %10s %8s %10s %9s\n", "impl", "MB/s", "ns/block", "vs C", timeLabel(), "spread %");
   for (int k = 0; k < NIMPL; k++) {
     double t = times[k].seconds;
     printf("%-12s %10.1f %10.1f %7.2fx %10.1f %9.1f\n", impls[k].name, size / t * 1e-6, t * 1e9 / (size / 64.0),

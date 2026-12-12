@@ -1,8 +1,8 @@
 // rivr - SciMark 2.0 benchmark (lib/scimark.rv) against its C
 // kernels (tests/bench/scimark, bench.h's builds) on the default problems:
 // FFT of 1024, SOR 100 x 100, Monte Carlo, sparse 1000 x 1000 with 5000
-// nonzeros, LU 100 x 100; MFLOPS by SciMark's counts, median of BENCH_RUNS
-// samples, and the composite (their mean). The input data
+// nonzeros, LU 100 x 100; MFLOPS by SciMark's counts,
+// and the composite (their mean). The input data
 // comes from the C generator; each build's results must equal the C -O2
 // build's within 1e-10 (C builds may contract into fused multiply-adds);
 // argv[1] names the rivr build, argv[2] "c" adds the C rows

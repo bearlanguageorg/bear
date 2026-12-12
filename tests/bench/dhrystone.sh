@@ -39,7 +39,8 @@ if [ -z "$RIVR_ONLY" ]; then
 	reference=$(measure $D/dhry-cc) || exit 1
 	read -r _ ref _ <<< "$reference"
 fi
-printf "%-22s %10s %12s %8s %8s %9s\n" "" "sample ms" "Dhry/s" "DMIPS" "vs $CC" "spread %"
+label=$($D/dhrytime --label) || exit 1
+printf "%-22s %10s %12s %8s %8s %9s\n" "" "$label" "Dhry/s" "DMIPS" "vs $CC" "spread %"
 for p in "rivr $OPT:dhry-rivr" "$CC -O2:dhry-cc" "$CC -O2 -fno-inline:dhry-cc-noinline" \
 	"  + byte string loops:dhry-cc-bytestr" $tcc; do
 	[ -n "$RIVR_ONLY" ] && [ "${p#*:}" != dhry-rivr ] && continue

@@ -6606,8 +6606,9 @@ passes. There are no byte-identity or compile-only sweeps over the other
 targets and CPU models: their regressions are found and fixed when those
 targets are used. A hardware benchmark is one run of the final state,
 compared with the previous recorded numbers, without A/B pairs, repeats or
-variant runs. Within a run `make bench` takes the median of `BENCH_RUNS`
-samples (default 3, target 100 ms each, see README.md). Earlier results
+variant runs. Within a run `make bench` takes the best of `BENCH_RUNS`
+samples (default 3, target 100 ms each) or the median for thorough runs
+(500 ms or more per sample, see README.md). Earlier results
 used fixed workloads and the best time, usually of two samples and five
 for LINPACK.
 
