@@ -2,7 +2,7 @@
 // virtual member functions) against the same classes in C++
 // (tests/bench/richardsk.cpp, bench.h's builds): every build must give the
 // packet and hold counts of the C version for 10000 and 1000000 idle task
-// runs; then milliseconds per 1000000 runs, best of BENCH_RUNS; argv[1] names the
+// runs; then milliseconds per 1000000 runs, median of BENCH_RUNS; argv[1] names the
 // rivr build, argv[2] "c" adds the C++ rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -36,10 +36,11 @@ int main(int argc, char** argv) {
         return 1;
       }
     }
-  if (c) printf("%-22s %10s  (Richards, 1000000 idle task runs)\n", "", "ms");
+  if (c) printf("%-22s %10s  (Richards, normalized to 1000000 idle task runs)\n", "", "ms");
   for (int m = 0; m < (c ? RUNS : 1); m++) {
-    double t = BEST(runs[m](1000000, out));
-    printf("%-22s %10.1f\n", names[m], t * 1e3);
+    struct Timing t = MEASURE(1000000, n, TIMED(runs[m](n, out)));
+    printf("%-22s %10.1f\n", names[m], t.seconds * 1e9);
+    stats(&t, 1);
   }
   return 0;
 }

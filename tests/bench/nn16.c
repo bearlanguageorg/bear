@@ -75,12 +75,14 @@ int main(int argc, char** argv) {
   if (c) printf("%-22s n/a (no _Float16)\n", "C");
 #endif
   for (int m = 0; m < (c ? NBUILDS : 1); m++) {
+    struct Timing times[KERNELS];
     printf("%-22s", impls[m].name);
     for (int k = 0; k < KERNELS; k++) {
-      double t = BEST(for (int r = 0; r < reps[k]; r++) run(&impls[m], k, out));
-      printf(" %8.0f", work[k] * reps[k] / t / 1e6);
+      times[k] = REPEAT(reps[k], run(&impls[m], k, out));
+      printf(" %8.0f", work[k] / times[k].seconds / 1e6);
     }
     printf("\n");
+    STATS(times);
   }
   return 0;
 }

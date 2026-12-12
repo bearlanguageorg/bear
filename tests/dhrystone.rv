@@ -189,7 +189,14 @@ fn line(*u8 name, i64 v) {
     printf("%d\n", v);
 }
 
-fn main() {
+fn main(isize argc, **u8 argv) {
+    isize runs = RUNS;
+    if argc > 1 {
+        runs = 0;
+        for (isize i = 0; argv[1][i] != 0; i += 1)
+            runs = runs * 10 + (argv[1][i] - '0') as isize;
+    }
+
     [STR_30]u8 str_1_loc;
     [STR_30]u8 str_2_loc;
     next_ptr_glob = &rec_2;
@@ -206,7 +213,7 @@ fn main() {
     i32 int_2_loc = 0;
     i32 int_3_loc = 0;
     Enumeration enum_loc = Enumeration.Ident_1;
-    for (isize run_index = 1; run_index <= RUNS; run_index += 1) {
+    for (isize run_index = 1; run_index <= runs; run_index += 1) {
         proc_5();
         proc_4();
         int_1_loc = 2;

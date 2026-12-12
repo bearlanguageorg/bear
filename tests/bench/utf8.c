@@ -1,6 +1,6 @@
 // rivr - benchmark of the UTF-8 kernels (lib/utf8.rv) against the
 // same loops in C (bench.h): checks that all agree on the data, then
-// prints MB/s, best of BENCH_RUNS runs over 64 MiB each; argv[1] is the rivr
+// prints MB/s, median throughput over 1 MiB buffers; argv[1] is the rivr
 // build's name, with argv[2] "c" also the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -25,7 +25,7 @@ struct Impl {
 };
 #define IMPL(name, p) {name, p##utf8_ascii, p##utf8_count, p##utf8_lead, p##latin1_utf16, p##utf8_valid}
 
-enum { N = 1 << 20, REPS = 64 };
+enum { N = 1 << 20, REPS = 64, KERNELS = 6 };
 static uint8_t ascii[N], mixed[N], out8[N];
 static uint16_t out16[N];
 // mostly ASCII, an eighth 2-byte, a sixteenth each 3 and 4-byte characters
@@ -59,11 +59,6 @@ static void run(const struct Impl* m, int k) {
   }
 }
 
-// MB/s of kernel k of impl m, best of BENCH_RUNS
-static double rate(const struct Impl* m, int k) {
-  return (double)N * REPS / BEST(for (int r = 0; r < REPS; r++) run(m, k)) / 1e6;
-}
-
 // the kernel whose results differ, null if all agree
 static const char* differs(const struct Impl* a, const struct Impl* b) {
   static uint8_t o8[N];
@@ -93,8 +88,13 @@ int main(int argc, char** argv) {
   if (all) printf("%-22s %8s %8s %8s %8s %8s %8s  (MB/s)\n", "", "ascii", "count", "lead", "latin1", "valid-a", "valid-m");
   for (int m = 0; m < (all ? NBUILDS : 1); m++) {
     printf("%-22s", impls[m].name);
-    for (int k = 0; k < 6; k++) printf(" %8.0f", rate(&impls[m], k));
+    struct Timing times[KERNELS];
+    for (int k = 0; k < KERNELS; k++) {
+      times[k] = REPEAT(REPS, run(&impls[m], k));
+      printf(" %8.0f", (double)N / times[k].seconds / 1e6);
+    }
     printf("\n");
+    STATS(times);
   }
   return 0;
 }

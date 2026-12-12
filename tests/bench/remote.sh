@@ -10,7 +10,6 @@
 RIVR=${RIVR:-build/rivr}
 ulimit -d ${RIVR_MEMLIMIT:-2097152}
 OPT=${BENCH_OPT:--O2}
-RUNS=${RUNS:-100000000}
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
 case $(tests/remote.sh -m) in
@@ -31,8 +30,7 @@ D=build/bench/remote/${REMOTE#*@}
 rm -rf $D
 mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT lib/std/crypto/sha.rv -o $D/sha256-rv.o || exit 1
-sed "s/^const isize RUNS = .*/const isize RUNS = $RUNS;/" tests/dhrystone.rv > $D/dhrystone.rv
-$RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv $D/dhrystone.rv -o $D/dhry-rivr || exit 1
+$RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv tests/dhrystone.rv -o $D/dhry-rivr || exit 1
 case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;; esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
 # rivr-vec only where the vector unit of the baseline changes the code; on a
@@ -51,26 +49,30 @@ for S in $SUITES; do
 	for x in tests/bench/${S}k.c tests/bench/${S}k.h tests/bench/${S}k.cpp; do [ -f $x ] && cp $x $D/tests/bench/; done
 	[ -d tests/bench/$S ] && cp -r tests/bench/$S $D/tests/bench/
 done
-cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h $D/tests/bench/
+cp tests/bench/sha256.c tests/bench/sha256k.c tests/bench/sha256.sh tests/bench/dhrystone.c tests/bench/dhrystone.sh tests/bench/kernels.sh tests/bench/bench.h tests/bench/dhrytime.c tests/bench/timing.h $D/tests/bench/
 cp tests/dhrystone.expect $D/tests/
 echo "$T on $REMOTE${PIN:+, CPU $PIN}"
+for value in "$BENCH_MS" "$BENCH_RUNS" "$RUNS"; do
+	[[ $value =~ ^[a-z0-9]*$ ]] || { echo "invalid benchmark option: $value" >&2; exit 1; }
+done
 tar cf - -C $D . | ssh -o BatchMode=yes "$REMOTE" "${REMOTE_LOCK:+exec 9> $REMOTE_LOCK && flock 9 &&} d=\$(mktemp -d ~/.rivr-XXXXXX) || exit 1; cd \$d && tar xf - &&
+	export BENCH_MS='$BENCH_MS' BENCH_RUNS='$BENCH_RUNS' RUNS='$RUNS'
 	run_all() {
 		if [ -n '$PIN' ]; then
-			CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
-			CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
-			CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES
+			CC='$CC' RIVR_OBJ=sha256-rv.o PIN='$PIN' tests/bench/sha256.sh &&
+			CC='$CC' RIVR_EXE=dhry-rivr BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh &&
+			CC='$CC' CXX='$CXX' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' PIN='$PIN' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh $SUITES
 			return \$?
 		fi
 		# One main thread per physical core (skip SMT siblings)
 		cores=(\$(for f in /sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list; do [ -r \"\$f\" ] && cut -d, -f1 \"\$f\" | cut -d- -f1; done | sort -nu))
 		[ \${#cores[@]} -eq 0 ] && cores=(0)
 		cmds=(
-			\"CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_OBJ=sha256-rv.o tests/bench/sha256.sh\"
-			\"CC='$CC' BENCH_RUNS='$BENCH_RUNS' RIVR_EXE=dhry-rivr RUNS=$RUNS BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh\"
+			\"CC='$CC' RIVR_OBJ=sha256-rv.o tests/bench/sha256.sh\"
+			\"CC='$CC' RIVR_EXE=dhry-rivr BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/dhrystone.sh\"
 		)
 		for s in $SUITES; do
-			cmds+=(\"CC='$CC' CXX='$CXX' BENCH_RUNS='$BENCH_RUNS' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh \$s\")
+			cmds+=(\"CC='$CC' CXX='$CXX' ${NATIVE+NATIVE='$NATIVE'} BENCH_SCALAR='$SCALAR' RIVR_OBJ_DIR=kernels BENCH_OPT='$OPT' RIVR_ONLY='$RIVR_ONLY' tests/bench/kernels.sh \$s\")
 		done
 		nc=\${#cores[@]} pids=() slot=() rc=0
 		for ((i=0; i<\${#cmds[@]}; i++)); do

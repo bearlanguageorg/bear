@@ -68,12 +68,14 @@ int main(int argc, char** argv) {
     printf("%-22s %8s %8s %8s %8s %8s %8s %8s %8s  (Mpixel/s)\n", "", "rgba-y", "planar-y", "ycbcr", "blend", "adds",
            "thresh", "blur", "sobel");
   for (int m = 0; m < (c ? NBUILDS : 1); m++) {
+    struct Timing times[KERNELS];
     printf("%-22s", impls[m].name);
     for (int k = 0; k < KERNELS; k++) {
-      double t = BEST(for (int r = 0; r < REPS; r++) run(&impls[m], k, out));
-      printf(" %8.0f", (double)N * REPS / t / 1e6);
+      times[k] = REPEAT(REPS, run(&impls[m], k, out));
+      printf(" %8.0f", (double)N / times[k].seconds / 1e6);
     }
     printf("\n");
+    STATS(times);
   }
   return 0;
 }
