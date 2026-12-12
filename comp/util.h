@@ -33,6 +33,14 @@ constexpr u32 countof(const T (&)[N]) {
 
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// a Vec's storage grown to at least c elements of sz bytes; out of line, so
+// a push carries no growth code
+struct VecMem {
+  void* p;
+  u32 cap;
+};
+VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz);
+
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
 template <class T>
@@ -88,21 +96,9 @@ struct Vec {
     static_assert(IsRelocatable<T>::value, "Vec<T> requires trivially copyable or relocatable T");
     if (c <= cap)
       return;
-    if (c > 0x80000000u)
-      fatal("out of memory");
-    constexpr u32 initCap = sizeof(T) >= 16 ? 2 : sizeof(T) >= 8 ? 3
-                                              : sizeof(T) >= 4   ? 6
-                                                                 : 8;
-    u64 nc = cap ? (u64)cap * 2 : (u64)(c > initCap ? c : initCap);
-    while (nc < c)
-      nc *= 2;
-    if (nc > 0x80000000u)
-      nc = 0x80000000u;
-    T* np = (T*)realloc((void*)p, (size_t)nc * sizeof(T));
-    if (!np)
-      fatal("out of memory");
-    p = np;
-    cap = (u32)nc;
+    VecMem m = vecGrow((void*)p, cap, c, sizeof(T));
+    p = (T*)m.p;
+    cap = m.cap;
   }
   template <class U>
   void push(U&& v) {

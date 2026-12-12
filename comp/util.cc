@@ -17,6 +17,24 @@ void fatal(const char* fmt, ...) {
   exit(1);
 }
 
+VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) {
+  if (c > 0x80000000u)
+    fatal("out of memory");
+  // the first allocation fills a 24 to 32 byte chunk, or is the request
+  u32 initCap = sz >= 16 ? 2 : sz >= 8 ? 3
+                           : sz >= 4   ? 6
+                                       : 8;
+  u64 nc = cap ? (u64)cap * 2 : (u64)(c > initCap ? c : initCap);
+  while (nc < c)
+    nc *= 2;
+  if (nc > 0x80000000u)
+    nc = 0x80000000u;
+  void* np = realloc(p, (size_t)nc * sz);
+  if (!np)
+    fatal("out of memory");
+  return {np, (u32)nc};
+}
+
 Arena::~Arena() { reset(); }
 
 void Arena::reset() {
