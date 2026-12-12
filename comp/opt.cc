@@ -79,11 +79,13 @@ bool Opt::unary(Op o) {
   }
 }
 
-// !(a < b) is b <= a for integers, used when a compare feeds a boolean not
+// !(a < b) is b <= a for integers, !(a == b) is a != b for floats
 bool Opt::invert(Inst* c) {
   switch (c->op) {
   case Op::Eq: c->op = Op::Ne; return true;
   case Op::Ne: c->op = Op::Eq; return true;
+  case Op::FEq: c->op = Op::FNe; return true;
+  case Op::FNe: c->op = Op::FEq; return true;
   case Op::LtS: c->op = Op::LeS; break;
   case Op::LeS: c->op = Op::LtS; break;
   case Op::LtU: c->op = Op::LeU; break;
@@ -725,7 +727,7 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, c);
         return true;
       }
-      if (isK(i->args[1], 0) && isK(i->args[2], 1) && isCmp(c->op) && realUsers(c) == 1 && invert(c)) {
+      if (isK(i->args[1], 0) && isK(i->args[2], 1) && (isCmp(c->op) || isFCmp(c->op)) && realUsers(c) == 1 && invert(c)) {
         for (u32 k = c->users.n; k-- > 0;)
           if (c->users[k]->op == Op::DbgValue)
             clearDbg(c->users[k]);
@@ -1107,7 +1109,8 @@ bool Opt::simplifyInst(Inst* i) {
         return true;
       }
       // !cmp: invert a compare with no other users
-      if (i->op == Op::Xor && isK(b, 1) && isCmp(a->op) && realUsers(a) == 1 && invert(a)) {
+      if (((i->op == Op::Xor && isK(b, 1)) || (i->op == Op::Eq && isK(b, 0)) || (i->op == Op::Ne && isK(b, 1))) &&
+          (isCmp(a->op) || isFCmp(a->op)) && realUsers(a) == 1 && invert(a)) {
         for (u32 k = a->users.n; k-- > 0;)
           if (a->users[k]->op == Op::DbgValue)
             clearDbg(a->users[k]);
@@ -1809,7 +1812,8 @@ void Opt::ifConvert() {
   };
   auto retSide = [&](Block* s, Block* B, u32& cost, bool& hoistIt, Inst*& val) -> bool {
     Inst* t = s->term();
-    if (!t || t->op != Op::Ret || t->imm == RET_NEVER || t->args.n != 1 || t->args[0]->ty != IT_W)
+    if (!t || t->op != Op::Ret || t->imm == RET_NEVER || t->args.n != 1 ||
+        (t->args[0]->ty != IT_W && t->args[0]->ty != IT_F32 && t->args[0]->ty != IT_F64))
       return false;
     if (s->preds.n == 1 && s->preds[0] == B) {
       for (Inst* i : s->insts) {
@@ -1847,28 +1851,39 @@ void Opt::ifConvert() {
     u32 cost = 0, cost1 = 0;
     bool h0 = false, h1 = false;
     Inst *j0 = s0->term(), *j1 = s1->term(), *st0 = nullptr, *st1 = nullptr;
-    if ((M.features & FT_SELECT) && j0 && j1 && j0->op == Op::Ret && j1->op == Op::Ret) {
+    if (j0 && j1 && j0->op == Op::Ret && j1->op == Op::Ret) {
       Inst *v0 = nullptr, *v1 = nullptr;
-      if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1)) {
-        if (h0)
-          hoist(s0, B);
-        if (h1)
-          hoist(s1, B);
-        Inst *c = t->args[0], *r = v0;
-        if (v0 != v1) {
-          r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
-          addArg(r, c);
-          addArg(r, v0);
-          addArg(r, v1);
+      if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1) && v0->ty == v1->ty) {
+        Inst* c = t->args[0];
+        bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
+                     ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
+        if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm)) {
+          if (h0)
+            hoist(s0, B);
+          if (h1)
+            hoist(s1, B);
+          Inst* r = v0;
+          if (v0 != v1) {
+            if (isFmm) {
+              r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc);
+              addArg(r, c->args[0]);
+              addArg(r, c->args[1]);
+            } else {
+              r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+              addArg(r, c);
+              addArg(r, v0);
+              addArg(r, v1);
+            }
+          }
+          while (B->succs.n)
+            removeEdge(f, B, B->succs[0]);
+          removeUser(c, t);
+          t->args.clear();
+          t->op = Op::Ret;
+          t->tgt[0] = t->tgt[1] = nullptr;
+          addArg(t, r);
+          changed = true;
         }
-        while (B->succs.n)
-          removeEdge(f, B, B->succs[0]);
-        removeUser(c, t);
-        t->args.clear();
-        t->op = Op::Ret;
-        t->tgt[0] = t->tgt[1] = nullptr;
-        addArg(t, r);
-        changed = true;
       }
       continue;
     }
@@ -3688,7 +3703,8 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
     u32 n = m->imm ? 64u - (u32)__builtin_clzll((u64)m->imm) : 0u;
     return n < du ? n : du;
   }
-  case Op::Bitcast: return u->ty == IT_F32 ? 32 : W;
+  case Op::Bitcast: return u->ty == IT_F32 ? 32 : u->ty == IT_F16 ? 16
+                                                                  : W;
   case Op::DbgValue: return 0;
   default: return W;
   }

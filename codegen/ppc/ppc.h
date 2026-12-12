@@ -238,6 +238,10 @@ enum Op : u16 {
   XVDIVDP,  // d, a, b
   XVNEGSP,
   XVNEGDP,
+  XVABSSP,
+  XVABSDP,
+  XVSQRTSP,
+  XVSQRTDP,
   XSCVDPSPN,
   XSCVSPDPN,  // d, b
   XVMADDA,    // d, d, a, b: d = a * b + d; imm: doubles, aux 1: a * b - d (xvmsuba)
@@ -384,14 +388,8 @@ struct PPC : Target {
   bool dispFits(const MInst& m, i64 d) override;
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
-  bool reloadCopy(u32 d, u32 s, MInst& m) override {
-    if (ri.cls[d] != ri.cls[s])
-      return false;
-    m = ri.cls[d] == RC_VEC ? mR(VOR, d, s, s) : mMV(d, s);
-    if (ri.cls[d] == RC_FP)
-      m.op = P_FMV;
-    return true;
-  }
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool fullCopy(const MInst& m) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   // 32-bit: bcl 20,31 of jump tables and PC-relative addresses (pic);
   // 64-bit addresses are TOC-relative

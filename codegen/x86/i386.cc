@@ -243,7 +243,7 @@ bool X86::enableExt32(std::string_view name) {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE;
     vec.bytes = 16;
     vec.regs = 8;
-    vec.caps[4] = VC_FLOAT | VC_RED;
+    vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_RED;
   } else if (name == "sse2" || all) {
     ext = (ext & ~(u32)(EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41)) | EXT_SSE | EXT_SSE2;
     features = (features | FT_FMOVE) & ~(u32)FT_MADD;
@@ -252,7 +252,7 @@ bool X86::enableExt32(std::string_view name) {
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_USAT | VC_UMIN | VC_NARROW;
     vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_USAT | VC_SMIN | VC_NARROW;
     vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_WIDEN | VC_NARROW;
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_RED;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_RED;
     // splats beyond the 8 registers made at each use, as on x86-64
     vec.splatLocal = true;
     if (all) {
@@ -408,22 +408,73 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       put8(o.text, 0xF6);  // xor esi, esi
     }
     static const u8 kKrnlExit32[] = {
-        0x83, 0xE4, 0xC0,                               // and esp, -64
-        0x81, 0xEC, 0x40, 0x05, 0x00, 0x00,             // sub esp, 0x540 (1344)
-        0x89, 0xE7,                                     // mov edi, esp
-        0x31, 0xC0,                                     // xor eax, eax
-        0xB9, 0x50, 0x01, 0x00, 0x00,                   // mov ecx, 336 (dwords)
-        0xFC, 0xF3, 0xAB,                               // cld; rep stosd
-        0xC7, 0x44, 0x24, 0x04, 0x01, 0x00, 0x00, 0x00, // mov dword [esp+4], 1
-        0xC7, 0x44, 0x24, 0x10, 0x10, 0x00, 0x00, 0x00, // mov dword [esp+16], 16
-        0xC7, 0x44, 0x24, 0x14, 0x0F, 0x00, 0x00, 0x00, // mov dword [esp+20], 15
-        0xC6, 0x44, 0x24, 0x40, 0x05,                   // mov byte  [esp+64], 5 (kExit)
-        0x89, 0x74, 0x24, 0x5C,                         // mov dword [esp+92], esi (op_flags)
-        0x89, 0xE3,                                     // mov ebx, esp (ring)
-        0x31, 0xC9,                                     // xor ecx, ecx (flags=0)
-        0xB8, 0x01, 0x00, 0x00, 0x00,                   // mov eax, 1 (kRingEnter)
-        0xCD, 0x80,                                     // int 0x80
-        0xEB, 0xFE,                                     // jmp $
+        0x83,
+        0xE4,
+        0xC0,  // and esp, -64
+        0x81,
+        0xEC,
+        0x40,
+        0x05,
+        0x00,
+        0x00,  // sub esp, 0x540 (1344)
+        0x89,
+        0xE7,  // mov edi, esp
+        0x31,
+        0xC0,  // xor eax, eax
+        0xB9,
+        0x50,
+        0x01,
+        0x00,
+        0x00,  // mov ecx, 336 (dwords)
+        0xFC,
+        0xF3,
+        0xAB,  // cld; rep stosd
+        0xC7,
+        0x44,
+        0x24,
+        0x04,
+        0x01,
+        0x00,
+        0x00,
+        0x00,  // mov dword [esp+4], 1
+        0xC7,
+        0x44,
+        0x24,
+        0x10,
+        0x10,
+        0x00,
+        0x00,
+        0x00,  // mov dword [esp+16], 16
+        0xC7,
+        0x44,
+        0x24,
+        0x14,
+        0x0F,
+        0x00,
+        0x00,
+        0x00,  // mov dword [esp+20], 15
+        0xC6,
+        0x44,
+        0x24,
+        0x40,
+        0x05,  // mov byte  [esp+64], 5 (kExit)
+        0x89,
+        0x74,
+        0x24,
+        0x5C,  // mov dword [esp+92], esi (op_flags)
+        0x89,
+        0xE3,  // mov ebx, esp (ring)
+        0x31,
+        0xC9,  // xor ecx, ecx (flags=0)
+        0xB8,
+        0x01,
+        0x00,
+        0x00,
+        0x00,  // mov eax, 1 (kRingEnter)
+        0xCD,
+        0x80,  // int 0x80
+        0xEB,
+        0xFE,  // jmp $
     };
     for (u8 b : kKrnlExit32)
       put8(o.text, b);

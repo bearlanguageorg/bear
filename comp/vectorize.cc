@@ -831,11 +831,12 @@ struct Vectorizer : VecBase {
                          (c & VC_LOGIC);
     case Op::FAdd:
     case Op::FSub:
-    case Op::FNeg: return ft && (c & VC_FADD);
+    case Op::FNeg:
+    case Op::FAbs: return ft && (c & VC_FADD);
     case Op::FMul: return ft && ((c & VC_FMUL) || (dotOnly() && dotTerm(x)));
-    // refined estimates only with -ffast-math (no square root otherwise)
+    // refined estimates only with -ffast-math, exact square root with VC_FSQRT
     case Op::FDiv: return ft && ((c & VC_FDIV) || (M.fast && (c & VC_FAPPROX)));
-    case Op::FSqrt: return ft && M.fast && (c & VC_FAPPROX);
+    case Op::FSqrt: return ft && ((c & VC_FSQRT) || (M.fast && (c & VC_FAPPROX)));
     case Op::FMin: return ft && (c & VC_FMIN);
     case Op::FMax: return f16Max ? (x->ty == IT_F16 && (c & VC_SMIN)) : (ft && (c & VC_FMIN));
     // integer lanes of the float lanes' width: signed (VC_CVT), IToF of
@@ -3904,7 +3905,8 @@ struct Vectorizer : VecBase {
       addArg(cnt, make(J, Op::Phi, IT_W, c1, k(G, steps)));
       latch = J;
     }
-    Block* lxit = fl ? block() : exit;
+    bool wred = whole && !fl && hasDep();
+    Block* lxit = (fl || wred) ? block() : exit;
     if (counted) {
       condbr(latch, make(latch, Op::LtU, IT_W, ki1, trips), b, lxit);
       addArg(ki, zero);
@@ -3930,6 +3932,35 @@ struct Vectorizer : VecBase {
         wout.push(w);
       }
       br(lxit, exit);
+    } else if (wred) {
+      wout.resize(reds.n);
+      Inst* total = make(lxit, Op::Sub, IT_W, vi1, i);
+      for (u32 q = 0; q < reds.n; q++) {
+        Red& r = reds[q];
+        if (r.dep == ~0u)
+          continue;
+        Inst* sp = make(lxit, Op::VRed, IT_W, acc[q], lv);
+        sp->imm = (i64)Op::Add;
+        Inst* w0 = r.pre ? make(lxit, Op::Sub, IT_W, lv, k(lxit, 1)) : lv;
+        Inst* w = make(lxit, Op::Sub, lane, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
+        Inst* sw = make(lxit, Op::VRed, IT_W, make(lxit, Op::Mul, lane, acc[r.dep], w), lv);
+        sw->imm = (i64)Op::Add;
+        Inst* ta = make(lxit, Op::Mul, IT_W, total, reds[r.dep].wide);
+        Inst* tp = make(lxit, Op::Mul, IT_W, sp, lv);
+        wout[q] = make(lxit, Op::Add, IT_W, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
+      }
+      for (u32 q = 0; q < reds.n; q++) {
+        Red& r = reds[q];
+        if (r.dep != ~0u)
+          continue;
+        u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
+        Inst* s = make(lxit, Op::VRed, ty, acc[q], lv);
+        s->imm = (i64)comb(r);
+        if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
+          s = make(lxit, Op::And, IT_W, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
+        wout[q] = make(lxit, r.op->op, ty, r.wide, s);
+      }
+      br(lxit, exit);
     }
     Inst* e = make(exit, Op::Phi, IT_W);
     addArg(e, i);
@@ -3946,19 +3977,20 @@ struct Vectorizer : VecBase {
         Inst* o = acc[q * c + j];
         addArg(ph[q * c + j], in[q * c + j]);
         addArg(ph[q * c + j], o);
-        if (!fl) {
+        if (!fl && !wred) {
           Inst* x = make(exit, Op::Phi, ph[q * c + j]->ty);
           addArg(x, in[q * c + j]);
           addArg(x, o);
           xs.push(x);
         }
       }
-    for (u32 q = 0; fl && q < reds.n; q++) {
-      reds[q].wide = make(exit, Op::Phi, IT_W, reds[q].wide, wout[q]);
+    for (u32 q = 0; (fl || wred) && q < reds.n; q++) {
+      u8 ty = isFloat(reds[q]) ? reds[q].phi->ty : (u8)IT_W;
+      reds[q].wide = make(exit, Op::Phi, ty, reds[q].wide, wout[q]);
       // the partial vectors after it reduce per vector onto the word
       reds[q].acc = whole ? reds[q].wide : splatK(zeroSplat, 0);
     }
-    for (u32 q = 0; !fl && q < reds.n; q++) {
+    for (u32 q = 0; !fl && !wred && q < reds.n; q++) {
       Red& r = reds[q];
       for (u32 w = 1; w < c; w *= 2)
         for (u32 j = 0; j + w < c; j += 2 * w)
@@ -4009,8 +4041,9 @@ struct Vectorizer : VecBase {
     openStreams(i);
     // accumulators: lanes from the identity (fixed width, narrow sums), or
     // the initial word (scalable units, which reduce each vector)
+    bool dep = hasDep();
     for (Red& r : reds) {
-      r.acc = U.bytes || flushAt || isFloat(r) ? ident(r) : use(r.phi->args[1 - pb], G);
+      r.acc = U.bytes || flushAt || isFloat(r) || dep ? ident(r) : use(r.phi->args[1 - pb], G);
       r.wide = pl ? r.phi : use(r.phi->args[1 - pb], cur);
     }
     if (inds.n)
@@ -4021,7 +4054,7 @@ struct Vectorizer : VecBase {
     for (Red& r : reds)
       fsum |= isFloat(r);
     if (!U.bytes) {
-      if (flushAt || fsum)
+      if (flushAt || fsum || dep)
         loop(cur, i, 1, true);
       loop(cur, i, 0, true);
     } else {
@@ -5582,7 +5615,10 @@ struct SLP {
     return nullptr;
   }
 
-  static bool pairableOp(Op o) { return o == Op::FAdd || o == Op::FSub || o == Op::FMul || o == Op::FNeg; }
+  bool pairableOp(Op o) const {
+    return o == Op::FAdd || o == Op::FSub || o == Op::FMul || o == Op::FNeg || o == Op::FAbs ||
+           (o == Op::FSqrt && (M.vec.caps[5] & VC_FSQRT));
+  }
 
   i32 build(Inst* v0, Inst* v1, u32 depth, i32& sc, i32& vc) {
     if (Inst* r = findPair(v0, v1)) {
@@ -5622,7 +5658,7 @@ struct SLP {
     }
     if (depth && v0->bb == B && v1->bb == B) {
       if (v0->op == v1->op && pairableOp(v0->op)) {
-        if (v0->op == Op::FNeg) {
+        if (v0->op == Op::FNeg || v0->op == Op::FAbs || v0->op == Op::FSqrt) {
           i32 l = build(v0->args[0], v1->args[0], depth - 1, sc, vc);
           sc += 2;
           vc += 1;

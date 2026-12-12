@@ -58,6 +58,10 @@ static constexpr VecForm vecForms[] = {
     {::Op::FDiv, VL_F64, VS_BIN, XVDIVDP},
     {::Op::FNeg, VL_F32, VS_UN, XVNEGSP},
     {::Op::FNeg, VL_F64, VS_UN, XVNEGDP},
+    {::Op::FAbs, VL_F32, VS_UN, XVABSSP},
+    {::Op::FAbs, VL_F64, VS_UN, XVABSDP},
+    {::Op::FSqrt, VL_F32, VS_UN, XVSQRTSP},
+    {::Op::FSqrt, VL_F64, VS_UN, XVSQRTDP},
     {::Op::Add, VL_8, VS_BIN, VADDUBM},
     {::Op::Add, VL_16, VS_BIN, VADDUHM},
     {::Op::Add, VL_32, VS_BIN, VADDUWM},
@@ -2000,6 +2004,12 @@ struct Sel : ISel {
     case ::Op::FNeg: {
       u32 ra = reg(a);
       put(mR(VXOR, v(i), ra, signMask()));
+      break;
+    }
+    case ::Op::FAbs: {
+      u32 ra = reg(a), s = signMask(), m = newV(RC_VEC);
+      put(mR(VNOR, m, s, s));
+      put(mR(VAND, v(i), ra, m));
       break;
     }
     default: fatal("internal: no VSX form of vector '%s'", opName(i->op));

@@ -215,6 +215,8 @@ static const char* names[] = {
     "pabsw",
     "pabsd",
     "pabsq",
+    "sqrtps",
+    "sqrtpd",
     "pminsb",
     "pminsd",
     "pminuw",
@@ -406,7 +408,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT | VC_NARROW;
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
   elfAbsWord = 1;   // R_X86_64_64
@@ -720,7 +722,9 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FDIV:
   case FSQRT:
   case DIVPS:
-  case DIVPD: s.cls = OC_FDIV; break;
+  case DIVPD:
+  case SQRTPS:
+  case SQRTPD: s.cls = OC_FDIV; break;
   case UCOMI:
     s.cls = OC_FADD;
     s.defs.push(FLAGS);
@@ -1304,8 +1308,8 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
     vec.caps[2] |= VC_NARROW;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "avx2") {
@@ -1318,8 +1322,8 @@ bool X86::enableExt64(std::string_view name) {
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
@@ -2875,6 +2879,8 @@ struct X64Emitter : Emitter {
     case PABSW:
     case PABSD:
     case PABSQ: vx(m, 0x66, 2, (u8)(0x1C + (m.op - PABSB)), r0, 0, r1, false); break;
+    case SQRTPS: vx(m, 0, 1, 0x51, r0, 0, r1, false); break;
+    case SQRTPD: vx(m, 0x66, 1, 0x51, r0, 0, r1, false); break;
     case PMINSB:
     case PMINSD:
     case PMINUW:

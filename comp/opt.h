@@ -111,11 +111,26 @@ struct Opt {
     case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
     case Op::RemU: {
       u32 r = x->imm ? (u32)x->imm : W, a = arg(0), b = arg(1);
+      if (isC(x->args[1])) {
+        u32 w = x->imm ? (u32)x->imm : W;
+        u64 dv = (u64)x->args[1]->imm & (w >= 64 ? ~0ull : (1ull << w) - 1);
+        if (dv > 0) {
+          u64 m = dv - 1;
+          u32 bw = m ? 64u - (u32)__builtin_clzll(m) : 0u;
+          if (bw < r)
+            r = bw;
+        }
+      }
       if (a < r)
         r = a;
       if (b < r)
         r = b;
       return r;
+    }
+    case Op::Bitcast: {
+      u8 st = x->args[0]->ty;
+      return st == IT_F32 ? (32 < W ? 32 : W) : st == IT_F16 ? (16 < W ? 16 : W)
+                                                             : W;
     }
     case Op::Load:
     case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;

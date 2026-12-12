@@ -3415,10 +3415,11 @@ bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i6
   }
 }
 
-// the value type of a word or float access of its full width, else IT_VOID
+// the value type of a word (or narrow integer load) or full-width float access, else IT_VOID
 u8 Opt::accessTy(Inst* i) {
   u8 ty = i->op == Op::Load ? i->ty : i->args[1]->ty;
-  bool ok = isFloatTy(ty) ? floatBits(ty) == i->size * 8u : ty == IT_W && i->size * 8u == M.wordBits;
+  bool ok = isFloatTy(ty) ? floatBits(ty) == i->size * 8u
+                          : ty == IT_W && i->size && (i->op == Op::Load ? i->size * 8u <= M.wordBits : i->size * 8u == M.wordBits);
   return ok ? ty : (u8)IT_VOID;
 }
 

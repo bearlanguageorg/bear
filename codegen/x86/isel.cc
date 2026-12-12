@@ -3224,11 +3224,29 @@ struct Sel : ISel {
       vbin(PXOR, v(i), ra, sm);
       break;
     }
+    case ::Op::FAbs: {
+      if (m32 && !mmx() && !(unit & EXT_SSE2)) {
+        u32 ra = reg(a), s = newV(RC_VEC), sm = newV(RC_VEC);
+        put(poolLoad(LDF, s, 0x7fffffffu, 4));
+        put(mRRi(PSHUFD, sm, s, 0));
+        vbin(PAND, v(i), ra, sm);
+        break;
+      }
+      u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
+      vshift(f64 ? PSRLQ : PSRLD, sm, o, 1);
+      vbin(PAND, v(i), ra, sm);
+      break;
+    }
     // 3DNow! estimates (-ffast-math): a * 1/b, x * 1/sqrt(x) (0 where x <= 0:
     // IEEE estimates, as qemu's, are infinite for 0), a * 1/sqrt(x) of an
     // FSqrt only this division takes, 1/b and 1/sqrt(x) without the product
     case ::Op::FDiv:
     case ::Op::FSqrt: {
+      if (i->op == ::Op::FSqrt && fl && !(unit & EXT_3DNOW)) {
+        u32 ra = reg(a);
+        put(vm(mRR(f64 ? SQRTPD : SQRTPS, v(i), ra)));
+        break;
+      }
       if (!fl || f64 || !(unit & EXT_3DNOW))
         fatal("internal: x86 vector '%s' of this lane type", opName(i->op));
       if (rsqrtOf(i))

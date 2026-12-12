@@ -84,6 +84,7 @@ static const VecForm sveForms[] = {
     {::Op::Not, VL_INT, VS_UN, ZNOT},
     {::Op::Neg, VL_INT, VS_UN, ZNEG},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, ZFNEG},
+    {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, ZFABS},
     {::Op::Shl, VL_INT, VS_SHIFT, ZLSL},
     {::Op::ShrL, VL_INT, VS_SHIFT, ZLSR},
     {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
@@ -870,10 +871,10 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
-  // a logical op with a single-use Not operand -> bic / orn
+  // a logical op with a single-use Not operand -> bic / orn / eon
   Inst* fusedNot(Inst* i) {
-    if (i->ty != IT_W || (i->op != ::Op::And && i->op != ::Op::Or) || (i->id < folded.n && folded[i->id]) ||
-        (i->id < insAt.n && insAt[i->id]))
+    if (i->ty != IT_W || (i->op != ::Op::And && i->op != ::Op::Or && i->op != ::Op::Xor) ||
+        (i->id < folded.n && folded[i->id]) || (i->id < insAt.n && insAt[i->id]))
       return nullptr;
     for (u32 k = 0; k < 2; k++) {
       Inst *n = i->args[k], *o = i->args[1 - k];
@@ -919,10 +920,26 @@ struct Sel : ISel {
     k = kr;
     return true;
   }
-  // the shift by a constant of an add, sub or logical op (shifted register)
+  // the shift by a constant of an add, sub, logical, neg or not op (shifted register)
   Inst* fusedShift(Inst* s) {
     if (s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
       return nullptr;
+    if (s->op == ::Op::Neg || s->op == ::Op::Not) {
+      if (fusedNotOf(s) || fusedSelOp(s))
+        return nullptr;
+      Inst* m = s->args[0];
+      bool rot = m->op == ::Op::RotL || m->op == ::Op::RotR;
+      if (rot) {
+        if (s->op == ::Op::Neg || (m->imm != 64 && !(m->imm == 32 && low32(s))))
+          return nullptr;
+      } else if (m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA)
+        return nullptr;
+      u32 bits = rot ? (u32)m->imm : 64u;
+      if (!isC(m->args[1]) || !(m->args[1]->imm & (bits - 1)) || m->bb != s->bb || realUsers(m) != 1 ||
+          (m->id < folded.n && folded[m->id]))
+        return nullptr;
+      return m;
+    }
     if (s->op != ::Op::Add && s->op != ::Op::Sub && s->op != ::Op::And && s->op != ::Op::Or && s->op != ::Op::Xor)
       return nullptr;
     if (fusedProduct(s) || fusedNot(s) || fusedSelOp(s))
@@ -2485,7 +2502,9 @@ struct Sel : ISel {
         if (Inst* n = fusedNot(i)) {
           Inst* o = n == b ? a : b;
           u32 rn = reg(o), rm = reg(n->args[0]);
-          put(mR(op == AND ? BIC : ORN, v(i), rn, rm));
+          put(mR(op == AND ? BIC : op == ORR ? ORN
+                                             : EON,
+                 v(i), rn, rm));
           break;
         }
         // x & ((1 << n) - 1) -> x & ~(-1 << n)
@@ -2717,6 +2736,14 @@ struct Sel : ISel {
         put(x);
         break;
       }
+      if (Inst* s = fusedShift(i)) {
+        u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
+                                                               : 2u;
+        MInst x = mR(SUB, v(i), XZR, reg(s->args[0]));
+        x.imm = (s->args[1]->imm & 63) | sh << 8;
+        put(x);
+        break;
+      }
       if (folded[a->id] == F_COND)
         condOp(i, nullptr, a);
       else
@@ -2734,8 +2761,24 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not:
-      if (!fusedNotOf(i) && !fusedSelOp(i))
-        put(mR(ORN, v(i), XZR, reg(a)));
+      if (!fusedNotOf(i) && !fusedSelOp(i)) {
+        if (Inst* s = fusedShift(i)) {
+          bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
+          u32 bits = rot ? (u32)s->imm : 64u;
+          u32 amt = (u32)s->args[1]->imm & (bits - 1);
+          if (s->op == ::Op::RotL)
+            amt = (bits - amt) & (bits - 1);
+          u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
+                          : s->op == ::Op::ShrL  ? 1u
+                                                 : 2u;
+          MInst x = mR(ORN, v(i), XZR, reg(s->args[0]));
+          x.imm = amt | sh << 8;
+          x.aux = rot && bits == 32;
+          put(x);
+        } else {
+          put(mR(ORN, v(i), XZR, reg(a)));
+        }
+      }
       break;
     case ::Op::Eq:
     case ::Op::Ne:

@@ -217,6 +217,10 @@ static const char* names[] = {
     "xvdivdp",
     "xvnegsp",
     "xvnegdp",
+    "xvabssp",
+    "xvabsdp",
+    "xvsqrtsp",
+    "xvsqrtdp",
     "xscvdpspn",
     "xscvspdpn",
     "xvmadda",
@@ -620,12 +624,16 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
   case FDIV:
   case FSQRT:
   case XVDIVSP:
-  case XVDIVDP: s.cls = OC_FDIV; break;
+  case XVDIVDP:
+  case XVSQRTSP:
+  case XVSQRTDP: s.cls = OC_FDIV; break;
   case MTVSRD:
   case MFVSRD:
   case MTVSRWZ:
   case XVNEGSP:
   case XVNEGDP:
+  case XVABSSP:
+  case XVABSDP:
   case XSCVDPSPN:
   case XSCVSPDPN:
   case XXSPLTW:
@@ -789,7 +797,7 @@ bool PPC::enableExt(std::string_view name) {
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_SMIN | VC_UMIN | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA;
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
     vec.permPart = vec.unpack = vec.earlyUnroll = vec.slp = true;
@@ -801,6 +809,19 @@ bool PPC::enableExt(std::string_view name) {
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u) | (k < 2 ? (u32)VC_NARROW : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
+}
+
+bool PPC::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (ri.cls[d] != ri.cls[s])
+    return false;
+  m = ri.cls[d] == RC_VEC ? mR(VOR, d, s, s) : mMV(d, s);
+  if (ri.cls[d] == RC_FP)
+    m.op = P_FMV;
+  return true;
+}
+
+bool PPC::fullCopy(const MInst& m) {
+  return m.op == P_FMV || (m.op == VOR && m.r[1] == m.r[2]);
 }
 
 bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
@@ -1397,9 +1418,13 @@ struct PpcEmitter : Emitter {
     }
     case XVNEGSP:
     case XVNEGDP:
+    case XVABSSP:
+    case XVABSDP:
+    case XVSQRTSP:
+    case XVSQRTDP:
     case XSCVDPSPN:
     case XSCVSPDPN: {
-      static const u16 xo[] = {441, 505, 267, 331};
+      static const u16 xo[] = {441, 505, 409, 473, 139, 203, 267, 331};
       u32 t = vsr(d), xb = vsr(a);
       b32(60u << 26 | (t & 31) << 21 | (xb & 31) << 11 | (u32)xo[m.op - XVNEGSP] << 2 | (xb >> 5) << 1 | t >> 5);
       break;

@@ -583,6 +583,7 @@ enum VecCap : u32 {
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
   VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
+  VC_FSQRT = 1u << 28,   // exact IEEE-754 FSqrt of float lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

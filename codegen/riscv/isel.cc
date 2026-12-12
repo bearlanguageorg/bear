@@ -90,6 +90,8 @@ static const VecForm vecForms[] = {
     {::Op::FMin, VL_FLOAT | VL_F16, VS_BIN, VFMIN_VV},
     {::Op::FMax, VL_FLOAT | VL_F16, VS_BIN, VFMAX_VV},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_SELF, VFSGNJN_VV},
+    {::Op::FAbs, VL_FLOAT | VL_F16, VS_SELF, VFSGNJX_VV},
+    {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, VFSQRT_V},
 };
 // with the scalar of a splat right operand, and of a left one (commutative or reversed)
 struct VxForm {

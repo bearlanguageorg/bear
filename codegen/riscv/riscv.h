@@ -221,6 +221,8 @@ enum Op : u16 {
   VFMIN_VV,
   VFMAX_VV,
   VFSGNJN_VV,
+  VFSGNJX_VV,
+  VFSQRT_V,
   VFADD_VF,
   VFSUB_VF,
   VFRSUB_VF,
@@ -449,14 +451,8 @@ struct RISCV : Target {
   }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
-  bool reloadCopy(u32 d, u32 s, MInst& m) override {
-    if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)
-      return false;
-    m = mMV(d, s);
-    if (ri.cls[d] == RC_FP)
-      m.op = P_FMV;
-    return true;
-  }
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool fullCopy(const MInst& m) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override {
     return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX);

@@ -193,6 +193,8 @@ const OpInfo info[] = {
     {"vfmin.vv", F_V, 0x57, 1, 0x04},
     {"vfmax.vv", F_V, 0x57, 1, 0x06},
     {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
+    {"vfsgnjx.vv", F_V, 0x57, 1, 0x0A},
+    {"vfsqrt.v", F_VM, 0x57, 1, 0x13, 0},
     {"vfadd.vf", F_V, 0x57, 5, 0x00},
     {"vfsub.vf", F_V, 0x57, 5, 0x02},
     {"vfrsub.vf", F_V, 0x57, 5, 0x27},
@@ -431,7 +433,7 @@ bool RISCV::enableExt(std::string_view name) {
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
                                 (ext & EXT_XTHEADVECTOR ? 0u : (u32)VC_CVT);
   }
   // vector rotates
@@ -451,7 +453,7 @@ bool RISCV::enableExt(std::string_view name) {
   if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFHMIN))
     vec.caps[4] |= VC_HALF;
   if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFH))
-    vec.caps[6] = VC_FLOAT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
     ext |= EXT_C;
@@ -541,7 +543,8 @@ RISCV::RISCV(bool krnl) {
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
   for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
+    if (m.r[j] != ZERO)
+      defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
   switch (m.op) {
@@ -673,7 +676,8 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case FSQRT:
   case VFDIV_VV:
   case VFDIV_VF:
-  case VFRDIV_VF: s.cls = OC_FDIV; break;
+  case VFRDIV_VF:
+  case VFSQRT_V: s.cls = OC_FDIV; break;
   case P_FMV: s.cls = OC_FADD; break;
   case VSETVLI:
     s.cls = OC_ALU;
@@ -731,6 +735,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VFMIN_VV:
   case VFMAX_VV:
   case VFSGNJN_VV:
+  case VFSGNJX_VV:
   case VFADD_VF:
   case VFSUB_VF:
   case VFRSUB_VF:
@@ -787,6 +792,21 @@ MInst RISCV::spillStore(u32 reg, u32 slot, u8 cls) {
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
+}
+
+bool RISCV::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (ri.cls[d] != ri.cls[s] || ri.cls[d] == RC_VEC)
+    return false;
+  if (m.op != LD && m.op != FLD)
+    return false;
+  m = mMV(d, s);
+  if (ri.cls[d] == RC_FP)
+    m.op = P_FMV;
+  return true;
+}
+
+bool RISCV::fullCopy(const MInst& m) {
+  return m.op == P_FMV || m.op == VMV1R_V;
 }
 
 bool RISCV::isCopy(const MInst& m, u32& d, u32& s) {

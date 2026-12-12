@@ -15,6 +15,7 @@ static const char* names[] = {
     "eor",
     "orn",
     "bic",
+    "eon",
     "mul",
     "sdiv",
     "udiv",
@@ -169,6 +170,7 @@ static const char* names[] = {
     "not.z",
     "neg.z",
     "fneg.z",
+    "fabs.z",
     "mul.z",
     "fdiv.z",
     "movprfx",
@@ -245,6 +247,7 @@ static const u32 rOps[] = {
     0xCA000000,
     0xAA200000,
     0x8A200000,
+    0xCA200000,
     0x9B007C00,
     0x9AC00C00,
     0x9AC00800,
@@ -319,7 +322,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.slp = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
@@ -475,6 +478,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case EOR:
   case ORN:
   case BIC:
+  case EON:
     s.cls = (m.imm >> 8) || (m.imm & 63) > 4 ? OC_SHIFT : OC_ALU;
     break;
   case LSLV:
@@ -720,6 +724,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ZRED: pred(OC_VALU); break;
   case ZMUL: pred(OC_VMUL); break;
   case ZFNEG:
+  case ZFABS:
   case ZFMLA:
   case ZFADDV: pred(OC_VFP); break;
   case ZFDIV: pred(OC_FDIV); break;
@@ -796,6 +801,10 @@ bool ARM::reloadCopy(u32 d, u32 s, MInst& m) {
   return false;
 }
 
+bool ARM::fullCopy(const MInst& m) {
+  return (m.op == VORR || m.op == ZORR) && m.r[1] == m.r[2];
+}
+
 MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   MInst m = mR(ADDLSL, d, base, index);
   m.imm = shift;
@@ -825,7 +834,7 @@ bool ARM::enableExt(std::string_view name) {
   if (name == "all" || name == "fp16") {
     features |= FT_F16;
     ext |= EXT_FP16;
-    vec.caps[6] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   }
   if (name == "fp16")
     return true;
@@ -1121,6 +1130,7 @@ struct A64Emitter : Emitter {
     case EOR:
     case ORN:
     case BIC:
+    case EON:
       b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
           (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -1456,8 +1466,9 @@ struct A64Emitter : Emitter {
     }
     case ZNOT:
     case ZNEG:
-    case ZFNEG: {
-      static const u32 base[] = {0x041EA000, 0x0417A000, 0x041DA000};
+    case ZFNEG:
+    case ZFABS: {
+      static const u32 base[] = {0x041EA000, 0x0417A000, 0x041DA000, 0x041CA000};
       b32(base[m.op - ZNOT] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }

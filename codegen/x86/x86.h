@@ -308,6 +308,8 @@ enum Op : u16 {
   PABSW,
   PABSD,
   PABSQ,
+  SQRTPS,
+  SQRTPD,
   PMINSB,
   PMINSD,
   PMINUW,

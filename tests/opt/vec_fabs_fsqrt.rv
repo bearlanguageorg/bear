@@ -1,0 +1,66 @@
+// exit: 0
+// loop and SLP vectorization of exact IEEE-754 fabs and sqrt (f32 and f64)
+// ir-target: x86-64
+// ir: fsqrt
+// modes: ext
+fn vfabs_f32(*f32 dst, *f32 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = abs(src[i]);
+}
+
+fn vfabs_f64(*f64 dst, *f64 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = abs(src[i]);
+}
+
+fn vsqrt_f32(*f32 dst, *f32 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = sqrt(src[i]);
+}
+
+fn vsqrt_f64(*f64 dst, *f64 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = sqrt(src[i]);
+}
+
+fn slp_pair(*f64 dst, *f64 src) {
+    dst[0] = sqrt(abs(src[0]));
+    dst[1] = sqrt(abs(src[1]));
+}
+
+pub fn isize main() {
+    [17]f32 a32, b32;
+    [17]f64 a64, b64;
+    for (isize i = 0; i < 17; i += 1) {
+        f64 v = (i as f64 + 1.0) * (i as f64 + 1.0);
+        a64[i] = if ((i & 1) != 0) -v else v;
+        a32[i] = a64[i] as f32;
+    }
+    a64[0] = -0.0;
+    a32[0] = -0.0;
+    vfabs_f32(&b32[0], &a32[0], 17);
+    vfabs_f64(&b64[0], &a64[0], 17);
+    u32 z32 = bitcast(b32[0]);
+    u64 z64 = bitcast(b64[0]);
+    if (z32 != 0 || z64 != 0)
+        return 1;
+    for (isize i = 1; i < 17; i += 1) {
+        f64 e = (i as f64 + 1.0) * (i as f64 + 1.0);
+        if (b32[i] != e as f32 || b64[i] != e)
+            return 2;
+    }
+    vsqrt_f32(&a32[0], &b32[0], 17);
+    vsqrt_f64(&a64[0], &b64[0], 17);
+    if (a32[0] != 0.0 || a64[0] != 0.0)
+        return 3;
+    for (isize i = 1; i < 17; i += 1) {
+        f64 e = i as f64 + 1.0;
+        if (a32[i] != e as f32 || a64[i] != e)
+            return 4;
+    }
+    [2]f64 p = [-9.0, -25.0], q;
+    slp_pair(&q[0], &p[0]);
+    if (q[0] != 3.0 || q[1] != 5.0)
+        return 5;
+    0
+}
