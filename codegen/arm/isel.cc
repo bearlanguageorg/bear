@@ -204,14 +204,19 @@ struct Sel : ISel {
         }
       }
     // skip splats whose only real users were absorbed into rshrn / uqxtn
+    // (the rounding and clamp constants, not a splat that is narrowed itself)
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->dead || i->op != ::Op::VSplat || !realUsers(i))
           continue;
         bool all = true;
-        for (Inst* u : i->users)
-          if (u->op != ::Op::DbgValue && !vshrnSkip[u->id])
-            all = false;
+        for (Inst* u : i->users) {
+          if (u->op == ::Op::DbgValue)
+            continue;
+          all &= vshrnSkip[u->id] && vshrnInfo[u->id].src != i;
+          for (Inst* w : u->users)
+            all &= vshrnInfo[w->id].src != i;
+        }
         if (all)
           vshrnSkip[i->id] = 1;
       }

@@ -4,7 +4,8 @@
 // removed; abs of a value whose low half alone is read takes the sign of the
 // whole; a compare of byte loads as the carry of adc/sbb reads no wider
 // memory operand; the address matcher leaves the sum that takes a compare as
-// its carry whole; an access replaced in one block is not available to the next
+// its carry whole; an access replaced in one block is not available to the next;
+// AArch64 keeps the splat a narrowing shift (shrn) reads
 i32 g1 = -1;
 i16 g7 = 0;
 i8 g10 = -128;
@@ -25,6 +26,8 @@ struct S {
 
 S s, t;
 u64 h;
+u64 gx = 0x1ff;
+[32]u8 gn;
 
 fn u64 signXor() {
     g1 ^= 1;
@@ -63,6 +66,11 @@ fn copy() {
     h += ((1 > s.b) || (s.b < 1)) as u64;
 }
 
+fn narrowSplat(*u8 a, u64 x, isize n) {
+    for (isize i = 1; i < n; i += 1)
+        a[i] = (x >> 1) as u8;
+}
+
 fn isize main() {
     isize bad = 0;
     if (signXor() != 0xfffffffffffffffe)
@@ -87,6 +95,12 @@ fn isize main() {
     copy();
     if (h != 2)
         bad |= 128;
+    narrowSplat(&gn[15], gx, 8);
+    for (isize i = 1; i < 8; i += 1)
+        if (gn[15 + i] != 0xff)
+            bad |= 256;
+    if (gn[15] != 0 || gn[23] != 0)
+        bad |= 256;
     if (bad != 0)
         return bad;
     42
