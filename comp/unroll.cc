@@ -774,7 +774,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       }
     }
     u32 rs = u.streams();
-    i32 room = (i32)m.addr.intRegs - loopValues(f, u.in, (m.features & FT_INDEXED) != 0, rs != 0);
+    i32 room = (i32)m.addr.intRegs - loopValues(f, u.in, (m.features & FT_INDEXED) != 0, false);
     if (rs) {
       while (K >= 2 && (i32)((K - 1) * rs) > room)
         K /= 2;

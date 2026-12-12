@@ -2150,6 +2150,11 @@ struct Holds {
   Vec<u32> uses, defs;
   Holds(const MFunc& fn, Target& t) : f(fn), T(t) { slot.resize(NPHYS); }
   void reset() { slot.fill(-1); }
+  void clobberCall() {
+    for (u32 r = 0; r < NPHYS; r++)
+      if (slot[r] >= 0 && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
+        forget(r);
+  }
   void forget(u32 r) {
     slot[r] = -1;
     for (u32 a : T.ri.alias[r])
@@ -2176,7 +2181,7 @@ struct Holds {
     defs.clear();
     instOperands(T, f, m, uses, defs, clobber);
     if (clobber)
-      reset();
+      clobberCall();
     for (u32 d : defs)
       if (d < NPHYS)
         forget(d);
@@ -2417,6 +2422,19 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       copy[active[i]] = -1;
     activeN = 0;
   };
+  auto clobberCallCopy = [&]() {
+    u32 k = 0;
+    for (u32 i = 0; i < activeN; i++) {
+      u16 a = active[i];
+      u32 b = (u32)copy[a];
+      if (!T.ri.calleeSaved.has(a) || T.ri.vecClobbered.has(a) ||
+          !T.ri.calleeSaved.has(b) || T.ri.vecClobbered.has(b))
+        copy[a] = -1;
+      else
+        active[k++] = a;
+    }
+    activeN = k;
+  };
   auto setCopy = [&](u32 cd, u32 cs, const MInst& m) {
     if (copy[cd] < 0)
       active[activeN++] = (u16)cd;
@@ -2486,11 +2504,10 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
           defs.clear();
           instOperands(T, f, m, uses, defs, clobber);
           if (clobber)
-            resetCopy();
-          else
-            for (u32 d : defs)
-              if (d < NPHYS)
-                killCopy(d);
+            clobberCallCopy();
+          for (u32 d : defs)
+            if (d < NPHYS)
+              killCopy(d);
         }
         if (dropped)
           mb.insts[w] = m;
@@ -2561,17 +2578,16 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         defs.clear();
         instOperands(T, f, m, uses, defs, clobber);
         if (clobber) {
-          h.reset();
+          h.clobberCall();
           if (activeN)
-            resetCopy();
-        } else {
-          for (u32 d : defs)
-            if (d < NPHYS) {
-              h.forget(d);
-              if (activeN)
-                killCopy(d);
-            }
+            clobberCallCopy();
         }
+        for (u32 d : defs)
+          if (d < NPHYS) {
+            h.forget(d);
+            if (activeN)
+              killCopy(d);
+          }
       }
       out.push(m);
     }

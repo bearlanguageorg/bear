@@ -6,7 +6,7 @@
 // asm: sbbi	rax <- rax, -1
 // asm: subi	rdi <- rdi, 1
 // asm: cmov	rdi <- rdi, rsi, 2
-// asm: cmov	rdi <- rdi, r9, 8
+// asm: cmov	r9 <- r9, rdi, 9
 // modes: soft ext
 
 pub fn i32 sub_lt0_32(i32 a, i32 b) {

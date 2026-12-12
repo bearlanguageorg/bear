@@ -1194,12 +1194,14 @@ struct A64Emitter : Emitter {
     }
     // aux: the 32-bit form (sf clear)
     case CMP: b32((m.aux ? 0x6B00001F : 0xEB00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
-    case CMPI:
-      if (m.imm < 0)
-        b32((m.aux ? 0x3100001F : 0xB100001F) | (u32)(-m.imm) << 10 | E(m.r[0]) << 5);
-      else
-        b32((m.aux ? 0x7100001F : 0xF100001F) | (u32)m.imm << 10 | E(m.r[0]) << 5);
+    case CMPI: {
+      u64 a = m.imm < 0 ? (u64)(-m.imm) : (u64)m.imm;
+      u32 sh = a >= 4096 ? 1u << 22 : 0u;
+      u32 imm = (u32)(a >= 4096 ? a >> 12 : a);
+      u32 base = m.imm < 0 ? (m.aux ? 0x3100001F : 0xB100001F) : (m.aux ? 0x7100001F : 0xF100001F);
+      b32(base | sh | imm << 10 | E(m.r[0]) << 5);
       break;
+    }
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
     case CSEL: b32((0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
     case CSINC: b32((0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
@@ -1561,7 +1563,7 @@ struct A64Emitter : Emitter {
       b32(0x65200000 | (u32)(m.imm & 3) << 22 | E(m.r[3]) << 16 | opc << 13 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     }
-    case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
+    case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | (m.nu == 1 ? 8u : E(m.r[1]) << 16) | E(m.r[0]) << 5); break;
     case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case SCVTF:
     case UCVTF:

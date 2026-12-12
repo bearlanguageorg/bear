@@ -5,8 +5,9 @@
 // 16-bit crc needs no mask in any of its steps)
 // ir-target: i386
 // ir-flags: --cpu i686
-// asm-count: 8 testi
-// asm-count: 1 andi
+// asm-count: 1 testi
+// asm-count: 0 andi
+// ir: .Lcrc16_a001
 // ir-not: 32767
 
 // CoreMark's crcu8, its selects on (data ^ crc) & 1

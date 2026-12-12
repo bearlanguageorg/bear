@@ -119,9 +119,10 @@ struct Vectorizer : VecBase {
   // the counter (and its step iv + 1, then also the counter) as lane values:
   // lane j of a vector of elements idx.. holds idx + j
   bool ivLane = false, stepLane = false, ivOut = false;
-  u8 lane = IT_VOID;   // vector type of the loop
-  u32 S = 0;           // lane bytes
-  u8 flane = IT_VOID;  // float loops: the lane type of their accesses
+  u8 lane = IT_VOID;    // vector type of the loop
+  u32 S = 0;            // lane bytes
+  u8 flane = IT_VOID;   // float loops: the lane type of their accesses
+  bool f16Max = false;  // f16 max(x, k >= 0) lowered to signed i16 SMax lanes
   // float loops with integer accesses of the float lanes' width (VC_CVT):
   // integer values in integer lanes beside them, no masks
   bool mixed = false, ints = false;
@@ -818,12 +819,16 @@ struct Vectorizer : VecBase {
     case Op::FNe:
     case Op::FLt:
     case Op::FLe:
+      if (f16Max)
+        return x->args[0]->ty == IT_F16 && x->args[1]->ty == IT_F16 && branchesOnly(x);
       return fl && !mixed &&
              (x->args[0]->ty == laneTy(lane) || (x->args[0]->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF))) &&
              (c & VC_LOGIC) && (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
     // selects by their condition's mask, phis of joins by their edges'
     case Op::Select: return !fl && !mixed && x->ty == IT_W && cond(x->args[0]);
-    case Op::Phi: return !mixed && (fl ? ft || (x->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF)) : x->ty == IT_W) && (c & VC_LOGIC);
+    case Op::Phi: return !mixed && (f16Max ? x->ty == IT_F16 : fl ? ft || (x->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF))
+                                                                  : x->ty == IT_W) &&
+                         (c & VC_LOGIC);
     case Op::FAdd:
     case Op::FSub:
     case Op::FNeg: return ft && (c & VC_FADD);
@@ -831,8 +836,8 @@ struct Vectorizer : VecBase {
     // refined estimates only with -ffast-math (no square root otherwise)
     case Op::FDiv: return ft && ((c & VC_FDIV) || (M.fast && (c & VC_FAPPROX)));
     case Op::FSqrt: return ft && M.fast && (c & VC_FAPPROX);
-    case Op::FMin:
-    case Op::FMax: return ft && (c & VC_FMIN);
+    case Op::FMin: return ft && (c & VC_FMIN);
+    case Op::FMax: return f16Max ? (x->ty == IT_F16 && (c & VC_SMIN)) : (ft && (c & VC_FMIN));
     // integer lanes of the float lanes' width: signed (VC_CVT), IToF of
     // values the unit rounds correctly, FToI of words of the lanes' width
     case Op::IToF: {
@@ -981,6 +986,68 @@ struct Vectorizer : VecBase {
     }
     return true;
   }
+  static bool isNonNegF16(Inst* k) { return k->op == Op::Const && k->ty == IT_F16 && (u64)k->imm <= 0x7c00u; }
+  // f16 loops whose only float ops are max(x, k) with non-negative finite f16 k
+  // (0x0000..0x7c00): signed 16-bit integer SMax matches IEEE f16 order
+  bool isF16MaxLoop() {
+    if (flane != IT_VF32 || U.caps[IT_VF16 - IT_V8] || mixed || reds.n || groups.n || !mem.n ||
+        !(U.caps[IT_V16 - IT_V8] & VC_SMIN))
+      return false;
+    for (const Mem& m : mem) {
+      u8 ty = m.op->op == Op::Store ? m.op->args[1]->ty : m.op->ty;
+      if (m.sz != 2 || ty != IT_F16)
+        return false;
+      if (m.op->op == Op::Store && !every[ri[m.op->bb->id]])
+        return false;
+    }
+    auto edgeFrom = [](Block* p, Block* join, Block*& brB, bool& isTrue) {
+      if (p->term() && p->term()->op == Op::CondBr && p->term()->tgt[0] != p->term()->tgt[1] &&
+          (p->term()->tgt[0] == join || p->term()->tgt[1] == join)) {
+        brB = p;
+        isTrue = p->term()->tgt[0] == join;
+        return true;
+      }
+      if (p->preds.n == 1 && p->preds[0]->term() && p->preds[0]->term()->op == Op::CondBr &&
+          p->preds[0]->term()->tgt[0] != p->preds[0]->term()->tgt[1] &&
+          (p->preds[0]->term()->tgt[0] == p || p->preds[0]->term()->tgt[1] == p)) {
+        brB = p->preds[0];
+        isTrue = brB->term()->tgt[0] == p;
+        return true;
+      }
+      return false;
+    };
+    for (Inst* x : seq) {
+      if (x->op == Op::Switch || x->op == Op::Select)
+        return false;
+      if (role[x->id] != 1)
+        continue;
+      if (x->op == Op::FMax) {
+        if (x->ty != IT_F16 || (!isNonNegF16(x->args[0]) && !isNonNegF16(x->args[1])))
+          return false;
+      } else if (x->op == Op::FLt || x->op == Op::FLe) {
+        if (x->args[0]->ty != IT_F16 || x->args[1]->ty != IT_F16 || !branchesOnly(x) ||
+            (!isNonNegF16(x->args[0]) && !isNonNegF16(x->args[1])))
+          return false;
+      } else if (x->op == Op::Phi) {
+        if (x->ty != IT_F16 || x->args.n != 2)
+          return false;
+        Block *b0 = nullptr, *b1 = nullptr;
+        bool t0 = false, t1 = false;
+        if (!edgeFrom(x->bb->preds[0], x->bb, b0, t0) || !edgeFrom(x->bb->preds[1], x->bb, b1, t1) || b0 != b1 ||
+            t0 == t1 || !every[ri[b0->id]])
+          return false;
+        Inst* c = b0->term()->args[0];
+        if ((c->op != Op::FLt && c->op != Op::FLe) || (!isNonNegF16(c->args[0]) && !isNonNegF16(c->args[1])))
+          return false;
+        Inst *tv = t0 ? x->args[0] : x->args[1], *fv = t0 ? x->args[1] : x->args[0];
+        if (tv != c->args[1] || fv != c->args[0])
+          return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
   // floats: their accesses' lanes; integers: the narrowest lanes, at least
   // the widest access, that compute every value as the scalar code
   bool chooseLane() {
@@ -994,6 +1061,14 @@ struct Vectorizer : VecBase {
       S = 2;
       if (half && lanesFit(S) && opsFit())
         return true;
+      f16Max = isF16MaxLoop();
+      if (f16Max) {
+        lane = IT_V16;
+        S = 2;
+        if (lanesFit(S) && opsFit())
+          return true;
+        f16Max = false;
+      }
       lane = flane;
       S = flane == IT_VF32 ? 4 : 8;
       return lanesFit(S) && opsFit();
@@ -2109,6 +2184,8 @@ struct Vectorizer : VecBase {
   Inst* splat(Inst* x) {
     u8 vt = vty(x);
     auto widen = [&](Block* b) {
+      if (f16Max && x->ty == IT_F16 && x->op == Op::Const)
+        return k(b, (i16)x->imm);
       if (x->ty == IT_F16 && vt == IT_VF32) {
         if (x->op == Op::Const) {
           Inst* v = make(b, Op::Const, IT_F32);
@@ -2753,6 +2830,8 @@ struct Vectorizer : VecBase {
       Inst *m = make(b, Op::LtS, t, a, splatK(zeroSplat, 0)), *na = make(b, Op::Neg, t, a);
       return make(b, Op::Xor, t, a, make(b, Op::And, t, make(b, Op::Xor, t, na, a), m));
     }
+    if (f16Max && x->op == Op::FMax)
+      return make(b, Op::SMax, t, a, vec(x->args[1]));
     if (x->op == Op::SMin || x->op == Op::SMax || x->op == Op::UMin || x->op == Op::UMax) {
       u32 c = U.caps[t - IT_V8], bits = 8 * S;
       bool sg = x->op == Op::SMin || x->op == Op::SMax, mn = x->op == Op::SMin || x->op == Op::UMin;
@@ -2824,6 +2903,8 @@ struct Vectorizer : VecBase {
     // floats: a != b (true unordered) as not a == b (ordered)
     if (isFCmp(x->op)) {
       Inst *p = vec(a), *q = vec(c);
+      if (f16Max)
+        return make(b, Op::LtS, lane, p, q);
       Inst* m = make(b, x->op == Op::FNe ? Op::FEq : x->op, lane, p, q);
       return x->op == Op::FNe ? make(b, Op::Not, lane, m) : m;
     }
@@ -2895,6 +2976,13 @@ struct Vectorizer : VecBase {
     // p < q ? p : q is FMin(p, q), p < q ? q : p FMax(q, p) (their definitions)
     bool neg = m->op == Op::Not && m->bb == b;
     Inst* c = neg ? m->args[0] : m;
+    if (f16Max && c->op == Op::LtS && (caps() & VC_SMIN)) {
+      Inst *tv = vec(t), *fv = ev ? ev : vec(e);
+      if (neg)
+        std::swap(tv, fv);
+      if (tv == c->args[1] && fv == c->args[0])
+        return make(b, Op::SMax, lane, tv, fv);
+    }
     if (c->op == Op::FLt && (caps() & VC_FMIN)) {
       Inst *tv = vec(t), *fv = ev ? ev : vec(e);
       if (neg)

@@ -34,7 +34,12 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   });
 }
 
-static bool addImm(i64 v) { return v > -4096 && v < 4096; }
+static bool addImm(i64 v) {
+  if (v == INT64_MIN)
+    return false;
+  u64 a = v < 0 ? (u64)(-v) : (u64)v;
+  return a < 4096 || (!(a & 0xfff) && (a >> 12) < 4096);
+}
 
 // lane sizes from vecPut; SVE multiplies and divides under p0 (movprfx)
 static const VecForm neonForms[] = {
@@ -659,19 +664,11 @@ struct Sel : ISel {
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe: {
-      MInst c = mP(FCMP);
-      c.nu = 2;
-      c.r[0] = reg(a);
-      c.r[1] = reg(b);
-      c.imm = t;
-      put(c);
-      // MI and LS are false for unordered operands, NE is true
+      u8 cc = fcmp(i);
       MInst s = mP(CSET);
       s.nd = 1;
       s.r[0] = v(i);
-      s.imm = i->op == ::Op::FEq ? EQ : i->op == ::Op::FNe ? NE
-                                    : i->op == ::Op::FLt   ? MI
-                                                           : LS;
+      s.imm = cc;
       put(s);
       break;
     }
@@ -1097,24 +1094,40 @@ struct Sel : ISel {
       m.r[m.nu++] = reg(y);
     put(m);
   }
+  static bool isFZero(Inst* x) {
+    return isC(x) && isFloatTy(x->ty) && ((u64)x->imm == 0 || (u64)x->imm == (1ull << (floatBits(x->ty) - 1)));
+  }
+  u8 fcmp(Inst* c) {
+    Inst *a = c->args[0], *b = c->args[1];
+    bool swap = isFZero(a) && !isFZero(b);
+    if (swap)
+      std::swap(a, b);
+    MInst m = mP(FCMP);
+    if (isFZero(b)) {
+      m.nu = 1;
+      m.r[0] = reg(a);
+    } else {
+      m.nu = 2;
+      m.r[0] = reg(a);
+      m.r[1] = reg(b);
+    }
+    m.imm = ftype(a->ty);
+    put(m);
+    // MI/LS and GT/GE are false for unordered operands, NE is true
+    if (c->op == ::Op::FEq)
+      return EQ;
+    if (c->op == ::Op::FNe)
+      return NE;
+    return c->op == ::Op::FLt ? (swap ? GT : MI) : (swap ? GE : LS);
+  }
   // the flags of compare c (fcmp for floats), their w registers for imm 32
   // (aux 1); its condition, of the operands swapped when a constant comes
   // first; (x & y) == 0 as tst
   u8 cmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     bool w = c->imm == 32;
-    if (isFCmp(c->op)) {
-      MInst m = mP(FCMP);
-      m.nu = 2;
-      m.r[0] = reg(a);
-      m.r[1] = reg(b);
-      m.imm = ftype(a->ty);
-      put(m);
-      // MI and LS are false for unordered operands, NE is true
-      return c->op == ::Op::FEq ? EQ : c->op == ::Op::FNe ? NE
-                                   : c->op == ::Op::FLt   ? MI
-                                                          : LS;
-    }
+    if (isFCmp(c->op))
+      return fcmp(c);
     u8 cc = cond(c->op);
     if (Inst* t = tested(c); t && folded[t->id] == F_AND) {
       testAnd(t, w);

@@ -488,16 +488,19 @@ struct Sel : ISel {
   void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
     if (commut && cImm(a) && !cImm(b))
       std::swap(a, b);
-    u32 ra = reg(a);
     // the 32-bit form (narrow32, fuse32) takes the constant's low 32 bits
     if (ri != OP_COUNT && (cImm(b) || (isC(b) && !m32 && low32(d)))) {
+      u32 ra = reg(a);
       put(mMV(v(d), ra));
       put(m2i(ri, v(d), cImm(b) ? b->imm : (i32)b->imm));
       if (rr == ADD || rr == SUB || rr == AND || rr == OR || rr == XOR)
         flagsSet(d, CNE);
       return;
     }
-    u32 rb = reg(b);
+    if (commut && !isC(b) && realUsers(b) == 1 && b->bb == d->bb &&
+        (isC(a) || realUsers(a) > 1 || a->bb != d->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
+      std::swap(a, b);
+    u32 ra = reg(a), rb = reg(b);
     put(mMV(v(d), ra));
     put(m2(rr, v(d), rb));
     if (rr == ADD || rr == SUB || rr == AND || rr == OR || rr == XOR)
@@ -3984,6 +3987,12 @@ struct Sel : ISel {
           put(m);
         }
         flagsSet(a, cc);
+      }
+      Inst* y = i->args[2];
+      if (!isC(b) && realUsers(b) == 1 && b->bb == i->bb &&
+          (isC(y) || realUsers(y) > 1 || y->bb != i->bb || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
+        std::swap(rx, ry);
+        cc ^= 1;
       }
       put(mov(v(i), ry));
       MInst m = m2(CMOVCC, v(i), rx);

@@ -408,6 +408,14 @@ bool Opt::foldMaskedCmp(Inst* i) {
 // operations the known bits make redundant: masks keeping every possible
 // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
 bool Opt::knownBits(Inst* i) {
+  if (i->op == Op::IToF) {
+    if (!i->sign && i->args[0]->ty == IT_W && width(i->args[0]) < M.wordBits) {
+      i->sign = true;
+      changed = true;
+      return true;
+    }
+    return false;
+  }
   if (i->ty != IT_W)
     return false;
   switch (i->op) {
@@ -469,6 +477,23 @@ bool Opt::knownBits(Inst* i) {
       if (wa < w && ((u64)b->imm & lowMask(w)) > lowMask(wa)) {
         toConst(i, i->op == Op::Ne ? 1 : 0, IT_W);
         return true;
+      }
+      if (a->op == Op::ShrL && isK(b, 0) && isC(a->args[1])) {
+        u64 c = (u64)a->args[1]->imm;
+        Inst* x = a->args[0];
+        if (c > 0 && c < w && (w == M.wordBits || width(x) <= w)) {
+          u32 at = 0;
+          while (i->bb->insts[at] != i)
+            at++;
+          Inst* lim = insertAt(i->bb, at, Op::Const, IT_W, i->loc);
+          lim->imm = canonW((i64)(1ull << c), w);
+          bool eq = i->op == Op::Eq;
+          i->op = eq ? Op::LtU : Op::LeU;
+          setArg(i, 0, eq ? x : lim);
+          setArg(i, 1, eq ? lim : x);
+          changed = true;
+          return true;
+        }
       }
     }
     return foldMaskedCmp(i);

@@ -1457,8 +1457,8 @@ bool Opt::loopAt(Block* H, Loop& L) {
 // a spilled invariant costs a reload, less than recomputing it.
 bool Opt::invariantOp(const Loop& L, Inst* x) {
   Op o = x->op;
-  bool vecInv = M.vec.bytes && (o == Op::VSplat || o == Op::VPack);
-  if ((!numberable(x) && !vecInv) || !x->args.n || (isVecTy(x->ty) && !vecInv))
+  bool vecOp = M.vec.bytes && (o == Op::VSplat || o == Op::VPack);
+  if ((!numberable(x) && !vecOp) || !x->args.n || (isVecTy(x->ty) && !M.vec.bytes))
     return false;
   if (o >= Op::DivS && o <= Op::RemU) {
     Inst* b = x->args[1];
@@ -3428,10 +3428,19 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
     return false;
   Vec<Block*> exits;
   Vec<Inst*> st, ivs, repl, phis;
+  Vec<u8> inner;
+  inner.resize(f->blocks.n);
+  bool hasInner = false;
   for (Block* b : L.blocks) {
     for (Block* p : b->preds)
-      if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p))
-        return false;
+      if (b != H && L.in[p->id] && order[p->id] >= 0 && dominates(b, p)) {
+        hasInner = true;
+        Vec<u8> sub;
+        irLoopBody(f, b, p, sub);
+        for (u32 id = 0; id < sub.n; id++)
+          if (sub[id])
+            inner[id] = 1;
+      }
     for (Block* s : b->succs)
       if (!L.in[s->id]) {
         exits.push(b);
@@ -3467,7 +3476,7 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
     i64 c = ivStep(L, iv)->args[1]->imm;
     refs.clear();
     for (Block* b : L.blocks) {
-      if (!every(b))
+      if (inner[b->id] || !every(b))
         continue;
       for (u32 q = 0; q < b->insts.n; q++) {
         Inst* i = b->insts[q];
@@ -3553,7 +3562,8 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
             dm = std::max(dm, dist[q]);
             n++;
           }
-        if (!dm || dm > (i64)budget[isFloatTy(ty)])
+        i64 maxDm = hasInner ? std::min((i64)budget[isFloatTy(ty)], (i64)1) : (i64)budget[isFloatTy(ty)];
+        if (!dm || dm > maxDm)
           continue;
         // every preloaded distance 1..dm must be accessed on iteration 0, or
         // lie strictly within one 4 KiB page of the iteration-0 endpoints
@@ -3587,6 +3597,7 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
       if (P->succs.n != 1) {
         P = L.P = splitEdge(H, L.pk);
         L.in.resize(f->blocks.n + 1);
+        inner.resize(f->blocks.n + 1);
       }
       Inst* base0 = nullptr;
       u32 j = P->insts.n - 1;
@@ -4217,7 +4228,9 @@ bool Opt::countedLoops() {
 
 // Recognize reflected CRC-32 (IEEE 0xedb88320, Castagnoli 0x82f63b78) 8-bit
 // loops into hardware Op::Crc32(1) or (for IEEE without FT_CRC32) a 256-entry
-// rodata table lookup, and widen hardware byte loops into 8-byte Op::Crc32(8) + tail.
+// rodata table lookup, reflected CRC-16 (8-bit or 16-bit) loops into a
+// 256-entry u16 rodata table lookup, and widen hardware byte loops into
+// 8-byte Op::Crc32(8) + tail.
 bool Opt::recognizeCrc32() {
   const u32 POLY_IEEE = 0xedb88320u, POLY_C = 0x82f63b78u;
   auto stripExt = [](Inst* x) {
@@ -4230,23 +4243,15 @@ bool Opt::recognizeCrc32() {
       x = x->args[0];
     return x;
   };
-  auto matchPoly32 = [&](Inst* x, u32& p) {
-    if (!isC(x))
-      return false;
-    u64 v = (u64)x->imm;
-    if (v != POLY_IEEE && v != POLY_C)
-      return false;
-    p = (u32)v;
-    return true;
+  auto stripZ16 = [](Inst* x) {
+    while (x->op == Op::ZExt && (x->imm == 16 || x->imm == 32))
+      x = x->args[0];
+    return x;
   };
-  auto matchPolyLow = [&](Inst* x, u32& p) {
-    if (!isC(x))
-      return false;
-    u32 v = (u32)x->imm;
-    if (v != POLY_IEEE && v != POLY_C)
-      return false;
-    p = v;
-    return true;
+  auto stripZData = [](Inst* x) {
+    while (x->op == Op::ZExt && (x->imm == 8 || x->imm == 16 || x->imm == 32))
+      x = x->args[0];
+    return x;
   };
   auto crc32Table = [&]() {
     ::Sym nm = strtab.intern(".Lcrc32_ieee");
@@ -4263,6 +4268,28 @@ bool Opt::recognizeCrc32() {
         c = (c >> 1) ^ ((c & 1) ? POLY_IEEE : 0u);
       for (u32 k = 0; k < 4; k++)
         g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
+    }
+    if (M.escapes.n)
+      M.escapes.push((u8)0);
+    return M.globals.n - 1;
+  };
+  auto crc16Table = [&](u16 poly16) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), ".Lcrc16_%04x", poly16);
+    ::Sym nm = strtab.intern(buf);
+    for (u32 g = 0; g < M.globals.n; g++)
+      if (M.globals[g].name == nm)
+        return g;
+    Global& g = M.globals.add();
+    g.name = nm;
+    g.align = 2;
+    g.size = 512;
+    for (u32 i = 0; i < 256; i++) {
+      u16 c = (u16)i;
+      for (u32 b = 0; b < 8; b++)
+        c = (u16)((c >> 1) ^ ((c & 1) ? poly16 : 0u));
+      for (u32 k = 0; k < 2; k++)
+        g.data.push((u8)(c >> (8 * (M.bigEndian ? 1 - k : k))));
     }
     if (M.escapes.n)
       M.escapes.push((u8)0);
@@ -4336,15 +4363,15 @@ bool Opt::recognizeCrc32() {
       for (Inst* i : H->insts)
         if (!i->dead && i->op == Op::Phi)
           phis.push(i);
-      if (phis.n != 2)
+      if (phis.n < 2 || phis.n > 3)
         continue;
 
-      auto isCount8 = [&](Inst* iv) {
+      auto countIters = [&](Inst* iv) -> u32 {
         if (!isC(iv->args[pk]))
-          return false;
+          return 0;
         Inst* c = t->args[0];
         if (c->args.n != 2)
-          return false;
+          return 0;
         auto evalCond = [&](i64 v, bool& takeBody) {
           i64 a, b, r = 0;
           if (c->args[0] == iv && isC(c->args[1])) {
@@ -4387,24 +4414,51 @@ bool Opt::recognizeCrc32() {
           return true;
         };
         i64 v = iv->args[pk]->imm;
-        for (u32 iter = 0; iter < 8; iter++) {
+        for (u32 iter = 0; iter < 16; iter++) {
           bool takeBody = false;
-          if (!evalCond(v, takeBody) || !takeBody)
-            return false;
+          if (!evalCond(v, takeBody))
+            return 0;
+          if (!takeBody)
+            return iter == 8 ? 8 : 0;
           if (!evalStep(iv->args[lk], v, v))
-            return false;
+            return 0;
         }
         bool takeBody = false;
-        return evalCond(v, takeBody) && !takeBody;
+        return evalCond(v, takeBody) && !takeBody ? 16 : 0;
       };
 
-      Inst* cPhi = nullptr;
-      if (isCount8(phis[0]))
-        cPhi = phis[1];
-      else if (isCount8(phis[1]))
-        cPhi = phis[0];
-      else
+      u32 iters = 0;
+      u32 ivIdx = ~0u;
+      for (u32 k = 0; k < phis.n; k++)
+        if (u32 n = countIters(phis[k])) {
+          iters = n;
+          ivIdx = k;
+          break;
+        }
+      if (!iters)
         continue;
+
+      Inst *cPhi = nullptr, *dPhi = nullptr;
+      if (phis.n == 2) {
+        cPhi = phis[1 - ivIdx];
+      } else {
+        Inst *p0 = phis[ivIdx == 0 ? 1 : 0], *p1 = phis[ivIdx == 2 ? 1 : 2];
+        auto isDataPhi = [&](Inst* p) {
+          if (width(p->args[pk]) > iters)
+            return false;
+          Inst* nx = stripZData(p->args[lk]);
+          return nx->op == Op::ShrL && stripZData(nx->args[0]) == p && isK(nx->args[1], 1);
+        };
+        if (isDataPhi(p0)) {
+          dPhi = p0;
+          cPhi = p1;
+        } else if (isDataPhi(p1)) {
+          dPhi = p1;
+          cPhi = p0;
+        } else {
+          continue;
+        }
+      }
 
       // only cPhi may escape the loop
       bool escapes = false;
@@ -4419,30 +4473,99 @@ bool Opt::recognizeCrc32() {
       if (escapes)
         continue;
 
-      Inst *cIn = cPhi->args[pk], *cNext = stripZ32(cPhi->args[lk]);
-      if (width(cIn) > 32)
+      Inst* cIn = cPhi->args[pk];
+      bool can16 = width(cIn) <= 16;
+      if (width(cIn) > 32 || (iters == 16 && !can16))
         continue;
+      auto stripZ = [&](Inst* x) { return can16 ? stripZ16(x) : stripZ32(x); };
+      Inst* cNext = stripZ(cPhi->args[lk]);
 
+      auto matchPoly = [&](Inst* x, u32& p, bool& p16) {
+        if (!isC(x))
+          return false;
+        u64 v = (u64)x->imm;
+        if (iters == 8 && (v == POLY_IEEE || v == POLY_C)) {
+          p = (u32)v;
+          p16 = false;
+          return true;
+        }
+        if (can16 && v > 0 && v <= 0xffffu) {
+          p = (u32)v;
+          p16 = true;
+          return true;
+        }
+        return false;
+      };
+      auto matchPolyLow = [&](Inst* x, u32& p, bool& p16, u32 mw) {
+        if (!isC(x))
+          return false;
+        u32 v = (u32)x->imm;
+        if (iters == 8 && (v == POLY_IEEE || v == POLY_C)) {
+          p = v;
+          p16 = false;
+          return true;
+        }
+        if (can16 && mw <= 16) {
+          u16 v16 = (u16)x->imm;
+          if (v16 > 0) {
+            p = v16;
+            p16 = true;
+            return true;
+          }
+        }
+        return false;
+      };
       auto isShr1 = [&](Inst* x) {
-        x = stripZ32(x);
-        return x->op == Op::ShrL && stripZ32(x->args[0]) == cPhi && isK(x->args[1], 1);
+        x = stripZ(x);
+        return x->op == Op::ShrL && stripZ(x->args[0]) == cPhi && isK(x->args[1], 1);
       };
       auto isBit0 = [&](Inst* x, bool& inv) {
         inv = false;
+        auto isPair = [&](Inst* a, Inst* b) {
+          Inst *sa = stripZData(a), *sb = stripZData(b);
+          return (sa == cPhi && sb == dPhi) || (sa == dPhi && sb == cPhi);
+        };
+        auto and1Of = [&](Inst* y, Inst* target) {
+          return y->op == Op::And &&
+                 ((stripZData(y->args[0]) == target && isK(y->args[1], 1)) ||
+                  (stripZData(y->args[1]) == target && isK(y->args[0], 1)));
+        };
         auto and1 = [&](Inst* y) {
-          return y->op == Op::And && ((y->args[0] == cPhi && isK(y->args[1], 1)) || (y->args[1] == cPhi && isK(y->args[0], 1)));
+          if (!dPhi)
+            return and1Of(y, cPhi);
+          if (y->op == Op::And) {
+            for (u32 k = 0; k < 2; k++)
+              if (isK(y->args[k], 1)) {
+                Inst* xr = stripZData(y->args[1 - k]);
+                if (xr->op == Op::Xor && isPair(xr->args[0], xr->args[1]))
+                  return true;
+              }
+            return false;
+          }
+          if (y->op == Op::Xor)
+            return (and1Of(y->args[0], cPhi) && and1Of(y->args[1], dPhi)) ||
+                   (and1Of(y->args[0], dPhi) && and1Of(y->args[1], cPhi));
+          return false;
         };
         if (and1(x))
           return true;
         if (x->op == Op::Ne || x->op == Op::Eq) {
-          inv = x->op == Op::Eq;
-          return (and1(x->args[0]) && isK(x->args[1], 0)) || (and1(x->args[1]) && isK(x->args[0], 0));
+          if ((and1(x->args[0]) && isK(x->args[1], 0)) || (and1(x->args[1]) && isK(x->args[0], 0))) {
+            inv = x->op == Op::Eq;
+            return true;
+          }
+          if ((and1(x->args[0]) && isK(x->args[1], 1)) || (and1(x->args[1]) && isK(x->args[0], 1))) {
+            inv = x->op == Op::Ne;
+            return true;
+          }
         }
         return false;
       };
-      auto isXorPoly = [&](Inst* x, u32& p) {
-        x = stripZ32(x);
-        return x->op == Op::Xor && ((isShr1(x->args[0]) && matchPoly32(x->args[1], p)) || (isShr1(x->args[1]) && matchPoly32(x->args[0], p)));
+      auto isXorPoly = [&](Inst* x, u32& p, bool& p16) {
+        x = stripZ(x);
+        return x->op == Op::Xor &&
+               ((isShr1(x->args[0]) && matchPoly(x->args[1], p, p16)) ||
+                (isShr1(x->args[1]) && matchPoly(x->args[0], p, p16)));
       };
       // match a 2-way diamond phi from CondBr(bit0, T, F)
       auto matchDiamond = [&](Inst* phi, Inst*& tVal, Inst*& fVal) {
@@ -4470,16 +4593,18 @@ bool Opt::recognizeCrc32() {
       };
 
       u32 poly = 0;
+      bool p16 = false;
       bool matched = false;
       if (cNext->op == Op::Xor) {
         for (u32 s = 0; s < 2 && !matched; s++) {
           if (!isShr1(cNext->args[s]))
             continue;
-          Inst* m = stripZ32(cNext->args[1 - s]);
+          Inst* m = stripZ(cNext->args[1 - s]);
           bool inv = false;
           if (m->op == Op::And && width(m) <= 32) {
+            u32 mw = width(m);
             for (u32 k = 0; k < 2; k++) {
-              if (!matchPolyLow(m->args[k], poly))
+              if (!matchPolyLow(m->args[k], poly, p16, mw))
                 continue;
               Inst* neg = stripExt(m->args[1 - k]);
               Inst* b0 = neg->op == Op::Neg ? neg->args[0] : (neg->op == Op::Sub && isK(neg->args[0], 0) ? neg->args[1] : nullptr);
@@ -4488,49 +4613,84 @@ bool Opt::recognizeCrc32() {
             }
           } else if (m->op == Op::Mul) {
             for (u32 k = 0; k < 2; k++)
-              if (matchPoly32(m->args[k], poly) && isBit0(m->args[1 - k], inv) && !inv)
+              if (matchPoly(m->args[k], poly, p16) && isBit0(m->args[1 - k], inv) && !inv)
                 matched = true;
           } else if (m->op == Op::Select && isBit0(m->args[0], inv)) {
             Inst *tv = inv ? m->args[2] : m->args[1], *fv = inv ? m->args[1] : m->args[2];
-            matched = matchPoly32(tv, poly) && isK(fv, 0);
+            matched = matchPoly(tv, poly, p16) && isK(fv, 0);
           } else {
             Inst *tv = nullptr, *fv = nullptr;
             if (matchDiamond(m, tv, fv))
-              matched = matchPoly32(tv, poly) && isK(fv, 0);
+              matched = matchPoly(tv, poly, p16) && isK(fv, 0);
           }
         }
       } else if (cNext->op == Op::Select) {
         bool inv = false;
         if (isBit0(cNext->args[0], inv)) {
           Inst *tv = inv ? cNext->args[2] : cNext->args[1], *fv = inv ? cNext->args[1] : cNext->args[2];
-          matched = isXorPoly(tv, poly) && isShr1(fv);
+          matched = isXorPoly(tv, poly, p16) && isShr1(fv);
         }
       } else {
         Inst *tv = nullptr, *fv = nullptr;
         if (matchDiamond(cNext, tv, fv))
-          matched = isXorPoly(tv, poly) && isShr1(fv);
+          matched = isXorPoly(tv, poly, p16) && isShr1(fv);
       }
       if (!matched)
         continue;
 
-      bool castagnoli = poly == POLY_C;
-      bool hasHw = (M.features & (castagnoli ? FT_CRC32C : FT_CRC32)) != 0;
-      if (!hasHw && (castagnoli || lean() || M.level < 2))
+      bool castagnoli = !p16 && poly == POLY_C;
+      bool hasHw = !p16 && (M.features & (castagnoli ? FT_CRC32C : FT_CRC32)) != 0;
+      if (p16 && (lean() || M.level < 2))
+        continue;
+      if (!p16 && !hasHw && (castagnoli || lean() || M.level < 2))
         continue;
 
       Inst* res = nullptr;
-      if (hasHw) {
-        Inst *crcArg = cIn, *byteArg = nullptr;
-        if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
-          crcArg = cIn->args[0];
-          byteArg = cIn->args[1];
-        } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
-          crcArg = cIn->args[1];
-          byteArg = cIn->args[0];
-        } else {
-          byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
-          byteArg->imm = 0;
-          H->insts.insert(H->insts.n - 1, byteArg);
+      if (p16) {
+        // Software 256-entry u16 rodata table lookup (1 step for 8-bit, 2 for 16-bit)
+        Inst* cur = cIn;
+        if (dPhi) {
+          cur = make(Op::Xor, cIn, dPhi->args[pk], H, t->loc);
+          H->insts.insert(H->insts.n - 1, cur);
+        }
+        u32 gi = crc16Table((u16)poly);
+        Inst* kff = make(Op::Const, nullptr, nullptr, H, t->loc);
+        kff->imm = 255;
+        Inst* k1 = make(Op::Const, nullptr, nullptr, H, t->loc);
+        k1->imm = 1;
+        Inst* k8 = make(Op::Const, nullptr, nullptr, H, t->loc);
+        k8->imm = 8;
+        Inst* tab = make(Op::Global, nullptr, nullptr, H, t->loc);
+        tab->imm = gi;
+        for (Inst* x : {kff, k1, k8, tab})
+          H->insts.insert(H->insts.n - 1, x);
+        for (u32 step = 0; step < iters / 8; step++) {
+          Inst* idx = make(Op::And, cur, kff, H, t->loc);
+          Inst* off = make(Op::Shl, idx, k1, H, t->loc);
+          Inst* addr = make(Op::Add, tab, off, H, t->loc);
+          Inst* ent = make(Op::Load, addr, nullptr, H, t->loc);
+          ent->size = 2;
+          ent->tc = TC_ANY;
+          Inst* hi = make(Op::ShrL, cur, k8, H, t->loc);
+          cur = make(Op::Xor, hi, ent, H, t->loc);
+          for (Inst* x : {idx, off, addr, ent, hi, cur})
+            H->insts.insert(H->insts.n - 1, x);
+        }
+        res = cur;
+      } else if (hasHw) {
+        Inst *crcArg = cIn, *byteArg = dPhi ? dPhi->args[pk] : nullptr;
+        if (!byteArg) {
+          if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
+            crcArg = cIn->args[0];
+            byteArg = cIn->args[1];
+          } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
+            crcArg = cIn->args[1];
+            byteArg = cIn->args[0];
+          } else {
+            byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
+            byteArg->imm = 0;
+            H->insts.insert(H->insts.n - 1, byteArg);
+          }
         }
         res = make(Op::Crc32, crcArg, byteArg, H, t->loc);
         res->size = 1;
@@ -4538,10 +4698,15 @@ bool Opt::recognizeCrc32() {
         H->insts.insert(H->insts.n - 1, res);
       } else {
         // Software 256-entry rodata table lookup: (cIn >> 8) ^ T[cIn & 0xff]
+        Inst* s0 = cIn;
+        if (dPhi) {
+          s0 = make(Op::Xor, cIn, dPhi->args[pk], H, t->loc);
+          H->insts.insert(H->insts.n - 1, s0);
+        }
         u32 gi = crc32Table();
         Inst* kff = make(Op::Const, nullptr, nullptr, H, t->loc);
         kff->imm = 255;
-        Inst* idx = make(Op::And, cIn, kff, H, t->loc);
+        Inst* idx = make(Op::And, s0, kff, H, t->loc);
         Inst* k2 = make(Op::Const, nullptr, nullptr, H, t->loc);
         k2->imm = 2;
         Inst* off = make(Op::Shl, idx, k2, H, t->loc);
@@ -4553,7 +4718,7 @@ bool Opt::recognizeCrc32() {
         ent->tc = TC_ANY;
         Inst* k8 = make(Op::Const, nullptr, nullptr, H, t->loc);
         k8->imm = 8;
-        Inst* hi = make(Op::ShrL, cIn, k8, H, t->loc);
+        Inst* hi = make(Op::ShrL, s0, k8, H, t->loc);
         res = make(Op::Xor, hi, ent, H, t->loc);
         for (Inst* x : {kff, idx, k2, off, tab, addr, ent, k8, hi, res})
           H->insts.insert(H->insts.n - 1, x);
