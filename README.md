@@ -60,6 +60,12 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
 
+### krnl targets
+
+On `i386-krnl`, the entry stub skips the return address and task argument that
+krnl places below the aligned process stack. This gives `main` the loader's
+`argc` and `argv` and preserves stack alignment for calls.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:

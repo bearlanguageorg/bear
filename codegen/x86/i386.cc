@@ -381,6 +381,10 @@ void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     return;
   }
   if (krnl) {
+    // Skip task_init_context's C return address and arg0 to reach the aligned argc/argv frame.
+    put8(o.text, 0x83);
+    put8(o.text, 0xC4);
+    put8(o.text, 8);  // add esp, 8
     if (args) {
       put8(o.text, 0x8D);
       put8(o.text, 0x44);
