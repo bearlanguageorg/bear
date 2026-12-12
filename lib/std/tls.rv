@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import std.crypto;
+import std.crypto.chacha;
+import std.crypto.tls13;
 import std.int;
 import std.io;
 import std.net;
@@ -42,7 +44,9 @@ pub struct TlsConn {
     u64 client_seq, server_seq;
     [TLS_MAX_CIPHER]u8 rbuf;
     isize rpos, rlen;
-    bool established, closed, alpn_h2;
+    bool established, closed, alpn_h2, is_tls13;
+    [32]u8 t13_ckey, t13_skey;
+    [12]u8 t13_civ, t13_siv;
     [32]u8 alpn_buf;
     isize alpn_len;
     *u8 err;
@@ -95,6 +99,14 @@ fn bool send_record_plain(i64 fd, u8 ctype, *u8 payload, isize len) {
 fn bool send_record_enc(*TlsConn c, u8 ctype, *u8 pt, isize pt_len) {
     if (pt_len < 0 || pt_len > TLS_MAX_PLAIN || c.client_seq == 0xffffffffffffffff)
         return false;
+    if c.is_tls13 {
+        [TLS_RECORD_HDR + TLS_MAX_PLAIN + 1 + 16]u8 rec;
+        isize rlen = tls13_seal_record(&c.t13_ckey[0], &c.t13_civ[0], c.client_seq, ctype, pt, pt_len, &rec[0]);
+        if (rlen <= 0)
+            return false;
+        c.client_seq += 1;
+        return write_all(c.fd, &rec[0], rlen);
+    }
     [GCM_IV_SIZE]u8 nonce;
     mem_copy(&nonce[0], &c.client_iv[0], 4);
     store_be64(&nonce[4], c.client_seq);
@@ -144,6 +156,36 @@ fn i64 recv_record_raw(i64 fd, *u8 ctype_out, *u8 buf, isize cap, *isize len_out
 fn i64 recv_record_enc(*TlsConn c, *u8 ctype_out, *u8 out, *isize pt_len_out) {
     if (c.server_seq == 0xffffffffffffffff)
         return -1;
+    if c.is_tls13 {
+        [TLS_RECORD_HDR]u8 hdr;
+        i64 r = read_exact(c.fd, &hdr[0], TLS_RECORD_HDR);
+        if (r <= 0)
+            return r;
+        if (hdr[1] != 0x03)
+            return -1;
+        isize rlen = load_be16(&hdr[3]) as isize;
+        if (rlen < 17 || rlen > TLS_MAX_CIPHER - TLS_RECORD_HDR)
+            return -1;
+        [TLS_MAX_CIPHER]u8 rec;
+        mem_copy(&rec[0], &hdr[0], TLS_RECORD_HDR);
+        if (read_exact(c.fd, &rec[TLS_RECORD_HDR], rlen) != 1)
+            return -1;
+        // Ignore middlebox compatibility ChangeCipherSpec (type 20) in TLS 1.3
+        if hdr[0] == CT_CCS {
+            *ctype_out = CT_CCS;
+            *pt_len_out = 0;
+            return 1;
+        }
+        u8 inner_ct = 0;
+        isize pt_len = tls13_open_record(&c.t13_skey[0], &c.t13_siv[0], c.server_seq, &rec[0],
+            TLS_RECORD_HDR + rlen, &inner_ct, out);
+        if (pt_len < 0)
+            return -1;
+        c.server_seq += 1;
+        *ctype_out = inner_ct;
+        *pt_len_out = pt_len;
+        return 1;
+    }
     isize frag_len = 0;
     u8 ctype = 0;
     i64 r = recv_record_raw(c.fd, &ctype, out, TLS_MAX_CIPHER, &frag_len);
@@ -548,6 +590,127 @@ pub fn bool tls_connect(i64 fd, Str host, *TlsConn c) {
         return false;
     }
 
+    c.established = true;
+    true
+}
+
+// RFC 8446 TLS 1.3 client handshake (X25519 + ChaCha20-Poly1305-SHA256)
+pub fn bool tls13_connect(i64 fd, Str host, *TlsConn c) {
+    mem_set(c as *u8, 0, sizeof(TlsConn));
+    c.fd = fd;
+    c.is_tls13 = true;
+
+    [32]u8 client_rand, priv_key, pub_key;
+    if (!rand_bytes(&client_rand[0], 32) || !rand_bytes(&priv_key[0], 32)) {
+        c.err = "RNG failed";
+        return false;
+    }
+    x25519_public(&pub_key[0], &priv_key[0]);
+
+    [512]u8 ch;
+    isize ch_len = tls13_build_client_hello(host.p, host.n, &client_rand[0], &pub_key[0], &ch[0]);
+    if (ch_len <= 0) {
+        c.err = "ClientHello build failed";
+        return false;
+    }
+
+    Sha256 transcript;
+    transcript.init();
+    transcript.update(&ch[0], ch_len);
+
+    if (!send_record_plain(fd, CT_HANDSHAKE, &ch[0], ch_len)) {
+        c.err = "ClientHello send failed";
+        return false;
+    }
+
+    // Receive ServerHello
+    u8 rtype = 0;
+    isize sh_len = 0;
+    if (recv_record_raw(fd, &rtype, &c.rbuf[0], sizeof(c.rbuf), &sh_len) != 1 || rtype != CT_HANDSHAKE) {
+        c.err = "ServerHello recv failed";
+        return false;
+    }
+    [32]u8 peer_pub;
+    if (!tls13_parse_server_hello(&c.rbuf[0], sh_len, &peer_pub[0])) {
+        c.err = "ServerHello parse failed";
+        return false;
+    }
+    transcript.update(&c.rbuf[0], sh_len);
+
+    [32]u8 shared, early, hs_sec, c_hs, s_hs, ch_sh_hash;
+    x25519(&shared[0], &priv_key[0], &peer_pub[0]);
+    Sha256 t_snap = transcript;
+    t_snap.finish(&ch_sh_hash[0]);
+
+    tls13_early_secret(&early[0]);
+    tls13_handshake_secrets(&early[0], &shared[0], &ch_sh_hash[0], &hs_sec[0], &c_hs[0], &s_hs[0]);
+    tls13_derive_traffic_keys(&c_hs[0], &c.t13_ckey[0], &c.t13_civ[0]);
+    tls13_derive_traffic_keys(&s_hs[0], &c.t13_skey[0], &c.t13_siv[0]);
+
+    // Read encrypted server handshake flight until Finished (type 20)
+    bool got_fin = false;
+    while !got_fin {
+        u8 ct = 0;
+        isize plen = 0;
+        if (recv_record_enc(c, &ct, &c.rbuf[0], &plen) != 1) {
+            c.err = "TLS 1.3 handshake recv failed";
+            return false;
+        }
+        if (ct == CT_CCS)
+            continue;
+        if (ct != CT_HANDSHAKE) {
+            c.err = "unexpected TLS 1.3 record";
+            return false;
+        }
+        isize off = 0;
+        while off + 4 <= plen {
+            u8 htype = c.rbuf[off];
+            isize hlen = rd24(&c.rbuf[off + 1]);
+            if (off + 4 + hlen > plen)
+                break;
+            if htype == HS_FINISHED {
+                [32]u8 pre_hash, fin_key, exp_fin;
+                [1]u8 empty;
+                Sha256 t_pre = transcript;
+                t_pre.finish(&pre_hash[0]);
+                hkdf_expand_label_sha256(&s_hs[0], "finished", 8, &empty[0], 0, &fin_key[0], 32);
+                hmac_sha256(&fin_key[0], 32, &pre_hash[0], 32, &exp_fin[0]);
+                if (hlen != 32 || !ct_eq(&c.rbuf[off + 4], &exp_fin[0], 32)) {
+                    c.err = "TLS 1.3 server Finished mismatch";
+                    return false;
+                }
+                transcript.update(&c.rbuf[off], 4 + hlen);
+                got_fin = true;
+                break;
+            }
+            transcript.update(&c.rbuf[off], 4 + hlen);
+            off += 4 + hlen;
+        }
+    }
+
+    // Derive application traffic secrets before client Finished
+    [32]u8 full_hash, c_app, s_app;
+    transcript.finish(&full_hash[0]);
+    tls13_app_secrets(&hs_sec[0], &full_hash[0], &c_app[0], &s_app[0]);
+
+    // Send client Finished encrypted under handshake key
+    [32]u8 cfin_key;
+    [36]u8 cfin_msg;
+    [1]u8 empty;
+    hkdf_expand_label_sha256(&c_hs[0], "finished", 8, &empty[0], 0, &cfin_key[0], 32);
+    cfin_msg[0] = HS_FINISHED;
+    wr24(&cfin_msg[1], 32);
+    hmac_sha256(&cfin_key[0], 32, &full_hash[0], 32, &cfin_msg[4]);
+    if (!send_record_enc(c, CT_HANDSHAKE, &cfin_msg[0], 36)) {
+        c.err = "TLS 1.3 client Finished send failed";
+        return false;
+    }
+
+    // Switch to application traffic keys and reset sequence numbers
+    tls13_derive_traffic_keys(&c_app[0], &c.t13_ckey[0], &c.t13_civ[0]);
+    tls13_derive_traffic_keys(&s_app[0], &c.t13_skey[0], &c.t13_siv[0]);
+    c.client_seq = 0;
+    c.server_seq = 0;
     c.established = true;
     true
 }
