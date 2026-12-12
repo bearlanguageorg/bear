@@ -35,6 +35,16 @@ VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) {
   return {np, (u32)nc};
 }
 
+void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
+  b.reserve(b.n + bytes);
+  setN(b.p + b.n, v, bytes, be);
+  b.n += bytes;
+}
+
+void put16(Vec<u8>& b, u64 v) { putN(b, v, 2, false); }
+void put32(Vec<u8>& b, u64 v) { putN(b, v, 4, false); }
+void put64(Vec<u8>& b, u64 v) { putN(b, v, 8, false); }
+
 Arena::~Arena() { reset(); }
 
 void Arena::reset() {
