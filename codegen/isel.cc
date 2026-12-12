@@ -15,15 +15,28 @@ void ISel::put(MInst m) {
 bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;
-  SchedInfo s;
+  SchedInfo& s = flagsSi;
+  s.cls = OC_NONE;
+  s.load = s.store = false;
+  s.bytes = 0;
+  s.base = -1;
+  s.addr = 0;
+  s.slots = 1;
+  s.group = 0;
+  s.uses.clear();
+  s.defs.clear();
+  s.defCls.clear();
   tgt->schedInfo(m, s);
   for (u32 r : s.defs)
     if (r == tgt->flagsRes())
       return true;
-  Vec<u32> uses, defs;
+  if (s.cls == OC_NONE)
+    return true;
+  flagsUses.clear();
+  flagsDefs.clear();
   bool clob = false;
-  instOperands(*tgt, mf, m, uses, defs, clob);
-  return clob || s.cls == OC_NONE;
+  instOperands(*tgt, mf, m, flagsUses, flagsDefs, clob);
+  return clob;
 }
 
 u32 ISel::v(Inst* i) {

@@ -1742,12 +1742,12 @@ struct Vectorizer : VecBase {
     Inst* t = H->term();
     if (!t || t->op != Op::CondBr || H->preds.n < 2)
       return false;
+    cmp = t->args[0];
+    if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H)
+      return false;
     E = t->tgt[0];
     X = t->tgt[1];
     if (E == H || X == E || X == H || !region())
-      return false;
-    cmp = t->args[0];
-    if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H)
       return false;
     u32 pb = 0;
     while (pb < H->preds.n && H->preds[pb] != L)
@@ -4444,39 +4444,37 @@ struct EarlyExit : VecBase {
   bool laneValue(Inst* x) { return inLoop(x) && (role[x->id] == 1 || x->op == Op::Load); }
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
 
-  bool analyze(Block* h) {
+  bool analyze(Block* h, const Vec<i32>& domOrder, const Vec<i32>& domIdom) {
     H = h;
-    for (u32 k = 0; k < f->blocks.n; k++)
-      f->blocks[k]->id = k;
     if (H->preds.n < 2 || (U.align && !U.alignOpt) || (!ff && !U.bytes))
       return false;
     // the loop: blocks reaching the latch without passing H, the other
     // predecessors enter it (through a preheader made by transform)
-    for (u32 k = 0; k < H->preds.n && !L; k++) {
-      Block* p = H->preds[k];
-      in.resize(f->blocks.n);
-      in.fill(0);
-      in[H->id] = 1;
-      Vec<Block*> work;
-      work.push(p);
-      in[p->id] = 1;
-      bool entry = false;
-      while (work.n) {
-        Block* b = work.back();
-        work.pop();
-        if (b == f->blocks[0])
-          entry = true;
-        for (Block* q : b->preds)
-          if (!in[q->id]) {
-            in[q->id] = 1;
-            work.push(q);
-          }
-      }
-      if (!entry)
+    for (Block* p : H->preds)
+      if (p != H && p->id < domOrder.n && domOrder[p->id] >= 0 && irDominates(domIdom, H, p)) {
         L = p;
-    }
+        break;
+      }
     if (!L)
       return false;
+    in.resize(f->blocks.n);
+    in.fill(0);
+    in[H->id] = 1;
+    in[L->id] = 1;
+    u32 nloop = 2;
+    Vec<Block*> work;
+    work.push(L);
+    while (work.n) {
+      Block* b = work.back();
+      work.pop();
+      for (Block* q : b->preds)
+        if (!in[q->id]) {
+          in[q->id] = 1;
+          if (++nloop > 9)
+            return false;
+          work.push(q);
+        }
+    }
     for (Block* p : H->preds)
       if (p != L && in[p->id])
         return false;
@@ -4501,9 +4499,6 @@ struct EarlyExit : VecBase {
         return false;
       b = next;
     }
-    u32 nloop = 0;
-    for (u8 x : in)
-      nloop += x;
     if (nloop != chain.n)
       return false;
     for (Inst* x : H->insts) {
@@ -5157,20 +5152,15 @@ struct EarlyExit : VecBase {
 bool vectorize(IRModule& m, IRFunc* f) {
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
-  Vec<Block*> heads, rpo;
-  Vec<i32> order, idom;
-  bool domDirty = true;
+  Vec<Block*> heads;
   auto hasBackEdge = [&](Block* h) {
     if (h->preds.n < 2)
       return false;
-    if (domDirty) {
-      dominatorTree(f, rpo, order, idom);
-      domDirty = false;
-    }
-    if (h->id >= order.n || order[h->id] < 0)
+    ensureDominators(f);
+    if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
       return false;
     for (Block* p : h->preds)
-      if (p->id < order.n && order[p->id] >= 0 && irDominates(idom, h, p))
+      if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, h, p))
         return true;
     return false;
   };
@@ -5187,7 +5177,6 @@ bool vectorize(IRModule& m, IRFunc* f) {
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
       any = true;
-      domDirty = true;
       continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
@@ -5195,7 +5184,6 @@ bool vectorize(IRModule& m, IRFunc* f) {
     if (!reroll(m, f, h, r))
       continue;
     any = true;
-    domDirty = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
@@ -5216,10 +5204,9 @@ bool vectorize(IRModule& m, IRFunc* f) {
       if (!hasBackEdge(h))
         continue;
       EarlyExit e(m, f);
-      if (e.analyze(h)) {
+      if (e.analyze(h, f->domOrder, f->domIdom)) {
         e.transform();
         any = true;
-        domDirty = true;
       }
     }
   }

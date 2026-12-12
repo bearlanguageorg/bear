@@ -762,21 +762,77 @@ struct Lower {
     b->insts.insert(phiEnd(b), i);
     return i;
   }
+  // SSA construction state (reused across functions)
+  struct DefEnt {
+    u64 key;
+    Inst* val;
+  };
+  Vec<DefEnt> defTab;
+  u32 defCount = 0;
+  Vec<Vec<std::pair<u32, Inst*>>> incomplete;
+  void ssaReset() {
+    defCount = 0;
+    if (!defTab.n)
+      defTab.resize(64);
+    else if (defTab.n > 256)
+      defTab.resize(256);
+    defTab.fill(DefEnt{0, nullptr});
+    for (u32 k = 0; k < incomplete.n; k++)
+      incomplete[k].clear();
+  }
+  static u32 defHash(u64 k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdull;
+    k ^= k >> 33;
+    return (u32)k;
+  }
+  void defGrow() {
+    u32 n = defTab.n * 2, mask = n - 1;
+    Vec<DefEnt> nxt;
+    nxt.resize(n);
+    nxt.fill(DefEnt{0, nullptr});
+    for (const DefEnt& e : defTab) {
+      if (!e.val)
+        continue;
+      u32 s = defHash(e.key) & mask;
+      while (nxt[s].val)
+        s = (s + 1) & mask;
+      nxt[s] = e;
+    }
+    defTab = std::move(nxt);
+  }
   void writeVar(u32 v, Block* b, Inst* val) {
-    if (b->defs.n <= v)
-      b->defs.resize(nvars > v ? nvars : v + 1);
-    b->defs[v] = val;
+    if (defCount * 2 >= defTab.n)
+      defGrow();
+    u64 key = ((u64)b->id << 32) | v;
+    u32 mask = defTab.n - 1, s = defHash(key) & mask;
+    while (defTab[s].val) {
+      if (defTab[s].key == key) {
+        defTab[s].val = val;
+        return;
+      }
+      s = (s + 1) & mask;
+    }
+    defTab[s] = DefEnt{key, val};
+    defCount++;
   }
   Inst* readVar(u32 v, Block* b) {
-    if (v < b->defs.n && b->defs[v])
-      return res(b->defs[v]);
+    u64 key = ((u64)b->id << 32) | v;
+    u32 mask = defTab.n - 1, s = defHash(key) & mask;
+    while (defTab[s].val) {
+      if (defTab[s].key == key)
+        return res(defTab[s].val);
+      s = (s + 1) & mask;
+    }
     return readVarRec(v, b);
   }
   Inst* readVarRec(u32 v, Block* b) {
     Inst* val;
     if (!b->sealed) {
       val = newPhi(b, varTy[v]);
-      b->incomplete.push(std::make_pair(v, val));
+      if (incomplete.n <= b->id)
+        incomplete.resize(b->id + 1);
+      incomplete[b->id].push(std::make_pair(v, val));
       dbgPhi(v, b, val);
     } else if (b->preds.n == 1) {
       val = readVar(v, b->preds[0]);
@@ -825,9 +881,13 @@ struct Lower {
     return same;
   }
   void seal(Block* b) {
-    for (auto& p : b->incomplete)
-      addPhiOperands(p.first, p.second);
-    b->incomplete.clear();
+    if (b->id < incomplete.n) {
+      for (u32 k = 0; k < incomplete[b->id].n; k++) {
+        auto p = incomplete[b->id][k];
+        addPhiOperands(p.first, p.second);
+      }
+      incomplete[b->id].clear();
+    }
     b->sealed = true;
   }
 
@@ -2603,6 +2663,7 @@ struct Lower {
       }
     }
     vnReset();
+    ssaReset();
     mem.clear();
     memBlock = nullptr;
     cur = newBlock(true);
@@ -2715,10 +2776,6 @@ struct Lower {
       r->ty = IT_VOID;
       if (f->retVal && !mainVoid)
         r->imm = 1;  // missing return marker
-    }
-    for (Block* b : f->blocks) {
-      b->defs.reset();
-      b->incomplete.reset();
     }
     irCleanup(f);
     for (Block* b : f->blocks) {

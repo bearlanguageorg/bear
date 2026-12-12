@@ -1478,6 +1478,12 @@ bool Opt::reassociateByRank() {
           u = x;
       if (u && innerOf(r, u))
         continue;
+      if (!innerOf(r->args[0], r) && !innerOf(r->args[1], r)) {
+        Inst *a = r->args[0], *c = r->args[1];
+        if (a->op != c->op || a->ty != IT_W || c->ty != IT_W || !distributes(a->op, r->op) ||
+            realUsers(a) != 1 || realUsers(c) != 1)
+          continue;
+      }
       // the leaves, in chain order when the tree is a chain
       ls.clear();
       treeAt.resize(f->nextId);
@@ -4716,25 +4722,64 @@ void Opt::layout() {
   if (rotated)
     join();
   // chains placed from the entry's
+  Vec<Vec<u32>> adj;
+  adj.resize(nb);
+  for (u32 i = 0; i < es.n; i++)
+    if (head[es[i].to] == (i32)es[i].to)
+      adj[es[i].from].push(i);
+  Vec<u32> heap;
+  auto pushHeap = [&](u32 v) {
+    u32 i = heap.n;
+    heap.push(v);
+    while (i && heap[(i - 1) / 2] > v) {
+      heap[i] = heap[(i - 1) / 2];
+      i = (i - 1) / 2;
+    }
+    heap[i] = v;
+  };
+  auto popHeap = [&]() {
+    u32 r = heap[0], v = heap.back();
+    heap.pop();
+    if (heap.n) {
+      u32 i = 0;
+      for (;;) {
+        u32 l = 2 * i + 1, ri = l + 1, m = i;
+        if (l < heap.n && heap[l] < v)
+          m = l;
+        if (ri < heap.n && heap[ri] < (m == i ? v : heap[m]))
+          m = ri;
+        if (m == i)
+          break;
+        heap[i] = heap[m];
+        i = m;
+      }
+      heap[i] = v;
+    }
+    return r;
+  };
   Vec<u8> placed;
   placed.resize(nb);
   Vec<Block*> out;
+  u32 scan = 0;
   for (u32 c = 0;;) {
     for (i32 x = (i32)c; x >= 0; x = next[(u32)x]) {
       placed[(u32)x] = 1;
       out.push(f->blocks[(u32)x]);
+      for (u32 i : adj[(u32)x])
+        if (!placed[es[i].to])
+          pushHeap(i);
     }
     i32 pick = -1;
-    double best = -1;
-    for (const Edge& e : es)
-      if (placed[e.from] && !placed[e.to] && head[e.to] == (i32)e.to && e.w > best) {
-        best = e.w;
-        pick = (i32)e.to;
+    while (heap.n) {
+      u32 i = popHeap();
+      if (!placed[es[i].to]) {
+        pick = (i32)es[i].to;
+        break;
       }
-    if (pick < 0)
-      for (u32 k = 0; k < nb && pick < 0; k++)
-        if (!placed[k] && head[k] == (i32)k)
-          pick = (i32)k;
+    }
+    for (; scan < nb && pick < 0; scan++)
+      if (!placed[scan] && head[scan] == (i32)scan)
+        pick = (i32)scan;
     if (pick < 0)
       break;
     c = (u32)pick;

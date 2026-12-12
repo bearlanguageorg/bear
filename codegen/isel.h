@@ -56,6 +56,8 @@ struct ISel {
   Inst* flagsCond = nullptr;
   u8 flagsCc = 0;
   u32 flagsIdx = ~0u;
+  SchedInfo flagsSi;
+  Vec<u32> flagsUses, flagsDefs;
   bool writesFlags(const MInst& m);
   bool flagsHold(Inst* c, u8& cc) {
     if (!c || flagsCond != c)

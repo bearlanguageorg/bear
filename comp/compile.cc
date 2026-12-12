@@ -526,8 +526,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       b->preds.reset();
       b->succs.reset();
       b->weight.reset();
-      b->defs.reset();
-      b->incomplete.reset();
     }
     f->blocks.reset();
     f->slots.reset();

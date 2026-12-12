@@ -1632,7 +1632,8 @@ bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& 
   if (r)
     return r > 0;
   // forward search: stamp = reachable non-overwriting, stamp+1 = overwriting
-  Vec<Block*> over;
+  Vec<Block*>& over = scrBlocks2;
+  over.clear();
   u32 nVis = 0;
   work.push(s->bb);
   while (work.n) {
@@ -1684,6 +1685,15 @@ void Opt::deadStoresTo() {
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0])) {
+        Inst* X = i->args[0];
+        bool other = false;
+        for (Inst* u : X->users)
+          if (!u->dead && u != i && u->op == Op::Store && u->args[0] == X && u->size >= i->size) {
+            other = true;
+            break;
+          }
+        if (!other)
+          continue;
         if (overwritten(i, j, mark, stamp, work))
           kill(i);
         stamp += 2;
