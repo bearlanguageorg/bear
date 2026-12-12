@@ -34,9 +34,11 @@ const i64 MIN_SLOT = 32;
 const i64 NCLASSES = 8;
 const i64 MAX_SMALL = (MIN_SLOT << (NCLASSES - 1)) - HEAD;
 
-pub const isize IO_STACK_BYTES = 65536;
-pub const isize IO_BUFFER_BYTES = 65536;
-pub const isize IO_BULK_BYTES = 1 << 20;
+// 64 KiB, 64 KiB and 1 MiB; only AVR's 16-bit isize cannot hold them:
+// 256 bytes and 1 KiB there
+pub const isize IO_STACK_BYTES = 256 << (8 * (sizeof(isize) > 2) as isize);
+pub const isize IO_BUFFER_BYTES = 256 << (8 * (sizeof(isize) > 2) as isize);
+pub const isize IO_BULK_BYTES = 1024 << (10 * (sizeof(isize) > 2) as isize);
 
 const i64 SLAB_BYTES = 65536;
 
