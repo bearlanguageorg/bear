@@ -70,6 +70,10 @@ struct ZipEntry {
     bool updated;
 }
 
+fn bool in_bounds(u64 off, u64 sz, u64 n) {
+    off <= n && sz <= n - off
+}
+
 struct Archive {
     String names;
     String payloads;
@@ -110,31 +114,41 @@ struct Archive {
         if (eocd < 0)
             return true;
 
+        u64 un = n as u64;
         isize cd_count = load_le16(&p[eocd + 10]) as isize;
-        isize cd_off = load_le32(&p[eocd + 16]) as isize;
-        isize pos = cd_off;
+        u64 cd_off = load_le32(&p[eocd + 16]) as u64;
+        if (!in_bounds(cd_off, 0, un))
+            return false;
+        u64 pos = cd_off;
         for (isize i = 0; i < cd_count; i += 1) {
-            if (pos + CENTRAL_HDR > n || load_le32(&p[pos]) != SIG_CENTRAL)
+            if (!in_bounds(pos, CENTRAL_HDR as u64, un))
                 return false;
-            u16 method = load_le16(&p[pos + 10]);
-            u16 dtime = load_le16(&p[pos + 12]);
-            u16 ddate = load_le16(&p[pos + 14]);
-            u32 crc = load_le32(&p[pos + 16]);
-            u32 csize = load_le32(&p[pos + 20]);
-            u32 usize = load_le32(&p[pos + 24]);
-            isize nlen = load_le16(&p[pos + 28]) as isize;
-            isize elen = load_le16(&p[pos + 30]) as isize;
-            isize clen = load_le16(&p[pos + 32]) as isize;
-            u32 ext_attr = load_le32(&p[pos + 38]);
-            isize loff = load_le32(&p[pos + 42]) as isize;
-            if (pos + CENTRAL_HDR + nlen + elen + clen > n)
+            isize ipos = pos as isize;
+            if (load_le32(&p[ipos]) != SIG_CENTRAL)
                 return false;
-            if (loff + LOCAL_HDR > n || load_le32(&p[loff]) != SIG_LOCAL)
+            u16 method = load_le16(&p[ipos + 10]);
+            u16 dtime = load_le16(&p[ipos + 12]);
+            u16 ddate = load_le16(&p[ipos + 14]);
+            u32 crc = load_le32(&p[ipos + 16]);
+            u32 csize = load_le32(&p[ipos + 20]);
+            u32 usize = load_le32(&p[ipos + 24]);
+            isize nlen = load_le16(&p[ipos + 28]) as isize;
+            isize elen = load_le16(&p[ipos + 30]) as isize;
+            isize clen = load_le16(&p[ipos + 32]) as isize;
+            u32 ext_attr = load_le32(&p[ipos + 38]);
+            u64 loff = load_le32(&p[ipos + 42]) as u64;
+            u64 entry_sz = (CENTRAL_HDR + nlen + elen + clen) as u64;
+            if (!in_bounds(pos, entry_sz, un))
                 return false;
-            isize lnlen = load_le16(&p[loff + 26]) as isize;
-            isize lelen = load_le16(&p[loff + 28]) as isize;
-            isize doff = loff + LOCAL_HDR + lnlen + lelen;
-            if (doff + csize as isize > n)
+            if (!in_bounds(loff, LOCAL_HDR as u64, un))
+                return false;
+            isize iloff = loff as isize;
+            if (load_le32(&p[iloff]) != SIG_LOCAL)
+                return false;
+            isize lnlen = load_le16(&p[iloff + 26]) as isize;
+            isize lelen = load_le16(&p[iloff + 28]) as isize;
+            u64 doff = loff + (LOCAL_HDR + lnlen + lelen) as u64;
+            if (!in_bounds(doff, csize as u64, un))
                 return false;
 
             ZipEntry e = {
@@ -150,10 +164,10 @@ struct Archive {
                 .dos_date = ddate,
                 .ver_need = if (method == METHOD_DEFLATE) 20 else 10,
             };
-            names.append(&p[pos + CENTRAL_HDR], nlen);
-            payloads.append(&p[doff], csize as isize);
+            names.append(&p[ipos + CENTRAL_HDR], nlen);
+            payloads.append(&p[doff as isize], csize as isize);
             entries.push(e);
-            pos += CENTRAL_HDR + nlen + elen + clen;
+            pos += entry_sz;
         }
         true
     }

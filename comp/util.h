@@ -12,6 +12,9 @@
 #include <type_traits>
 #include <string>
 #include <string_view>
+#ifdef _MSC_VER
+#include "msvc/gnu.h"
+#endif
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -29,6 +32,14 @@ constexpr u32 countof(const T (&)[N]) {
 }
 
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// a Vec's storage grown to at least c elements of sz bytes; out of line, so
+// a push carries no growth code
+struct VecMem {
+  void* p;
+  u32 cap;
+};
+VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz);
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
@@ -80,27 +91,23 @@ struct Vec {
     p = nullptr;
     cap = 0;
   }
-  void reserve(u32 c) {
+  // c > cap
+  void grow(u32 c) {
     static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
     static_assert(IsRelocatable<T>::value, "Vec<T> requires trivially copyable or relocatable T");
-    if (c <= cap)
-      return;
-    if (c > 0x80000000u)
-      fatal("out of memory");
-    u32 nc = cap ? cap * 2 : 8;
-    while (nc < c)
-      nc *= 2;
-    T* np = (T*)realloc((void*)p, (size_t)nc * sizeof(T));
-    if (!np)
-      fatal("out of memory");
-    p = np;
-    cap = nc;
+    VecMem m = vecGrow((void*)p, cap, c, sizeof(T));
+    p = (T*)m.p;
+    cap = m.cap;
+  }
+  void reserve(u32 c) {
+    if (c > cap)
+      grow(c);
   }
   template <class U>
   void push(U&& v) {
     if (n == cap) {
       T tmp(std::forward<U>(v));
-      reserve(n + 1);
+      grow(n + 1);
       new (p + n) T(std::move(tmp));
     } else
       new (p + n) T(std::forward<U>(v));
@@ -273,23 +280,13 @@ struct SrcFile {
 extern Vec<SrcFile> srcFiles;
 
 inline void put8(Vec<u8>& b, u64 v) { b.push((u8)v); }
-inline void put16(Vec<u8>& b, u64 v) {
-  put8(b, v);
-  put8(b, v >> 8);
-}
-inline void put32(Vec<u8>& b, u64 v) {
-  put16(b, v);
-  put16(b, v >> 16);
-}
-inline void put64(Vec<u8>& b, u64 v) {
-  put32(b, v);
-  put32(b, v >> 32);
-}
-// explicit byte order, independent of the host
-inline void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
-  for (u32 i = 0; i < bytes; i++)
-    b.push((u8)(v >> (8 * (be ? bytes - 1 - i : i))));
-}
+// explicit byte order, independent of the host (out of line: the encoders
+// append a word at hundreds of places)
+void putN(Vec<u8>& b, u64 v, u32 bytes, bool be);
+// little endian
+void put16(Vec<u8>& b, u64 v);
+void put32(Vec<u8>& b, u64 v);
+void put64(Vec<u8>& b, u64 v);
 inline u64 getN(const u8* p, u32 bytes, bool be) {
   u64 v = 0;
   for (u32 i = 0; i < bytes; i++)

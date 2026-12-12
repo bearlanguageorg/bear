@@ -1,0 +1,157 @@
+// only: x86-64-windows
+// not-modes: jit (the checks are of an image)
+// the function table and unwind infos (.pdata): the system's stack walk
+// (RtlCaptureStackBackTrace, by RtlVirtualUnwind) through frames that keep
+// integer and float registers, to the start code and the system's own
+// frames; the function table entry around each return address. Then every
+// instruction of such calls, single stepped: RtlVirtualUnwind from each one
+// (in a prologue, an epilogue, a jump table's branch, the library's
+// formatting, a frame of more than 512 KiB) reaches the start code's caller
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+const i64 DEPTH = 6;
+
+// CONTEXT (winnt.h): its bytes, EFlags with the trap flag, Rsp, Rip
+const usize CONTEXT_BYTES = 1232;
+const usize EFLAGS = 0x44;
+const usize RSP = 0x98;
+const usize RIP = 0xf8;
+const u32 TRAP = 0x100;
+// STATUS_SINGLE_STEP, and an exception of this program that starts the steps
+const u32 SINGLE_STEP = 0x80000004;
+const u32 ARM = 0xe0000001;
+
+[48]usize trace;
+i64 frames = 0, steps = 0, wrong = 0;
+bool capture = true, stepping = false;
+usize image = 0, image_end = 0, outside = 0;
+// a CONTEXT at 16 bytes alignment
+[CONTEXT_BYTES / 8 + 2]u64 room;
+
+fn *usize word(*u8 ctx, usize off) return (ctx as usize + off) as *usize;
+
+// a vectored exception handler: at a step in this image, unwind a copy of its
+// context until the code is outside, the start code's caller
+fn i32 step(*usize info) {
+    u32 code = *(info[0] as *u32);
+    *u8 ctx = info[1] as *u8;
+    if (code != SINGLE_STEP && code != ARM)
+        return 0;
+    usize at = *word(ctx, RIP);
+    if code == SINGLE_STEP && at >= image && at < image_end {
+        *u8 c = ((&room[0] as usize + 15) & ~(15 as usize)) as *u8;
+        for (usize k = 0; k < CONTEXT_BYTES; k += 1)
+            c[k] = ctx[k];
+        for (usize k = 0; k < sizeof(trace) / sizeof(usize) && at >= image &&
+                at < image_end; k += 1) {
+            usize base = 0, data = 0, frame = 0;
+            usize e = syscall("kernel32.dll!RtlLookupFunctionEntry", at, &base, 0) as usize;
+            if e != 0 {
+                syscall("kernel32.dll!RtlVirtualUnwind", 0, base, at, e, c, &data, &frame, 0);
+            } else {
+                *word(c, RIP) = *(*word(c, RSP) as *usize);
+                *word(c, RSP) += 8;
+            }
+            at = *word(c, RIP);
+        }
+        steps += 1;
+        if (at != outside)
+            wrong += 1;
+    }
+    if (stepping)
+        *(word(ctx, EFLAGS) as *u32) |= TRAP;
+    -1
+}
+
+fn f64 down(i64 n, f64 x, *i64 sum) {
+    if n == 0 {
+        if (capture)
+            frames = syscall("kernel32.dll!RtlCaptureStackBackTrace", 0,
+                sizeof(trace) / sizeof(usize), &trace[0], 0) as u16 as i64;
+        return x;
+    }
+    [6]i64 local;
+    local[n % 6] = n;
+    f64 a = x * 1.5, b = x + 2.0, c = x - 0.25;
+    f64 r = down(n - 1, a + b, &local[0]);
+    *sum += local[n % 6];
+    r + a * b + c
+}
+
+// a jump table, and numbers as text
+fn i64 pick(i64 k, f64 x) {
+    i64 r = -1;
+    switch k {
+    case 0:
+        r = 3;
+    case 1:
+        r = 7;
+    case 2:
+        r = 13;
+    case 3:
+        r = 21;
+    case 4:
+        r = 34;
+    case 5:
+        r = 55;
+    case 6:
+        r = 89;
+    case 7:
+        r = 144;
+    }
+    [48]u8 text;
+    r + snprintf(&text[0], sizeof(text) as isize, "%d %x %s %f", r, k, "rivr", x) as i64
+}
+
+// a frame of more than 512 KiB (the unwind operations' far forms); the
+// steps start once it is cleared
+fn f64 wide(i64 n, *i64 sum) {
+    [70000]i64 big;
+    big[n] = n;
+    stepping = true;
+    syscall("kernel32.dll!RaiseException", ARM, 0, 0, 0);
+    f64 r = down(n, 0.5, &big[n]);
+    for (i64 k = 0; k < 9; k += 1)
+        big[n] += pick(k, r);
+    *sum += big[n];
+    r
+}
+
+fn isize main() {
+    i64 sum = 0;
+    f64 r = down(DEPTH, 1.0, &sum);
+    // the return addresses of the calls here (how many is the inliner's
+    // choice), then one in kernel32.dll, which called the start code, and one
+    // in ntdll.dll: each in the function table entry of its image
+    usize image = syscall("kernel32.dll!GetModuleHandleW", 0) as usize;
+    i64 here = 0, found = 0;
+    [2]usize outer;
+    for (i64 k = 0; k < frames; k += 1) {
+        usize base = 0;
+        *u32 e = syscall("kernel32.dll!RtlLookupFunctionEntry", trace[k], &base,
+            0) as usize as *u32;
+        if (e != null && trace[k] - base > e[0] as usize && trace[k] - base <= e[1] as usize)
+            found += 1;
+        if (base == image && here == k)
+            here += 1;
+        if (k >= frames - 2)
+            outer[k - (frames - 2)] = base;
+    }
+    printf("walk=%d entries=%d kernel=%d system=%d sum=%d result=%d\n",
+        (here >= 3 && here == frames - 2) as i64, (found == frames) as i64,
+        (outer[0] == syscall("kernel32.dll!GetModuleHandleA", "kernel32.dll") as usize) as i64,
+        (outer[1] == syscall("kernel32.dll!GetModuleHandleA", "ntdll.dll") as usize) as i64, sum,
+        r as i64);
+
+    // SizeOfImage of the optional header (PE format), 80 bytes after the PE signature
+    image_end = image + *((image + *((image + 0x3c) as *u32) as usize + 80) as *u32) as usize;
+    outside = trace[frames - 2];
+    capture = false;
+    syscall("kernel32.dll!AddVectoredExceptionHandler", 1, (step as *u8) as usize);
+    sum = 0;
+    r = wide(3, &sum);
+    stepping = false;
+    printf("steps=%d wrong=%d sum=%d result=%d\n", (steps > 100) as i64, wrong, sum, r as i64);
+    0
+}

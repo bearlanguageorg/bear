@@ -1,0 +1,77 @@
+// flags: lib/std/net.rv
+// not-on: avr i860 bfin
+// std.net on the loopback: a TCP connection, a port in use, non-blocking
+// reads, the end of a stream, a refused connection, datagrams, poll over
+// sockets, with a timeout and with a pipe among them
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn main() {
+    u32 lo = 0x7f000001;
+    i64 l = tcp_listen(lo, 0);
+    u16 port = sock_local_port(l);
+    printf("listen=%d port=%d taken=%d\n", (l >= 0) as i64, (port != 0) as i64,
+        tcp_listen(lo, port));
+
+    PollFd p = { .fd = l as i32, .events = POLLIN };
+    printf("idle=%d", poll(&p, 1, 20));
+    i64 c = tcp_connect_timeout(lo, port, 2000);
+    printf(" connect=%d pending=%d", (c >= 0) as i64, poll(&p, 1, 2000));
+    i64 s = tcp_accept(l);
+    printf(" %d accept=%d\n", p.revents, (s >= 0) as i64);
+
+    [16]u8 buf;
+    printf("write=%d", write(c, "ping", 4));
+    PollFd q = { .fd = s as i32, .events = POLLIN };
+    printf(" in=%d", poll(&q, 1, 2000));
+    q.events = POLLIN | POLLOUT;
+    printf(" both=%d", poll(&q, 1, 2000));
+    i64 n = read(s, &buf[0], sizeof(buf) as i64 - 1);
+    buf[n] = 0;
+    printf(" %d read=%d %s\n", q.revents, n, &buf[0]);
+    printf("send=%d", sock_send(s, "pong!", 5, MSG_NOSIGNAL));
+    n = read(c, &buf[0], sizeof(buf) as i64 - 1);
+    buf[n] = 0;
+    printf(" read=%d %s", n, &buf[0]);
+    set_nonblock(c, true);
+    printf(" empty=%d", read(c, &buf[0], 1));
+    set_nonblock(c, false);
+    printf(" dontwait=%d", syscall(NR_RECVFROM, c, &buf[0], 1, MSG_DONTWAIT, 0, 0));
+    sock_shutdown(c, SHUT_WR);
+    printf(" end=%d", read(s, &buf[0], 1));
+    i64 gone = tcp_listen(lo, 0);
+    u16 dead = sock_local_port(gone);
+    close(gone);
+    printf(" refused=%d\n", (tcp_connect_timeout(lo, dead, 20000) < 0) as i64);
+
+    i64 u = udp_bind(lo, 0), v = udp_socket();
+    u16 uport = sock_local_port(u), from = 0;
+    u32 ip = 0;
+    PollFd r = { .fd = u as i32, .events = POLLIN };
+    printf("datagram=%d", udp_sendto(v, lo, uport, "dgram", 5));
+    printf(" in=%d", poll(&r, 1, 2000));
+    n = udp_recvfrom(u, &buf[0], sizeof(buf) as isize, 0, &ip, &from);
+    printf(" recv=%d %x %d\n", n, ip, (from == sock_local_port(v)) as i64);
+
+    [2]i32 ends;
+    [3]PollFd m;
+    printf("pipe=%d", pipe(&ends[0]));
+    m[0] = { .fd = ends[0], .events = POLLIN };
+    m[1] = { .fd = l as i32, .events = POLLIN };
+    m[2] = { .fd = u as i32, .events = POLLIN };
+    printf(" none=%d", poll(&m[0], 3, 30));
+    write(ends[1] as i64, "x", 1);
+    printf(" piped=%d", poll(&m[0], 3, 2000));
+    printf(" %d %d %d", m[0].revents, m[1].revents, m[2].revents);
+    udp_sendto(v, lo, uport, "y", 1);
+    poll(&r, 1, 2000);
+    printf(" two=%d", poll(&m[0], 3, 2000));
+    printf(" %d %d %d", m[0].revents, m[1].revents, m[2].revents);
+    read(ends[0] as i64, &buf[0], 1);
+    close(ends[1] as i64);
+    m[2].fd = -1;
+    printf(" closed=%d %d\n", poll(&m[0], 3, 2000), m[0].revents);
+
+    printf("close=%d %d %d %d %d %d\n", close(ends[0] as i64), close(c), close(s), close(l),
+        close(u), close(v));
+}

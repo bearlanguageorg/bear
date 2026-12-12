@@ -316,6 +316,43 @@ fn bool safe_path(*u8 raw, *String out) {
     out.len() > 0
 }
 
+// reject absolute symlink targets or relative ones escaping the extraction root
+fn bool safe_link_target(Str link_path, Str target) {
+    if (target.n == 0 || target.p[0] == '/')
+        return false;
+    for (isize k = 0; k < target.n; k += 1)
+        if (target.p[k] == 0)
+            return false;
+    isize last = -1;
+    for (isize i = 0; i < link_path.n; i += 1)
+        if (link_path.p[i] == '/')
+            last = i;
+    isize depth = 0, seg = 0;
+    for (isize k = 0; k <= last; k += 1) {
+        if k == last || link_path.p[k] == '/' {
+            isize slen = k - seg;
+            if (slen > 0 && !(slen == 1 && link_path.p[seg] == '.'))
+                depth += 1;
+            seg = k + 1;
+        }
+    }
+    seg = 0;
+    for (isize k = 0; k <= target.n; k += 1) {
+        if k == target.n || target.p[k] == '/' {
+            isize slen = k - seg;
+            if slen == 2 && target.p[seg] == '.' && target.p[seg + 1] == '.' {
+                depth -= 1;
+                if (depth < 0)
+                    return false;
+            } else if slen > 0 && !(slen == 1 && target.p[seg] == '.') {
+                depth += 1;
+            }
+            seg = k + 1;
+        }
+    }
+    true
+}
+
 fn format_mode(u64 mode, *u8 out) {
     u32 ftype = mode as u32 & S_IFMT;
     out[0] = if (ftype == S_IFDIR) 'd' else if (ftype == S_IFLNK) 'l' else '-';
@@ -453,8 +490,12 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             if (!skip_bytes(in_fd, e.fsize + dpad))
                 return false;
         } else if ftype == S_IFLNK {
-            if (make_dirs)
-                mkdir_parents(path.c());
+            if e.fsize > LINK_MAX as u64 {
+                fprintf(stderr, "cpio: skipping oversized symlink: %s\n", path.c());
+                if (!skip_bytes(in_fd, e.fsize + dpad))
+                    return false;
+                continue;
+            }
             String target;
             [IO_BUF]u8 buf;
             u64 left = e.fsize;
@@ -469,6 +510,12 @@ fn bool do_read(i64 in_fd, bool extract, bool make_dirs, bool verbose, bool unco
             }
             if (!skip_bytes(in_fd, dpad))
                 return false;
+            if !safe_link_target(path.view(), target.view()) {
+                fprintf(stderr, "cpio: skipping unsafe symlink: %s -> %s\n", path.c(), target.c());
+                continue;
+            }
+            if (make_dirs)
+                mkdir_parents(path.c());
             Stat existing;
             if lstat(path.c(), &existing) == 0 {
                 if (!unconditional)

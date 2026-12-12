@@ -6,6 +6,9 @@
 #include "comp/diag.h"
 #include "codegen/cpu.h"
 #include <cerrno>
+#ifdef _MSC_VER
+#include <fcntl.h>
+#endif
 
 static void usage() {
   fprintf(stderr,
@@ -49,11 +52,15 @@ static void usage() {
           "  --verify-ir   verify SSA IR invariants between passes\n"
           "  --dump-mir    print machine IR before register allocation\n"
           "  --target T    target architecture: rv64, arm64, arm64-macos, x86-64,\n"
-          "                x86-64-macos, x86-64-krnl, i386, ppc64, ppc64be, ppc, ia64, arm, alpha,\n"
+          "                x86-64-macos, x86-64-krnl, x86-64-windows, i386, i386-windows, ppc64,\n"
+          "                ppc64be, ppc, ia64, arm, alpha,\n"
           "                mips64el (n64), sparc, sparc64, m68k, hppa, hppa64 (PA 2.0 wide\n"
           "                mode, untested), sh4, i860, avr (ATmega2560, freestanding),\n"
           "                bfin (ADSP-BF5xx) (default: this host, else rv64)\n"
           "  --image-base A  load address of the executable image\n"
+          "  --win-manifest FILE  Windows targets: the manifest of the executable or\n"
+          "                DLL in place of rivr's (an empty file: none)\n"
+          "  --win-icon FILE  Windows targets: the icon (.ico) of the executable or DLL\n"
           "  --host-target print the target of this host for --jit\n"
           "  --cpu NAME+EXT-EXT...  a CPU model and optional ISA extensions (NAME\n"
           "                generic or empty: the target's baseline; --cpu +EXT adds to the\n"
@@ -89,7 +96,9 @@ static void usage() {
           "                (subnormal double products and quotients rounded once); i386\n"
           "                ieee (x87 results rounded to their type at each operation;\n"
           "                without it they keep the 80-bit registers' precision and\n"
-          "                range until stored, converted or cast, as GCC's default)\n"
+          "                range until stored, converted or cast, as GCC's default);\n"
+          "                Windows targets windows (a windowed program, without a\n"
+          "                console; console is the default)\n"
           "  --no-feature LIST  use the generic code instead of these target features\n"
           "                (comma separated: mul, div, rot32, rot64, bswap, bswap-mem,\n"
           "                misaligned, vec, select, fsqrt, fma, fminmax, fmove, cmp32,\n"
@@ -110,13 +119,17 @@ static void usage() {
 int formatMain(int argc, char** argv);
 
 int main(int argc, char** argv) {
+#ifdef _MSC_VER
+  // the output's bytes as they are: no CR before each LF
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
   const char* out = nullptr;
   const char* host = hostTarget();
   std::string target = host ? host : "rv64";
   bool jit = false, haveBase = false, object = false, shared = false, pic = false;
-  const char* soname = nullptr;
+  const char *soname = nullptr, *manifest = nullptr, *icon = nullptr;
   u64 base = 0;
   CompileOptions opt;
   Vec<const char*> inputs, mopts;
@@ -153,6 +166,10 @@ int main(int argc, char** argv) {
       shared = true;
     else if (a == "--soname")
       soname = need("--soname");
+    else if (a == "--win-manifest")
+      manifest = need("--win-manifest");
+    else if (a == "--win-icon")
+      icon = need("--win-icon");
     else if (a == "--pic")
       pic = true;
     else if (a == "--host-target") {
@@ -331,13 +348,26 @@ int main(int argc, char** argv) {
     fatal("--image-base does not apply to objects, the linker places them");
   if (shared && (jit || object || haveBase))
     fatal("-shared writes a shared object at address 0, --jit, -c and --image-base do not apply");
-  if (shared && T->syscallFn)
+  if ((manifest || icon) && (!T->pe || object))
+    fatal("--win-manifest and --win-icon are for the executables and DLLs of the Windows targets");
+  u32 bytes = 0;
+  if (manifest) {
+    const char* p = readFile(manifest, bytes);
+    T->peManifest = std::string_view(p, bytes);
+    T->peOwnManifest = true;
+  }
+  if (icon) {
+    const char* p = readFile(icon, bytes);
+    T->peIcon = std::string_view(p, bytes);
+  }
+  if (shared && T->syscallFn && !T->pe)
     fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target.c_str());
-  if (shared && !T->elfRelative)
+  if (shared && !T->elfRelative && !T->pe)
     fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
   if (object && pic && !T->picObjects)
     fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
-  T->pic = shared || pic;
+  // a DLL's addresses are moved by the loader (base relocations)
+  T->pic = (shared && !T->pe) || pic;
   T->object = object;
   if (!haveBase)
     base = T->baseAddr;
@@ -391,11 +421,15 @@ int main(int argc, char** argv) {
         in.remove_prefix(sl + 1);
       if (in.size() > 3 && in.substr(in.size() - 3) == ".rv")
         in.remove_suffix(3);
-      path = std::string(in) + (shared ? (T->macho ? ".dylib" : ".so") : ".o");
+      path = std::string(in) + (shared  ? (T->macho ? ".dylib" : T->pe ? ".dll"
+                                                                       : ".so")
+                                : T->pe ? ".obj"
+                                        : ".o");
     }
     std::string so = soname ? soname : path.substr(path.rfind('/') + 1);
     bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so.c_str(), opt.debug)
                                  : writeMachoObject(path.c_str(), o, *T, opt.debug))
+              : T->pe  ? (shared ? writePeShared(path.c_str(), o, *T, opt.debug) : writePeObject(path.c_str(), o, *T, opt.debug))
                        : (shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug)
                                  : writeElfObject(path.c_str(), o, *T, opt.debug));
     if (!ok)
@@ -403,7 +437,8 @@ int main(int argc, char** argv) {
   } else if (out || !(opt.dumpIr || opt.dumpMir || opt.dumpAsm)) {
     if (!out)
       out = "a.out";
-    bool ok = T->macho ? writeMachoExec(out, o, *T, base, opt.debug) : writeElfExec(out, o, *T, base, opt.debug);
+    bool ok = T->macho ? writeMachoExec(out, o, *T, base, opt.debug) : T->pe ? writePeExec(out, o, *T, base, opt.debug, haveBase)
+                                                                             : writeElfExec(out, o, *T, base, opt.debug);
     if (!ok)
       fatal("cannot write '%s'", out);
   }

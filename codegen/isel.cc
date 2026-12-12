@@ -3,27 +3,79 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/isel.h"
 
-void ISel::put(MInst m) {
-  m.line = line;
-  m.file = file;
-  m.site = site;
+MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
+
+MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+
+MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+
+MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+
+void ISel::put(const MInst& m) {
   if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
     flagsCond = nullptr;
   cb->insts.push(m);
+  MInst& n = cb->insts.back();
+  n.line = line;
+  n.file = file;
+  n.site = site;
 }
 
 bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;
-  SchedInfo s;
+  SchedInfo& s = flagsSi;
+  s.cls = OC_NONE;
+  s.load = s.store = false;
+  s.bytes = 0;
+  s.base = -1;
+  s.addr = 0;
+  s.slots = 1;
+  s.group = 0;
+  s.uses.clear();
+  s.defs.clear();
+  s.defCls.clear();
   tgt->schedInfo(m, s);
   for (u32 r : s.defs)
     if (r == tgt->flagsRes())
       return true;
-  Vec<u32> uses, defs;
+  if (s.cls == OC_NONE)
+    return true;
+  flagsUses.clear();
+  flagsDefs.clear();
   bool clob = false;
-  instOperands(*tgt, mf, m, uses, defs, clob);
-  return clob || s.cls == OC_NONE;
+  instOperands(*tgt, mf, m, flagsUses, flagsDefs, clob);
+  return clob;
 }
 
 u32 ISel::v(Inst* i) {
@@ -98,8 +150,8 @@ bool ISel::onlyAddresses(Inst* x) {
 
 Inst* ISel::peel(Inst* a, i64& d, bool top) {
   i64 nd;
-  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && isC(a->args[1]) && (top || onlyAddresses(a)) &&
-         !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
+  while ((a->op == Op::Add || (peelableOr(a) && !folded[a->id])) && (!insAt.n || !insAt[a->id]) && isC(a->args[1]) &&
+         (top || onlyAddresses(a)) && !condUser(a) && !__builtin_add_overflow(d, a->args[1]->imm, &nd) && dispOk(nd)) {
     top = false;
     d = nd;
     a = a->args[0];
@@ -133,7 +185,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     a = peelData(a, r.disp, a == top);
   r.base = a;
   u32 shifts = indexShifts(size);
-  if (!shifts || a->op != Op::Add || condUser(a))
+  if (!shifts || a->op != Op::Add || condUser(a) || (insAt.n && insAt[a->id]))
     return r;
   // a sum with a constant left whole (needed elsewhere) is the base
   i64 nd;
@@ -166,7 +218,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     }
     // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
     // (an induction variable's next value): then j would stay live too
-    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() &&
+    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() && !condUser(x) &&
         !__builtin_add_overflow(d, (i64)((u64)x->args[1]->imm << s), &nd) && dispOk(nd)) {
       d = nd;
       x = x->args[0];
@@ -298,6 +350,10 @@ bool ISel::sameAt(Inst* a, Inst* u, u64 m) {
 bool ISel::bitInsert(Inst* i, Insert& r) {
   if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::Add))
     return false;
+  if (i->op == Op::Add)
+    for (Inst* u : i->users)
+      if (!u->dead && u->op == Op::AddC && u->args.n > 2 && u->args[2] == i)
+        return false;
   u32 W = M.wordBits;
   u64 all = lowOnes(W), dem = i->lowBits ? lowOnes(i->lowBits) : all;
   Vec<InsSrc> src;
@@ -380,7 +436,8 @@ void ISel::insertions(Block* b) {
     return;
   for (Inst* i : b->insts) {
     Insert r;
-    if (i->dead || folded[i->id] || bitIdx[i->id] || !bitInsert(i, r))
+    // a sum whose carry is read stays an addition
+    if (i->dead || folded[i->id] || bitIdx[i->id] || carryUser(i) || !bitInsert(i, r))
       continue;
     ins.push(r);
     insAt[i->id] = ins.n;
@@ -683,6 +740,7 @@ void ISel::updateRegs(MInst& m, const Update& r, bool store) {
     m.nu = 2;
     m.r[2] = m.r[1];
     m.r[0] = m.r[1] = nb;
+    m.flags |= MF_SIDE;
   } else {
     m.nd = 2;
     m.nu = 1;
@@ -879,7 +937,7 @@ Inst* ISel::fuse32(Inst* i) {
       return nullptr;
     x = u;
   }
-  return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb ? x : nullptr;
+  return x && x->op == ext32() && x->imm == 32 && x->bb == i->bb && !folded[x->id] ? x : nullptr;
 }
 
 const RmwForm* ISel::rmwOf(Op op) {
@@ -973,21 +1031,31 @@ bool ISel::privateObj(Inst* o) {
 }
 
 bool ISel::keeps(Inst* w, Inst* l) {
-  Inst* o = addrObject(l->args[0]);
-  bool calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
   switch (w->op) {
   case Op::Call:
   case Op::CallInd:
   case Op::Syscall:
-  case Op::Asm: return calm;
+  case Op::Asm: {
+    Inst* o = addrObject(l->args[0]);
+    return readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
+  }
   case Op::Load:
-  case Op::VLoad: return !w->vol || calm || (o && privateObj(o));
+  case Op::VLoad: {
+    if (!w->vol)
+      return true;
+    Inst* o = addrObject(l->args[0]);
+    return readOnlyObject(M, o) || (o && privateObj(o));
+  }
   case Op::Store:
-  case Op::VStore:
-    if (w->vol && !calm && !(o && privateObj(o)))
-      return false;
+  case Op::VStore: {
+    if (w->vol) {
+      Inst* o = addrObject(l->args[0]);
+      if (!readOnlyObject(M, o) && !(o && privateObj(o)))
+        return false;
+    }
     return !mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
                      [&](Inst* x) { return privateObj(x); });
+  }
   default: return true;
   }
 }
@@ -995,12 +1063,51 @@ bool ISel::keeps(Inst* w, Inst* l) {
 bool ISel::unchanged(Inst* l, u32 e) {
   const u32 BUDGET = 256;
   u32 n = 0;
+  bool haveObj = false, calm = false;
+  Inst* o = nullptr;
+  auto getObj = [&]() {
+    if (!haveObj) {
+      o = addrObject(l->args[0]);
+      calm = readOnlyObject(M, o) || (o && o->op == Op::Slot && privateObj(o));
+      haveObj = true;
+    }
+  };
   for (u32 p = at[l->id] + 1; p < e; p++) {
     Inst* w = l->bb->insts[p];
     if (w->op == Op::DbgValue)
       continue;
-    if (++n > BUDGET || !keeps(w, l))
+    if (++n > BUDGET)
       return false;
+    switch (w->op) {
+    case Op::Call:
+    case Op::CallInd:
+    case Op::Syscall:
+    case Op::Asm:
+      getObj();
+      if (!calm)
+        return false;
+      break;
+    case Op::Load:
+    case Op::VLoad:
+      if (w->vol) {
+        getObj();
+        if (!calm && !(o && privateObj(o)))
+          return false;
+      }
+      break;
+    case Op::Store:
+    case Op::VStore:
+      if (w->vol) {
+        getObj();
+        if (!calm && !(o && privateObj(o)))
+          return false;
+      }
+      if (mayAlias(M, w->args[0], w->op == Op::Store ? w->size : 0, l->args[0], l->op == Op::Load ? l->size : 0,
+                   [&](Inst* x) { return privateObj(x); }))
+        return false;
+      break;
+    default: break;
+    }
   }
   return true;
 }
@@ -1106,7 +1213,8 @@ void ISel::notOperands(Block* b) {
     Inst* a = i->args[0];
     if (all)
       folded[i->id] = F_NOT;
-    else if (logical(a) && a->bb == b && realUsers(a) == 1 && !folded[a->id] && !isC(a->args[0]) && !isC(a->args[1]))
+    else if (logical(a) && a->bb == b && realUsers(a) == 1 && !folded[a->id] && !isC(a->args[0]) && !isC(a->args[1]) &&
+             !folded[a->args[0]->id] && !folded[a->args[1]->id])
       folded[a->id] = F_NOT;
   }
 }
@@ -1225,6 +1333,11 @@ bool ISel::foldable(Inst* c, Block* b) {
     if (u->op == Op::CondBr ? !foldsBranch(c) : sel ? !foldsSelect(c)
                                                     : !foldsUse(c, u))
       return false;
+    // an operation computes one condition itself, its other operand is a value
+    if (u->op != Op::CondBr && !sel)
+      for (Inst* a : u->args)
+        if (a != c && folded[a->id] == F_COND)
+          return false;
   }
   return true;
 }
@@ -1506,9 +1619,9 @@ void ISel::run() {
         fatal("internal: an update form not taken");
       // 32-bit forms compute the low half from the operands' low halves
       // and clear the upper one: exact where only the low half is read,
-      // or where the value fits in it
+      // or where the value fits in it (not Abs: the sign is its operand's top bit)
       bool fits = i->zeroAbove && i->zeroAbove <= 32;
-      if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits))
+      if (short32() && i->ty == IT_W && i->op != ::Op::Abs && ((i->lowBits && i->lowBits <= 32) || fits))
         narrow32(i, from, fits);
       if (i->vol)
         for (u32 mi = from; mi < cb->insts.n; mi++)

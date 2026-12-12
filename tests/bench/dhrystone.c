@@ -1,5 +1,5 @@
 /* rivr - Dhrystone 2.1 (Reinhold P. Weicker) in C, the reference for the
- * rivr port tests/dhrystone.rv: one file, RUNS at compile time, the timing
+ * rivr port tests/dhrystone.rv: one file, optional iteration count, the timing
  * left to the caller, the final values printed in the port's format.
  * BYTE_STR uses the port's byte loops instead of the C library strings.
  * Copyright (C) 2026 René Rebe <rene@exactco.de> (this adaptation)
@@ -65,7 +65,8 @@ Enumeration Func_1(Capital_Letter Ch_1_Par_Val, Capital_Letter Ch_2_Par_Val);
 Boolean Func_2(Str_30 Str_1_Par_Ref, Str_30 Str_2_Par_Ref);
 Boolean Func_3(Enumeration Enum_Par_Val);
 
-int main(void) {
+int main(int argc, char** argv) {
+  long runs = argc > 1 ? atol(argv[1]) : RUNS;
   One_Fifty Int_1_Loc, Int_2_Loc, Int_3_Loc;
   char Ch_Index;
   Enumeration Enum_Loc;
@@ -82,7 +83,7 @@ int main(void) {
   strcpy(Str_1_Loc, "DHRYSTONE PROGRAM, 1'ST STRING");
   Arr_2_Glob[8][7] = 10;
 
-  for (Run_Index = 1; Run_Index <= RUNS; ++Run_Index) {
+  for (Run_Index = 1; Run_Index <= runs; ++Run_Index) {
     Proc_5();
     Proc_4();
     Int_1_Loc = 2;

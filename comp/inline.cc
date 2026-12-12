@@ -56,6 +56,25 @@ u32 instCost(const IRModule& M, Inst* i) {
     return 1;
   case Op::Call:
   case Op::CallInd: return 1 + i->args.n;
+  // 64-bit signed-u32 ABIs (RV64/MIPS64/Alpha) wrap 32-bit args/returns in sext32/zext32
+  case Op::SExt:
+  case Op::ZExt:
+    if (M.wordBits == 64 && i->imm == 32) {
+      Op aop = i->args[0]->op;
+      if (aop == Op::Arg || aop == Op::Const || aop == Op::Call)
+        return 0;
+      Inst* sole = nullptr;
+      for (Inst* u : i->users) {
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        if (sole || (u->op != Op::Call && u->op != Op::Ret))
+          return 1;
+        sole = u;
+      }
+      if (sole)
+        return 0;
+    }
+    return 1;
   default: return 1;
   }
 }
@@ -69,82 +88,6 @@ u32 cost(const IRModule& M, IRFunc* f) {
   return c;
 }
 
-// cost of g's blocks reachable under call's constant arguments
-u32 callCost(IRModule& M, IRFunc* g, Inst* call, u32 full) {
-  if (g->blocks.n <= 1 || full <= TINY_SMALL || full > 8 * SMALL)
-    return full;
-  bool hasConst = false;
-  for (Inst* a : call->args)
-    if (a->op == Op::Const) {
-      hasConst = true;
-      break;
-    }
-  if (!hasConst)
-    return full;
-  for (u32 k = 0; k < g->blocks.n; k++)
-    g->blocks[k]->id = k;
-  Vec<u8> seen, known;
-  Vec<i64> val;
-  seen.resize(g->blocks.n);
-  known.resize(g->nextId);
-  val.resize(g->nextId);
-  Vec<Block*> work;
-  auto push = [&](Block* b) {
-    if (b && !seen[b->id]) {
-      seen[b->id] = 1;
-      work.push(b);
-    }
-  };
-  push(g->blocks[0]);
-  u32 c = 0;
-  for (u32 wi = 0; wi < work.n; wi++) {
-    Block* b = work[wi];
-    for (Inst* i : b->insts) {
-      if (i->dead)
-        continue;
-      c += instCost(M, i);
-      if (i->op == Op::Const) {
-        known[i->id] = 1;
-        val[i->id] = i->imm;
-      } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const) {
-        known[i->id] = 1;
-        val[i->id] = call->args[(u32)i->imm]->imm;
-      } else if (i->args.n == 1 && known[i->args[0]->id]) {
-        i64 r;
-        if (foldUnary(i->op, i->ty, i->args[0]->ty, val[i->args[0]->id], i->imm, i->sign, M.wordBits, r)) {
-          known[i->id] = 1;
-          val[i->id] = r;
-        }
-      } else if (i->args.n == 2 && known[i->args[0]->id] && known[i->args[1]->id]) {
-        i64 r;
-        if (foldBinary(i->op, i->args[0]->ty, val[i->args[0]->id], val[i->args[1]->id], M.wordBits, r, (u32)i->imm)) {
-          known[i->id] = 1;
-          val[i->id] = r;
-        }
-      }
-    }
-    Inst* t = b->term();
-    if (!t)
-      continue;
-    if (t->op == Op::CondBr && known[t->args[0]->id]) {
-      push(t->tgt[val[t->args[0]->id] ? 0 : 1]);
-    } else if (t->op == Op::Switch && known[t->args[0]->id] && b->succs.n) {
-      i64 v = val[t->args[0]->id];
-      Block* dst = b->succs[0];
-      for (u32 k = 1; k < t->args.n && k < b->succs.n; k++)
-        if (t->args[k]->op == Op::Const && t->args[k]->imm == v) {
-          dst = b->succs[k];
-          break;
-        }
-      push(dst);
-    } else {
-      for (Block* s : b->succs)
-        push(s);
-    }
-  }
-  return c;
-}
-
 struct SpecEntry {
   static constexpr bool relocatable = true;
   Vec<std::pair<u32, u32>> spec;
@@ -153,7 +96,97 @@ struct SpecEntry {
 
 struct Inliner {
   IRModule& M;
+  Vec<u32> ccSeen, ccKnown;
+  Vec<i64> ccVal;
+  Vec<Block*> ccWork;
+  u32 ccGen = 0;
+  Vec<Block*> inlBm;
+  Vec<Inst*> inlIm, inlPieces;
+  Vec<std::pair<Block*, Inst*>> inlRets;
   explicit Inliner(IRModule& m) : M(m) {}
+
+  // cost of g's blocks reachable under call's constant arguments
+  u32 callCost(IRFunc* g, Inst* call, u32 full) {
+    if (g->blocks.n <= 1 || full <= TINY_SMALL || full > 8 * SMALL)
+      return full;
+    bool hasConst = false;
+    for (Inst* a : call->args)
+      if (a->op == Op::Const) {
+        hasConst = true;
+        break;
+      }
+    if (!hasConst)
+      return full;
+    for (u32 k = 0; k < g->blocks.n; k++)
+      g->blocks[k]->id = k;
+    if (!++ccGen) {
+      ccSeen.fill(0);
+      ccKnown.fill(0);
+      ccGen = 1;
+    }
+    if (ccSeen.n < g->blocks.n)
+      ccSeen.resize(g->blocks.n);
+    if (ccKnown.n < g->nextId)
+      ccKnown.resize(g->nextId);
+    if (ccVal.n < g->nextId)
+      ccVal.resize(g->nextId);
+    ccWork.clear();
+    u32 gen = ccGen;
+    auto push = [&](Block* b) {
+      if (b && ccSeen[b->id] != gen) {
+        ccSeen[b->id] = gen;
+        ccWork.push(b);
+      }
+    };
+    push(g->blocks[0]);
+    u32 c = 0;
+    for (u32 wi = 0; wi < ccWork.n; wi++) {
+      Block* b = ccWork[wi];
+      for (Inst* i : b->insts) {
+        if (i->dead)
+          continue;
+        c += instCost(M, i);
+        if (i->op == Op::Const) {
+          ccKnown[i->id] = gen;
+          ccVal[i->id] = i->imm;
+        } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const) {
+          ccKnown[i->id] = gen;
+          ccVal[i->id] = call->args[(u32)i->imm]->imm;
+        } else if (i->args.n == 1 && ccKnown[i->args[0]->id] == gen) {
+          i64 r;
+          if (foldUnary(i->op, i->ty, i->args[0]->ty, ccVal[i->args[0]->id], i->imm, i->sign, M.wordBits, r)) {
+            ccKnown[i->id] = gen;
+            ccVal[i->id] = r;
+          }
+        } else if (i->args.n == 2 && ccKnown[i->args[0]->id] == gen && ccKnown[i->args[1]->id] == gen) {
+          i64 r;
+          if (foldBinary(i->op, i->args[0]->ty, ccVal[i->args[0]->id], ccVal[i->args[1]->id], M.wordBits, r, (u32)i->imm)) {
+            ccKnown[i->id] = gen;
+            ccVal[i->id] = r;
+          }
+        }
+      }
+      Inst* t = b->term();
+      if (!t)
+        continue;
+      if (t->op == Op::CondBr && ccKnown[t->args[0]->id] == gen) {
+        push(t->tgt[ccVal[t->args[0]->id] ? 0 : 1]);
+      } else if (t->op == Op::Switch && ccKnown[t->args[0]->id] == gen && b->succs.n) {
+        i64 v = ccVal[t->args[0]->id];
+        Block* dst = b->succs[0];
+        for (u32 k = 1; k < t->args.n && k < b->succs.n; k++)
+          if (t->args[k]->op == Op::Const && t->args[k]->imm == v) {
+            dst = b->succs[k];
+            break;
+          }
+        push(dst);
+      } else {
+        for (Block* s : b->succs)
+          push(s);
+      }
+    }
+    return c < full ? c : full;
+  }
 
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) {
     Inst* i = M.A.make<Inst>();
@@ -211,17 +244,20 @@ struct Inliner {
       f->dbgVars.push(v);
     }
 
-    Vec<Block*> bm;
+    Vec<Block*>& bm = inlBm;
+    bm.clear();
     for (u32 k = 0; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
       bm.push(block());
     }
-    Vec<Inst*> im;
-    im.resize(g->nextId);
+    Vec<Inst*>& im = inlIm;
+    if (im.n < g->nextId)
+      im.resize(g->nextId);
     for (Inst* i : g->blocks[0]->insts)
       if (i->op == Op::Arg)
         im[i->id] = call->args[(u32)i->imm];
-    Vec<std::pair<Block*, Inst*>> rets;
+    Vec<std::pair<Block*, Inst*>>& rets = inlRets;
+    rets.clear();
     for (Block* gb : g->blocks) {
       Block* nb = bm[gb->id];
       for (Inst* i : gb->insts) {
@@ -291,7 +327,8 @@ struct Inliner {
       cont->insts.insert(nphi++, p);
       return p;
     };
-    Vec<Inst*> pieces;
+    Vec<Inst*>& pieces = inlPieces;
+    pieces.clear();
     for (Inst* u : call->users)
       if (u->op == Op::CallRes)
         pieces.push(u);
@@ -303,12 +340,22 @@ struct Inliner {
       u->dead = true;
       irEpoch++;
     }
-    Inst* val = call->users.n && rets.n ? result(0, call->ty) : nullptr;
+    Inst* val = hasRealUser(call) && rets.n ? result(0, call->ty) : nullptr;
     for (Inst* a : call->args)
       removeUser(a, call);
     call->args.clear();
     if (val)
       replaceAllUses(call, val);
+    else {
+      for (Inst* u : call->users)
+        if (u->op == Op::DbgValue) {
+          for (Inst* a : u->args)
+            if (a != call)
+              removeUser(a, u);
+          u->args.reset();
+        }
+      call->users.reset();
+    }
     call->dead = true;
     irEpoch++;
     Block* entry = bm[0];
@@ -408,6 +455,14 @@ struct Inliner {
             for (u32 w : ms)
               in[w] = 1;
         });
+  }
+  bool hasLoop(IRFunc* g) {
+    Vec<u8> in;
+    cyclic(g, in);
+    for (u8 v : in)
+      if (v)
+        return true;
+    return false;
   }
 
   // strongly connected components of the call graph, callees first (Tarjan)
@@ -655,31 +710,54 @@ struct Inliner {
           b |= !i->dead && i->op == Op::Bsp;
       own.push(b);
     }
+    Vec<u8> isLeaf;
+    Vec<u64> slotBytes;
+    isLeaf.resize(M.funcs.n);
+    slotBytes.resize(M.funcs.n);
+    for (u32 fi = 0; fi < M.funcs.n; fi++) {
+      IRFunc* f = M.funcs[fi];
+      isLeaf[fi] = leaf(f);
+      u64 sb = 0;
+      for (const Slot& s : f->slots)
+        sb += s.size;
+      slotBytes[fi] = sb;
+    }
     Vec<Inst*> calls;
+    Vec<u8> atEntry;
     Vec<u8> inLoop;
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
         calls.clear();
+        atEntry.clear();
         // not on a path that throws: cold, and throw's runtime keeps its frame
         for (Block* b : f->blocks)
           for (Inst* i : b->insts)
             if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi] &&
-                !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER))
+                !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)) {
               calls.push(i);
+              atEntry.push(b == f->blocks[0]);
+            }
         bool cyclicValid = false, inlined = false;
-        for (Inst* call : calls) {
+        for (u32 ci = 0; ci < calls.n; ci++) {
+          Inst* call = calls[ci];
+          bool entry = atEntry[ci];
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
             continue;
-          u32 gc = callCost(M, g, call, costs[g->index]);
-          // once: its body moves, unless into an inline function, whose copies would each take one
-          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
+          // don't pull a multi-page frame from a conditional call into the caller
+          if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)
+            continue;
+          u32 gc = callCost(g, call, costs[g->index]);
+          // once: its body moves, unless into an inline function, whose copies would each take one;
+          // at a conditional call site, keep large loopy callees out of line to avoid bloating the caller
+          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint &&
+                      !(M.hasMain && g->index == M.mainIdx) && !(!entry && gc > 2 * SMALL && hasLoop(g));
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
           bool hot = false;
-          if (!M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL && leaf(g)) {
+          if (!M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL && isLeaf[g->index]) {
             if (!cyclicValid) {
               cyclic(f, inLoop);
               cyclicValid = true;
@@ -702,8 +780,9 @@ struct Inliner {
             continue;
           u32 oldN = f->blocks.n;
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
+          u32 cc = instCost(M, call);
           bool returned = inlineCall(f, call, g);
-          costs[fi] += gc;
+          costs[fi] = costs[fi] + gc > cc ? costs[fi] + gc - cc : 0;
           if (!returned) {
             cyclicValid = false;
           } else if (cyclicValid) {
@@ -713,8 +792,14 @@ struct Inliner {
           }
           inlined = true;
         }
-        if (inlined)
+        if (inlined) {
           irCleanup(f);
+          isLeaf[fi] = leaf(f);
+          u64 sb = 0;
+          for (const Slot& s : f->slots)
+            sb += s.size;
+          slotBytes[fi] = sb;
+        }
       }
   }
 };

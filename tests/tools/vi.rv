@@ -167,6 +167,7 @@ struct Vi {
         if (tcsetattr(stdin, &raw) == 0)
             raw_active = true;
         query_winsize();
+        write_all(stdout, TERM_CLEAR_SCREEN, strlen(TERM_CLEAR_SCREEN) as isize);
     }
 
     fn restore_tty() {

@@ -1,0 +1,58 @@
+// rivr - examples/win_info: Windows functions called directly, by a system
+// call that names the DLL and the function: the computer, the user and the
+// screen, with -m in a message box
+// Usage: win_info [-m]
+// Build: rivr --target x86-64-windows -O2 examples/win_info.rv -o win_info.exe
+// (or --target i386-windows)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+const i64 CP_UTF8 = 65001;
+// MB_OK | MB_ICONINFORMATION
+const i64 MB_INFO = 0x40;
+// GetSystemMetrics: SM_CXSCREEN, SM_CYSCREEN
+const i64 SM_CXSCREEN = 0;
+const i64 SM_CYSCREEN = 1;
+
+// UTF-16 at w as UTF-8 at out, n bytes with its end
+fn narrow(*u16 w, *u8 out, isize n) {
+    if ((syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, out, n, 0, 0) as u32) == 0)
+        out[0] = 0;
+}
+
+// UTF-8 at s as UTF-16 at out, n units with its end
+fn widen(*u8 s, *u16 out, isize n) {
+    if ((syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 0, s, -1, out, n) as u32) == 0)
+        out[0] = 0;
+}
+
+fn isize main(isize argc, **u8 argv) {
+    [256]u16 name;
+    [768]u8 host, user;
+    host[0] = 0;
+    user[0] = 0;
+    u32 n = (sizeof(name) / sizeof(u16)) as u32;
+    if ((syscall("kernel32.dll!GetComputerNameW", &name[0], &n) as u32) != 0)
+        narrow(&name[0], &host[0], sizeof(host) as isize);
+    n = (sizeof(name) / sizeof(u16)) as u32;
+    if ((syscall("advapi32.dll!GetUserNameW", &name[0], &n) as u32) != 0)
+        narrow(&name[0], &user[0], sizeof(user) as isize);
+
+    [2048]u8 text;
+    snprintf(&text[0], sizeof(text) as isize, "computer %s, user %s, screen %d x %d", &host[0],
+        &user[0], syscall("user32.dll!GetSystemMetrics", SM_CXSCREEN) as i32,
+        syscall("user32.dll!GetSystemMetrics", SM_CYSCREEN) as i32);
+    if argc > 1 && strcmp(argv[1], "-m") == 0 {
+        [2048]u16 wide;
+        [8]u16 title;
+        widen(&text[0], &wide[0], (sizeof(wide) / sizeof(u16)) as isize);
+        widen("rivr", &title[0], (sizeof(title) / sizeof(u16)) as isize);
+        syscall("user32.dll!MessageBoxW", 0, &wide[0], &title[0], MB_INFO);
+    } else {
+        printf("%s\n", &text[0]);
+    }
+    0
+}

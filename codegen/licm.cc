@@ -30,9 +30,10 @@ struct Licm {
   Target& T;
   u32 nb, nv, W;
   Vec<i32> idom, place;
+  Vec<u32> domIn, domOut;
   Vec<Vec<u32>> preds;
   Vec<u32> us, ds, touched;
-  bool clob = false, calls = false, hoisted = false;
+  bool clob = false, calls = false, hoisted = false, hasLoops = false;
   RegSet defd;
   Vec<VReg> v;
   Vec<u8> in;
@@ -151,7 +152,7 @@ struct Licm {
     for (u32 b : body) {
       bool every = true;
       for (u32 p : preds[h])
-        every &= !in[p] || blockDominates(idom, b, p);
+        every &= !in[p] || blockDominates(domIn, domOut, b, p);
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG)
@@ -398,8 +399,9 @@ struct Licm {
   // "Value Numbering", SPE 1997): a chain equal to one of a dominating block
   // (or earlier in its own) goes, its readers take that one's vreg
   void cse() {
-    if (!idom.n)
-      blockDominators(f, idom, &place);
+    if (!nv)
+      return;
+    bool single = nb == 1 && !f.blocks[0].succs.n;
     defd = RegSet();
     calls = false;
     v.resize(nv);
@@ -408,7 +410,7 @@ struct Licm {
     // per vreg: its definitions, in one block without a read between them
     // and all invariant (else bad), their cost
     Vec<u32> nd, blk, first, last, cost;
-    Vec<u8> bad, rd, drop;
+    Vec<u8> bad, rd, drop, preUse;
     for (Vec<u32>* a : {&nd, &blk, &first, &last, &cost}) {
       a->resize(nv);
       a->fill(0);
@@ -416,6 +418,10 @@ struct Licm {
     for (Vec<u8>* a : {&bad, &rd, &drop}) {
       a->resize(nv);
       a->fill(0);
+    }
+    if (single) {
+      preUse.resize(nv);
+      preUse.fill(0);
     }
     for (u32 b = 0; b < nb; b++) {
       Vec<MInst>& is = f.blocks[b].insts;
@@ -426,8 +432,13 @@ struct Licm {
         calls |= clob;
         bool inv = !(is[k].flags & (MF_VOL | MF_HERE)) && !is[k].pred && !clob && ds.n == 1 && T.invariant(is[k]);
         for (u32 u : us)
-          if (isVreg(u) && !self(u) && nd[u - VREG0] && blk[u - VREG0] == b)
-            rd[u - VREG0] = 1;
+          if (isVreg(u)) {
+            u32 x = u - VREG0;
+            if (single && !nd[x])
+              preUse[x] = 1;
+            if (!self(u) && nd[x] && blk[x] == b)
+              rd[x] = 1;
+          }
         for (u32 d : ds) {
           if (!isVreg(d)) {
             defd.set(d);
@@ -444,18 +455,37 @@ struct Licm {
         }
       }
     }
-    if (!liveIn.n || hoisted)
-      liveness();
-    auto liveAt = [&](u32 b, u32 x) { return liveIn[b * W + (x >> 6)] >> (x & 63) & 1; };
+    u32 nc = 0;
+    for (u32 x = 0; x < nv; x++)
+      nc += nd[x] && !bad[x];
+    if (nc < 2)
+      return;
+    if (!single) {
+      if (!idom.n)
+        blockDominators(f, idom, &place);
+      if (!liveIn.n || hoisted)
+        liveness();
+    }
+    auto liveAt = [&](u32 b, u32 x) -> u64 { return single ? preUse[x] : (liveIn[b * W + (x >> 6)] >> (x & 63) & 1); };
     // one value wherever read: defined once, or a chain, before its reads
     auto once = [&](u32 x) { return nd[x] && (nd[x] == 1 || !bad[x]) && !liveAt(blk[x], x) && !liveAt(0, x); };
     Vec<u32> depth;
-    loopDepth(f, depth);
-    Vec<Vec<u32>> kids;
-    kids.resize(nb);
-    for (u32 b = 1; b < nb; b++)
-      if (idom[b] >= 0)
-        kids[(u32)idom[b]].push(b);
+    bool useDepth = !single && (hasLoops || (nb == 1 && f.blocks[0].succs.n));
+    if (useDepth)
+      loopDepth(f, depth);
+    Vec<i32> firstKid, nextSib;
+    if (!single) {
+      firstKid.resize(nb);
+      firstKid.fill(-1);
+      nextSib.resize(nb);
+      nextSib.fill(-1);
+      for (u32 b = nb; b-- > 1;)
+        if (idom[b] >= 0) {
+          u32 p = (u32)idom[b];
+          nextSib[b] = firstKid[p];
+          firstKid[p] = (i32)b;
+        }
+    }
     // the scoped hash table: the chains (their vreg and keys) of the dominators
     struct Scope {
       u32 b, ents, keys;
@@ -491,8 +521,9 @@ struct Licm {
         continue;
       }
       stack.push(Scope{s.b, ents.n, keys.n, true});
-      for (u32 c : kids[s.b])
-        stack.push(Scope{c, 0, 0, false});
+      if (!single)
+        for (i32 c = firstKid[s.b]; c >= 0; c = nextSib[c])
+          stack.push(Scope{(u32)c, 0, 0, false});
       Vec<MInst>& is = f.blocks[s.b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG || is[k].nd != 1 || !isVreg(is[k].r[0]))
@@ -532,7 +563,7 @@ struct Licm {
           if (eq)
             y = ents[e].vreg;
         }
-        bool near = y != NO && depth[s.b] <= depth[blk[y]] && (cost[x] > 1 || (blk[y] == s.b && nd[x] == 1 && T.remat(is[k])));
+        bool near = y != NO && (!useDepth || depth[s.b] <= depth[blk[y]]) && (cost[x] > 1 || (blk[y] == s.b && nd[x] == 1 && T.remat(is[k])));
         if (y != NO && (near || liveAt(s.b, y))) {
           v[x].canon = y + VREG0;
           drop[x] = any = true;
@@ -564,9 +595,11 @@ struct Licm {
 
   void run() {
     blockDominators(f, idom, &place);
+    blockDomTour(idom, domIn, domOut);
     blockPreds(f, preds);
     Vec<Vec<u32>> loops;
     naturalLoops(idom, preds, loops);
+    hasLoops = loops.n != 0;
     if (!loops.n)
       return;
     in.resize(nb);

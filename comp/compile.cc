@@ -135,9 +135,12 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       std::string_view p = S(im.path);
       std::string rel = p == "sys" ? std::string("sys/") + targetName + ".rv" : std::string(p) + ".rv";
       bool found = false;
+      // a system's own modules first: lib/krnl/, lib/windows/
       std::string_view tn(targetName ? targetName : "");
-      if (!libDir.empty() && tn.size() >= 5 && tn.substr(tn.size() - 5) == "-krnl")
-        found = loadOnce(m, (libDir + "/krnl/" + rel).c_str());
+      size_t dash = tn.rfind('-');
+      std::string os(dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1));
+      if (!libDir.empty() && (os == "krnl" || os == "windows"))
+        found = loadOnce(m, (libDir + "/" + os + "/" + rel).c_str());
       if (!found)
         found = loadOnce(m, (std::string(dir) + rel).c_str());
       for (u32 k = 0; k < opt.importDirs.n && !found; k++)
@@ -201,8 +204,14 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
   live.resize(M.funcs.n);
   live.fill(0);
   Vec<u32> work;
+  // the runtime function of main's arguments, where main takes them (Target::argsFn)
+  IRFunc* argsFn = nullptr;
+  if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
+    for (IRFunc* f : M.funcs)
+      if (S(f->name) == std::string_view(M.argsFn))
+        argsFn = f;
   for (IRFunc* f : M.funcs)
-    if ((object ? f->exported : M.hasMain && f->index == M.mainIdx) ||
+    if ((object ? f->exported : M.hasMain && (f->index == M.mainIdx || (argsFn && f == argsFn))) ||
         (helpers && f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>")) {
       live[f->index] = 1;
       work.push(f->index);
@@ -407,11 +416,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   srcIds.clear();
   loadedPath.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn != nullptr, &T);
+  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn && !T.argsFn, &T);
   exitOnErrors();
 
   M.wordBits = W;
   M.syscallFn = T.syscallFn;
+  M.argsFn = T.argsFn;
+  M.pe = T.pe;
   M.bigEndian = T.bigEndian;
   M.debug = opt.debug;
   M.abiExt = T.abiExt;
@@ -500,7 +511,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   m.globals.reset();
   m.generics.reset();
   m.A.reset();
-  if (opt.shared)
+  if (opt.shared && !T.pe)
     o.got = indirectExported(M, T.mipsDynamic);
   verify("lower");
   Vec<u8> live, done;
@@ -515,11 +526,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       b->preds.reset();
       b->succs.reset();
       b->weight.reset();
-      b->defs.reset();
-      b->incomplete.reset();
     }
     f->blocks.reset();
+    f->slots.reset();
     f->rpo.reset();
+    f->domOrder.reset();
+    f->domIdom.reset();
   };
   if (!opt.dumpIr) {
     reach(M, lib, true, live);
@@ -553,11 +565,16 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         expandHalf(M, f);
         lowerSoftFloat(M, f);
       }
-    for (CallSig& s : M.sigs)
+    for (CallSig& s : M.sigs) {
+      for (ArgLoc& l : s.locs)
+        l.fp = false;
+      for (ArgLoc& l : s.rets)
+        l.fp = false;
       for (u8& t : s.retTy)
         if (isFloatTy(t))
           t = t == IT_F64 ? (W == 64 ? (u8)IT_W : (u8)IT_I64) : t == IT_F32 ? (W >= 32 ? (u8)IT_W : (u8)IT_I32)
                                                                             : (u8)IT_W;
+    }
     verify("softfp", &done);
   }
   if (W < 64) {
@@ -588,14 +605,17 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     i386Regparm(M);
 
   o.ir = &M;
+  for (Sym s : M.imports)
+    o.imports.push(s);
   o.funcs.resize(M.funcs.n);
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
-  for (IRFunc* f : M.funcs) {
-    if (!live[f->index]) {
+  for (IRFunc* f : M.funcs)
+    if (!live[f->index])
       releaseBody(f);
+  for (IRFunc* f : M.funcs) {
+    if (!live[f->index])
       continue;
-    }
     splitCriticalEdges(M, f);
     MFunc mf;
     mf.asms = &M.asms;
@@ -610,6 +630,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           i->imm = FUNC_HERE;
         }
     T.isel(M, *f, mf);
+    releaseBody(f);
     for (MBlock& b : mf.blocks)
       for (MInst& m : b.insts) {
         // (a variable holding it: unavailable)
@@ -633,6 +654,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, est) && opt.schedStats)
       fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);
     shareTempSlots(mf);
+    if (opt.debug)
+      markSpillWrites(mf, T);
     T.finalize(mf);
     mf.cfaFromSP = (T.stackUp ? -mf.frameSize : mf.frameSize) + T.cfaEntry;
     if (opt.debug)
@@ -651,7 +674,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
-    releaseBody(f);
   }
   T.finishText(o);
   // the data neither the code nor the data kept refers to is left out

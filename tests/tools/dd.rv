@@ -175,14 +175,22 @@ fn isize main(isize argc, **u8 argv) {
         }
     }
 
-    *u8 ibuf = alloc(ibs as i64), obuf = alloc(obs as i64);
+    usize max_sz = ~0 as usize >> 1;
+    *u8 ibuf = if (ibs <= max_sz as u64) alloc(ibs as i64) else null;
+    *u8 obuf = if (ibuf != null && obs <= max_sz as u64) alloc(obs as i64) else null;
     defer {
-        free(ibuf);
-        free(obuf);
+        if (ibuf != null)
+            free(ibuf);
+        if (obuf != null)
+            free(obuf);
         if (in_path != null)
             close(in_fd);
         if (out_path != null)
             close(out_fd);
+    }
+    if ibuf == null || obuf == null {
+        fprintf(stderr, "dd: memory exhausted\n");
+        return 1;
     }
 
     for (u64 s = 0; s < skip; s += 1) {

@@ -54,7 +54,7 @@ struct Make {
         isize n = strlen(name) as isize;
         for (isize i = 0; envp[i] != null; i += 1) {
             *u8 e = envp[i];
-            if (mem_eq(e, name, n) && e[n] == '=')
+            if (strlen(e) as isize > n && mem_eq(e, name, n) && e[n] == '=')
                 return &e[n + 1];
         }
         null

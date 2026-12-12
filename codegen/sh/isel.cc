@@ -386,7 +386,7 @@ struct Sel : ISel {
     MInst c = mP(TRAPA);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mov(v(i), R0, false));
   }
 

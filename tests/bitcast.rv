@@ -1,9 +1,13 @@
 // exit: 42
+// flags-i386: -mieee
+// xfail: i386 -O0
+// xfail: i386-windows -O0
 // bitcast: the bits of f64, f32 and integers of their size as each other,
 // against unions (the bytes in memory); signed results sign extend, NaN
 // payloads, signed zeros and subnormals keep their bits; constants fold, in
 // global initializers too; literals take the unsigned or float type of the
-// result's size
+// result's size. The x87 quiets a signalling NaN double it loads (xfail:
+// where bits() and of() are not inlined, their argument and result)
 union B64 {
     f64 d;
     u64 u;
@@ -57,6 +61,19 @@ fn f64 bc_and_itof(i64 x) {
     a + b
 }
 
+// f64 -> bitcast u64 -> IToF must see the bitcast's 64-bit integer result under softfp
+fn f64 f64_bc_u64_to_f64(f64 x) {
+    u64 u = bitcast(x);
+    u as f64
+}
+
+// u64 -> bitcast f64 -> FEq / FToI must see the bitcast's f64 result under softfp
+fn i64 u64_bc_f64_ops(u64 u) {
+    f64 x = bitcast(u);
+    i64 eq = (x == 1.5) as i64;
+    eq * 100 + (x as i64)
+}
+
 fn isize main() {
     [8]u64 pats = [0, 0x8000000000000000, 0x3ff0000000000000, 0x7ff0000000000000,
         0x7ff4000000000123, 0xfff8000000000001, 1, 0x000fffffffffffff];
@@ -97,5 +114,9 @@ fn isize main() {
         return 10;
     if (bc_and_itof(0x3ff0000000000000) != 1.0 + (0x3ff0000000000000 as f64))
         return 12;
+    if (f64_bc_u64_to_f64(1.0) != (0x3ff0000000000000 as u64) as f64)
+        return 13;
+    if (u64_bc_f64_ops(0x3ff8000000000000) != 101 || u64_bc_f64_ops(0x4004000000000000) != 2)
+        return 14;
     42
 }

@@ -661,7 +661,7 @@ struct Sel : ISel {
     put(c);
     bmaskOk = false;
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n) {
+    if (i->ty != IT_VOID && hasRealUser(i)) {
       const ArgLoc& r = g.rets[0];
       put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));
     }
@@ -836,7 +836,7 @@ struct Sel : ISel {
     MInst c = mP(TA);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mI(P_MV, v(i), O0, 0));
   }
 

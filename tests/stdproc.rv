@@ -1,0 +1,112 @@
+// only: x86-64-windows i386-windows
+// not-modes: jit (the program runs its own file)
+// processes on Windows, by std.proc of lib/windows/ (spawn, waitpid, getenv)
+// and its layer's system call NR_SPAWN (path, argv, envp, three descriptors
+// or null): this program as its own child, arguments arrive as given, a pipe
+// as standard output, an environment, exit codes, waitpid for one child and
+// for any, kill
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.proc;
+
+fn isize child(isize argc, **u8 argv, **u8 envp) {
+    u8 mode = argv[2][1];
+    // args
+    if mode == 'r' {
+        for (isize k = 3; k < argc; k += 1)
+            printf("[%s]", argv[k]);
+        printf("\n");
+        return 7;
+    }
+    // env
+    if mode == 'n' {
+        printf("%s %s %s\n", getenv(envp, "AA_RIVR"), getenv(envp, "zz_rivr"),
+            if (getenv(envp, "A_RIVR") == null) "none" else "some");
+        return 0;
+    }
+    // exit
+    if (mode == 'x')
+        return (argv[3][0] - '0') as isize;
+    // sleep
+    nanosleep(30, 0);
+    1
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    if (argc > 2 && argv[1][0] == '-' && argv[1][1] == 'c')
+        return child(argc, argv, envp);
+    [12]*u8 a;
+    a[0] = argv[0];
+    a[1] = "-child";
+    a[2] = "args";
+    a[3] = "a b";
+    a[4] = "c\"d";
+    a[5] = "e\\";
+    a[6] = "f\\\"g h";
+    a[7] = "";
+    a[8] = "\\\\i j\\\\";
+    a[9] = "\"";
+    a[10] = "æ→";
+    a[11] = null;
+    printf("args=%d\n", spawn(argv[0], &a[0], envp));
+
+    // the child's standard output into a pipe
+    [2]i32 p;
+    [3]i32 fds;
+    pipe(&p[0]);
+    fds[0] = 0;
+    fds[1] = p[1];
+    fds[2] = 2;
+    a[3] = "piped";
+    a[4] = null;
+    i64 pid = syscall(NR_SPAWN, argv[0], &a[0], envp, &fds[0]), got = 0;
+    close(p[1] as i64);
+    [64]u8 buf;
+    while true {
+        i64 n = read(p[0] as i64, &buf[got], countof(buf) as i64 - 1 - got);
+        if (n <= 0)
+            break;
+        got += n;
+    }
+    buf[if (got > 0) got - 1 else 0] = 0;
+    close(p[0] as i64);
+    i32 st = 0;
+    i64 r = waitpid(pid, &st, 0);
+    printf("pipe=%s same=%d code=%d\n", &buf[0], if (r == pid) 1 else 0, wexitstatus(st));
+
+    // an environment of its own, not in the system's order
+    [3]*u8 e;
+    e[0] = "ZZ_RIVR=last";
+    e[1] = "AA_RIVR=first one";
+    e[2] = null;
+    a[2] = "env";
+    a[3] = null;
+    printf("env=%d\n", spawn(argv[0], &a[0], &e[0]));
+    printf("missing=%d fork=%d\n", spawn("no/such/program", &a[0], envp), fork());
+
+    // any child
+    a[2] = "exit";
+    a[3] = "3";
+    a[4] = null;
+    i64 c1 = syscall(NR_SPAWN, argv[0], &a[0], envp, 0);
+    a[3] = "4";
+    i64 c2 = syscall(NR_SPAWN, argv[0], &a[0], envp, 0), sum = 0, ids = 0;
+    for (i64 k = 0; k < 2; k += 1) {
+        i64 id = waitpid(-1, &st, 0);
+        sum += wexitstatus(st);
+        if (id == c1 || id == c2)
+            ids += 1;
+    }
+    printf("any=%d ids=%d none=%d\n", sum, ids, waitpid(-1, &st, 0));
+
+    a[2] = "sleep";
+    a[3] = null;
+    pid = syscall(NR_SPAWN, argv[0], &a[0], envp, 0);
+    printf("alive=%d nohang=%d ", syscall(NR_KILL, pid, 0), waitpid(pid, &st, WNOHANG));
+    syscall(NR_KILL, pid, 9);
+    waitpid(pid, &st, 0);
+    printf("killed=%d\n", if (wifsignaled(st)) 128 + wtermsig(st) else wexitstatus(st));
+    0
+}

@@ -8,6 +8,9 @@ import std.sys;
 import std.string;
 import std.vector;
 
+pub const isize SPAWN_ARG_COUNT = KRNL_SPAWN_ARG_COUNT;
+pub const isize SPAWN_ARG_BYTES = KRNL_SPAWN_ARG_BYTES;
+
 pub fn i64 getpid() return 0;
 pub fn i64 fork() return -38;
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
@@ -86,20 +89,34 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
         free(elf_buf);
         return -5;
     }
-    [256]u8 arg_str;
-    isize alen = 0;
-    arg_str[0] = 0;
+    // kSpawnArgv preserves whitespace and empty arguments. Never truncate a command.
+    [KRNL_SPAWN_ARG_BYTES]u8 args;
+    isize len = 0;
     if argv != null {
         for (isize i = 0; argv[i] != null; i += 1) {
-            if alen > 0 && alen + 1 < 256 {
-                arg_str[alen] = ' ';
-                alen += 1;
+            isize n = strlen(argv[i]) as isize + 1;
+            if i >= KRNL_SPAWN_ARG_COUNT || n > countof(args) - len {
+                free(elf_buf);
+                return -7;
             }
-            alen = pappend(&arg_str[0], alen, 256, argv[i]);
+            for (isize j = 0; j < n; j += 1)
+                args[len + j] = argv[i][j];
+            len += n;
         }
     }
+    if len == 0 {
+        len = strlen(path) as isize + 1;
+        if len > countof(args) {
+            free(elf_buf);
+            return -7;
+        }
+        for (isize j = 0; j < len; j += 1)
+            args[j] = path[j];
+    }
+    // Inherit stdout and leave stdin unbound.
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
-        2 | KRNL_SPAWN_ELF_BUF, 0, (&arg_str[0]) as usize as u64, alen as u64);
+        2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64,
+        (1 << 32) | (0xffff << 16) | 1);
     free(elf_buf);
     if (tid < 0)
         return tid;
@@ -126,15 +143,35 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
 }
 
 pub fn **u8 envp_of(isize argc, **u8 argv) return &argv[argc + 1];
-pub fn *u8 getenv(**u8 envp, *u8 name) return null;
+pub fn *u8 getenv(**u8 envp, *u8 name) {
+    if (envp == null)
+        return null;
+    for (isize i = 0; envp[i] != null; i += 1) {
+        *u8 entry = envp[i];
+        isize j = 0;
+        while (name[j] != 0 && name[j] == entry[j])
+            j += 1;
+        if (name[j] == 0 && entry[j] == '=')
+            return &entry[j + 1];
+    }
+    null
+}
 
+// The krnl shell is a boot module and reads its command from /proc/args.
 pub fn i64 run_sh(*u8 cmd, **u8 envp) {
-    [4]*u8 argv;
-    argv[0] = "/ext2/bin/sh";
-    argv[1] = "-c";
-    argv[2] = cmd;
-    argv[3] = null;
-    spawn("/ext2/bin/sh", &argv[0], envp)
+    [KRNL_SPAWN_ARG_BYTES]u8 args;
+    isize n = pappend(&args[0], 0, countof(args), "sh -c ");
+    if (krnl_cstrlen(cmd) as isize >= countof(args) - n)
+        return -7;
+    n = pappend(&args[0], n, countof(args), cmd);
+    *u8 sh = "sh";
+    i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
+        (&args[0]) as usize as u64, n as u64, (1 << 32) | (0xffff << 16) | 1);
+    if (tid < 0)
+        return tid;
+    i32 status = 0;
+    i64 rc = waitpid(tid, &status);
+    if (rc < 0) rc else (status >> 8) as i64
 }
 
 pub struct ProcInfo {

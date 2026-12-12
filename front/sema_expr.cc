@@ -501,11 +501,14 @@ Type* Sema::call(Expr* e, Type* ex) {
       return callValue(e);
     }
   if (e->sym == symBuiltin[BI_SYSCALL] && !defined(e->sym)) {
-    if (e->args.n < 1 || e->args.n > 7)
+    // an imported function named by a string takes any number
+    if (e->args.n < 1 || (e->args.n > 7 && e->args[0]->k != EK::Str))
       errorAt(e->loc, "syscall takes 1 to 7 arguments");
+    // an imported function's arguments may be floats too
+    bool imp = e->args.n && e->args[0]->k == EK::Str;
     for (Expr* a : e->args) {
       Type* t = value(a, types.ti64);
-      if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool)
+      if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool && !(imp && t->isFloat() && t->bits >= 32))
         errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
     }
     e->builtin = BI_SYSCALL;

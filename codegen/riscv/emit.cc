@@ -204,6 +204,22 @@ const OpInfo info[] = {
     {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
     {"vfmacc.vf", F_V, 0x57, 5, 0x2C},
     {"vfwmacc.vv", F_V, 0x57, 1, 0x3C},
+    {"vmacc.vv", F_V, 0x57, 2, 0x2D},
+    {"vmacc.vx", F_V, 0x57, 6, 0x2D},
+    {"vnmsac.vv", F_V, 0x57, 2, 0x2F},
+    {"vnmsac.vx", F_V, 0x57, 6, 0x2F},
+    {"vwaddu.vv", F_V, 0x57, 2, 0x30},
+    {"vwadd.vv", F_V, 0x57, 2, 0x31},
+    {"vwsubu.vv", F_V, 0x57, 2, 0x32},
+    {"vwsub.vv", F_V, 0x57, 2, 0x33},
+    {"vwmulu.vv", F_V, 0x57, 2, 0x38},
+    {"vwmulu.vx", F_V, 0x57, 6, 0x38},
+    {"vwmul.vv", F_V, 0x57, 2, 0x3B},
+    {"vwmul.vx", F_V, 0x57, 6, 0x3B},
+    {"vwmaccu.vv", F_V, 0x57, 2, 0x3C},
+    {"vwmaccu.vx", F_V, 0x57, 6, 0x3C},
+    {"vwmacc.vv", F_V, 0x57, 2, 0x3D},
+    {"vwmacc.vx", F_V, 0x57, 6, 0x3D},
     {"vmv.v.x", F_VU, 0x57, 4, 0x17},
     {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
     {"vmv1r.v", F_V, 0x57, 3, 0x27},
@@ -232,6 +248,7 @@ const OpInfo info[] = {
     {"vfwcvt.f.f.v", F_VM, 0x57, 1, 0x12, 12},
     {"vfncvt.f.f.w", F_VM, 0x57, 1, 0x12, 20},
     {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
+    {"vnclipu.wi", F_V, 0x57, 3, 0x2E},
     {"vmslt.vv", F_V, 0x57, 0, 0x1B},
     {"vmslt.vx", F_V, 0x57, 4, 0x1B},
     {"vmsle.vv", F_V, 0x57, 0, 0x1D},
@@ -688,6 +705,18 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   // multiplies, reductions and vector-to-scalar transfers (the multi-cycle vector unit)
   case VMUL_VV:
   case VMUL_VX:
+  case VMACC_VV:
+  case VMACC_VX:
+  case VNMSAC_VV:
+  case VNMSAC_VX:
+  case VWMULU_VV:
+  case VWMULU_VX:
+  case VWMUL_VV:
+  case VWMUL_VX:
+  case VWMACCU_VV:
+  case VWMACCU_VX:
+  case VWMACC_VV:
+  case VWMACC_VX:
   case VREDSUM_VS:
   case VREDAND_VS:
   case VREDOR_VS:
@@ -782,47 +811,16 @@ void RISCV::afterAlloc(MFunc& f) {
     return;
 
   bool xth = ext & EXT_XTHEADVECTOR;
-  auto readsVtype = [xth](u16 op) { return op >= VLE8 && op <= VSSE64 && (op != VMV1R_V || xth) && op != CSRR_VL; };
+  // RVV 1.0 unit-stride and strided loads/stores encode EEW and depend only on
+  // LMUL/SEW, which vsetvli zero, zero preserves; XTheadVector reads vtype.vsew
+  auto readsVtype = [xth](u16 op) {
+    if (op < VLE8 || op > VSSE64 || op == CSRR_VL)
+      return false;
+    if (!xth && (op == VMV1R_V || (op >= VLE8 && op <= VSE64) || (op >= VLSE8 && op <= VSSE64)))
+      return false;
+    return true;
+  };
   auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL; };
-
-  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
-  for (MBlock& b : f.blocks) {
-    bool known = false, vlmax = false;
-    i64 cur = 0;
-    u32 k = 0;
-    for (u32 j = 0; j < b.insts.n; j++) {
-      MInst& m = b.insts[j];
-      if (m.flags & MF_DBG) {
-        b.insts[k++] = m;
-        continue;
-      }
-      if (m.op == VSETVLI) {
-        if (m.r[0] == ZERO && m.r[1] == ZERO) {
-          if (known && cur == m.imm)
-            continue;
-          known = true;
-          cur = m.imm;
-          vlmax = false;
-        } else if (m.r[0] == T1 && m.r[1] == ZERO) {
-          if (known && cur == m.imm && vlmax)
-            continue;
-          known = true;
-          cur = m.imm;
-          vlmax = true;
-        } else {
-          known = true;
-          cur = m.imm;
-          vlmax = m.r[1] == ZERO;
-        }
-      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
-        known = vlmax = false;
-      } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
-        vlmax = false;
-      }
-      b.insts[k++] = m;
-    }
-    b.insts.resize(k);
-  }
 
   // backward cross-block: drop vsetvli zero, zero, vtype when vtype is dead
   u32 nb = f.blocks.n;
@@ -886,6 +884,45 @@ void RISCV::afterAlloc(MFunc& f) {
       if (!drop[j])
         is[k++] = is[j];
     is.resize(k);
+  }
+
+  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
+  for (MBlock& b : f.blocks) {
+    bool known = false, vlmax = false;
+    i64 cur = 0;
+    u32 k = 0;
+    for (u32 j = 0; j < b.insts.n; j++) {
+      MInst& m = b.insts[j];
+      if (m.flags & MF_DBG) {
+        b.insts[k++] = m;
+        continue;
+      }
+      if (m.op == VSETVLI) {
+        if (m.r[0] == ZERO && m.r[1] == ZERO) {
+          if (known && cur == m.imm)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = false;
+        } else if (m.r[0] == T1 && m.r[1] == ZERO) {
+          if (known && cur == m.imm && vlmax)
+            continue;
+          known = true;
+          cur = m.imm;
+          vlmax = true;
+        } else {
+          known = true;
+          cur = m.imm;
+          vlmax = m.r[1] == ZERO;
+        }
+      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
+        known = vlmax = false;
+      } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
+        vlmax = false;
+      }
+      b.insts[k++] = m;
+    }
+    b.insts.resize(k);
   }
 }
 
@@ -1244,6 +1281,9 @@ struct RvEmitter : Emitter {
         static const u32 form[] = {0, 3, 2, 1};
         vs2 = m.r[3] & 31;
         f6 += form[m.imm & 3];
+      } else if (m.op == VMACC_VV || m.op == VMACC_VX || m.op == VNMSAC_VV || m.op == VNMSAC_VX ||
+                 m.op == VWMACCU_VV || m.op == VWMACCU_VX || m.op == VWMACC_VV || m.op == VWMACC_VX) {
+        vs2 = m.r[3] & 31;
       }
       b32(f6 << 26 | hi | vm | vs2 << 20 | src << 15 | (u32)in.f3 << 12 | (m.r[0] & 31) << 7 | 0x57);
       break;
@@ -1445,27 +1485,27 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, encI(0x67, 0, RA, RA, 0));
     put32(o.text, encI(0x13, 0, S0, mainRet ? A0 : ZERO, 0));  // s0 = exit code
     // Allocate & zero 64-byte aligned 1344-byte abi::IoRing on sp, submit kExit (opcode=5)
-    put32(o.text, encI(0x13, 7, SP, SP, -64));         // andi sp, sp, -64
-    put32(o.text, encI(0x13, 0, SP, SP, -1344));       // addi sp, sp, -1344
-    put32(o.text, encI(0x13, 0, T0, SP, 0));           // mv t0, sp
-    put32(o.text, encI(0x13, 0, T1, SP, 1344));        // addi t1, sp, 1344
-    put32(o.text, encS(0x23, 3, T0, ZERO, 0));         // sd zero, 0(t0)
-    put32(o.text, encI(0x13, 0, T0, T0, 8));           // addi t0, t0, 8
-    put32(o.text, encB(1, T0, T1, -8));                // bne t0, t1, -8
+    put32(o.text, encI(0x13, 7, SP, SP, -64));    // andi sp, sp, -64
+    put32(o.text, encI(0x13, 0, SP, SP, -1344));  // addi sp, sp, -1344
+    put32(o.text, encI(0x13, 0, T0, SP, 0));      // mv t0, sp
+    put32(o.text, encI(0x13, 0, T1, SP, 1344));   // addi t1, sp, 1344
+    put32(o.text, encS(0x23, 3, T0, ZERO, 0));    // sd zero, 0(t0)
+    put32(o.text, encI(0x13, 0, T0, T0, 8));      // addi t0, t0, 8
+    put32(o.text, encB(1, T0, T1, -8));           // bne t0, t1, -8
     put32(o.text, encI(0x13, 0, T0, ZERO, 1));
-    put32(o.text, encS(0x23, 2, SP, T0, 4));           // sq_tail = 1
+    put32(o.text, encS(0x23, 2, SP, T0, 4));  // sq_tail = 1
     put32(o.text, encI(0x13, 0, T0, ZERO, 16));
-    put32(o.text, encS(0x23, 2, SP, T0, 16));          // capacity = 16
+    put32(o.text, encS(0x23, 2, SP, T0, 16));  // capacity = 16
     put32(o.text, encI(0x13, 0, T0, ZERO, 15));
-    put32(o.text, encS(0x23, 2, SP, T0, 20));          // mask = 15
+    put32(o.text, encS(0x23, 2, SP, T0, 20));  // mask = 15
     put32(o.text, encI(0x13, 0, T0, ZERO, 5));
-    put32(o.text, encS(0x23, 0, SP, T0, 64));          // sq[0].opcode = kExit (5)
-    put32(o.text, encS(0x23, 2, SP, S0, 92));          // sq[0].op_flags = exit_code
-    put32(o.text, encI(0x13, 0, A0, SP, 0));           // a0 = ring
-    put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));     // a1 = 0
-    put32(o.text, encI(0x13, 0, A7, ZERO, 1));         // a7 = kRingEnter (1)
-    put32(o.text, 0x00000073u);                        // ecall
-    put32(o.text, 0x0000006Fu);                        // j .
+    put32(o.text, encS(0x23, 0, SP, T0, 64));       // sq[0].opcode = kExit (5)
+    put32(o.text, encS(0x23, 2, SP, S0, 92));       // sq[0].op_flags = exit_code
+    put32(o.text, encI(0x13, 0, A0, SP, 0));        // a0 = ring
+    put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));  // a1 = 0
+    put32(o.text, encI(0x13, 0, A7, ZERO, 1));      // a7 = kRingEnter (1)
+    put32(o.text, 0x00000073u);                     // ecall
+    put32(o.text, 0x0000006Fu);                     // j .
     o.startSize = o.text.n - o.startOff;
     return;
   }

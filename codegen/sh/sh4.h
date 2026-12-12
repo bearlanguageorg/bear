@@ -167,48 +167,14 @@ const u32 DWARF_PR = 17, DWARF_FR0 = 25;
 // aux of a load or store: the update form, loads @rm+ and stores @-rn
 const u32 AUX_UPD = 1u << 30;
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
 inline MInst m2(u16 op, u32 d, u32 s) { return mR(op, d, d, s); }
 inline MInst m2i(u16 op, u32 d, i64 imm) { return mI(op, d, d, imm); }
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
 inline MInst mC(u16 op, u32 a, u32 b) {
   MInst m;
   m.op = op;
   m.nu = 2;
   m.r[0] = a;
   m.r[1] = b;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
   return m;
 }
 inline bool fits8(i64 v) { return v >= -128 && v <= 127; }

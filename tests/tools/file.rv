@@ -273,7 +273,7 @@ fn bool identify_magic(*u8 b, isize n, bool mime, *String out) {
         }
         if n >= 64 {
             u32 pe_off = load_le32(&b[60]);
-            if pe_off + 6 <= n as u32 && mem_eq(&b[pe_off as isize], "PE\0\0", 4) {
+            if pe_off <= n as u32 - 6 && mem_eq(&b[pe_off as isize], "PE\0\0", 4) {
                 out.append("PE executable");
                 return true;
             }

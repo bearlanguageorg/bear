@@ -6,9 +6,17 @@ import sys;
 
 pub const i64 stdin = 0, stdout = 1, stderr = 2;
 
-pub fn i64 open(*u8 path, i64 flags = O_RDONLY, i64 mode = 0) return krnl_open(path, flags);
+pub fn i64 open(*u8 path, i64 flags = O_RDONLY, i64 mode = 0o644) return krnl_open(path, flags,
+    mode);
 pub fn i64 close(i64 fd) return krnl_close(fd);
-pub fn i64 read(i64 fd, *u8 p, i64 n) return krnl_read(fd, p, n);
+
+pub fn i64 read(i64 fd, *u8 p, i64 n) {
+    i64 r = krnl_read(fd, p, n);
+    if (fd == stdin && r == KRNL_ERR_BADFD)
+        return krnl_read(krnl_console_fd(), p, n);
+    r
+}
+
 pub fn i64 write(i64 fd, *u8 p, i64 n) return krnl_write(fd, p, n);
 pub fn i64 readfile(*u8 path, *u8 p, i64 n) return krnl_readfile(path, p, n);
 pub fn i64 writefile(*u8 path, *u8 p, i64 n, i64 mode = 0o666) return krnl_writefile(path, p, n);
@@ -54,10 +62,10 @@ pub fn i64 fcntl(i64 fd, i64 cmd, i64 arg) return -6;
 pub fn bool set_nonblock(i64 fd, bool on) return false;
 
 pub const i16 POLLIN = 0x0001;
-pub const i16 POLLOUT = 0x0004;
-pub const i16 POLLERR = 0x0008;
-pub const i16 POLLHUP = 0x0010;
-pub const i16 POLLNVAL = 0x0020;
+pub const i16 POLLOUT = 0x0002;
+pub const i16 POLLERR = 0;  // no error bit in krnl PollEvents
+pub const i16 POLLHUP = 0x0004;
+pub const i16 POLLNVAL = 0x0008;
 
 pub struct PollFd {
     i32 fd;

@@ -86,9 +86,12 @@ fn i64, bool parse_num(Str s, *isize pos) {
     isize i = *pos;
     if (i >= s.n || !is_digit(s.p[i]))
         return 0, false;
-    i64 v = 0;
+    i64 lim = if (sizeof(isize) == 4) 2147483647 else 9223372036854775807, v = 0;
     while i < s.n && is_digit(s.p[i]) {
-        v = v * 10 + (s.p[i] - '0') as i64;
+        i64 d = (s.p[i] - '0') as i64;
+        if (v > (lim - d) / 10)
+            return 0, false;
+        v = v * 10 + d;
         i += 1;
     }
     *pos = i;
@@ -362,7 +365,7 @@ fn Str strip_path(Str p, i64 strip) {
 
 fn bool match_at(*String tbuf, *String pbuf, *Vec<Line> target, isize pos, *Vec<Line> pat,
         isize poff, isize plen) {
-    if (pos < 0 || pos + plen > target.len())
+    if (pos < 0 || plen < 0 || pos > target.len() - plen)
         return false;
     for (isize i = 0; i < plen; i += 1)
         if (!line_eq(tbuf, pbuf, target.at(pos + i), pat.at(poff + i)))
@@ -380,9 +383,11 @@ fn isize find_hunk(*String tbuf, *String pbuf, *Vec<Line> target, isize want, is
         return want;
     isize limit = target.len();
     for (isize d = 1; d <= limit; d += 1) {
-        if (want + d >= min_pos && match_at(tbuf, pbuf, target, want + d, pat, poff, plen))
+        if (want <= limit - d && want + d >= min_pos &&
+                match_at(tbuf, pbuf, target, want + d, pat, poff, plen))
             return want + d;
-        if (want - d >= min_pos && match_at(tbuf, pbuf, target, want - d, pat, poff, plen))
+        if (want >= d && want - d >= min_pos && match_at(tbuf, pbuf, target, want - d, pat, poff,
+                plen))
             return want - d;
     }
     -1

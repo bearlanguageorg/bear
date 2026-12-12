@@ -1,0 +1,11 @@
+// flags: --error-limit 0
+// not-on: x86-64-windows i386-windows
+// error: system calls by name need a target that imports them
+// error: system calls by name need a target that imports them
+// error: an imported function is named "dll!function"
+
+fn isize main() {
+    syscall("kernel32.dll!ExitProcess", 0);
+    syscall("ExitProcess", 0);
+    0
+}

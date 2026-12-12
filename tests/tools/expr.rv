@@ -124,7 +124,8 @@ fn eval_primary(*Parser p, *String out) {
         out.clear();
         if pos >= 1 && len > 0 && (pos - 1) < s.len() as i64 {
             isize st = (pos - 1) as isize;
-            isize n = min(len as isize, s.len() - st);
+            i64 avail = s.len() as i64 - st as i64;
+            isize n = (if (len < avail) len else avail) as isize;
             out.append(&s.c()[st], n);
         }
         return;
@@ -182,7 +183,11 @@ fn eval_mul(*Parser p, *String out) {
         i64 a = require_int(out.view()), b = require_int(rhs.view());
         if ((op == '/' || op == '%') && b == 0)
             syntax_err("division by zero");
-        i64 r = if (op == '*') a * b else if (op == '/') a / b else a % b;
+        i64 min_i64 = (1 as u64 << 63) as i64;
+        if (op == '/' && a == min_i64 && b == -1)
+            syntax_err("integer overflow");
+        i64 r = if (op == '*') a * b else if (op == '/') a /
+            b else if (a == min_i64 && b == -1) 0 else a % b;
         set_i64(out, r);
     }
 }

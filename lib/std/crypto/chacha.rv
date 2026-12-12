@@ -15,10 +15,14 @@ fn u32 rotl32(u32 v, u32 n) {
 }
 
 fn qr(*u32 x, isize a, isize b, isize c, isize d) {
-    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 16);
-    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 12);
-    x[a] += x[b]; x[d] = rotl32(x[d] ^ x[a], 8);
-    x[c] += x[d]; x[b] = rotl32(x[b] ^ x[c], 7);
+    x[a] += x[b];
+    x[d] = rotl32(x[d] ^ x[a], 16);
+    x[c] += x[d];
+    x[b] = rotl32(x[b] ^ x[c], 12);
+    x[a] += x[b];
+    x[d] = rotl32(x[d] ^ x[a], 8);
+    x[c] += x[d];
+    x[b] = rotl32(x[b] ^ x[c], 7);
 }
 
 // RFC 8439 Section 2.3: 64-byte ChaCha20 keystream block
@@ -108,7 +112,8 @@ pub fn poly1305_init(*Poly1305 st, *u8 key32) {
 
 fn poly1305_block(*Poly1305 st, *u8 m, bool final_partial) {
     u32 hibit = 1 << 24;
-    if (final_partial) hibit = 0;
+    if (final_partial)
+        hibit = 0;
     u32 t0 = load_le32(&m[0]);
     u32 t1 = load_le32(&m[4]);
     u32 t2 = load_le32(&m[8]);
@@ -137,12 +142,23 @@ fn poly1305_block(*Poly1305 st, *u8 m, bool final_partial) {
     u64 d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
     u64 d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
 
-    u64 c = d0 >> 26; h0 = d0 & 0x03ffffff;
-    d1 += c; c = d1 >> 26; h1 = d1 & 0x03ffffff;
-    d2 += c; c = d2 >> 26; h2 = d2 & 0x03ffffff;
-    d3 += c; c = d3 >> 26; h3 = d3 & 0x03ffffff;
-    d4 += c; c = d4 >> 26; h4 = d4 & 0x03ffffff;
-    h0 += c * 5; c = h0 >> 26; h0 &= 0x03ffffff;
+    u64 c = d0 >> 26;
+    h0 = d0 & 0x03ffffff;
+    d1 += c;
+    c = d1 >> 26;
+    h1 = d1 & 0x03ffffff;
+    d2 += c;
+    c = d2 >> 26;
+    h2 = d2 & 0x03ffffff;
+    d3 += c;
+    c = d3 >> 26;
+    h3 = d3 & 0x03ffffff;
+    d4 += c;
+    c = d4 >> 26;
+    h4 = d4 & 0x03ffffff;
+    h0 += c * 5;
+    c = h0 >> 26;
+    h0 &= 0x03ffffff;
     h1 += c;
 
     st.h[0] = h0 as u32;
@@ -204,23 +220,44 @@ pub fn poly1305_final(*Poly1305 st, *u8 tag16) {
     u32 h3 = st.h[3];
     u32 h4 = st.h[4];
 
-    u32 c = h1 >> 26; h1 &= 0x03ffffff;
-    h2 += c; c = h2 >> 26; h2 &= 0x03ffffff;
-    h3 += c; c = h3 >> 26; h3 &= 0x03ffffff;
-    h4 += c; c = h4 >> 26; h4 &= 0x03ffffff;
-    h0 += c * 5; c = h0 >> 26; h0 &= 0x03ffffff;
+    u32 c = h1 >> 26;
+    h1 &= 0x03ffffff;
+    h2 += c;
+    c = h2 >> 26;
+    h2 &= 0x03ffffff;
+    h3 += c;
+    c = h3 >> 26;
+    h3 &= 0x03ffffff;
+    h4 += c;
+    c = h4 >> 26;
+    h4 &= 0x03ffffff;
+    h0 += c * 5;
+    c = h0 >> 26;
+    h0 &= 0x03ffffff;
     h1 += c;
 
     // Compute h + 5 - 2^130
-    u32 g0 = h0 + 5; c = g0 >> 26; g0 &= 0x03ffffff;
-    u32 g1 = h1 + c; c = g1 >> 26; g1 &= 0x03ffffff;
-    u32 g2 = h2 + c; c = g2 >> 26; g2 &= 0x03ffffff;
-    u32 g3 = h3 + c; c = g3 >> 26; g3 &= 0x03ffffff;
+    u32 g0 = h0 + 5;
+    c = g0 >> 26;
+    g0 &= 0x03ffffff;
+    u32 g1 = h1 + c;
+    c = g1 >> 26;
+    g1 &= 0x03ffffff;
+    u32 g2 = h2 + c;
+    c = g2 >> 26;
+    g2 &= 0x03ffffff;
+    u32 g3 = h3 + c;
+    c = g3 >> 26;
+    g3 &= 0x03ffffff;
     u32 g4 = h4 + c - (1 << 26);
 
     // Select h if g4 < 0 (borrow), else g (constant-time)
     u32 mask = (g4 >> 31) - 1;
-    g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
+    g0 &= mask;
+    g1 &= mask;
+    g2 &= mask;
+    g3 &= mask;
+    g4 &= mask;
     mask = ~mask;
     h0 = (h0 & mask) | g0;
     h1 = (h1 & mask) | g1;
@@ -262,14 +299,14 @@ fn aead_mac(*u8 key, *u8 nonce, *u8 aad, isize aad_len, *u8 ct, isize ct_len, *u
     poly1305_final(&p, tag16);
 }
 
-pub fn chacha20_poly1305_seal(*u8 key, *u8 nonce, *u8 aad, isize aad_len,
-                              *u8 pt, isize pt_len, *u8 ct, *u8 tag16) {
+pub fn chacha20_poly1305_seal(*u8 key, *u8 nonce, *u8 aad, isize aad_len, *u8 pt, isize pt_len,
+        *u8 ct, *u8 tag16) {
     chacha20_xor(key, 1, nonce, pt, ct, pt_len);
     aead_mac(key, nonce, aad, aad_len, ct, pt_len, tag16);
 }
 
-pub fn bool chacha20_poly1305_open(*u8 key, *u8 nonce, *u8 aad, isize aad_len,
-                                   *u8 ct, isize ct_len, *u8 tag16, *u8 pt) {
+pub fn bool chacha20_poly1305_open(*u8 key, *u8 nonce, *u8 aad, isize aad_len, *u8 ct, isize ct_len,
+        *u8 tag16, *u8 pt) {
     [16]u8 calc;
     aead_mac(key, nonce, aad, aad_len, ct, ct_len, &calc[0]);
     u32 diff = 0;
@@ -310,11 +347,10 @@ fn gf_car(*Gf o) {
     for (isize i = 0; i < 16; i += 1) {
         o.v[i] += 1 << 16;
         i64 c = o.v[i] >> 16;
-        if i < 15 {
+        if (i < 15)
             o.v[i + 1] += c - 1;
-        } else {
+        else
             o.v[0] += (c - 1) * 38;
-        }
         o.v[i] -= c << 16;
     }
 }
@@ -409,11 +445,15 @@ pub fn x25519(*u8 out, *u8 scalar, *u8 point) {
     Gf f;
     Gf a24;
     gf_unpack(&x, point);
-    gf_zero(&a); a.v[0] = 1;
+    gf_zero(&a);
+    a.v[0] = 1;
     gf_copy(&b, &x);
     gf_zero(&c);
-    gf_zero(&d); d.v[0] = 1;
-    gf_zero(&a24); a24.v[0] = 0xdb41; a24.v[1] = 1; // 121665 = 0x1db41
+    gf_zero(&d);
+    d.v[0] = 1;
+    gf_zero(&a24);
+    a24.v[0] = 0xdb41;
+    a24.v[1] = 1;  // 121665 = 0x1db41
 
     for (isize i = 254; i >= 0; i -= 1) {
         i64 r = ((z[i >> 3] >> ((i & 7) as u8)) & 1) as i64;

@@ -315,6 +315,8 @@ struct Legalizer {
     Inst *first = h(Op::Load, a), *second = h(Op::Load, a2);
     first->size = second->size = (u8)(H / 8);
     first->vol = second->vol = i->vol;
+    first->aux = second->aux = i->aux;
+    first->tc = second->tc = i->tc;
     if (M.bigEndian)
       setPair(i, second, first);
     else
@@ -328,6 +330,8 @@ struct Legalizer {
     Inst* s2 = mk(Op::Store, IT_VOID, a2, M.bigEndian ? v.lo : v.hi);
     s1->size = s2->size = (u8)(H / 8);
     s1->vol = s2->vol = i->vol;
+    s1->aux = s2->aux = i->aux;
+    s1->tc = s2->tc = i->tc;
   }
 
   // a float of the split width loaded only for its bits is loaded as

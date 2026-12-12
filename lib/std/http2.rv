@@ -704,6 +704,10 @@ pub struct H2Conn {
                     peer_max_frame = val as isize;
                 } else if id == H2_SET_INITIAL_WINDOW && val <= 0x7fffffff {
                     isize delta = val as isize - peer_init_win;
+                    if delta > 0 && stream_send_win > 0x7fffffff - delta {
+                        err = "HTTP/2 flow-control window overflow";
+                        return false;
+                    }
                     peer_init_win = val as isize;
                     stream_send_win += delta;
                 }
@@ -724,10 +728,19 @@ pub struct H2Conn {
                     err = "HTTP/2 zero window update";
                     return false;
                 }
-                if (fsid == 0)
+                if fsid == 0 {
+                    if conn_send_win > 0x7fffffff - inc {
+                        err = "HTTP/2 flow-control window overflow";
+                        return false;
+                    }
                     conn_send_win += inc;
-                else if (fsid == cur_sid)
+                } else if fsid == cur_sid {
+                    if stream_send_win > 0x7fffffff - inc {
+                        err = "HTTP/2 flow-control window overflow";
+                        return false;
+                    }
                     stream_send_win += inc;
+                }
             }
             return true;
         }

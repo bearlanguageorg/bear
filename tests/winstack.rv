@@ -1,0 +1,38 @@
+// only: x86-64-windows i386-windows
+// frames of more than a page grow a stack through its guard page: threads
+// whose stacks start with 64 KiB, the first writing to the low end of a
+// frame of 320 KiB at once, the second down a recursion of 4 KiB frames
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn isize low(isize seed) {
+    [40000]i64 big;
+    big[0] = seed as i64;
+    big[countof(big) - 1] = big[0] + 1;
+    (big[0] + big[countof(big) - 1]) as isize
+}
+
+fn isize deep(isize n) {
+    [500]i64 some;
+    some[n & 255] = n as i64;
+    if (n == 0)
+        return 0;
+    deep(n - 1) + some[n & 255] as isize
+}
+
+fn isize down(isize n) return deep(n);
+
+fn isize run(fn isize(isize) f, isize arg) {
+    u32 code = 0;
+    isize t = syscall("kernel32.dll!CreateThread", 0, 65536, (f as *u8) as usize, arg, 0,
+        0) as isize;
+    syscall("kernel32.dll!WaitForSingleObject", t, -1);
+    syscall("kernel32.dll!GetExitCodeThread", t, &code);
+    syscall("kernel32.dll!CloseHandle", t);
+    code as isize
+}
+
+fn isize main() {
+    printf("low=%d deep=%d\n", run(low, 20), run(down, 200));
+    0
+}

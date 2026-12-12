@@ -102,7 +102,7 @@ for S in $SUITES; do
 	[ -n "$RIVR_ONLY" ] && first=
 	for o in $objs/rivr-*.o; do
 		n=$(basename $o .o)
-		$CC -O2 -Itests/bench ${BENCH_RUNS:+-DBENCH_RUNS=$BENCH_RUNS} $tcc $noc -o $D/$S/$n tests/bench/$S.c $o $cobjs $tobj $libs || exit 1
+		$CC -O2 -Itests/bench $tcc $noc -o $D/$S/$n tests/bench/$S.c $o $cobjs $tobj $libs || exit 1
 		$PIN_CMD $D/$S/$n "${n/-/ $OPT }" $first || exit 1
 		first=
 	done

@@ -396,9 +396,12 @@ struct Lower {
     cls.clear();
     made.clear();
     phiVals.clear();
-    for (u32 x = 1; x < t->args.n; x++)
+    for (u32 x = 1; x < t->args.n; x++) {
+      if (t->args[x]->op != Op::Const)
+        fatal("internal: switch case operand is not Const");
       if (b->succs[x] != def)
         ranges.push(Cluster{t->args[x]->imm, t->args[x]->imm, b->succs[x], 0, 0});
+    }
     msort(ranges, [](const Cluster& a, const Cluster& c) { return a.lo < c.lo; });
     u32 n = 0;
     for (Cluster& c : ranges)

@@ -169,6 +169,8 @@ enum Op : u16 {
   LDF,
   STF,  // movss/movsd load and store
   SYSCALL,
+  WINCALL,   // call of the imported function sym (Windows), aux as P_CALL's
+  WINPROBE,  // Windows stack probe loop for frames > 4 pages; imm = frame bytes
   // SSE2 vectors: two-address d, d, s (sseOps table order)
   PADDB,
   PADDW,
@@ -193,10 +195,14 @@ enum Op : u16 {
   SUBPS,
   MULPS,
   DIVPS,
+  MINPS,
+  MAXPS,
   ADDPD,
   SUBPD,
   MULPD,
   DIVPD,
+  MINPD,
+  MAXPD,
   PUNPCKLBW,
   PUNPCKLWD,
   PUNPCKLQDQ,
@@ -264,6 +270,7 @@ enum Op : u16 {
   // VCVTPS2PH d, s / base, val, disp (msize 1; rounded by MXCSR.RC);
   // VPINSRW d, z, base, disp / VPEXTRW base, s, disp (16-bit lane 0 mem ops)
   PMOVX,
+  PMOVXR,  // reg-to-reg vpmovzx*/vpmovsx*, msize = opcode byte
   VPMOVT,
   PACKSSDW,
   PACKSSWB,
@@ -275,6 +282,7 @@ enum Op : u16 {
   VSHUFI32X4,
   VPERM2I128,
   VEXTRACTI128,
+  VEXTRACTI64X4,
   VBCASTI128,
   VINSERTI128,
   VEXTRACTM,
@@ -285,10 +293,16 @@ enum Op : u16 {
   VPEXTRW,
   PCMPGTB,
   PCMPGTW,
-  PCMPGTQ,  // like PCMPGTD (PCMPGTQ: AVX2)
-  PMULUDQ,  // like PCMPGTD: the even dwords' 64-bit unsigned products
-  PMADDWD,  // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
-  PSADBW,   // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
+  PCMPGTQ,    // like PCMPGTD (PCMPGTQ: AVX2)
+  PMULUDQ,    // like PCMPGTD: the even dwords' 64-bit unsigned products
+  PMADDWD,    // SSE2 66 0F F5: signed i16 pairs multiplied and added to i32 lanes
+  PMADDUBSW,  // SSSE3/AVX2/AVX-512BW 66 0F 38 04: u8*i8 pairs summed into i16 lanes
+  PHADDW,     // SSSE3/AVX2 66 0F 38 01: horizontal i16 pair sums
+  VPERMQ,     // AVX2 66 0F 3A W1 00 ib: permute 64-bit lanes across 256-bit vector
+  VPMOVWB,    // AVX-512BW F3 0F 38 30: truncate 32x i16 in zmm to 32x i8 in ymm
+  VPMOVDW,    // AVX-512F F3 0F 38 33: truncate 16x i32 in zmm to 16x i16 in ymm
+  VPMOVQD,    // AVX-512F F3 0F 38 35: truncate 8x i64 in zmm to 8x i32 in ymm
+  PSADBW,     // SSE2/AVX2/AVX-512BW 66 0F F6: unsigned byte sum of abs diffs into u64 lanes
   // SSSE3/SSE4.1/AVX2/AVX-512 map 2 (0F 38): abs (unary) and min/max (binary, W1 for 64-bit)
   PABSB,
   PABSW,
@@ -307,7 +321,10 @@ enum Op : u16 {
   KCMPUGT,  // AVX-512 a, b/[mem]: k2 = lanes a >u b (vpcmpu* imm8=6)
   KCMPULT,  // AVX-512 a, b/[mem]: k2 = lanes a <u b (vpcmpu* imm8=1)
   // AVX-512 lane masks through k2; imm (or X_LANE if X_MEM) = log2 lane bytes
-  KCMPEQ,   // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
+  KCMPEQ,  // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
+  CMPPS,   // SSE/AVX: d, a, b, imm = cc (0 eq, 1 lt, 2 le)
+  CMPPD,
+  KCMPF,    // AVX-512 a, b: k2 = float lanes cmp (imm = cc, aux = X_W for f64)
   VPMOVM2,  // d = k2 lanes all ones (vpmovm2*)
   VPMOVB2M,
   VPTESTMB,  // a: k2 = byte sign bits / nonzero bytes
@@ -483,60 +500,18 @@ inline constexpr u32 argRegs[] = {RDI, RSI, RDX, RCX, R8, R9};
 inline constexpr u32 retRegs[] = {RAX, RDX, RDI, RSI, RCX, R8, R9};
 // system call arguments: syscall's, i386's int 0x80
 inline constexpr u32 sysRegs[] = {RDI, RSI, RDX, R10, R8, R9}, sysRegs32[] = {RBX, RCX, RDX, RSI, RDI, RBP};
+// Microsoft x64: the argument registers (xmm0-xmm3 at the same positions),
+// those of integer results 0-4
+inline constexpr u32 winRegs[] = {RCX, RDX, R8, R9}, winRetRegs[] = {RAX, RDX, RCX, R8, R9};
+inline u32 argRegOf(bool win, u32 k) { return win ? winRegs[k] : argRegs[k]; }
+inline u32 retRegOf(bool win, u32 k) { return win ? winRetRegs[k] : retRegs[k]; }
 
-inline MInst m2(u16 op, u32 d, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.r[2] = b;
-  return m;
-}
-inline MInst m2i(u16 op, u32 d, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.imm = imm;
-  return m;
-}
-inline MInst mRR(u16 op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) {
-  MInst m = mRR(op, d, s);
-  m.imm = imm;
-  return m;
-}
-inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = base;
-  m.imm = disp;
-  return m;
-}
-inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = disp;
-  return m;
-}
+inline MInst m2(u16 op, u32 d, u32 b) { return mR(op, d, d, b); }
+inline MInst m2i(u16 op, u32 d, i64 imm) { return mI(op, d, d, imm); }
+inline MInst mRR(u16 op, u32 d, u32 s) { return mI(op, d, s, 0); }
+inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) { return mI(op, d, s, imm); }
+inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) { return mI(op, d, base, disp); }
+inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { return mS(op, base, val, disp); }
 inline MInst mRI(u32 d, i64 imm) {
   MInst m;
   m.op = MOVRI;
@@ -546,17 +521,12 @@ inline MInst mRI(u32 d, i64 imm) {
   return m;
 }
 inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
 
 struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }
   bool m32 = false;   // i386: 32-bit mode, x87 floats (i386.cc, x87.cc)
   bool krnl = false;  // krnl microkernel: int $0x80 IoRing ABI, baseAddr 0x1000000000
-  explicit X86(bool i386 = false, bool macos = false, bool krnl = false);
+  explicit X86(bool i386 = false, bool macos = false, bool krnl = false, bool windows = false);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
@@ -566,6 +536,7 @@ struct X86 : Target {
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool fullCopy(const MInst& m) override;
   bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;
   // x87 values spill as 80 bits: intermediates may lie outside the double
   // range; vectors whole, aligned as the ABI's stack (16 bytes) at most,
@@ -600,6 +571,14 @@ struct X86 : Target {
     case VZERO:
     case VONES:
     case PSHUFD:
+    case PSLLW:
+    case PSRLW:
+    case PSRAW:
+    case PSLLD:
+    case PSRLD:
+    case PSRAD:
+    case PSLLQ:
+    case PSRLQ:
     case VPBROADCAST:
     case VPBROADCASTG:
     case P_LA:
@@ -623,6 +602,8 @@ struct X86 : Target {
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;
   void applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) override;
   void elfRelocs(const Reloc& r, Vec<ElfReloc>& out) override;
+  u16 coffReloc(const Reloc& r, i64& addend) override;
+  static void importArgs(Obj& o, u32 k, i32 bytes);
   const char* opName(u16 op) override;
   const char* regName(u32 r, char* buf) override;
   u8 symKind(u16 op) override;
@@ -638,6 +619,9 @@ struct X86 : Target {
   bool ieee = false;
   bool machineOption(std::string_view name) override;
   void emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args);
+  // PE start code: the runtime function of main's arguments, the import of ExitProcess
+  u32 peArgsFn(const Obj& o);
+  u32 peExit(Obj& o);
   void finishText(Obj& o) override;
   u32 pcThunk(Obj& o, u32 r);
   void stackify(MFunc& f);

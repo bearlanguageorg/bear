@@ -11,6 +11,7 @@
 // loaded at loadVA after the text)
 struct Layout {
   u64 textVA = 0, roVA = 0, relroVA = 0, dataVA = 0, bssVA = 0, loadVA = 0;
+  u64 iatVA = 0;  // PE: the import address table
 };
 
 // bytes of read-only data, the relocated ones included
@@ -33,6 +34,7 @@ inline u64 dataAddr(const Obj& o, const Layout& L, u32 g) { return sectAddr(L, o
 inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
   return skind == RS_FUNC ? funcAddr(o, L, sym) : skind == RS_FDESC ? L.relroVA + (u64)o.fdesc[sym]
                                               : skind == RS_LAYOUT  ? layoutAddr(o, L, sym)
+                                              : skind == RS_IMPORT  ? L.iatVA + o.iatSlot[sym]
                                                                     : dataAddr(o, L, sym);
 }
 // resolves all relocations of o for the layout
@@ -54,3 +56,17 @@ bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, boo
 bool writeMachoExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
 bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug);
 bool writeMachoShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);
+
+// PE32+ or PE32 executable for Windows (x86-64-windows, i386-windows): fixed base, an import
+// table of the functions the system calls name
+// fixed: at base only (--image-base), else the loader may move the image
+bool writePeExec(const char* path, Obj& o, Target& T, u64 base, bool debug, bool fixed);
+// a DLL (-shared): the exported functions and data by name
+bool writePeShared(const char* path, Obj& o, Target& T, bool debug);
+// a COFF object of unlinked code for the system linker (link.exe, lld-link)
+bool writePeObject(const char* path, Obj& o, Target& T, bool debug);
+// x86-64: the unwind infos at rva and the function table of the code at
+// textRva; chains: where the infos hold a table entry of their own (an
+// object's relocations)
+void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 rva, Vec<u32>* chains = nullptr);
+const u32 PE_FUNCTION = 12;  // bytes of a function table entry (RUNTIME_FUNCTION)

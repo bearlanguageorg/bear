@@ -1,0 +1,68 @@
+// only: x86-64-windows i386-windows
+// functions of DLLs called by a system call that names them: none to eight
+// arguments (x86-64: four in registers, the rest on the stack; i386: all on
+// the stack, popped by the callee or not), negative results, three DLLs, a
+// function named in two places
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// ASCII at s as UTF-16 at w, the units without the end
+fn isize wide(*u8 s, *u16 w) {
+    isize n = 0;
+    while s[n] != 0 {
+        w[n] = s[n] as u16;
+        n += 1;
+    }
+    w[n] = 0;
+    n
+}
+
+// CompareStringW of the invariant locale: 1 less, 2 equal, 3 greater
+fn i64 compare(*u8 a, *u8 b) {
+    [16]u16 x, y;
+    isize n = wide(a, &x[0]), m = wide(b, &y[0]);
+    syscall("kernel32.dll!CompareStringW", 0x7f, 0, &x[0], n, &y[0], m) as i32 as i64
+}
+
+fn isize main() {
+    printf("muldiv %d %d\n", syscall("kernel32.dll!MulDiv", 1000, 7, 3) as i32,
+        syscall("kernel32.dll!MulDiv", -10, 3, 2) as i32);
+
+    [16]u16 w;
+    isize n = wide("rivr", &w[0]);
+    printf("upper %d", syscall("user32.dll!CharUpperBuffW", &w[0], n) as u32);
+    for (isize k = 0; k < n; k += 1)
+        printf(" %d", w[k]);
+    printf("\ncompare %d %d %d\n", compare("abc", "abd"), compare("abd", "abc"),
+        compare("abc", "abc"));
+
+    // U+00E9 and 'A' as UTF-8 (CP_UTF8)
+    [8]u8 out;
+    w[0] = 0xe9;
+    w[1] = 'A';
+    i64 bytes = syscall("kernel32.dll!WideCharToMultiByte", 65001, 0, &w[0], 2, &out[0],
+        sizeof(out), 0, 0) as i32 as i64;
+    printf("utf8 %d %d %d %d\n", bytes, out[0], out[1], out[2]);
+
+    // the C convention and variable arguments: the stack as before
+    [32]u8 text;
+    usize sp = stack_pointer();
+    i64 len = syscall("msvcrt.dll!strlen", "rivr") as i32 as i64;
+    for (isize k = 0; k < 5; k += 1)
+        len += syscall("msvcrt.dll!_snprintf", &text[0], sizeof(text), "%d-%s-%x", 42 + k, "c",
+            255) as i32 as i64;
+    printf("cdecl %d %s %d\n", len, &text[0], (sp == stack_pointer()) as i64);
+
+    // doubles: a variable argument, HRESULT VarR8Pow(double, double, double *)
+    f64 power = 0.0, half = 0.5;
+    len = syscall("msvcrt.dll!_snprintf", &text[0], sizeof(text), "%.2f %d %.1f", 3.25, 7,
+        half) as i32 as i64;
+    i64 hr = syscall("oleaut32.dll!VarR8Pow", 2.0, 10.0, &power) as i32 as i64;
+    printf("float %d %s %d %d %d\n", len, &text[0], hr, power as i64,
+        (sp == stack_pointer()) as i64);
+
+    u32 pid = syscall("kernel32.dll!GetCurrentProcessId") as u32;
+    printf("pid %d %d\n", (pid != 0) as i64, (pid ==
+        syscall("kernel32.dll!GetCurrentProcessId") as u32) as i64);
+    0
+}

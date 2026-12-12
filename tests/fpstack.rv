@@ -1,5 +1,6 @@
 // modes: base obj soft cpu jit
 // flags: -ffp-contract=off
+// flags-i386: -mieee
 // Floating-point code with deep expressions, many live values, memory
 // operands on either side and results at the edges of double's range:
 // the i386 x87 stack, its spills and its exact rounding

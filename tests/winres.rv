@@ -1,0 +1,12 @@
+// the resources of --win-icon and --win-manifest: the icon by its group's id, the
+// manifest given in place of rivr's (without its settings)
+// flags: --win-icon tests/winres.ico --win-manifest tests/winres.manifest
+// only: x86-64-windows i386-windows
+// not-modes: obj jit (an object's linker gives the resources, the JIT's program is the compiler)
+fn isize main() {
+    isize module = syscall("kernel32.dll!GetModuleHandleW", 0) as isize;
+    printf("icon=%d other=%d aware=%d\n", (syscall("user32.dll!LoadIconW", module, 1) as usize !=
+        0) as i64, (syscall("user32.dll!LoadIconW", module, 2) as usize != 0) as i64,
+        (syscall("user32.dll!IsProcessDPIAware") as u32 != 0) as i64);
+    0
+}

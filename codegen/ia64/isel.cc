@@ -339,7 +339,7 @@ struct Sel : ISel {
     if (gpSave)
       put(mov(GP, gp));
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), retReg(g.rets[0])));
   }
 
@@ -641,7 +641,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mov(v(i), R8));
   }
 

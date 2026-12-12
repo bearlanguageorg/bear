@@ -277,9 +277,32 @@ fn bool strip_path(Str in, i64 n, *String out) {
     true
 }
 
+// sanitize archive entry path: strip leading '/' and reject '..' components
+fn bool safe_path(*u8 raw, *String out) {
+    out.clear();
+    isize i = 0;
+    while (raw[i] == '/')
+        i += 1;
+    isize n = strlen(raw) as isize;
+    if (i >= n)
+        return false;
+    isize seg = i;
+    for (isize k = i; k <= n; k += 1) {
+        if k == n || raw[k] == '/' {
+            isize slen = k - seg;
+            if (slen == 2 && raw[seg] == '.' && raw[seg + 1] == '.')
+                return false;
+            seg = k + 1;
+        }
+    }
+    out.append(&raw[i], n - i);
+    out.len() > 0
+}
+
 fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components) {
     [BLOCK]u8 h;
     String long_name;
+    bool ok = true;
     while true {
         i64 r = read_exact(in_fd, &h[0], BLOCK);
         if (r == 0)
@@ -364,15 +387,24 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             continue;
         }
 
-        String path;
+        String raw_path;
         if strip_components > 0 {
-            if !strip_path(name.view(), strip_components, &path) {
+            if !strip_path(name.view(), strip_components, &raw_path) {
                 if (!skip_bytes(in_fd, size + pad))
                     return false;
                 continue;
             }
         } else {
-            path.append(name.view());
+            raw_path.append(name.view());
+        }
+
+        String path;
+        if !safe_path(raw_path.c(), &path) {
+            fprintf(stderr, "tar: skipping unsafe path: %s\n", name.c());
+            ok = false;
+            if (!skip_bytes(in_fd, size + pad))
+                return false;
+            continue;
         }
 
         if (verbose)
@@ -432,7 +464,7 @@ fn bool read_archive(i64 in_fd, bool extract, bool verbose, i64 strip_components
             return false;
         }
     }
-    true
+    ok
 }
 
 fn isize main(isize argc, **u8 argv) {

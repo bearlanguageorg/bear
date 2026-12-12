@@ -1137,10 +1137,15 @@ void MIPS::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   field(20, S);
 }
 
-// R_MIPS_26; R_MIPS_HI16 and LO16, on n64 HIGHEST and HIGHER before them
+// R_MIPS_26; R_MIPS_PCHI16 and PCLO16; R_MIPS_HI16 and LO16, on n64 HIGHEST and HIGHER before them
 void MIPS::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   if (r.kind == REL_26) {
     out.push(ElfReloc{r.off, 4, 0, false});
+    return;
+  }
+  if (r.kind == REL_PCHL) {
+    out.push(ElfReloc{r.off, 64, 0, false});
+    out.push(ElfReloc{r.off + 4, 65, 4, false});
     return;
   }
   if (!is64) {

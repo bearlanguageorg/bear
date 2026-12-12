@@ -1,0 +1,31 @@
+// only: x86-64-windows i386-windows
+// fn cdecl: a function C code calls, here the C runtime's qsort and bsearch;
+// called from rivr as well, directly and through a pointer
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+isize calls;
+
+fn cdecl i32 order(*i32 a, *i32 b) {
+    calls += 1;
+    *a - *b
+}
+
+fn isize main() {
+    [6]i32 v;
+    v[0] = 5;
+    v[1] = -2;
+    v[2] = 9;
+    v[3] = 0;
+    v[4] = 7;
+    v[5] = 1;
+    usize sp = stack_pointer();
+    fn i32(*i32, *i32) f = order;
+    i32 key = 7, direct = order(&v[0], &v[1]) + f(&v[1], &v[2]);
+    syscall("msvcrt.dll!qsort", &v[0], countof(v), sizeof(i32), (order as *u8) as usize);
+    *i32 at = syscall("msvcrt.dll!bsearch", &key, &v[0], countof(v), sizeof(i32),
+        (order as *u8) as usize) as usize as *i32;
+    printf("%d %d %d %d %d %d direct=%d found=%d called=%d stack=%d\n", v[0], v[1], v[2], v[3],
+        v[4], v[5], direct, *at, if (calls > 7) 1 else 0, if (sp == stack_pointer()) 1 else 0);
+    0
+}

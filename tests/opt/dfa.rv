@@ -4,7 +4,7 @@
 // itself, and makes the transitions direct jumps (2 loads without it); the
 // switch stays for entries with an unknown state; "abc 12 de 345 x" has 3
 // words and 2 numbers (the stores of where each ends keep the branches)
-// ir-count: 11 loadu8
+// ir-count: 10 loadu8
 // ir-count: 1 jumptable
 i64 end = 0;
 

@@ -23,5 +23,5 @@ if [ -n "$TCC" ]; then
 	$TCC -fno-asynchronous-unwind-tables -DPFX=t_ -c tests/bench/sha256k.c -o $D/sha256-tcc.o || exit 1
 	t="-DBENCH_TCC -z noexecstack $D/sha256-tcc.o"
 fi
-$CC -O2 -Wall ${BENCH_RUNS:+-DBENCH_RUNS=$BENCH_RUNS} $t -o $D/sha256 tests/bench/sha256.c $D/sha256-rv.o $D/sha256-c.o || exit 1
+$CC -O2 -Wall $t -o $D/sha256 tests/bench/sha256.c $D/sha256-rv.o $D/sha256-c.o || exit 1
 ${PIN:+taskset -c $PIN} $D/sha256

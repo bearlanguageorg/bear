@@ -1,0 +1,294 @@
+// rivr - examples/win_window: a Windows program with a window in plain
+// Win32: a menu, three controls and painted text, laid out by the font's
+// height at the window's resolution (the manifest of rivr's executables
+// declares it drawn per monitor, with the current control styles). The
+// window procedure is a rivr function that Windows calls; the Win32
+// functions are called by system calls that name them.
+// Usage: win_window [-t]   (-t adds two entries itself, prints the counts
+// and ends)
+// Build: rivr --target x86-64-windows -O2 -mwindows examples/win_window.rv -o win_window.exe
+// (or --target i386-windows)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+
+// WNDCLASSEXW and MSG (WinUser.h)
+struct WndClass {
+    u32 size, style;
+    usize proc;
+    i32 cls, wnd;
+    usize instance, icon, cursor, brush, menu, name, small;
+}
+
+struct Msg {
+    usize wnd;
+    u32 msg;
+    usize w;
+    isize l;
+    u32 time;
+    i32 x, y;
+}
+
+// LOGFONTW (wingdi.h) and NONCLIENTMETRICSW (WinUser.h)
+struct LogFont {
+    i32 height, width, escapement, orientation, weight;
+    [8]u8 flags;
+    [32]u16 face;
+}
+
+struct Metrics {
+    u32 size;
+    i32 border, scrollWidth, scrollHeight, captionWidth, captionHeight;
+    LogFont caption;
+    i32 smallWidth, smallHeight;
+    LogFont small;
+    i32 menuWidth, menuHeight;
+    LogFont menu, status, message;
+    i32 padded;
+}
+
+const u32 WM_DESTROY = 0x02;
+const u32 WM_SIZE = 0x05;
+const u32 WM_PAINT = 0x0f;
+const u32 WM_SETFONT = 0x30;
+const u32 WM_COMMAND = 0x111;
+const u32 WM_DPICHANGED = 0x2e0;
+const u32 LB_ADDSTRING = 0x180;
+const u32 LB_DELETESTRING = 0x182;
+const u32 LB_RESETCONTENT = 0x184;
+const u32 LB_GETCURSEL = 0x188;
+const u32 LB_GETTEXTLEN = 0x18a;
+const u32 LB_GETCOUNT = 0x18b;
+
+// the commands of the menu and the button; ADD is IDOK, which the Enter key
+// sends through IsDialogMessageW
+const isize ADD = 1;
+const isize REMOVE = 100;
+const isize CLEAR = 101;
+const isize EXIT = 102;
+const isize ABOUT = 103;
+
+usize edit, button, list, font;
+// the window's and the system's dots per inch, the font's height in pixels
+isize dpi, systemDpi, line;
+
+// UTF-8 at s as UTF-16 at out, n units with its end (CP_UTF8)
+fn widen(*u8 s, *u16 out, isize n) {
+    if ((syscall("kernel32.dll!MultiByteToWideChar", 65001, 0, s, -1, out, n) as u32) == 0)
+        out[0] = 0;
+}
+
+fn isize send(usize w, u32 msg, usize a, isize b) return syscall("user32.dll!SendMessageW", w, msg,
+    a, b) as isize;
+
+// a control of the window, placed by layout
+fn usize control(usize wnd, *u8 kind, *u8 text, u32 style, u32 ex) {
+    [16]u16 k, t;
+    widen(kind, &k[0], countof(k) as isize);
+    widen(text, &t[0], countof(t) as isize);
+    syscall("user32.dll!CreateWindowExW", ex, &k[0], &t[0], style, 0, 0, 0, 0, wnd, 0, 0,
+        0) as usize
+}
+
+fn item(usize menu, u32 flags, usize id, *u8 text) {
+    [32]u16 t;
+    widen(text, &t[0], countof(t) as isize);
+    syscall("user32.dll!AppendMenuW", menu, flags, id, &t[0]);
+}
+
+// the message font at the window's resolution for the controls and the
+// painted line (SPI_GETNONCLIENTMETRICS gives it at the system's)
+fn setFont() {
+    Metrics m = { .size = sizeof(Metrics) as u32 };
+    syscall("user32.dll!SystemParametersInfoW", 0x29, sizeof(Metrics), &m, 0);
+    m.message.height = (m.message.height as isize * dpi / systemDpi) as i32;
+    line = if (m.message.height < 0) -m.message.height as isize else m.message.height as isize;
+    usize old = font;
+    font = syscall("gdi32.dll!CreateFontIndirectW", &m.message) as usize;
+    send(edit, WM_SETFONT, font, 1);
+    send(button, WM_SETFONT, font, 1);
+    send(list, WM_SETFONT, font, 1);
+    if (old != 0)
+        syscall("gdi32.dll!DeleteObject", old);
+}
+
+// the entry and its button, the list, and under it room for the painted line
+fn layout(usize wnd) {
+    [4]i32 r;
+    syscall("user32.dll!GetClientRect", wnd, &r[0]);
+    isize w = r[2] as isize, h = r[3] as isize, gap = line / 2, row = 2 * line, wide = 6 * line;
+    syscall("user32.dll!MoveWindow", edit, gap, gap, w - 3 * gap - wide, row, 1);
+    syscall("user32.dll!MoveWindow", button, w - gap - wide, gap, wide, row, 1);
+    syscall("user32.dll!MoveWindow", list, gap, 2 * gap + row, w - 2 * gap, h - 2 * row - 3 * gap,
+        1);
+}
+
+// the characters of the list's entries
+fn isize characters() {
+    isize sum = 0;
+    for (isize k = send(list, LB_GETCOUNT, 0, 0) - 1; k >= 0; k -= 1)
+        sum += send(list, LB_GETTEXTLEN, k as usize, 0);
+    sum
+}
+
+fn command(usize wnd, isize id) {
+    [256]u16 text;
+    if id == ADD {
+        if ((syscall("user32.dll!GetWindowTextW", edit, &text[0], countof(text)) as i32) > 0)
+            send(list, LB_ADDSTRING, 0, (&text[0] as usize) as isize);
+        text[0] = 0;
+        syscall("user32.dll!SetWindowTextW", edit, &text[0]);
+        syscall("user32.dll!SetFocus", edit);
+    } else if id == REMOVE {
+        isize k = send(list, LB_GETCURSEL, 0, 0);
+        if (k >= 0)
+            send(list, LB_DELETESTRING, k as usize, 0);
+    } else if id == CLEAR {
+        send(list, LB_RESETCONTENT, 0, 0);
+    } else if id == EXIT {
+        syscall("user32.dll!DestroyWindow", wnd);
+    } else if id == ABOUT {
+        [64]u8 about;
+        snprintf(&about[0], sizeof(about) as isize, "A window in rivr, drawn at %d dots per inch.",
+            dpi);
+        widen(&about[0], &text[0], countof(text) as isize);
+        // MB_ICONINFORMATION
+        syscall("user32.dll!MessageBoxW", wnd, &text[0], 0, 0x40);
+    } else {
+        return;
+    }
+    // the painted line tells the counts
+    syscall("user32.dll!InvalidateRect", wnd, 0, 1);
+}
+
+fn isize proc(usize wnd, u32 msg, usize w, isize l) {
+    if msg == WM_DESTROY {
+        syscall("gdi32.dll!DeleteObject", font);
+        syscall("user32.dll!PostQuitMessage", 0);
+        return 0;
+    }
+    if msg == WM_SIZE {
+        layout(wnd);
+        return 0;
+    }
+    if msg == WM_COMMAND {
+        command(wnd, (w & 0xffff) as isize);
+        return 0;
+    }
+    if msg == WM_DPICHANGED {
+        // on a monitor of another resolution: it and the window's place there (a RECT)
+        dpi = (w & 0xffff) as isize;
+        setFont();
+        *i32 r = l as *i32;
+        // SWP_NOZORDER | SWP_NOACTIVATE
+        syscall("user32.dll!SetWindowPos", wnd, 0, r[0], r[1], r[2] - r[0], r[3] - r[1], 0x14);
+        return 0;
+    }
+    if msg == WM_PAINT {
+        // a PAINTSTRUCT (at most 72 bytes) and a RECT
+        [10]u64 paint;
+        [4]i32 rect;
+        [64]u8 text;
+        [64]u16 wide;
+        usize dc = syscall("user32.dll!BeginPaint", wnd, &paint[0]) as usize;
+        syscall("user32.dll!GetClientRect", wnd, &rect[0]);
+        snprintf(&text[0], sizeof(text) as isize, "%d entries, %d characters",
+            send(list, LB_GETCOUNT, 0, 0), characters());
+        widen(&text[0], &wide[0], countof(wide) as isize);
+        rect[0] = (line / 2) as i32;
+        rect[1] = rect[3] - (2 * line) as i32;
+        usize old = syscall("gdi32.dll!SelectObject", dc, font) as usize;
+        // TRANSPARENT; DT_VCENTER | DT_SINGLELINE
+        syscall("gdi32.dll!SetBkMode", dc, 1);
+        syscall("user32.dll!DrawTextW", dc, &wide[0], -1, &rect[0], 0x24);
+        syscall("gdi32.dll!SelectObject", dc, old);
+        syscall("user32.dll!EndPaint", wnd, &paint[0]);
+        return 0;
+    }
+    syscall("user32.dll!DefWindowProcW", wnd, msg, w, l) as isize
+}
+
+fn isize main(isize argc, **u8 argv) {
+    [32]u16 name, title;
+    widen("rivr-window", &name[0], countof(name) as isize);
+    widen("A window in rivr", &title[0], countof(title) as isize);
+    // CS_HREDRAW | CS_VREDRAW, IDC_ARROW, COLOR_BTNFACE + 1
+    WndClass c = {
+        .size = sizeof(WndClass) as u32,
+        .style = 3,
+        .proc = (proc as *u8) as usize,
+        .instance = syscall("kernel32.dll!GetModuleHandleW", 0) as usize,
+        .cursor = syscall("user32.dll!LoadCursorW", 0, 32512) as usize,
+        .brush = 16,
+        .name = &name[0] as usize,
+    };
+    if ((syscall("user32.dll!RegisterClassExW", &c) as u16) == 0)
+        return 1;
+
+    // MF_STRING, MF_SEPARATOR, MF_POPUP
+    usize bar = syscall("user32.dll!CreateMenu") as usize,
+        file = syscall("user32.dll!CreatePopupMenu") as usize;
+    usize help = syscall("user32.dll!CreatePopupMenu") as usize;
+    item(file, 0, REMOVE as usize, "&Remove the selected entry");
+    item(file, 0, CLEAR as usize, "Remove &all");
+    item(file, 0x800, 0, "");
+    item(file, 0, EXIT as usize, "E&xit");
+    item(help, 0, ABOUT as usize, "&About");
+    item(bar, 0x10, file, "&File");
+    item(bar, 0x10, help, "&Help");
+
+    // WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, at CW_USEDEFAULT
+    usize w = syscall("user32.dll!CreateWindowExW", 0x10000, &name[0], &title[0], 0x02cf0000,
+        0x80000000, 0, 0x80000000, 0, 0, bar, c.instance, 0) as usize;
+    if (w == 0)
+        return 1;
+
+    // LOGPIXELSX of the screen; GetDpiForWindow is from Windows 10 1607 on and
+    // found at run time: a program that names a missing function does not start
+    usize screen = syscall("user32.dll!GetDC", 0) as usize;
+    systemDpi = syscall("gdi32.dll!GetDeviceCaps", screen, 88) as i32 as isize;
+    syscall("user32.dll!ReleaseDC", 0, screen);
+    dpi = systemDpi;
+    usize user = syscall("kernel32.dll!GetModuleHandleA", "user32.dll") as usize;
+    *u8 found = (syscall("kernel32.dll!GetProcAddress", user, "GetDpiForWindow") as usize) as *u8;
+    if found != null {
+        fn u32(usize) get = found as fn u32(usize);
+        dpi = get(w) as isize;
+    }
+
+    // WS_CHILD | WS_VISIBLE | WS_TABSTOP with ES_AUTOHSCROLL, BS_DEFPUSHBUTTON,
+    // WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT; WS_EX_CLIENTEDGE
+    edit = control(w, "EDIT", "", 0x50010080, 0x200);
+    button = control(w, "BUTTON", "Add", 0x50010001, 0);
+    list = control(w, "LISTBOX", "", 0x50210101, 0x200);
+    setFont();
+    layout(w);
+
+    if argc > 1 && strcmp(argv[1], "-t") == 0 {
+        [8]u16 text;
+        widen("first", &text[0], countof(text) as isize);
+        syscall("user32.dll!SetWindowTextW", edit, &text[0]);
+        send(w, WM_COMMAND, ADD as usize, 0);
+        widen("second", &text[0], countof(text) as isize);
+        syscall("user32.dll!SetWindowTextW", edit, &text[0]);
+        send(w, WM_COMMAND, ADD as usize, 0);
+        printf("entries=%d characters=%d font=%d\n", send(list, LB_GETCOUNT, 0, 0), characters(),
+            (font != 0 && line > 0) as i64);
+        syscall("user32.dll!DestroyWindow", w);
+    } else {
+        // SW_SHOWDEFAULT
+        syscall("user32.dll!ShowWindow", w, 10);
+        syscall("user32.dll!SetFocus", edit);
+    }
+    Msg m;
+    while (syscall("user32.dll!GetMessageW", &m, 0, 0, 0) as i32) > 0 {
+        // the Tab and Enter keys among the controls
+        if ((syscall("user32.dll!IsDialogMessageW", w, &m) as u32) != 0)
+            continue;
+        syscall("user32.dll!TranslateMessage", &m);
+        syscall("user32.dll!DispatchMessageW", &m);
+    }
+    0
+}

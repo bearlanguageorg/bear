@@ -70,8 +70,8 @@ runs the same algorithm in portable C (`tests/bench/sha256k.c`), built with
 crypto instructions (such as OpenSSL's), which compare no code generators.
 It first checks the C reference against FIPS 180-2's known answers,
 then that all digests agree with it for every length up to
-1 KiB and for the whole buffer, then reports the best of 5 runs over
-64 MiB.
+1 KiB and for the whole buffer, then times complete 64 MiB hashes. The
+numbers below used the best of five runs.
 
 On an AMD Ryzen 9 9950X3D (gcc 16.1):
 
@@ -103,8 +103,9 @@ instead of `malloc`, `Enumeration` an enum, the record's variants a
 as byte loops in rivr. The run test checks the original's final values on every
 target. `tests/bench/dhrystone.c` is the C original in one file (only
 the final output adapted); it prints the same values. `make bench` runs
-`tests/bench/dhrystone.sh`: 100 million runs, best of three, the final
-values checked. gcc `-O2` inlines the small procedures, which Dhrystone's
+`tests/bench/dhrystone.sh` with a calibrated iteration count and checks
+the final values. The table below used 100 million iterations per sample
+and the best of three. gcc `-O2` inlines the small procedures, which Dhrystone's
 rules forbid, and turns `strcpy` of constants into a few stores, so
 `-fno-inline` and the port's byte loops (`BYTE_STR`) show the code
 generator against code generator. DMIPS are Dhrystones per second / 1757.

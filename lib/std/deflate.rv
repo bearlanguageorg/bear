@@ -47,8 +47,8 @@ const i64 EINTR = 4;
 
 pub const isize SLACK = sizeof(u64);  // room after a buffer for word accesses
 pub const isize OBUF = 64 * 1024;
-pub const isize INBUF = 1 << 20;
-pub const isize OUTBUF = 1 << 20;
+pub const isize INBUF = IO_BULK_BYTES;
+pub const isize OUTBUF = IO_BULK_BYTES;
 
 // --- shared tables ---
 

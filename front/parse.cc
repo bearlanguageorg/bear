@@ -1451,6 +1451,10 @@ struct Parser {
     f->inlineHint = accept(T_INLINE);
     f->loc = cur().loc;
     expect(T_FN);
+    if (is(T_IDENT) && std::string_view(S(cur().sym)) == "cdecl" && at(i + 1).k != T_LPAREN) {
+      f->cConv = true;
+      i++;
+    }
     // no return type when the name is directly followed by '(', or a
     // generic's by its parameters
     bool bare = is(T_IDENT) && (at(i + 1).k == T_LPAREN || (genName && cur().sym == genName && at(i + 1).k == T_LT));

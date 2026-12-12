@@ -179,14 +179,18 @@ bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
 }
 
 bool numberable(Inst* i) {
-  if (i->dead || i->args.n > 2)
+  if (i->dead)
     return false;
   Op o = i->op;
+  if (o == Op::Select || o == Op::FMA)
+    return i->args.n == 3;
+  if (i->args.n > 2)
+    return false;
   if (o == Op::Const || o == Op::Slot || o == Op::Global || o == Op::Func)
     return true;
   if (!i->args.n)
     return false;
-  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::FConv) || o == Op::Ext64 ||
+  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::Bitcast) || o == Op::Ext64 ||
          o == Op::Trunc64 || o == Op::MulHU;
 }
 
@@ -227,9 +231,15 @@ static u64 argKey(Inst* a) {
 }
 
 u64 valueHash(Inst* i) {
-  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
+  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
+          (i->op == Op::Crc32 || i->op == Op::FMA ? (u64)i->aux * 131u : 0);
   if (!i->args.n)
     return h;
+  if (i->args.n > 2) {
+    for (Inst* a : i->args)
+      h = h * 31 + argKey(a);
+    return h;
+  }
   u64 a0 = argKey(i->args[0]), a1 = i->args.n > 1 ? argKey(i->args[1]) : 0;
   if (commutative(i->op) && a1 < a0)
     std::swap(a0, a1);
@@ -238,12 +248,18 @@ u64 valueHash(Inst* i) {
 
 bool valueEqual(Inst* x, Inst* y) {
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-      (x->op == Op::Crc32 && x->aux != y->aux) || x->args.n != y->args.n)
+      ((x->op == Op::Crc32 || x->op == Op::FMA) && x->aux != y->aux) || x->args.n != y->args.n)
     return false;
   if (!x->args.n)
     return true;
   if (x->args.n == 1)
     return sameArg(x->args[0], y->args[0]);
+  if (x->args.n > 2) {
+    for (u32 k = 0; k < x->args.n; k++)
+      if (!sameArg(x->args[k], y->args[k]))
+        return false;
+    return true;
+  }
   if (sameArg(x->args[0], y->args[0]) && sameArg(x->args[1], y->args[1]))
     return true;
   return commutative(x->op) && sameArg(x->args[0], y->args[1]) && sameArg(x->args[1], y->args[0]);

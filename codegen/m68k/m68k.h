@@ -199,35 +199,9 @@ const u32 RA_DWARF = 24;
 // aux of a load or store: (an)+ and -(an), the address register stepped by the size
 const u32 AUX_POST = 1u << 30, AUX_PRE = 1u << 29;
 
-inline MInst m2(u16 op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.r[2] = s;
-  return m;
-}
-inline MInst m2i(u16 op, u32 d, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.imm = imm;
-  return m;
-}
-inline MInst m1(u16 op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
+inline MInst m2(u16 op, u32 d, u32 s) { return mR(op, d, d, s); }
+inline MInst m2i(u16 op, u32 d, i64 imm) { return ::mI(op, d, d, imm); }
+inline MInst m1(u16 op, u32 d, u32 s) { return ::mI(op, d, s, 0); }
 inline MInst mI(u32 d, i64 imm) {
   MInst m;
   m.op = MOVEI;
@@ -242,21 +216,8 @@ inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) {
   m.base = 1;
   return m;
 }
-inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = disp;
-  return m;
-}
+inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { return mS(op, base, val, disp); }
 inline MInst mMV(u32 d, u32 s) { return m1(P_MV, d, s); }
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
 
 struct M68K : Target {
   M68K();

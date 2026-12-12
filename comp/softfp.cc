@@ -385,16 +385,9 @@ struct SoftFP {
   Block* cur = nullptr;
   Loc loc;
   Vec<Inst*> out;
-  Vec<u8> origTy;
+  Vec<u8> arg0Orig;
 
   SoftFP(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
-
-  u8 orig(Inst* x) const { return x->id < origTy.n ? origTy[x->id] : x->ty; }
-  void setOrig(Inst* x, u8 t) {
-    while (origTy.n <= x->id)
-      origTy.push((u8)0);
-    origTy[x->id] = t;
-  }
 
   u8 intTy(u8 ty) const {
     if (ty == IT_F32)
@@ -483,7 +476,7 @@ struct SoftFP {
     case Op::FNe:
     case Op::FLt:
     case Op::FLe: {
-      u8 ot = orig(a);
+      u8 ot = arg0Orig[i->id];
       bool is32 = ot != IT_F64 && ot != IT_I64;
       Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", IT_W, a, b);
       if (i->op == Op::FEq)
@@ -499,7 +492,7 @@ struct SoftFP {
         return call("__rv_f32_to_f64", wt, a);
       return call("__rv_f64_to_f32", wt, a);
     case Op::FToI: {
-      u8 ot = orig(a);
+      u8 ot = arg0Orig[i->id];
       bool from32 = ot != IT_F64 && ot != IT_I64;
       bool to64 = i->ty == IT_I64 || (M.wordBits == 64 && i->ty == IT_W);
       const char* h = to64 ? (from32 ? (i->sign ? "__fixsfdi" : "__fixunssfdi") : (i->sign ? "__fixdfdi" : "__fixunsdfdi"))
@@ -508,8 +501,9 @@ struct SoftFP {
       return call(h, i->ty, a);
     }
     case Op::IToF: {
+      u8 ot = arg0Orig[i->id];
       bool to32 = i->ty == IT_F32;
-      bool from64 = orig(a) == IT_I64 || (M.wordBits == 64 && orig(a) == IT_W);
+      bool from64 = ot == IT_I64 || (M.wordBits == 64 && ot == IT_W);
       const char* h = from64 ? (to32 ? (i->sign ? "__floatdisf" : "__floatundisf") : (i->sign ? "__floatdidf" : "__floatundidf"))
                              : (to32 ? (i->sign ? "__rv_i32_to_f32" : "__rv_u32_to_f32")
                                      : (i->sign ? "__rv_i32_to_f64" : "__rv_u32_to_f64"));
@@ -526,11 +520,11 @@ struct SoftFP {
   }
 
   void run() {
-    origTy.resize(f->nextId);
+    arg0Orig.resize(f->nextId);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
-        if (!i->dead && i->id < origTy.n)
-          origTy[i->id] = i->ty;
+        if (!i->dead && i->id < arg0Orig.n && i->args.n)
+          arg0Orig[i->id] = i->args[0]->ty;
     if (isFloatTy(f->retTy))
       f->retTy = intTy(f->retTy);
     for (u8& t : f->paramTy)
@@ -556,8 +550,6 @@ struct SoftFP {
           out.push(i);
           continue;
         }
-        if (i->op != Op::Bitcast)
-          setOrig(r, orig(i));
         replaceAllUses(i, r);
         dead.push(i);
       }

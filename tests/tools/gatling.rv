@@ -667,13 +667,14 @@ fn http_try_dispatch(*Conn c) {
 
 fn http_on_read(*Conn c) {
     [4096]u8 tmp;
+    bool eof = false;
     while c.inbuf.n < MAX_REQ_HDR {
         i64 r = read(c.fd, &tmp[0], sizeof(tmp) as i64);
         if r > 0 {
             c.inbuf.append(&tmp[0], r as isize);
         } else if r == 0 {
-            c.dead = true;
-            return;
+            eof = true;
+            break;
         } else if r == -EAGAIN || r == -EINTR {
             break;
         } else {
@@ -682,6 +683,11 @@ fn http_on_read(*Conn c) {
         }
     }
     http_try_dispatch(c);
+    if eof {
+        c.keep_alive = false;
+        if (!c.sending && c.out_off == c.outbuf.n && c.file_left == 0)
+            c.dead = true;
+    }
 }
 
 fn http_on_write(*Conn c) {
@@ -947,13 +953,14 @@ fn ftp_ctrl_on_write(*Conn c) {
 
 fn ftp_ctrl_on_read(*Conn c) {
     [1024]u8 tmp;
+    bool eof = false;
     while c.inbuf.n < MAX_FTP_LINE {
         i64 r = read(c.fd, &tmp[0], sizeof(tmp) as i64);
         if r > 0 {
             c.inbuf.append(&tmp[0], r as isize);
         } else if r == 0 {
-            c.dead = true;
-            return;
+            eof = true;
+            break;
         } else if r == -EAGAIN || r == -EINTR {
             break;
         } else {
@@ -970,10 +977,14 @@ fn ftp_ctrl_on_read(*Conn c) {
         c.inbuf.consume(nl + 1);
         ftp_handle_line(c, line.view());
     }
+    if (eof)
+        c.close_after_send = true;
     if (c.inbuf.n >= MAX_FTP_LINE)
         c.dead = true;
     if (!c.dead && c.out_off < c.outbuf.n)
         ftp_ctrl_on_write(c);
+    if (eof && !c.dead && c.out_off == c.outbuf.n)
+        c.dead = true;
 }
 
 fn ftp_listen_on_read(*Conn d) {

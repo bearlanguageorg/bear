@@ -1,0 +1,41 @@
+// ISel folding edge cases: fuse32 on folded ZExt, address/peel on F_INS Add,
+// and notOperands on Not(logical(Not(x), y)).
+// modes: soft cpu
+[512]u8 buf;
+
+pub fn u64 bit_ext32(u32 a, u32 b) {
+    u64 x = (a + b) as u64;
+    (x >> 5) & 1
+}
+
+pub fn u8 ins_deref(*u8 p, usize i) {
+    usize a = (p as usize & ~(255 as usize)) + (i & 255);
+    *(a as *u8)
+}
+
+pub fn u8 ins_const_deref(*u8 p) {
+    usize a = (p as usize & ~(255 as usize)) + 12;
+    *(a as *u8)
+}
+
+pub fn u64 not_chain(u64 x, u64 y, u64 z) {
+    ~(~x & y) + (~x | z)
+}
+
+fn main() {
+    for (usize i = 0; i < 512; i += 1)
+        buf[i] = (i * 7 + 3) as u8;
+
+    u32 a = 0x10, b = 0x15;
+    printf("%u %u\n", bit_ext32(a, b), bit_ext32(0xffff_ffe0, 0x20));
+
+    *u8 base = &buf[0];
+    usize align = ((base as usize + 255) & ~(255 as usize)) - (base as usize);
+    *u8 aligned = &buf[align];
+    u8 v1 = ins_deref(aligned, 19);
+    u8 v2 = ins_const_deref(aligned);
+    printf("%u %u\n", (v1 == buf[align + 19]) as u64, (v2 == buf[align + 12]) as u64);
+
+    u64 x = 0x0f0f_f0f0_1234_5678, y = 0x00ff_00ff_ff00_ff00, z = 0x55aa_55aa_a5a5_5a5a;
+    printf("%u\n", not_chain(x, y, z));
+}

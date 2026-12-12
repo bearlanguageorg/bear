@@ -38,6 +38,22 @@ struct Unroller {
 
   bool dom(Block* a, Block* b) { return irDominates(idom, a, b); }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
+  bool addrOnly(Inst* x, u32 d = 0) const {
+    if (d > 4 || x->ty != IT_W || (x->op != Op::Shl && x->op != Op::Add))
+      return false;
+    bool any = false;
+    for (Inst* u : x->users) {
+      if (u->dead || u->op == Op::DbgValue)
+        continue;
+      any = true;
+      if ((u->op == Op::Load || u->op == Op::Store) && u->args[0] == x && (u->op == Op::Load || u->args[1] != x))
+        continue;
+      if (u->op == Op::Add && addrOnly(u, d + 1))
+        continue;
+      return false;
+    }
+    return any;
+  }
 
   // the loop of header h and its counter: one preheader, one latch whose
   // test is the only exit, no inner loops, nothing a copy cannot repeat
@@ -96,7 +112,8 @@ struct Unroller {
         }
         if (isVecTy(x->ty) || (x->op >= Op::VLen && x->op <= Op::VSwap) || x->op == Op::VField)
           return false;
-        ops += x->op != Op::Phi && x->op != Op::DbgValue && x->op != Op::Const;
+        ops += x->op != Op::Phi && x->op != Op::DbgValue && x->op != Op::Const &&
+               !((M.features & FT_INDEXED) && addrOnly(x));
       }
     }
     // the counter: i += s, continuing while i < n

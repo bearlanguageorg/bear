@@ -18,7 +18,15 @@
   X(int64_t, classify, (int64_t, int64_t))
 
 #ifdef DL
+#ifdef _WIN32
+// a DLL (i386: rivr's functions are stdcall, cl /Gz)
+#include <windows.h>
+#define dlopen(path, how) ((void*)LoadLibraryA(path))
+#define dlsym(h, s) ((void*)GetProcAddress((HMODULE)(h), s))
+#define dlerror() "not found"
+#else
 #include <dlfcn.h>
+#endif
 #define FPTR(t, n, a) static t (*n) a;
 FUNCS(FPTR)
 static int64_t* counterp;

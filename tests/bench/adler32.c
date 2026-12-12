@@ -1,6 +1,6 @@
 // rivr - benchmark of Adler-32 (lib/adler32.rv) against the same
 // loops in C (bench.h) and zlib's adler32: checks that all agree, then
-// prints MB/s over 64 MiB; argv[1] names the rivr build, argv[2] "c" adds
+// prints MB/s over 1 MiB buffers; argv[1] names the rivr build, argv[2] "c" adds
 // the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -23,13 +23,16 @@ static uint32_t zlibAdler(uint32_t a, const uint8_t* p, ptrdiff_t n) { return (u
 
 static void row(const char* name, Fn classic, Fn sums) {
   printf("%-22s", name);
-  Fn f[2] = {classic, sums};
-  for (int k = 0; k < 2; k++) {
+  Fn f[] = {classic, sums};
+  struct Timing times[COUNT(f)];
+  int n = 0;
+  for (size_t k = 0; k < COUNT(f); k++) {
     if (!f[k]) { printf(" %8s", "-"); continue; }
-    double t = BEST(for (int r = 0; r < REPS; r++) sink = f[k](1, data, N));
-    printf(" %8.0f", (double)N * REPS / t / 1e6);
+    times[n] = REPEAT(REPS, sink = f[k](1, data, N));
+    printf(" %8.0f", (double)N / times[n++].seconds / 1e6);
   }
   printf("\n");
+  stats(times, n);
 }
 
 int main(int argc, char** argv) {

@@ -104,6 +104,10 @@ struct CdEntry {
     u16 ver_made, method, dos_time, dos_date;
 }
 
+fn bool in_bounds(u64 off, u64 sz, u64 n) {
+    off <= n && sz <= n - off
+}
+
 fn bool parse_zip(*u8 p, isize n, *Vec<CdEntry> out) {
     if (n < EOCD_HDR)
         return false;
@@ -121,32 +125,42 @@ fn bool parse_zip(*u8 p, isize n, *Vec<CdEntry> out) {
     if (eocd < 0)
         return false;
 
+    u64 un = n as u64;
     isize cd_count = load_le16(&p[eocd + 10]) as isize;
-    isize cd_off = load_le32(&p[eocd + 16]) as isize;
-    isize pos = cd_off;
+    u64 cd_off = load_le32(&p[eocd + 16]) as u64;
+    if (!in_bounds(cd_off, 0, un))
+        return false;
+    u64 pos = cd_off;
     for (isize i = 0; i < cd_count; i += 1) {
-        if (pos + CENTRAL_HDR > n || load_le32(&p[pos]) != SIG_CENTRAL)
+        if (!in_bounds(pos, CENTRAL_HDR as u64, un))
             return false;
-        isize nlen = load_le16(&p[pos + 28]) as isize;
-        isize elen = load_le16(&p[pos + 30]) as isize;
-        isize clen = load_le16(&p[pos + 32]) as isize;
-        if (pos + CENTRAL_HDR + nlen + elen + clen > n)
+        isize ipos = pos as isize;
+        if (load_le32(&p[ipos]) != SIG_CENTRAL)
+            return false;
+        isize nlen = load_le16(&p[ipos + 28]) as isize;
+        isize elen = load_le16(&p[ipos + 30]) as isize;
+        isize clen = load_le16(&p[ipos + 32]) as isize;
+        u64 entry_sz = (CENTRAL_HDR + nlen + elen + clen) as u64;
+        if (!in_bounds(pos, entry_sz, un))
+            return false;
+        u64 loff = load_le32(&p[ipos + 42]) as u64;
+        if (!in_bounds(loff, LOCAL_HDR as u64, un))
             return false;
         CdEntry e = {
-            .name_off = pos + CENTRAL_HDR,
+            .name_off = ipos + CENTRAL_HDR,
             .name_len = nlen,
-            .local_off = load_le32(&p[pos + 42]) as isize,
-            .crc = load_le32(&p[pos + 16]),
-            .comp_size = load_le32(&p[pos + 20]),
-            .uncomp_size = load_le32(&p[pos + 24]),
-            .ext_attr = load_le32(&p[pos + 38]),
-            .ver_made = load_le16(&p[pos + 4]),
-            .method = load_le16(&p[pos + 10]),
-            .dos_time = load_le16(&p[pos + 12]),
-            .dos_date = load_le16(&p[pos + 14]),
+            .local_off = loff as isize,
+            .crc = load_le32(&p[ipos + 16]),
+            .comp_size = load_le32(&p[ipos + 20]),
+            .uncomp_size = load_le32(&p[ipos + 24]),
+            .ext_attr = load_le32(&p[ipos + 38]),
+            .ver_made = load_le16(&p[ipos + 4]),
+            .method = load_le16(&p[ipos + 10]),
+            .dos_time = load_le16(&p[ipos + 12]),
+            .dos_date = load_le16(&p[ipos + 14]),
         };
         out.push(e);
-        pos += CENTRAL_HDR + nlen + elen + clen;
+        pos += entry_sz;
     }
     true
 }
@@ -161,22 +175,26 @@ fn bool matches_filter(*Args a, *u8 name) {
 }
 
 fn bool decompress_entry(*u8 p, isize n, *CdEntry e, *String out) {
-    if (e.local_off + LOCAL_HDR > n || load_le32(&p[e.local_off]) != SIG_LOCAL)
+    u64 un = n as u64;
+    u64 loff = e.local_off as u64;
+    if (e.local_off < 0 || !in_bounds(loff, LOCAL_HDR as u64, un) ||
+            load_le32(&p[e.local_off]) != SIG_LOCAL)
         return false;
     isize lnlen = load_le16(&p[e.local_off + 26]) as isize;
     isize lelen = load_le16(&p[e.local_off + 28]) as isize;
-    isize doff = e.local_off + LOCAL_HDR + lnlen + lelen;
-    if (doff + e.comp_size as isize > n)
+    u64 doff = loff + (LOCAL_HDR + lnlen + lelen) as u64;
+    if (!in_bounds(doff, e.comp_size as u64, un))
         return false;
+    isize idoff = doff as isize;
 
     out.clear();
     if e.method == METHOD_STORE {
         if (e.comp_size != e.uncomp_size)
             return false;
         if (e.comp_size > 0)
-            out.append(&p[doff], e.comp_size as isize);
+            out.append(&p[idoff], e.comp_size as isize);
     } else if e.method == METHOD_DEFLATE {
-        if (!inflate(&p[doff], e.comp_size as isize, out))
+        if (!inflate(&p[idoff], e.comp_size as isize, out))
             return false;
     } else {
         return false;

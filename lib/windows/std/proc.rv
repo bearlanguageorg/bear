@@ -1,0 +1,60 @@
+// rivr - std.proc overlay for Windows: processes by the system layer's
+// NR_SPAWN (CreateProcessW); there is no fork
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std.sys;
+
+pub const i64 WNOHANG = 1;
+pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
+
+pub fn i64 fork() return -38;
+
+pub fn i64 waitpid(i64 pid, *i32 status, i64 opts) return syscall(NR_WAIT4, pid, status, opts, 0);
+
+// no process takes another program: this one ends as path's does
+pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return syscall(NR_EXECVE, path, argv, envp);
+
+pub fn i64 getpid() return syscall(NR_GETPID);
+
+fn u8 upper(u8 c) return if (c >= 'a' && c <= 'z') c - 32 else c;
+
+// look up key in envp (null-terminated "KEY=VAL" array); returns pointer to
+// VAL or null. The system's names ignore case ("Path")
+pub fn *u8 getenv(**u8 envp, *u8 key) {
+    for (isize i = 0; envp != null && envp[i] != null; i += 1) {
+        isize k = 0;
+        while (key[k] != 0 && upper(envp[i][k]) == upper(key[k]))
+            k += 1;
+        if (key[k] == 0 && envp[i][k] == '=')
+            return &envp[i][k + 1];
+    }
+    null
+}
+
+pub fn bool wifexited(i32 status) return (status & 0x7f) == 0;
+
+pub fn i64 wexitstatus(i32 status) return ((status >> 8) & 0xff) as i64;
+
+pub fn bool wifsignaled(i32 status) return ((status & 0x7f) + 1) >> 1 > 0;
+
+pub fn i64 wtermsig(i32 status) return (status & 0x7f) as i64;
+
+// run path (its extension given, no search) with argv and envp (null: empty
+// environment); returns the child's exit code, 128 + signal if ended by
+// kill, or -errno on error
+pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
+    [1]*u8 empty;
+    empty[0] = null;
+    i64 pid = syscall(NR_SPAWN, path, argv, if (envp != null) envp else &empty[0], 0);
+    if (pid < 0)
+        return pid;
+    i32 status = 0;
+    i64 r = waitpid(pid, &status, 0);
+    if (r < 0)
+        return r;
+    if (wifsignaled(status))
+        return 128 + wtermsig(status);
+    wexitstatus(status)
+}

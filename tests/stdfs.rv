@@ -1,0 +1,79 @@
+// flags: lib/std/fs.rv
+// not-on: avr i860
+// narrow: compile only (statx pointers)
+// std.fs and std.io as every hosted system has them (tests/stdfsproc.rv:
+// links, permissions and processes): mkdir, stat, ftruncate, rename, chdir,
+// getcwd, Dir (getdents64), pipe, a standard descriptor redirected by dup2
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+fn main() {
+    [64]u8 dir;
+    snprintf(&dir[0], sizeof(dir) as isize, "tmp/stdfs-%d", syscall(NR_GETPID));
+    printf("mkdir=%d ", mkdir(&dir[0], 0x1ed));  // 0755
+    printf("again=%d\n", mkdir(&dir[0], 0x1ed));
+
+    [96]u8 file, moved, sub, log;
+    snprintf(&file[0], sizeof(file) as isize, "%s/hello", &dir[0]);
+    snprintf(&moved[0], sizeof(moved) as isize, "%s/moved", &dir[0]);
+    snprintf(&sub[0], sizeof(sub) as isize, "%s/sub", &dir[0]);
+    snprintf(&log[0], sizeof(log) as isize, "%s/log", &dir[0]);
+
+    i64 fd = open(&file[0], O_RDWR | O_CREAT | O_TRUNC, 0x1a4);  // 0644
+    write(fd, "hello", 5);
+    printf("sub=%d ftruncate=%d\n", mkdir(&sub[0], 0x1ed), ftruncate(fd, 3));
+    close(fd);
+
+    Stat st;
+    printf("stat=%d reg=%d size=%u ", stat(&file[0], &st), st.is_reg() as i64, st.size);
+    printf("ino=%d recent=%d\n", (st.ino != 0) as i64, (st.mtime_sec > 1700000000) as i64);
+    printf("dstat=%d dir=%d ", stat(&sub[0], &st), st.is_dir() as i64);
+    printf("none=%d\n", stat(&moved[0], &st));
+    printf("rename=%d ", rename(&file[0], &moved[0]));
+    printf("size=%u\n", if (stat(&moved[0], &st) == 0) st.size else 0);
+
+    [256]u8 cwd;
+    i64 cwdr = getcwd(&cwd[0], sizeof(cwd) as isize);
+    printf("getcwd=%d ", (cwdr > 1 && strlen(&cwd[0]) + 1 == cwdr) as i64);
+    printf("small=%d ", (getcwd(&cwd[0], 1) < 0) as i64);
+    printf("chdir=%d ", chdir(&dir[0]));
+    printf("rel=%d ", stat("moved", &st));
+    printf("back=%d\n", chdir("../.."));
+
+    i64 count = 0, files = 0, dirs = 0;
+    Dir d(&dir[0]);
+    *u8 name = null;
+    u8 dtype = 0;
+    while d.next_entry(&name, &dtype) {
+        count += 1;
+        files += (strcmp(name, "moved") == 0 && (dtype == DT_REG || dtype == DT_UNKNOWN)) as i64;
+        dirs += (strcmp(name, "sub") == 0 && (dtype == DT_DIR || dtype == DT_UNKNOWN)) as i64;
+    }
+    printf("entries=%d moved=%d sub=%d ok=%d\n", count, files, dirs, d.ok() as i64);
+
+    [2]i32 p;
+    [8]u8 buf;
+    printf("pipe=%d ", pipe(&p[0]));
+    write(p[1] as i64, "ping", 4);
+    close(p[1] as i64);
+    i64 got = read(p[0] as i64, &buf[0], 7);
+    buf[if (got > 0) got as isize else 0] = 0;
+    printf("read=%d %s ", got, &buf[0]);
+    printf("end=%d\n", read(p[0] as i64, &buf[0], 7));
+    close(p[0] as i64);
+
+    // standard output into a file and back
+    i64 saved = fcntl(1, F_DUPFD, 0);
+    fd = open(&log[0], O_RDWR | O_CREAT | O_TRUNC, 0x1a4);
+    i64 to = dup2(fd, 1);
+    write(1, "logged", 6);
+    i64 from = dup2(saved, 1);
+    close(saved);
+    lseek(fd, 0, SEEK_SET);
+    got = read(fd, &buf[0], 7);
+    buf[if (got > 0) got as isize else 0] = 0;
+    close(fd);
+    printf("dup=%d to=%d from=%d %s\n", (saved > 2) as i64, to, from, &buf[0]);
+
+    printf("rm=%d,%d,%d,%d\n", unlink(&moved[0]), unlink(&log[0]), rmdir(&sub[0]), rmdir(&dir[0]));
+}

@@ -608,7 +608,7 @@ struct Filler {
     refs.fill(0);
     for (MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
-        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || m.op == OP_ASM || e.isJump(m) || e.isCondBr(m)))
+        if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m)))
           refs[m.sym]++;
     liveness();
     loops();
@@ -621,7 +621,7 @@ struct Filler {
       for (u32 n = 0; n < nb; n++)
         for (u32 b = pass ? nb - 1 - n : n, k = 0; k < f.blocks[b].insts.n; k++) {
           const MInst& m = f.blocks[b].insts[k];
-          if ((m.flags & MF_DBG) || m.op == OP_TABLE)
+          if ((m.flags & MF_DBG) || m.op == OP_TABLE || m.op == OP_ASM)
             continue;
           // -O1 and -Oz copy no code from the target
           u8 w = e.delaySlot(m) & (f.level >= 2 && f.size < 2 ? 0xff : ~FILL_TARGET);

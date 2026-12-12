@@ -1,0 +1,7 @@
+listen=1 port=1 taken=-98
+idle=0 connect=1 pending=1 1 accept=1
+write=4 in=1 both=1 5 read=4 ping
+send=5 read=5 pong! empty=-11 dontwait=-11 end=0 refused=1
+datagram=5 in=1 recv=5 7f000001 1
+pipe=0 none=0 piped=1 1 0 0 two=2 1 0 1 closed=1 16
+close=0 0 0 0 0 0

@@ -1,0 +1,10 @@
+mkdir=0 again=-17
+sub=0 ftruncate=0
+stat=0 reg=1 size=3 ino=1 recent=1
+dstat=0 dir=1 none=-2
+rename=0 size=3
+getcwd=1 small=1 chdir=0 rel=0 back=0
+entries=2 moved=1 sub=1 ok=1
+pipe=0 read=4 ping end=0
+dup=1 to=1 from=1 logged
+rm=0,0,0,0

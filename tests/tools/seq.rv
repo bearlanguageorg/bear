@@ -27,15 +27,18 @@ fn bool parse_num(*u8 s, *f64 fv, *i64 iv, *bool is_int, *isize prec) {
     } else if s[i] == '+' {
         i += 1;
     }
-    bool has_dig = false, has_dot = false, has_exp = false;
+    bool has_dig = false, has_dot = false, has_exp = false, int_ovf = false;
     f64 val = 0.0;
-    u64 ival = 0;
+    u64 ival = 0, lim = if (neg) 1 as u64 << 63 else (~0 as u64) >> 1;
     isize frac_dig = 0;
 
     while s[i] >= '0' && s[i] <= '9' {
         u8 d = s[i] - '0';
         val = val * 10.0 + d as f64;
-        ival = ival * 10 + d as u64;
+        if (!int_ovf && ival > (lim - d as u64) / 10)
+            int_ovf = true;
+        if (!int_ovf)
+            ival = ival * 10 + d as u64;
         has_dig = true;
         i += 1;
     }
@@ -90,7 +93,7 @@ fn bool parse_num(*u8 s, *f64 fv, *i64 iv, *bool is_int, *isize prec) {
         return false;
 
     *fv = if (neg) -val else val;
-    *is_int = !has_dot && !has_exp;
+    *is_int = !has_dot && !has_exp && !int_ovf;
     *iv = if (neg) (0 - ival) as i64 else ival as i64;
     *prec = frac_dig;
     true
@@ -160,7 +163,7 @@ fn isize measure_float(f64 x, isize prec) {
     s.n
 }
 
-const isize OUT_CAP = 65536;
+const isize OUT_CAP = IO_STACK_BYTES;
 const isize NUM_CAP = 32;
 
 fn seq_fast_inc1(i64 first, i64 last, *u8 sep, isize sep_len, bool equal_width) {
@@ -376,7 +379,7 @@ fn isize main(isize argc, **u8 argv) {
     isize sep_len = strlen(sep) as isize;
     bool printed = false;
 
-    if int_first && int_incr && int_last && fmt == null {
+    if int_first && int_incr && int_last && i_incr != 0 && fmt == null {
         if ((i_incr > 0 && i_first > i_last) || (i_incr < 0 && i_first < i_last))
             return 0;
         if i_incr == 1 && i_first >= 0 && sep_len <= 1024 {
@@ -385,7 +388,11 @@ fn isize main(isize argc, **u8 argv) {
         }
         isize w = 0;
         if equal_width {
-            i64 steps = (i_last - i_first) / i_incr, actual_last = i_first + steps * i_incr;
+            u64 span = if (i_incr > 0) i_last as u64 - i_first as u64 else i_first as u64 -
+                i_last as u64;
+            u64 step = if (i_incr > 0) i_incr as u64 else 0 - i_incr as u64;
+            u64 steps = span / step;
+            i64 actual_last = (i_first as u64 + steps * i_incr as u64) as i64;
             w = max(int_width(i_first), int_width(actual_last));
         }
         i64 v = i_first;
@@ -394,7 +401,8 @@ fn isize main(isize argc, **u8 argv) {
                 out.copy(sep, sep_len, false);
             out.int_(v as u64, 'd', Flag.Signed | (if (equal_width) Flag.Zero else 0), w, -1);
             printed = true;
-            if ((i_incr > 0 && v > i_last - i_incr) || (i_incr < 0 && v < i_last - i_incr))
+            if ((i_incr > 0 && i_last as u64 - v as u64 < i_incr as u64) ||
+                    (i_incr < 0 && v as u64 - i_last as u64 < 0 - i_incr as u64))
                 break;
             v += i_incr;
         }

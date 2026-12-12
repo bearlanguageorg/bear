@@ -1,0 +1,1225 @@
+// rivr - Windows: the library's POSIX-like system calls over the functions
+// of kernel32.dll, which a system call imports by naming it (Windows has no
+// stable system call numbers), sockets over ws2_32.dll's; file descriptors
+// are handles, 0 to 2 the standard ones; paths and arguments UTF-8
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// the library's flags: Linux's where this file gives them their meaning,
+// Windows' own for sockets (WinSock2.h)
+pub const i64 O_RDONLY = 0;
+pub const i64 O_WRONLY = 1;
+pub const i64 O_RDWR = 2;
+pub const i64 O_CREAT = 0x40;
+pub const i64 O_EXCL = 0x80;
+pub const i64 O_TRUNC = 0x200;
+pub const i64 O_APPEND = 0x400;
+pub const i64 O_NONBLOCK = 0x800;
+pub const i64 AT_FDCWD = -100;
+pub const i64 AT_SYMLINK_NOFOLLOW = 0x100;
+pub const i64 AT_REMOVEDIR = 0x200;
+
+pub const i64 MAP_SHARED = 0x01;
+pub const i64 MAP_PRIVATE = 0x02;
+pub const i64 MAP_ANONYMOUS = 0x20;
+
+pub const i64 SIGUSR1 = 10;
+pub const i64 SIGUSR2 = 12;
+pub const i64 SIGCHLD = 17;
+pub const i64 SIGWINCH = 28;
+pub const i64 SA_RESTART = 0x10000000;
+pub const i64 SIGSET_SIZE = 8;
+
+pub const i64 SOCK_STREAM = 1;
+pub const i64 SOCK_DGRAM = 2;
+pub const i64 SOL_SOCKET = 0xffff;
+pub const i64 SO_REUSEADDR = 0x4;
+pub const i64 SO_BROADCAST = 0x20;
+
+// the bits of a return address that are not part of it
+pub const usize RA_FLAGS = 0;
+
+pub const i64 NR_EXIT = 1;
+pub const i64 NR_READ = 2;
+pub const i64 NR_WRITE = 3;
+pub const i64 NR_OPENAT = 4;
+pub const i64 NR_CLOSE = 5;
+pub const i64 NR_LSEEK = 6;
+pub const i64 NR_MMAP = 7;
+pub const i64 NR_MUNMAP = 8;
+pub const i64 NR_MPROTECT = 9;
+pub const i64 NR_GETPID = 10;
+pub const i64 NR_KILL = 11;
+pub const i64 NR_CLOCK_GETTIME = 12;
+pub const i64 NR_NANOSLEEP = 13;
+pub const i64 NR_UNLINKAT = 14;
+pub const i64 NR_MKDIRAT = 15;
+pub const i64 NR_RENAMEAT2 = 16;
+pub const i64 NR_CHDIR = 17;
+pub const i64 NR_GETCWD = 18;
+pub const i64 NR_FTRUNCATE = 19;
+pub const i64 NR_STATX = 20;
+pub const i64 NR_GETDENTS64 = 21;
+pub const i64 NR_PIPE2 = 22;
+pub const i64 NR_DUP3 = 23;
+pub const i64 NR_FCNTL = 24;
+pub const i64 NR_PPOLL = 25;
+pub const i64 NR_SPAWN = 26;
+pub const i64 NR_EXECVE = 27;
+pub const i64 NR_WAIT4 = 28;
+// not on Windows, or not yet: -ENOSYS
+pub const i64 NR_FCHMODAT = 104;
+pub const i64 NR_FCHOWNAT = 105;
+pub const i64 NR_IOCTL = 106;
+pub const i64 NR_LINKAT = 107;
+pub const i64 NR_MKNODAT = 108;
+pub const i64 NR_READLINKAT = 109;
+pub const i64 NR_STATFS = 110;
+pub const i64 NR_SYMLINKAT = 111;
+pub const i64 NR_TRUNCATE = 112;
+pub const i64 NR_UTIMENSAT = 113;
+// the socket calls
+pub const i64 NR_ACCEPT4 = 114;
+pub const i64 NR_BIND = 115;
+pub const i64 NR_CONNECT = 116;
+pub const i64 NR_GETSOCKNAME = 117;
+pub const i64 NR_LISTEN = 118;
+pub const i64 NR_RECVFROM = 119;
+pub const i64 NR_SENDTO = 120;
+pub const i64 NR_SETSOCKOPT = 121;
+pub const i64 NR_SHUTDOWN = 122;
+pub const i64 NR_SOCKET = 123;
+// not on Windows
+pub const i64 NR_CLONE = 124;
+pub const i64 NR_SETPRIORITY = 126;
+pub const i64 NR_RT_SIGACTION = 128;
+pub const i64 NR_CHROOT = 129;
+pub const i64 NR_CLOCK_SETTIME = 130;
+pub const i64 NR_MOUNT = 131;
+pub const i64 NR_PIVOT_ROOT = 132;
+pub const i64 NR_SETHOSTNAME = 133;
+pub const i64 NR_SWAPOFF = 134;
+pub const i64 NR_SWAPON = 135;
+pub const i64 NR_SYNC = 136;
+pub const i64 NR_UMASK = 137;
+pub const i64 NR_UMOUNT2 = 138;
+pub const i64 NR_UNAME = 139;
+pub const i64 NR_IO_URING_SETUP = 140;
+pub const i64 NR_IO_URING_ENTER = 141;
+pub const i64 NR_IO_URING_REGISTER = 142;
+
+const isize ENOENT = 2;
+const isize ESRCH = 3;
+const isize EIO = 5;
+const isize E2BIG = 7;
+const isize ENOEXEC = 8;
+const isize EBADF = 9;
+const isize ECHILD = 10;
+const isize EAGAIN = 11;
+const isize ENOMEM = 12;
+const isize EACCES = 13;
+const isize EBUSY = 16;
+const isize EEXIST = 17;
+const isize EXDEV = 18;
+const isize ENOTDIR = 20;
+const isize EINVAL = 22;
+const isize ENOSPC = 28;
+const isize EPIPE = 32;
+const isize ERANGE = 34;
+const isize ENAMETOOLONG = 36;
+const isize ENOSYS = 38;
+const isize ENOTEMPTY = 39;
+const isize EOVERFLOW = 75;
+const isize EALREADY = 114;
+const isize EINPROGRESS = 115;
+
+// the longest path in UTF-16 units, its end included (the limit of the
+// functions that take \\?\ paths)
+const isize PATH_UNITS = 32768;
+const isize CP_UTF8 = 65001;
+// 100 ns units from 1601 to 1970, and in a second
+const i64 EPOCH = 116444736000000000;
+const i64 TICKS = 10000000;
+// Linux's struct statx; the 64-bit words of directory entries read at once
+const isize STATX_BYTES = 256;
+const isize DIR_WORDS = 512;
+// an INPUT_RECORD (wincontypes.h); WSADATA, the larger of the two targets'
+const isize INPUT_BYTES = 20;
+const isize WSADATA_BYTES = 408;
+// Linux's poll events and MSG_DONTWAIT; the ms after which poll asks what
+// Windows cannot wait for once more
+const i16 POLLIN = 0x01;
+const i16 POLLOUT = 0x04;
+const i16 POLLERR = 0x08;
+const i16 POLLHUP = 0x10;
+const i16 POLLNVAL = 0x20;
+const isize MSG_DONTWAIT = 0x40;
+const i64 POLL_MS = 10;
+// a command line's most UTF-16 units, its end included (CreateProcessW); the
+// most handles of WaitForMultipleObjects (MAXIMUM_WAIT_OBJECTS) and its
+// result when none is signaled
+const isize LINE_UNITS = 32767;
+const isize WAIT_MAX = 64;
+const u32 WAIT_TIMEOUT = 258;
+
+// -errno of the thread's last Windows error (winerror.h)
+fn isize fail() {
+    u32 e = syscall("kernel32.dll!GetLastError") as u32;
+    if (e == 2 || e == 3 || e == 123 || e == 161)
+        return -ENOENT;
+    if (e == 5)
+        return -EACCES;
+    if (e == 6)
+        return -EBADF;
+    if (e == 8 || e == 14)
+        return -ENOMEM;
+    if (e == 17)
+        return -EXDEV;
+    if (e == 32 || e == 33)
+        return -EBUSY;
+    if (e == 80 || e == 183)
+        return -EEXIST;
+    if (e == 24 || e == 87 || e == 234 || e == 487)
+        return -EINVAL;
+    if (e == 109 || e == 232)
+        return -EPIPE;
+    if (e == 112)
+        return -ENOSPC;
+    if (e == 145)
+        return -ENOTEMPTY;
+    if (e == 193)
+        return -ENOEXEC;
+    if (e == 206)
+        return -ENAMETOOLONG;
+    if (e == 267)
+        return -ENOTDIR;
+    -EIO
+}
+
+// a BOOL result as 0 or -errno
+fn isize done(i64 ok) return if (ok as u32 != 0) 0 else fail();
+
+fn isize handle(isize fd) return if (fd >= 0 && fd <= 2) syscall("kernel32.dll!GetStdHandle",
+    -10 - fd) as isize else fd;
+
+fn bool same(*u8 a, *u8 b) {
+    isize k = 0;
+    while a[k] == b[k] {
+        if (a[k] == 0)
+            return true;
+        k += 1;
+    }
+    false
+}
+
+// the path in UTF-16 for the W functions, false when it does not fit or is
+// not UTF-8
+fn bool wide(isize path, *u16 out) {
+    *u8 p = path as usize as *u8;
+    if (same(p, "/dev/null"))
+        p = "NUL";
+    (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, p, -1, out, PATH_UNITS) as u32) != 0
+}
+
+fn isize rw(bool wr, isize fd, isize p, isize n) {
+    u32 moved = 0;
+    isize h = handle(fd);
+    if (n > 0x40000000)
+        n = 0x40000000;
+    i64 ok = if (wr) syscall("kernel32.dll!WriteFile", h, p, n, &moved,
+        0) else syscall("kernel32.dll!ReadFile", h, p, n, &moved, 0);
+    if ok as u32 == 0 {
+        isize e = fail();
+        // the other end of a pipe is closed: the end of the input
+        return if (!wr && e == -EPIPE) 0 else e;
+    }
+    moved as isize
+}
+
+fn isize open(isize path, i64 flags) {
+    [PATH_UNITS]u16 w;
+    if (!wide(path, &w[0]))
+        return -ENAMETOOLONG;
+    // GENERIC_READ, GENERIC_WRITE or to append only (FILE_APPEND_DATA)
+    i64 acc = flags & 3, access = if (acc == O_RDONLY) 0x80000000 else 0;
+    if (acc == O_RDWR)
+        access = 0xC0000000;
+    if (acc == O_WRONLY)
+        access = 0x40000000;
+    if (acc != O_RDONLY && (flags & O_APPEND) != 0)
+        access = (access & 0x80000000) | 4;
+    // CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING
+    i64 how = 3;
+    if ((flags & O_CREAT) != 0)
+        how = if ((flags & O_EXCL) != 0) 1 else if ((flags & O_TRUNC) != 0) 2 else 4;
+    else if ((flags & O_TRUNC) != 0)
+        how = 5;
+    // shared for reading, writing and deletion as files are elsewhere;
+    // FILE_FLAG_BACKUP_SEMANTICS opens directories
+    isize h = syscall("kernel32.dll!CreateFileW", &w[0], access, 7, 0, how, 0x02000080, 0) as isize;
+    if (h == -1) fail() else h
+}
+
+// PROT_READ, PROT_WRITE, PROT_EXEC as a page protection
+fn i64 protection(isize prot) {
+    if ((prot & 4) != 0)
+        return if ((prot & 2) != 0) 0x40 else if ((prot & 1) != 0) 0x20 else 0x10;
+    if ((prot & 2) != 0) 4 else if ((prot & 1) != 0) 2 else 1
+}
+
+struct Timespec {
+    isize sec, nsec;
+}
+
+fn isize clock(isize clk, *Timespec ts) {
+    i64 t = 0, f = 1;
+    if clk == 0 {
+        syscall("kernel32.dll!GetSystemTimeAsFileTime", &t);
+        t -= EPOCH;
+        f = TICKS;
+    } else {
+        syscall("kernel32.dll!QueryPerformanceCounter", &t);
+        syscall("kernel32.dll!QueryPerformanceFrequency", &f);
+    }
+    ts.sec = (t / f) as isize;
+    ts.nsec = (t % f * 1000000000 / f) as isize;
+    0
+}
+
+// a FILETIME (100 ns units from 1601) at p as statx's seconds and nanoseconds at t
+fn stamp(*u8 t, *u32 p) {
+    i64 v = *(p as *i64) - EPOCH;
+    *(t as *i64) = v / TICKS;
+    *(&t[8] as *u32) = (v % TICKS * 100) as u32;
+}
+
+// Linux's struct statx at sx from the file's BY_HANDLE_FILE_INFORMATION
+// (fileapi.h): type and permissions from the attributes (directory, read
+// only), a symbolic link by its reparse tag where links are not followed
+fn isize stat(isize path, isize flags, *u8 sx) {
+    [PATH_UNITS]u16 w;
+    if (!wide(path, &w[0]))
+        return -ENAMETOOLONG;
+    // no access but to the attributes (OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+    // for directories, FILE_FLAG_OPEN_REPARSE_POINT for a link itself)
+    bool link = (flags & AT_SYMLINK_NOFOLLOW as isize) != 0;
+    isize h = syscall("kernel32.dll!CreateFileW", &w[0], 0, 7, 0, 3,
+        if (link) 0x02200000 else 0x02000000, 0) as isize;
+    if (h == -1)
+        return fail();
+    // attributes, creation, access and write time, volume, size, links, index
+    [13]u32 info;
+    // FILE_ATTRIBUTE_TAG_INFO (FileAttributeTagInfo): attributes, reparse tag
+    [2]u32 tag;
+    tag[1] = 0;
+    isize r = done(syscall("kernel32.dll!GetFileInformationByHandle", h, &info[0]));
+    syscall("kernel32.dll!GetFileInformationByHandleEx", h, 9, &tag[0], sizeof(tag));
+    syscall("kernel32.dll!CloseHandle", h);
+    if (r != 0)
+        return r;
+    for (isize k = 0; k < STATX_BYTES; k += 1)
+        sx[k] = 0;
+    // S_IFDIR | 0755, S_IFREG | 0644, without the write bits, S_IFLNK | 0777
+    u32 mode = if ((info[0] & 0x10) != 0) 0x41ed else 0x81a4;
+    if ((info[0] & 1) != 0)
+        mode &= ~0x92;
+    if (link && (info[0] & 0x400) != 0 && tag[1] == 0xA000000C)
+        mode = 0xa1ff;
+    u64 size = (info[8] as u64) << 32 | info[9] as u64;
+    // STATX_BASIC_STATS; no preferred block size on Windows: a page
+    *(sx as *u32) = 0x7ff;
+    *(&sx[4] as *u32) = 4096;
+    *(&sx[16] as *u32) = info[10];
+    *(&sx[28] as *u16) = mode as u16;
+    *(&sx[32] as *u64) = (info[11] as u64) << 32 | info[12] as u64;
+    *(&sx[40] as *u64) = size;
+    *(&sx[48] as *u64) = (size + 511) / 512;
+    // access, birth, change (not in this structure: the last write), modification
+    stamp(&sx[64], &info[3]);
+    stamp(&sx[80], &info[1]);
+    stamp(&sx[96], &info[5]);
+    stamp(&sx[112], &info[5]);
+    *(&sx[140] as *u32) = info[7];
+    0
+}
+
+// the directory's next entries as Linux's linux_dirent64 records (ino, off,
+// reclen, type, name) from FILE_ID_BOTH_DIR_INFO ones (WinBase.h). A name
+// has at most three bytes of UTF-8 for two of UTF-16: a record at most
+// twice its size, so half of the room is asked for
+fn isize entries(isize fd, *u8 out, isize n) {
+    [DIR_WORDS]u64 raw;
+    isize room = if (n / 2 < sizeof(raw) as isize) n / 2 else sizeof(raw) as isize;
+    if (syscall("kernel32.dll!GetFileInformationByHandleEx", fd, 10, &raw[0], room) as u32) == 0 {
+        // ERROR_NO_MORE_FILES: the end
+        if ((syscall("kernel32.dll!GetLastError") as u32) == 18)
+            return 0;
+        return fail();
+    }
+    *u8 p = &raw[0] as *u8;
+    isize o = 0, next = 1;
+    while next != 0 {
+        next = *(p as *u32) as isize;
+        u32 attr = *(&p[56] as *u32);
+        if (n - o - 20 <= 0)
+            break;
+        isize len = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &p[104],
+            *(&p[60] as *u32) / 2, &out[o + 19], n - o - 20, 0, 0) as u32) as isize;
+        isize rec = (19 + len + 8) & -8;
+        if (len <= 0 || o + rec > n)
+            break;
+        out[o + 19 + len] = 0;
+        *(&out[o] as *u64) = *(&p[96] as *u64);
+        *(&out[o + 8] as *u64) = 0;
+        *(&out[o + 16] as *u16) = rec as u16;
+        // DT_UNKNOWN for a reparse point, DT_DIR, DT_REG
+        out[o + 18] = if ((attr & 0x400) != 0) 0 else if ((attr & 0x10) != 0) 4 else 8;
+        o += rec;
+        p = &p[next];
+    }
+    o
+}
+
+// another handle of fd's file, inheritable as the standard ones are
+// (DUPLICATE_SAME_ACCESS)
+fn isize dup(isize fd) {
+    isize me = syscall("kernel32.dll!GetCurrentProcess") as isize, h = 0;
+    if ((syscall("kernel32.dll!DuplicateHandle", me, handle(fd), me, &h, 0, 1, 2) as u32) == 0)
+        return fail();
+    h
+}
+
+// a socket's descriptor: its handle with a tag in the low two bits, which
+// the system ignores in handles (ntdef.h)
+fn bool socket(isize fd) return fd > 2 && (fd & 3) == 1;
+
+// the socket calls (net) once a socket exists: a program without one does
+// not load ws2_32.dll
+fn isize(isize, isize, isize, isize, isize, isize, isize) sockets;
+
+// a console has input to read: a key, in line mode the Enter that ends the
+// line (INPUT_RECORD, wincontypes.h: KEY_EVENT, bKeyDown, the character)
+fn bool typed(isize h, bool line) {
+    u32 n = 0, got = 0;
+    syscall("kernel32.dll!GetNumberOfConsoleInputEvents", h, &n);
+    if (n == 0)
+        return false;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize;
+    *u8 rec = syscall("kernel32.dll!HeapAlloc", heap, 0, n as isize * INPUT_BYTES) as usize as *u8;
+    if (rec == null)
+        return false;
+    bool found = false;
+    syscall("kernel32.dll!PeekConsoleInputW", h, rec, n, &got);
+    for (u32 k = 0; k < got && !found; k += 1) {
+        *u8 r = &rec[k as isize * INPUT_BYTES];
+        u16 c = *(&r[14] as *u16);
+        found = *(r as *u16) == 1 && *(&r[4] as *u32) != 0 && (if (line) c == 13 else c != 0);
+    }
+    syscall("kernel32.dll!HeapFree", heap, 0, rec);
+    found
+}
+
+// poll's events of a descriptor that is no socket: a file is ready, a pipe
+// to read when it holds bytes or its other end is closed, a console when a
+// line or key waits; Windows cannot tell when a pipe takes no more
+fn i16 ready(isize fd, i16 want) {
+    isize h = handle(fd);
+    u32 kind = syscall("kernel32.dll!GetFileType", h) as u32, n = 0;
+    if (kind < 1 || kind > 3)
+        return POLLNVAL;
+    i16 r = want & POLLOUT;
+    if ((want & POLLIN) == 0)
+        return r;
+    // FILE_TYPE_PIPE; ERROR_BROKEN_PIPE
+    if kind == 3 {
+        if ((syscall("kernel32.dll!PeekNamedPipe", h, 0, 0, 0, &n, 0) as u32) == 0)
+            return if ((syscall("kernel32.dll!GetLastError") as u32) == 109) r | POLLHUP else r;
+        return if (n != 0) r | POLLIN else r;
+    }
+    // FILE_TYPE_CHAR that has a console mode (ENABLE_LINE_INPUT)
+    if (kind == 2 && (syscall("kernel32.dll!GetConsoleMode", h, &n) as u32) != 0)
+        return if (typed(h, (n & 2) != 0)) r | POLLIN else r;
+    r | POLLIN
+}
+
+// Linux's ppoll over pollfd records (fd, events, revents). Sockets wait for
+// their events (WSAPoll); Windows has no such wait for pipes and consoles:
+// with those among the descriptors all are asked again every POLL_MS
+fn isize poll(*u8 fds, isize n, *isize ts) {
+    // in ms as poll takes it, -1 for none
+    i64 total = -1;
+    if ts != null {
+        total = ts[0] as i64 * 1000 + (ts[1] as i64 + 999999) / 1000000;
+        if (total > 0x7fffffff)
+            total = 0x7fffffff;
+    }
+    u32 start = syscall("kernel32.dll!GetTickCount") as u32;
+    while true {
+        isize hit = 0, others = 0, socks = 0;
+        for (isize k = 0; k < n; k += 1) {
+            isize fd = *(&fds[8 * k] as *i32) as isize;
+            *i16 ev = &fds[8 * k + 4] as *i16;
+            ev[1] = 0;
+            if (fd < 0)
+                continue;
+            if socket(fd) {
+                socks += 1;
+                continue;
+            }
+            others += 1;
+            ev[1] = ready(fd, ev[0]);
+            if (ev[1] != 0)
+                hit += 1;
+        }
+        i64 left = total;
+        if total > 0 {
+            left = total - ((syscall("kernel32.dll!GetTickCount") as u32 - start) as i64);
+            if (left < 0)
+                left = 0;
+        }
+        i64 step = if (hit > 0) 0 else if (others == 0 ||
+            (left >= 0 && left < POLL_MS)) left else POLL_MS;
+        if socks > 0 {
+            if (sockets == null)
+                return -EBADF;
+            isize r = sockets(NR_PPOLL as isize, fds as usize as isize, n, step as isize, 0, 0, 0);
+            if (r < 0)
+                return r;
+            hit += r;
+        } else if step != 0 {
+            syscall("kernel32.dll!Sleep", step);
+        }
+        if (hit > 0 || left == 0)
+            return hit;
+    }
+    0
+}
+
+// -errno of the thread's last socket error (winerror.h): 10038 to 10061 are
+// Linux's 88 to 111 in their order, 10004 to 10024 C's errno above 10000
+fn isize wfail() {
+    isize e = syscall("ws2_32.dll!WSAGetLastError") as u32 as isize;
+    if (e >= 10038 && e <= 10061)
+        return 9950 - e;
+    if (e == 10064 || e == 10065)
+        return 9952 - e;
+    if (e == 10035)
+        return -EAGAIN;
+    if (e == 10037)
+        return -EALREADY;
+    if (e == 10004 || e == 10009 || e == 10013 || e == 10014 || e == 10022 || e == 10024)
+        return 10000 - e;
+    -EIO
+}
+
+// a socket function's 0 or SOCKET_ERROR as 0 or -errno; its count
+fn isize wdone(i64 r) return if (r as u32 == 0) 0 else wfail();
+
+fn isize moved(i64 r) return if (r as i32 >= 0) r as i32 as isize else wfail();
+
+// MSG_DONTWAIT, which Windows does not have: -EAGAIN where the call would
+// wait for the event (POLLRDNORM, POLLWRNORM), else 0
+fn isize waits(isize s, isize flags, i16 event) {
+    [2]isize one;
+    one[0] = s;
+    one[1] = event as isize;
+    if ((flags & MSG_DONTWAIT) != 0 && syscall("ws2_32.dll!WSAPoll", &one[0], 1, 0) as u32 == 0)
+        return -EAGAIN;
+    0
+}
+
+// s is among the sockets select left as failed, and not for urgent data
+// (SIOCATMARK: none of it waits to be read)
+fn bool failed(*isize ex, isize s) {
+    for (isize k = 1; k <= ex[0]; k += 1) {
+        if (ex[k] != s)
+            continue;
+        u32 mark = 1;
+        syscall("ws2_32.dll!ioctlsocket", s, 0x40047307, &mark);
+        return mark != 0;
+    }
+    false
+}
+
+// the socket calls over ws2_32.dll (WinSock2.h), s the socket of the
+// descriptor a
+fn isize net(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    isize s = a ^ 1;
+    if nr == NR_SOCKET as isize {
+        if sockets == null {
+            [WSADATA_BYTES]u8 data;
+            // version 2.2
+            if ((syscall("ws2_32.dll!WSAStartup", 0x0202, &data[0]) as u32) != 0)
+                return -ENOSYS;
+            sockets = net;
+        }
+        s = syscall("ws2_32.dll!socket", a, b, c) as isize;
+        if (s == -1)
+            return wfail();
+        return s | 1;
+    }
+    if nr == NR_ACCEPT4 as isize {
+        s = syscall("ws2_32.dll!accept", s, b, c) as isize;
+        if (s == -1)
+            return wfail();
+        return s | 1;
+    }
+    if (nr == NR_CLOSE as isize)
+        return wdone(syscall("ws2_32.dll!closesocket", s));
+    if (c > 0x40000000 && (nr == NR_READ as isize || nr == NR_WRITE as isize ||
+            nr == NR_SENDTO as isize || nr == NR_RECVFROM as isize))
+        c = 0x40000000;
+    if (nr == NR_READ as isize)
+        return moved(syscall("ws2_32.dll!recv", s, b, c, 0));
+    if (nr == NR_WRITE as isize)
+        return moved(syscall("ws2_32.dll!send", s, b, c, 0));
+    // MSG_OOB and MSG_PEEK are Linux's; no signal for a closed connection
+    if nr == NR_SENDTO as isize {
+        isize r = waits(s, d, 0x10);
+        return if (r != 0) r else moved(syscall("ws2_32.dll!sendto", s, b, c, d & 3, e, f));
+    }
+    if nr == NR_RECVFROM as isize {
+        isize r = waits(s, d, 0x100);
+        return if (r != 0) r else moved(syscall("ws2_32.dll!recvfrom", s, b, c, d & 3, e, f));
+    }
+    // F_GETFL, F_SETFL: of the flags a socket has O_NONBLOCK (FIONBIO),
+    // which Windows sets and cannot tell
+    if nr == NR_FCNTL as isize {
+        if (b == 3)
+            return O_RDWR as isize;
+        if (b != 4)
+            return -EINVAL;
+        u32 on = if ((c & O_NONBLOCK as isize) != 0) 1 else 0;
+        return wdone(syscall("ws2_32.dll!ioctlsocket", s, 0x8004667e, &on));
+    }
+    if (nr == NR_BIND as isize)
+        return wdone(syscall("ws2_32.dll!bind", s, b, c));
+    // WSAEWOULDBLOCK of a connection that is started is Linux's EINPROGRESS
+    if nr == NR_CONNECT as isize {
+        isize r = wdone(syscall("ws2_32.dll!connect", s, b, c));
+        return if (r == -EAGAIN) -EINPROGRESS else r;
+    }
+    if (nr == NR_LISTEN as isize)
+        return wdone(syscall("ws2_32.dll!listen", s, b));
+    if (nr == NR_GETSOCKNAME as isize)
+        return wdone(syscall("ws2_32.dll!getsockname", s, b, c));
+    if (nr == NR_SHUTDOWN as isize)
+        return wdone(syscall("ws2_32.dll!shutdown", s, b));
+    // Windows binds a closed listener's port again without SO_REUSEADDR,
+    // and with it lets a second socket take a port in use, which Linux
+    // refuses streams (SO_TYPE): not set for those
+    if nr == NR_SETSOCKOPT as isize {
+        i32 kind = 0, len = sizeof(kind) as i32;
+        if b == SOL_SOCKET as isize && c == SO_REUSEADDR as isize {
+            syscall("ws2_32.dll!getsockopt", s, b, 0x1008, &kind, &len);
+            if (kind == SOCK_STREAM as i32)
+                return 0;
+        }
+        return wdone(syscall("ws2_32.dll!setsockopt", s, b, c, d, e));
+    }
+    if (nr != NR_PPOLL as isize)
+        return -ENOSYS;
+    // the sockets among the b records at a, for c ms (-1: no limit). select
+    // waits, as it tells a connection that failed on every Windows (WSAPoll
+    // as of Windows 10 2004); its sets are a count and that many sockets
+    // (fd_set): to read, to write, failed. WSAPoll then gives all events in
+    // one pass, also the descriptor that is no socket when select fails: a
+    // WSAPOLLFD is the socket's word, events and revents (POLLRDNORM,
+    // POLLWRNORM, POLLERR, POLLHUP, POLLNVAL)
+    *u8 fds = a as usize as *u8;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize, w = sizeof(isize) as isize, m = 0;
+    isize n = b + 1;
+    *isize rd = syscall("kernel32.dll!HeapAlloc", heap, 0, (3 * n + 2 * b) * w) as usize as *isize;
+    if (rd == null)
+        return -ENOMEM;
+    *isize wr = &rd[n], ex = &rd[2 * n];
+    *u8 q = &rd[3 * n] as *u8;
+    rd[0] = 0;
+    wr[0] = 0;
+    ex[0] = 0;
+    for (isize k = 0; k < b; k += 1) {
+        isize fd = *(&fds[8 * k] as *i32) as isize;
+        i16 ev = *(&fds[8 * k + 4] as *i16);
+        if (!socket(fd))
+            continue;
+        if (ev & POLLIN) != 0 {
+            rd[0] += 1;
+            rd[rd[0]] = fd ^ 1;
+        }
+        if (ev & POLLOUT) != 0 {
+            wr[0] += 1;
+            wr[wr[0]] = fd ^ 1;
+            ex[0] += 1;
+            ex[ex[0]] = fd ^ 1;
+        }
+        *(&q[2 * w * m] as *isize) = fd ^ 1;
+        *(&q[2 * w * m + w] as *i16) = (if ((ev & POLLIN) != 0) 0x100 else 0) |
+            (if ((ev & POLLOUT) != 0) 0x10 else 0);
+        *(&q[2 * w * m + w + 2] as *i16) = 0;
+        m += 1;
+    }
+    // select needs a socket to read or write; a timeval is seconds and
+    // microseconds
+    isize r = 1, wait = c, bad = 0, hit = 0;
+    if rd[0] + wr[0] > 0 {
+        [2]i32 tv;
+        tv[0] = (c / 1000) as i32;
+        tv[1] = (c % 1000 * 1000) as i32;
+        isize limit = if (c < 0) 0 else &tv[0] as usize as isize;
+        r = syscall("ws2_32.dll!select", 0, rd, wr, ex, limit) as i32 as isize;
+        wait = 0;
+        if (r < 0)
+            bad = wfail();
+    }
+    if (bad != 0 || wait != 0)
+        ex[0] = 0;
+    if (r != 0)
+        r = syscall("ws2_32.dll!WSAPoll", q, m, wait) as i32 as isize;
+    if (r < 0 && bad == 0)
+        bad = wfail();
+    m = 0;
+    for (isize k = 0; (r > 0 || ex[0] > 0) && k < b; k += 1) {
+        isize fd = *(&fds[8 * k] as *i32) as isize;
+        if (!socket(fd))
+            continue;
+        i16 got = *(&q[2 * w * m + w + 2] as *i16), ev = 0;
+        if ((got & 0x300) != 0)
+            ev |= POLLIN;
+        if ((got & 0x10) != 0)
+            ev |= POLLOUT;
+        if ((got & 1) != 0 || failed(ex, fd ^ 1))
+            ev |= POLLERR;
+        if ((got & 2) != 0)
+            ev |= POLLHUP;
+        if ((got & 4) != 0)
+            ev |= POLLNVAL;
+        *(&fds[8 * k + 6] as *i16) = ev;
+        if (ev != 0)
+            hit += 1;
+        m += 1;
+    }
+    syscall("kernel32.dll!HeapFree", heap, 0, rd);
+    if (hit == 0) bad else hit
+}
+
+// STARTUPINFOEXW and PROCESS_INFORMATION (winbase.h, processthreadsapi.h)
+struct Startup {
+    u32 cb;
+    isize reserved, desktop, title;
+    [7]u32 window;
+    u32 flags;
+    u16 show, bytes;
+    isize more;
+    [3]isize std;
+    isize attrs;
+}
+
+struct Started {
+    isize process, thread;
+    u32 pid, tid;
+}
+
+// the children started and not waited for yet: room handles, then room ids
+*isize kid;
+isize kids, room;
+
+fn isize length(*u8 s) {
+    isize n = 0;
+    while (s[n] != 0)
+        n += 1;
+    n
+}
+
+fn isize put(*u8 out, isize o, u8 c) {
+    out[o] = c;
+    o + 1
+}
+
+// argv as the command line that __rv_args splits into it again: an
+// argument that is empty or has blanks or quotes in quotes, in it a
+// backslash before each quote, and the backslashes before that or the end
+// twice; the program's name only in quotes. At most 2 * length + 3 bytes an
+// argument and the end
+fn quoted(**u8 argv, *u8 out) {
+    isize o = 0;
+    for (isize k = 0; argv[k] != null; k += 1) {
+        *u8 a = argv[k];
+        bool q = a[0] == 0;
+        for (isize i = 0; a[i] != 0; i += 1)
+            q = q || a[i] == ' ' || a[i] == '\t' || (k > 0 && a[i] == '"');
+        if (k > 0)
+            o = put(out, o, ' ');
+        if (q)
+            o = put(out, o, '"');
+        isize slashes = 0;
+        for (isize i = 0; a[i] != 0; i += 1) {
+            for (isize s = 0; k > 0 && a[i] == '"' && s <= slashes; s += 1)
+                o = put(out, o, '\\');
+            slashes = if (a[i] == '\\') slashes + 1 else 0;
+            o = put(out, o, a[i]);
+        }
+        for (isize s = 0; k > 0 && q && s < slashes; s += 1)
+            o = put(out, o, '\\');
+        if (q)
+            o = put(out, o, '"');
+    }
+    out[o] = 0;
+}
+
+// the units of a variable's name: to the equal sign after its first one
+fn isize name(*u16 s) {
+    isize n = if (s[0] != 0) 1 else 0;
+    while (s[n] != 0 && s[n] != '=' as u16)
+        n += 1;
+    n
+}
+
+// envp as an environment block: its strings in UTF-16 one after the other
+// and an empty one, sorted by their names as the system wants them
+// ("Changing Environment Variables": without case, in Unicode order). Null
+// without memory or for a string that is not UTF-8
+fn *u16 environment(isize heap, **u8 envp) {
+    isize n = 0, units = 2;
+    if envp != null {
+        while envp[n] != null {
+            units += length(envp[n]) + 1;
+            n += 1;
+        }
+    }
+    units = (units + 1) & -2;
+    // the block, the strings as converted, and where each of them begins
+    *u16 out = syscall("kernel32.dll!HeapAlloc", heap, 0,
+        4 * units + n * sizeof(isize) as isize) as usize as *u16;
+    if (out == null)
+        return null;
+    *u16 text = &out[units];
+    *isize at = &out[2 * units] as *isize;
+    isize o = 0;
+    for (isize k = 0; k < n; k += 1) {
+        isize got = (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, envp[k], -1, &text[o],
+            units - o) as u32) as isize;
+        if got == 0 {
+            syscall("kernel32.dll!HeapFree", heap, 0, out);
+            return null;
+        }
+        // insertion sort: the block a process got is sorted
+        isize j = k;
+        while j > 0 && (syscall("kernel32.dll!CompareStringOrdinal", &text[at[j - 1]],
+                name(&text[at[j - 1]]), &text[o], name(&text[o]), 1) as u32) == 3 {
+            at[j] = at[j - 1];
+            j -= 1;
+        }
+        at[j] = o;
+        o += got;
+    }
+    o = 0;
+    for (isize k = 0; k < n; k += 1) {
+        *u16 s = &text[at[k]];
+        for (isize i = 0; i == 0 || s[i - 1] != 0; i += 1) {
+            out[o] = s[i];
+            o += 1;
+        }
+    }
+    out[o] = 0;
+    out[o + 1] = 0;
+    out
+}
+
+// CreateProcessW: path's file (its extension given, no search) with argv as
+// the command line, envp as the environment and, of this process' handles,
+// only fds' three (null: the standard ones) as its standard ones
+// (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). The child's id
+fn isize spawn(isize path, **u8 argv, **u8 envp, *i32 fds) {
+    [PATH_UNITS]u16 file;
+    if (!wide(path, &file[0]))
+        return -ENAMETOOLONG;
+    isize heap = syscall("kernel32.dll!GetProcessHeap") as isize, w = sizeof(isize) as isize;
+    if kids == room {
+        isize more = 2 * room + 8;
+        *isize t = syscall("kernel32.dll!HeapAlloc", heap, 0, 2 * more * w) as usize as *isize;
+        if (t == null)
+            return -ENOMEM;
+        for (isize k = 0; k < kids; k += 1) {
+            t[k] = kid[k];
+            t[more + k] = kid[room + k];
+        }
+        if (kid != null)
+            syscall("kernel32.dll!HeapFree", heap, 0, kid);
+        kid = t;
+        room = more;
+    }
+    // the command line in UTF-8, then in UTF-16 of at most as many units
+    isize bytes = 2;
+    for (isize k = 0; argv[k] != null; k += 1)
+        bytes += 2 * length(argv[k]) + 3;
+    bytes &= -2;
+    *u8 line = syscall("kernel32.dll!HeapAlloc", heap, 0, 3 * bytes) as usize as *u8;
+    *u16 env = environment(heap, envp);
+    Startup si = { .cb = sizeof(Startup) as u32, .flags = 0x100 };
+    Started pi;
+    [3]isize list;
+    isize n = 0, size = 0, attrs = 0, r = -ENOMEM;
+    // inheritable copies of the three handles (STARTF_USESTDHANDLES)
+    for (isize k = 0; k < countof(list); k += 1) {
+        isize h = dup(if (fds != null) fds[k] as isize else k);
+        si.std[k] = if (h < 0) 0 else h;
+        if h > 0 {
+            list[n] = h;
+            n += 1;
+        }
+    }
+    if line != null && env != null {
+        *u16 wline = &line[bytes] as *u16;
+        quoted(argv, line);
+        isize units = (syscall("kernel32.dll!MultiByteToWideChar", CP_UTF8, 8, line, -1, wline,
+            bytes) as u32) as isize;
+        // CREATE_UNICODE_ENVIRONMENT, with the list EXTENDED_STARTUPINFO_PRESENT
+        isize flags = 0x400;
+        bool ok = true, listed = false;
+        if n > 0 {
+            syscall("kernel32.dll!InitializeProcThreadAttributeList", 0, 1, 0, &size);
+            attrs = syscall("kernel32.dll!HeapAlloc", heap, 0, size) as isize;
+            listed = attrs != 0 && (syscall("kernel32.dll!InitializeProcThreadAttributeList", attrs,
+                1, 0, &size) as u32) != 0;
+            ok = listed && (syscall("kernel32.dll!UpdateProcThreadAttribute", attrs, 0, 0x20002,
+                &list[0], n * w, 0, 0) as u32) != 0;
+            si.attrs = attrs;
+            flags |= 0x80000;
+        } else {
+            si.cb -= w as u32;
+        }
+        if (units == 0 || units > LINE_UNITS)
+            r = if (units == 0) -EINVAL else -E2BIG;
+        else if (ok)
+            r = done(syscall("kernel32.dll!CreateProcessW", &file[0], wline, 0, 0,
+                if (n > 0) 1 else 0, flags, env, 0, &si, &pi));
+        if (listed)
+            syscall("kernel32.dll!DeleteProcThreadAttributeList", attrs);
+    }
+    for (isize k = 0; k < n; k += 1)
+        syscall("kernel32.dll!CloseHandle", list[k]);
+    if (attrs != 0)
+        syscall("kernel32.dll!HeapFree", heap, 0, attrs);
+    if (env != null)
+        syscall("kernel32.dll!HeapFree", heap, 0, env);
+    if (line != null)
+        syscall("kernel32.dll!HeapFree", heap, 0, line);
+    if (r < 0)
+        return r;
+    syscall("kernel32.dll!CloseHandle", pi.thread);
+    kid[kids] = pi.process;
+    kid[room + kids] = pi.pid as isize;
+    kids += 1;
+    pi.pid as isize
+}
+
+// wait4: the id of a child that ended (pid, not above 0 any of them) and
+// its exit code, 0 with WNOHANG when none has. More handles than one
+// WaitForMultipleObjects takes are asked in turns
+fn isize wait(isize pid, *u32 code, isize opts) {
+    isize lo = 0, hi = kids, at = -1;
+    if pid > 0 {
+        while (lo < kids && kid[room + lo] != pid)
+            lo += 1;
+        hi = lo + 1;
+    }
+    if (lo >= kids)
+        return -ECHILD;
+    bool turns = hi - lo > WAIT_MAX, nohang = (opts & 1) != 0;
+    while at < 0 {
+        for (isize k = lo; k < hi && at < 0; k += WAIT_MAX) {
+            isize n = if (hi - k < WAIT_MAX) hi - k else WAIT_MAX;
+            u32 r = syscall("kernel32.dll!WaitForMultipleObjects", n, &kid[k], 0,
+                if (turns || nohang) 0 else -1) as u32;
+            if (r < n as u32)
+                at = k + r as isize;
+            else if (r != WAIT_TIMEOUT)
+                return fail();
+        }
+        if at < 0 {
+            if (nohang)
+                return 0;
+            syscall("kernel32.dll!Sleep", POLL_MS);
+        }
+    }
+    isize id = kid[room + at];
+    syscall("kernel32.dll!GetExitCodeProcess", kid[at], code);
+    syscall("kernel32.dll!CloseHandle", kid[at]);
+    kids -= 1;
+    kid[at] = kid[kids];
+    kid[room + at] = kid[room + kids];
+    id
+}
+
+// the process calls. wait4's status is Linux's, an exit code above 255 (the
+// system's exception codes) as 255; execve: no process takes another
+// program, this one ends as its child does
+fn isize process(isize nr, isize a, isize b, isize c, isize d) {
+    if (nr == NR_SPAWN as isize)
+        return spawn(a, b as usize as **u8, c as usize as **u8, d as usize as *i32);
+    u32 code = 0;
+    if nr == NR_WAIT4 as isize {
+        isize id = wait(a, &code, c);
+        if (id > 0 && b != 0)
+            *(b as usize as *i32) = ((if (code > 255) 255 else code) << 8) as i32;
+        return id;
+    }
+    isize id = spawn(a, b as usize as **u8, c as usize as **u8, null);
+    if (id < 0)
+        return id;
+    wait(id, &code, 0);
+    syscall("kernel32.dll!ExitProcess", code);
+    0
+}
+
+fn isize path_op(isize nr, isize a, isize b, isize c) {
+    [PATH_UNITS]u16 w;
+    if (!wide(if (nr == NR_CHDIR as isize) a else b, &w[0]))
+        return -ENAMETOOLONG;
+    if (nr == NR_CHDIR as isize)
+        return done(syscall("kernel32.dll!SetCurrentDirectoryW", &w[0]));
+    if (a != AT_FDCWD as isize)
+        return -ENOSYS;
+    if (nr == NR_MKDIRAT as isize)
+        return done(syscall("kernel32.dll!CreateDirectoryW", &w[0], 0));
+    done(if ((c & AT_REMOVEDIR as isize) != 0) syscall("kernel32.dll!RemoveDirectoryW",
+        &w[0]) else syscall("kernel32.dll!DeleteFileW", &w[0]))
+}
+
+// over an existing file (MOVEFILE_REPLACE_EXISTING)
+fn isize rename_op(isize a, isize b, isize c, isize d) {
+    [PATH_UNITS]u16 from, to;
+    if (a != AT_FDCWD as isize || c != AT_FDCWD as isize)
+        return -ENOSYS;
+    if (!wide(b, &from[0]) || !wide(d, &to[0]))
+        return -ENAMETOOLONG;
+    done(syscall("kernel32.dll!MoveFileExW", &from[0], &to[0], 1))
+}
+
+// the length with its end, as Linux
+fn isize getcwd_op(isize a, isize b) {
+    [PATH_UNITS]u16 w;
+    if ((syscall("kernel32.dll!GetCurrentDirectoryW", PATH_UNITS, &w[0]) as u32) == 0)
+        return fail();
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, &w[0], -1, a, b, 0,
+        0) as u32) as isize;
+    if (n == 0) -ERANGE else n
+}
+
+fn isize calls(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    // no negative descriptors: those are the pseudo handles of the process
+    // and the thread
+    if (a < 0 && (nr == NR_WRITE as isize || nr == NR_READ as isize || nr == NR_CLOSE as isize ||
+            nr == NR_LSEEK as isize || nr == NR_FTRUNCATE as isize ||
+            nr == NR_GETDENTS64 as isize || nr == NR_DUP3 as isize || nr == NR_FCNTL as isize))
+        return -EBADF;
+    if (socket(a) && (nr == NR_WRITE as isize || nr == NR_READ as isize ||
+            nr == NR_CLOSE as isize || nr == NR_FCNTL as isize))
+        return if (sockets != null) sockets(nr, a, b, c, d, e, f) else -EBADF;
+    if (nr == NR_WRITE as isize)
+        return rw(true, a, b, c);
+    if (nr == NR_READ as isize)
+        return rw(false, a, b, c);
+    if (nr == NR_EXIT as isize)
+        syscall("kernel32.dll!ExitProcess", a);
+    if (nr == NR_OPENAT as isize)
+        return if (a == AT_FDCWD as isize) open(b, c as i64) else -ENOSYS;
+    if (nr == NR_CLOSE as isize)
+        return done(syscall("kernel32.dll!CloseHandle", handle(a)));
+    if nr == NR_LSEEK as isize {
+        // the distance is 64 bits wide: two argument words on a 32-bit target
+        i64 at = 0, ok = if (sizeof(isize) == 8) syscall("kernel32.dll!SetFilePointerEx", handle(a),
+            b, &at, c) else syscall("kernel32.dll!SetFilePointerEx", handle(a), b, b >> 31, &at, c);
+        if (ok as u32 == 0)
+            return fail();
+        return if (at as isize as i64 == at) at as isize else -EOVERFLOW;
+    }
+    // anonymous memory only (MEM_COMMIT | MEM_RESERVE)
+    if nr == NR_MMAP as isize {
+        if ((d & MAP_ANONYMOUS as isize) == 0)
+            return -ENOSYS;
+        isize p = syscall("kernel32.dll!VirtualAlloc", a, b, 0x3000, protection(c)) as isize;
+        return if (p == 0) -ENOMEM else p;
+    }
+    // a whole mapping from its start (MEM_RELEASE)
+    if nr == NR_MUNMAP as isize {
+        if ((a & 4095) != 0)
+            return -EINVAL;
+        return done(syscall("kernel32.dll!VirtualFree", a, 0, 0x8000));
+    }
+    if nr == NR_MPROTECT as isize {
+        u32 old = 0;
+        return done(syscall("kernel32.dll!VirtualProtect", a, b, protection(c), &old));
+    }
+    if (nr == NR_GETPID as isize)
+        return (syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize;
+    // a process ends as a shell reports a signal's death (PROCESS_TERMINATE;
+    // signal 0 only asks: PROCESS_QUERY_LIMITED_INFORMATION)
+    if nr == NR_KILL as isize {
+        if a != 0 && a != (syscall("kernel32.dll!GetCurrentProcessId") as u32) as isize {
+            isize h = syscall("kernel32.dll!OpenProcess", if (b != 0) 1 else 0x1000, 0, a) as isize;
+            if (h == 0)
+                return if ((syscall("kernel32.dll!GetLastError") as u32) == 87) -ESRCH else fail();
+            isize r = if (b != 0) done(syscall("kernel32.dll!TerminateProcess", h, 128 + b)) else 0;
+            syscall("kernel32.dll!CloseHandle", h);
+            return r;
+        }
+        if (b != 0)
+            syscall("kernel32.dll!ExitProcess", 128 + b);
+        return 0;
+    }
+    if (nr == NR_CLOCK_GETTIME as isize)
+        return clock(a, b as usize as *Timespec);
+    if nr == NR_NANOSLEEP as isize {
+        *Timespec ts = a as usize as *Timespec;
+        syscall("kernel32.dll!Sleep", ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
+        return 0;
+    }
+    if (nr == NR_UNLINKAT as isize || nr == NR_MKDIRAT as isize || nr == NR_CHDIR as isize)
+        return path_op(nr, a, b, c);
+    if (nr == NR_RENAMEAT2 as isize)
+        return rename_op(a, b, c, d);
+    if (nr == NR_GETCWD as isize)
+        return getcwd_op(a, b);
+    if (nr == NR_STATX as isize)
+        return if (a == AT_FDCWD as isize) stat(b, c, e as usize as *u8) else -ENOSYS;
+    if (nr == NR_GETDENTS64 as isize)
+        return entries(a, b as usize as *u8, c);
+    // handles fit Linux's two ints: only their low 32 bits are significant
+    if nr == NR_PIPE2 as isize {
+        isize rd = 0, wr = 0;
+        if ((b & O_NONBLOCK as isize) != 0)
+            return -EINVAL;
+        if ((syscall("kernel32.dll!CreatePipe", &rd, &wr, 0, 0) as u32) == 0)
+            return fail();
+        *i32 fds = a as usize as *i32;
+        fds[0] = rd as i32;
+        fds[1] = wr as i32;
+        return 0;
+    }
+    // onto a standard descriptor only: the others are handles, whose values
+    // Windows chooses
+    if nr == NR_DUP3 as isize {
+        if (b < 0 || b > 2)
+            return -EINVAL;
+        isize old = handle(b), h = dup(a);
+        if (h < 0)
+            return h;
+        if (syscall("kernel32.dll!SetStdHandle", -10 - b, h) as u32) == 0 {
+            isize r = fail();
+            syscall("kernel32.dll!CloseHandle", h);
+            return r;
+        }
+        syscall("kernel32.dll!CloseHandle", old);
+        return b;
+    }
+    // F_DUPFD: any free descriptor
+    if (nr == NR_FCNTL as isize)
+        return if (b == 0) dup(a) else -ENOSYS;
+    // FileEndOfFileInfo
+    if nr == NR_FTRUNCATE as isize {
+        i64 end = b as i64;
+        return done(syscall("kernel32.dll!SetFileInformationByHandle", handle(a), 6, &end, 8));
+    }
+    -ENOSYS
+}
+
+// the library's system calls. Inlined (not at -O0), a call's number selects
+// the part: only a program with socket calls has net and loads ws2_32.dll,
+// only one that polls has poll, only one that starts processes process
+pub inline fn isize __rv_syscall(isize nr, isize a, isize b, isize c, isize d, isize e, isize f) {
+    if (nr >= NR_ACCEPT4 as isize && nr <= NR_SOCKET as isize)
+        return net(nr, a, b, c, d, e, f);
+    if (nr == NR_PPOLL as isize)
+        return poll(a as usize as *u8, b, c as usize as *isize);
+    if (nr >= NR_SPAWN as isize && nr <= NR_WAIT4 as isize)
+        return process(nr, a, b, c, d);
+    calls(nr, a, b, c, d, e, f)
+}
+
+// the command line as main's arguments: the address of argc, argv's words
+// after it, the environment's after their end as on a Linux process' stack.
+// Split as Microsoft's C runtime documents it ("Parsing C
+// command-line arguments"): blanks separate outside of quotes, 2n
+// backslashes before a quote are n, 2n + 1 n and the quote itself, two
+// quotes in a quoted part one; the program's name ends at its quote or blank
+pub fn *isize __rv_args() {
+    isize w = syscall("kernel32.dll!GetCommandLineW") as isize;
+    isize n = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, 0, 0, 0,
+        0) as u32) as isize;
+    // the environment: its strings one after the other, an empty one ends them
+    *u16 env = syscall("kernel32.dll!GetEnvironmentStringsW") as usize as *u16;
+    isize units = 0, vars = 0, m = 0;
+    while env != null && env[units] != 0 {
+        while (env[units] != 0)
+            units += 1;
+        units += 1;
+        vars += 1;
+    }
+    if (units != 0)
+        m = (syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, 0, 0, 0,
+            0) as u32) as isize;
+    // the texts, then a word for argc, each argument, each variable and the
+    // two ends: at most one argument in two bytes
+    isize words = n / 2 + vars + 4;
+    *u8 s = syscall("kernel32.dll!VirtualAlloc", 0, n + m + 8 * words + 8, 0x3000,
+        4) as usize as *u8;
+    if (s == null)
+        syscall("kernel32.dll!ExitProcess", 1);
+    syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, w, -1, s, n, 0, 0);
+    if (units != 0)
+        syscall("kernel32.dll!WideCharToMultiByte", CP_UTF8, 0, env, units, &s[n], m, 0, 0);
+    if (env != null)
+        syscall("kernel32.dll!FreeEnvironmentStringsW", env);
+    *isize block = &s[(n + m + 7) & -8] as *isize;
+    isize argc = 0, i = 0, o = 0;
+    while s[i] != 0 {
+        bool quoted = false;
+        block[1 + argc] = &s[o] as usize as isize;
+        while s[i] != 0 && (quoted || (s[i] != ' ' && s[i] != '\t')) {
+            isize slashes = 0;
+            while argc > 0 && s[i] == '\\' {
+                slashes += 1;
+                i += 1;
+            }
+            if s[i] == '"' {
+                for (isize k = 0; k < slashes / 2; k += 1) {
+                    s[o] = '\\';
+                    o += 1;
+                }
+                if (slashes & 1) != 0 || (argc > 0 && quoted && s[i + 1] == '"') {
+                    i += (slashes & 1) ^ 1;
+                    s[o] = '"';
+                    o += 1;
+                } else {
+                    quoted = !quoted;
+                }
+                i += 1;
+                continue;
+            }
+            for (isize k = 0; k < slashes; k += 1) {
+                s[o] = '\\';
+                o += 1;
+            }
+            if (slashes != 0)
+                continue;
+            s[o] = s[i];
+            o += 1;
+            i += 1;
+        }
+        while (s[i] == ' ' || s[i] == '\t')
+            i += 1;
+        // the end written over at most the blank just read
+        s[o] = 0;
+        o += 1;
+        argc += 1;
+    }
+    block[0] = argc;
+    block[1 + argc] = 0;
+    for (isize k = 0; k < vars; k += 1) {
+        block[2 + argc + k] = &s[n] as usize as isize;
+        n += length(&s[n]) + 1;
+    }
+    block[2 + argc + vars] = 0;
+    block
+}

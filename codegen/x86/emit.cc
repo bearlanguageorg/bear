@@ -89,6 +89,8 @@ static const char* names[] = {
     "ldf",
     "stf",
     "syscall",
+    "wincall",
+    "winprobe",
     "paddb",
     "paddw",
     "paddd",
@@ -112,10 +114,14 @@ static const char* names[] = {
     "subps",
     "mulps",
     "divps",
+    "minps",
+    "maxps",
     "addpd",
     "subpd",
     "mulpd",
     "divpd",
+    "minpd",
+    "maxpd",
     "punpcklbw",
     "punpcklwd",
     "punpcklqdq",
@@ -172,6 +178,7 @@ static const char* names[] = {
     "pcmpeqq",
     "ptest",
     "pmovx",
+    "pmovxr",
     "vpmovt",
     "packssdw",
     "packsswb",
@@ -183,6 +190,7 @@ static const char* names[] = {
     "vshufi32x4",
     "vperm2i128",
     "vextracti128",
+    "vextracti64x4",
     "vbroadcasti128",
     "vinserti128",
     "vextracti128.m",
@@ -196,6 +204,12 @@ static const char* names[] = {
     "pcmpgtq",
     "pmuludq",
     "pmaddwd",
+    "pmaddubsw",
+    "phaddw",
+    "vpermq",
+    "vpmovwb",
+    "vpmovdw",
+    "vpmovqd",
     "psadbw",
     "pabsb",
     "pabsw",
@@ -214,6 +228,9 @@ static const char* names[] = {
     "kcmpugt",
     "kcmpult",
     "kcmpeq",
+    "cmpps",
+    "cmppd",
+    "kcmpf",
     "vpmovm2",
     "vpmovb2m",
     "vptestmb",
@@ -334,16 +351,29 @@ static const char* regNames32[] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "es
 static bool fits8(i64 v) { return v >= -128 && v <= 127; }
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
-X86::X86(bool i386, bool macos, bool krnl) {
+X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   prefetchAhead = 256;
   prefetchLine = 64;
   this->krnl = krnl;
+  // Windows: the kernel's interface is its DLLs' functions, the POSIX-like
+  // calls of the library a runtime function over them (lib/sys/windows.rv)
+  pe = windows;
+  if (windows) {
+    syscallFn = "__rv_syscall";
+    argsFn = "__rv_args";
+    cc = CC_MS_X64;
+  }
   if (i386) {
     init32();
+    if (windows) {
+      name = "i386-windows";
+      baseAddr = 0x400000;
+    }
     return;
   }
-  name = macos ? "x86-64-macos" : krnl ? "x86-64-krnl"
-                                       : "x86-64";
+  name = macos ? "x86-64-macos" : krnl  ? "x86-64-krnl"
+                              : windows ? "x86-64-windows"
+                                        : "x86-64";
   macho = macos;
   if (macos)
     symPrefix = "_";
@@ -376,7 +406,7 @@ X86::X86(bool i386, bool macos, bool krnl) {
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT | VC_NARROW;
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_RED;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
   elfAbsWord = 1;   // R_X86_64_64
@@ -384,30 +414,45 @@ X86::X86(bool i386, bool macos, bool krnl) {
   pageSize = 4096;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
+  // Microsoft x64 keeps rsi, rdi and xmm6-xmm15 (their low 128 bits) over calls
   static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
-  for (u32 r : order) {
+  static const u32 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R12, R13, R14, R15, RBP};
+  for (u32 k = 0; k < countof(order); k++) {
+    u32 r = windows ? winOrder[k] : order[k];
     ri.order[RC_INT].push(r);
     ri.allocatable.set(r);
   }
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
-    ri.callerSaved.set(r);
+    if (windows && (r == RSI || r == RDI))
+      ri.calleeSaved.set(r);
+    else
+      ri.callerSaved.set(r);
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
   ri.scratch[RC_INT][0] = R10;
   ri.scratch[RC_INT][1] = R11;
-  // all SSE registers are caller saved in the System V ABI
-  for (u32 r = 8; r < 14; r++)
+  // all SSE registers are caller saved in the System V ABI; the spill
+  // scratch pair is the last two of those that calls do not keep
+  u32 volat = windows ? 6 : 16, scr = volat - 2;
+  for (u32 r = 8; r < scr; r++)
     ri.order[RC_FP].push(XMM0 + r);
-  for (u32 r = 8; r-- > 0;)
+  for (u32 r = scr < 8 ? scr : 8; r-- > 0;)
+    ri.order[RC_FP].push(XMM0 + r);
+  for (u32 r = volat; r < 16; r++)
     ri.order[RC_FP].push(XMM0 + r);
   for (u32 r = 0; r < 16; r++) {
     ri.cls[XMM0 + r] = RC_FP;
-    ri.callerSaved.set(XMM0 + r);
-    if (r < 14)
+    if (r < volat) {
+      ri.callerSaved.set(XMM0 + r);
+    } else {
+      ri.calleeSaved.set(XMM0 + r);
+      ri.vecClobbered.set(XMM0 + r);
+    }
+    if (r != scr && r != scr + 1)
       ri.allocatable.set(XMM0 + r);
   }
-  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM14;
-  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM15;
+  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM0 + scr;
+  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM0 + scr + 1;
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
   for (u32 r = 0; r < 8; r++) {
     ri.cls[MM0 + r] = RC_VEC;
@@ -436,20 +481,21 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
+        defs.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
     break;
   case P_TAIL:
   case P_CALL:
   case P_CALLR:
+  case WINCALL:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? argRegs[k] : XMM0 + k - 8);
+        uses.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
     if (m.op == P_TAIL)
       break;
     // the result registers
-    for (u32 r : retRegs)
-      defs.push(r);
-    for (u32 k = 0; k < 8; k++)
+    for (u32 k = 0; k < (pe ? countof(winRetRegs) : countof(retRegs)); k++)
+      defs.push(retRegOf(pe, k));
+    for (u32 k = 0; k < (pe ? countof(winRegs) : 8); k++)
       defs.push(XMM0 + k);
     clobber = true;
     break;
@@ -487,7 +533,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_RET:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k & 1 ? XMM0 + k / 2 : retRegs[k / 2]);
+        uses.push(k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2));
     break;
   default: break;
   }
@@ -682,9 +728,15 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case ADDPS:
   case SUBPS:
   case MULPS:
+  case MINPS:
+  case MAXPS:
   case ADDPD:
   case SUBPD:
   case MULPD:
+  case MINPD:
+  case MAXPD:
+  case CMPPS:
+  case CMPPD:
   case PFADD:
   case PFSUB:
   case PFMUL:
@@ -708,6 +760,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMULLD:
   case PMULUDQ:
   case PMADDWD:
+  case PMADDUBSW:
   case PSADBW:
   case PCLMULQDQ: s.cls = OC_VMUL; break;
   case FAND:
@@ -770,8 +823,15 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case SHUFPS:
   case VSHUFF32X4:
   case VSHUFI32X4:
+  case PHADDW:
+  case VPERMQ:
+  case PMOVXR:
+  case VPMOVWB:
+  case VPMOVDW:
+  case VPMOVQD:
   case VPERM2I128:
   case VEXTRACTI128:
+  case VEXTRACTI64X4:
   case PCMPGTB:
   case PCMPGTW:
   case PCMPGTQ:
@@ -944,6 +1004,40 @@ u32 X86::vecAux() const {
                                                      : 0u;
 }
 
+static bool vecCommutOp(u16 op) {
+  switch (op) {
+  case PADDB:
+  case PADDW:
+  case PADDD:
+  case PADDQ:
+  case PADDUSB:
+  case PADDUSW:
+  case PMINUB:
+  case PMAXUB:
+  case PMINSW:
+  case PMAXSW:
+  case PAND:
+  case POR:
+  case PXOR:
+  case PMULLW:
+  case PCMPEQD:
+  case ADDPS:
+  case MULPS:
+  case ADDPD:
+  case MULPD:
+  case PMINSB:
+  case PMINSD:
+  case PMINUW:
+  case PMINUD:
+  case PMAXSB:
+  case PMAXSD:
+  case PMAXUW:
+  case PMAXUD:
+  case PMADDWD: return true;
+  default: return false;
+  }
+}
+
 // the memory operand forms of the ALU, compare and scalar SSE operations;
 // read-modify-write where the def fills the whole slot (no 32-bit form on x86-64)
 bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
@@ -952,8 +1046,14 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   // vector operations d = a op s: s from the slot (whole vectors; 16-byte
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
-    if (j != 2 || m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
+    if (m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
         (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
+      return false;
+    if (j == 1) {
+      if (!(m.aux & (X_VEX | X_EVEX)) || !vecCommutOp(m.op))
+        return false;
+      m.r[1] = m.r[2];
+    } else if (j != 2)
       return false;
     m.r[2] = RSP;
     m.aux |= X_MEM;
@@ -1034,13 +1134,21 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case FMAX: {
     static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, 0, FMINM, FMAXM};
     static_assert(countof(fm) == FMAX - FADD + 1);
-    if (j != 2 || m.nu != 2 || (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && m.r[0] != m.r[1]) || m.aux > 1)
+    bool vex = ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512);
+    if (m.nu != 2 || m.aux > 1)
+      return false;
+    u32 reg = m.r[1];
+    if (j == 1) {
+      if (!vex || (m.op != FADD && m.op != FMUL))
+        return false;
+      reg = m.r[2];
+    } else if (j != 2 || (!vex && m.r[0] != m.r[1]))
       return false;
     x.op = fm[m.op - FADD];
     x.nd = 1;
     x.nu = 2;
     x.r[0] = m.r[0];
-    x.r[1] = m.r[1];
+    x.r[1] = reg;
     x.r[2] = RSP;
     x.aux = m.aux;
     break;
@@ -1064,10 +1172,35 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
 }
 
 bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
-  if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
-    return false;
-  m = mMV(d, s);
-  return true;
+  if (m.op == LD64) {
+    if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
+      return false;
+    m = mMV(d, s);
+    return true;
+  }
+  if (m.op == LDF) {
+    if (ri.cls[d] != RC_FP || ri.cls[s] != RC_FP)
+      return false;
+    m = mRR(P_FMV, d, s);
+    return true;
+  }
+  if (m.op == MOVDQU_LD) {
+    u32 aux = vecAux();
+    bool mm = aux & X_MMX;
+    auto ok = [&](u32 r) { return mm ? isMM(r) : (!isMM(r) && (ri.cls[r] == RC_FP || ri.cls[r] == RC_VEC)); };
+    if (!ok(d) || !ok(s))
+      return false;
+    m = mRR(MOVDQA, d, s);
+    m.aux = aux;
+    if (m32 && mm)
+      m.flags = MF_TGT;
+    return true;
+  }
+  return false;
+}
+
+bool X86::fullCopy(const MInst& m) {
+  return !m.imm && m.op == MOVDQA && m.aux == vecAux();
 }
 
 // vector units beyond the SSE2 baseline: SSSE3 (pshufb splats), SSE4.1
@@ -1145,6 +1278,7 @@ bool X86::enableExt64(std::string_view name) {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)(EXT_AVX | EXT_PCLMUL) : 0u);
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
+    vec.caps[1] |= VC_DOTB;
     if (ext & EXT_SSE41) {
       features |= FT_FROUND;  // roundsd, roundss
       vec.caps[0] |= VC_SMIN;
@@ -1165,12 +1299,13 @@ bool X86::enableExt64(std::string_view name) {
     vec.partial = true;
     vec.slp = true;
     vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_NARROW;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[2] |= VC_NARROW;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "avx2") {
@@ -1181,9 +1316,10 @@ bool X86::enableExt64(std::string_view name) {
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[1] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
@@ -1235,6 +1371,7 @@ u8 X86::flagsRW(const MInst& m) {
   case P_CALLR:
   case P_TAIL:
   case SYSCALL:
+  case WINCALL:
   case INT80:
   case KORTESTQ: return 2;
   default: break;
@@ -1277,9 +1414,11 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
         if ((p.flags & MF_DBG) || drop[j])
           continue;
         bool logic = p.op == AND || p.op == OR || p.op == XOR || p.op == ANDI || p.op == ORI || p.op == XORI ||
-                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN;
+                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN || p.op == BLSR || p.op == BLSI;
+        bool shift = (p.op == SHLI || p.op == SHRI || p.op == SARI) && (p.imm & (w32 ? 31 : 63)) != 0;
         bool arith = p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI || p.op == ADDM || p.op == SUBM ||
-                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI || p.op == SBBI;
+                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI ||
+                     p.op == SBBI || shift;
         if ((logic || arith) && p.nd == 1 && p.r[0] == reg && p.aux <= 1 && (m32 || (p.aux != 0) == w32)) {
           found = true;
           isLogic = logic;
@@ -1339,35 +1478,6 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
         if (!drop[k])
           mb.insts[o++] = mb.insts[k];
       mb.insts.resize(o);
-    }
-    // -Os/-Oz: xor r32, r32 (2-3 bytes) instead of mov $0, r32 (5-6 bytes) when flags are dead
-    if (f.size) {
-      for (u32 k = 0; k < mb.insts.n; k++) {
-        MInst& m = mb.insts[k];
-        if ((m.flags & MF_DBG) || m.op != MOVRI || m.imm != 0)
-          continue;
-        bool ok = true, killed = false;
-        for (u32 j = k + 1; j < mb.insts.n; j++) {
-          const MInst& u = mb.insts[j];
-          if (u.flags & MF_DBG)
-            continue;
-          u8 a = flagsRW(u);
-          if (a & 1) {
-            ok = false;
-            break;
-          }
-          if (a & 2) {
-            killed = true;
-            break;
-          }
-        }
-        if (ok && (killed || !lo)) {
-          m.op = XOR;
-          m.r[1] = m.r[2] = m.r[0];
-          m.nu = 2;
-          m.aux = 1;
-        }
-      }
     }
   }
 }
@@ -1471,6 +1581,29 @@ void X86::afterAlloc(MFunc& f) {
   }
   solveFlags();
   optCompare(f, in);
+  // xor r32, r32 (2-3 bytes, zero-extends and breaks false dependencies) instead
+  // of mov $0, r32 (5-6 bytes) when flags are dead
+  solveFlags();
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    u8 l = liveOut(b);
+    for (u32 k = mb.insts.n; k-- > 0;) {
+      MInst& m = mb.insts[k];
+      if (!l && !(m.flags & (MF_DBG | MF_DATA | MF_PCREL)) && !m.sym && m.op == MOVRI && m.imm == 0) {
+        m.op = XOR;
+        m.r[1] = m.r[2] = m.r[0];
+        m.nu = 2;
+        m.aux = 1;
+        l = 0;
+        continue;
+      }
+      u8 a = flagsRW(m);
+      if (a & 2)
+        l = 0;
+      if (a & 1)
+        l = 1;
+    }
+  }
 }
 
 // at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)
@@ -1498,8 +1631,9 @@ void X86::finalize(MFunc& f) {
           i = j;
         }
       }
-  if (m32) {
+  if (m32)
     stackify(f);
+  if (m32 || pe) {
     // the scratch registers and system call arguments are callee saved too
     Vec<u32> uses, defs;
     bool clob;
@@ -1511,10 +1645,10 @@ void X86::finalize(MFunc& f) {
         defs.clear();
         operands(m, uses, defs, clob);
         for (u32 r : uses)
-          if (r < 8)
+          if (r < 8 || !m32)
             f.usedRegs.set(r);
         for (u32 r : defs)
-          if (r < 8)
+          if (r < 8 || !m32)
             f.usedRegs.set(r);
       }
   }
@@ -1567,6 +1701,14 @@ void X86::finalize(MFunc& f) {
       saved.push(std::make_pair(r, off));
       off += W;
     }
+  // Microsoft x64: the callee's xmm registers, 16 bytes each
+  Vec<std::pair<u32, i64>> savedX;
+  for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
+    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
+      off = alignUp(off, 16);
+      savedX.push(std::make_pair(r, off));
+      off += 16;
+    }
   i64 F = m32 ? ((f.hasCalls || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)
               : ((off || f.hasCalls) ? (i64)alignUp(off + W, 16) - W : 0);
   if (F > INT32_MAX - 0x1000)
@@ -1577,6 +1719,8 @@ void X86::finalize(MFunc& f) {
     RegSet regs;
     regs.set(RSP);
     for (auto& s : saved)
+      regs.set(s.first);
+    for (auto& s : savedX)
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
@@ -1593,6 +1737,20 @@ void X86::finalize(MFunc& f) {
     return;
   // the CFA is rsp + W at entry, above the return address
   Vec<MInst> pro;
+  // Windows grows a stack through its guard page: a frame that could pass
+  // it first writes to each of its pages downwards (as the system's __chkstk)
+  auto probe = [&](i64 n) {
+    if (!pe || n + 2 * W <= (i64)pageSize)
+      return;
+    if (n > 4 * (i64)pageSize && n <= 0x7fff0000) {
+      MInst p = mP(WINPROBE);
+      p.imm = n;
+      pro.push(p);
+      return;
+    }
+    for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
+      pro.push(mSt(m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n)));
+  };
   if (m32) {
     i64 local = F - (i64)saved.n * W;
     i64 cfa = W;
@@ -1606,6 +1764,7 @@ void X86::finalize(MFunc& f) {
       p.coff = cfa;
       pro.push(p);
     }
+    probe(local);
     if (local)
       pro.push(cfiDef(m2i(SUBI, RSP, local), F + W));
     insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
@@ -1623,10 +1782,22 @@ void X86::finalize(MFunc& f) {
     });
     return;
   }
+  probe(F);
   pro.push(cfiDef(m2i(SUBI, RSP, F), F + W));
   for (auto& s : saved)
     pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W));
+  u32 xaux = vexAll ? X_VEX | X_V128 : 0u;
+  for (auto& s : savedX) {
+    MInst m = mSt(MOVDQU_ST, RSP, s.first, s.second);
+    m.aux = xaux;
+    pro.push(cfiSave(m, dwarfReg(s.first), s.second - F - W));
+  }
   insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
+    for (auto& s : savedX) {
+      MInst m = mLd(MOVDQU_LD, s.first, RSP, s.second);
+      m.aux = xaux;
+      epi.push(cfiRestore(m, dwarfReg(s.first)));
+    }
     for (auto& s : saved)
       epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
     epi.push(cfiDef(m2i(ADDI, RSP, F), W));
@@ -1913,6 +2084,21 @@ struct X64Emitter : Emitter {
     }
   }
 
+  // i386: esp as before the call m. imm: the argument bytes its callee popped,
+  // reserved again; -1 and Windows imports: esp from ebx, its copy
+  void callEnd(const MInst& m) {
+    if (m.op == WINCALL || m.imm < 0) {
+      b8(0x89);
+      b8(0xDC);  // mov esp, ebx
+    } else if (m.imm) {
+      b8(fits8(m.imm) ? 0x83 : 0x81);
+      b8(0xEC);  // sub esp, imm
+      if (fits8(m.imm))
+        b8((u32)m.imm);
+      else
+        b32((u32)m.imm);
+    }
+  }
   // i386 encodings that differ from x86-64's (absolute addresses, byte
   // registers only in eax-ebx, x87); false for the shared ones
   bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 st, i64 here) {
@@ -2037,6 +2223,35 @@ struct X64Emitter : Emitter {
       b8(0xCD);
       b8(0x80);
       return true;
+    case WINCALL:  // call [its address word]
+      b8(0xFF);
+      b8(0x15);
+      X86::importArgs(o, m.sym, (i32)m.imm);
+      reloc(REL_ABS32, RS_IMPORT, m.sym, 0);
+      b32(0);
+      callEnd(m);
+      return true;
+    case WINPROBE: {
+      u32 n = (u32)m.imm;
+      b8(0x50);  // push eax (i386 passes arg0 in eax; also probes [esp - 4])
+      b8(0xB8);
+      b32((u32)-4096);  // mov eax, -4096
+      b8(0x89);
+      b8(0x24);
+      b8(0x04);  // mov [esp + eax], esp
+      b8(0x2D);
+      b32(4096);  // sub eax, 4096
+      b8(0x3D);
+      b32((u32) - (i32)(n - 4));  // cmp eax, -(n - 4)
+      b8(0x7F);
+      b8((u8)(i8)-15);  // jg -15
+      b8(0x89);
+      b8(0xA4);
+      b8(0x24);
+      b32((u32) - (i32)(n - 4));  // mov [esp - (n - 4)], esp
+      b8(0x58);                   // pop eax
+      return true;
+    }
     case XSTK:
       if (m.aux > 0xff) {
         b8(m.aux >> 8);
@@ -2472,18 +2687,22 @@ struct X64Emitter : Emitter {
     case SUBPS:
     case MULPS:
     case DIVPS:
+    case MINPS:
+    case MAXPS:
     case ADDPD:
     case SUBPD:
     case MULPD:
     case DIVPD:
+    case MINPD:
+    case MAXPD:
     case PUNPCKLBW:
     case PUNPCKLWD:
     case PUNPCKLQDQ:
     case PUNPCKLDQ: {
       static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xDA, 0xDE, 0xEA, 0xEE, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
-                              0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
+                              0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
-      vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
+      vx(m, m.op >= ADDPS && m.op <= MAXPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
       break;
     }
     // 3DNow!: 0F 0F modrm, then the operation (AMD 21928, table 2)
@@ -2626,6 +2845,31 @@ struct X64Emitter : Emitter {
     case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
     case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
     case PMADDWD: vx(m, 0x66, 1, 0xF5, r0, r1, r2, m.aux & X_MEM, m.imm); break;
+    case PMADDUBSW: vx(m, 0x66, 2, 0x04, r0, r1, r2, m.aux & X_MEM, m.imm); break;
+    case PHADDW: vx(m, 0x66, 2, 0x01, r0, r1, r2, false); break;
+    case VPERMQ: {
+      MInst e = m;
+      e.aux |= X_W;
+      vx(e, 0x66, 3, 0x00, r0, 0, r1, false);
+      b8((u32)m.imm);
+      break;
+    }
+    case PMOVXR: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      vx(e, 0x66, 2, m.msize, r0, 0, r1, false);
+      break;
+    }
+    case VPMOVWB:
+    case VPMOVDW:
+    case VPMOVQD: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      u8 opc = m.op == VPMOVWB ? 0x30 : m.op == VPMOVDW ? 0x33
+                                                        : 0x35;
+      vx(e, 0xF3, 2, opc, r1, 0, r0, false);
+      break;
+    }
     case PSADBW: vx(m, 0x66, 1, 0xF6, r0, r1, r2, false); break;
     case PABSB:
     case PABSW:
@@ -2655,10 +2899,20 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
       break;
-    case VEXTRACTI128:
-      vx(m, 0x66, 3, 0x39, r1, 0, r0, false);
-      b8(1);
+    case VEXTRACTI128: {
+      MInst e = m;
+      e.aux &= ~(u32)X_W;
+      vx(e, 0x66, 3, 0x39, r1, 0, r0, false);
+      b8(m.imm ? (u32)m.imm : 1u);
       break;
+    }
+    case VEXTRACTI64X4: {
+      MInst e = m;
+      e.aux |= X_W;
+      vx(e, 0x66, 3, 0x3B, r1, 0, r0, false);
+      b8((u32)m.imm);
+      break;
+    }
     // SDM vol. 2: VEX.256.66.0F38.W0 5A, VEX.256.66.0F3A.W0 38 and 39 /r ib;
     // EVEX.512 the same opcodes (Tuple4: disp8 by 16)
     case VBCASTI128:
@@ -2708,6 +2962,18 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x15, r1, 0, r0, true, m.imm);
       b8(0);
       break;
+    case CMPPS:
+    case CMPPD:
+      vx(m, m.op == CMPPS ? 0 : 0x66, 1, 0xC2, r0, r1, r2, false);
+      b8((u8)m.imm);
+      break;
+    case KCMPF: {
+      MInst e = m;
+      e.aux = X_EVEX | (m.aux & X_W);
+      vx(e, m.aux & X_W ? 0x66 : 0, 1, 0xC2, 2, r0, r1, false);
+      b8((u8)m.imm);
+      break;
+    }
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:
@@ -2826,6 +3092,37 @@ struct X64Emitter : Emitter {
       b8(0x0F);
       b8(0x0E);
       break;
+    case WINCALL:  // call [rip + its address word]
+      b8(0xFF);
+      b8(0x15);
+      reloc(REL_PC32, RS_IMPORT, m.sym, -4);
+      b32(0);
+      break;
+    case WINPROBE: {
+      u32 n = (u32)m.imm;
+      b8(0x48);
+      b8(0xC7);
+      b8(0xC0);
+      b32((u32)-4096);  // mov rax, -4096
+      b8(0x48);
+      b8(0x89);
+      b8(0x24);
+      b8(0x04);  // mov [rsp + rax], rsp
+      b8(0x48);
+      b8(0x2D);
+      b32(4096);  // sub rax, 4096
+      b8(0x48);
+      b8(0x3D);
+      b32((u32) - (i32)n);  // cmp rax, -n
+      b8(0x7F);
+      b8((u8)(i8)-18);  // jg -18
+      b8(0x48);
+      b8(0x89);
+      b8(0xA4);
+      b8(0x24);
+      b32((u32) - (i32)n);  // mov [rsp - n], rsp
+      break;
+    }
     case SYSCALL:
       if (macos) {
         // Darwin x86-64 BSD syscalls: class 0x2000000 | nr in eax, CF=1 -> -errno
@@ -2860,12 +3157,16 @@ struct X64Emitter : Emitter {
       rex(false, 0, r0);
       b8(0xFF);
       modrr(2, r0);
+      if (m32)
+        callEnd(m);
       break;
     case P_CALL:
     case P_TAIL:
       b8(m.op == P_CALL ? 0xE8 : 0xE9);
       reloc(REL_CALL32, RS_FUNC, m.sym, -4);
       b32(0);
+      if (m32 && m.op == P_CALL)
+        callEnd(m);
       break;
     case P_RET: b8(0xC3); break;
     case P_ENTRY: break;
@@ -2893,6 +3194,33 @@ void X86::emit(MFunc& f, Obj& o) {
   e.run();
 }
 
+u32 X86::peArgsFn(const Obj& o) {
+  u32 fn = 0;
+  while (fn < o.ir->funcs.n && S(o.ir->funcs[fn]->name) != std::string_view(argsFn))
+    fn++;
+  if (fn == o.ir->funcs.n)
+    fatal("main's arguments need the runtime function '%s' on this target", argsFn);
+  return fn;
+}
+
+// what an object's name of a stdcall function needs
+void X86::importArgs(Obj& o, u32 k, i32 bytes) {
+  while (o.importArgs.n <= k)
+    o.importArgs.push(-1);
+  i32& a = o.importArgs[k];
+  a = a == -1 || a == bytes ? bytes : -2;
+}
+
+u32 X86::peExit(Obj& o) {
+  Sym exit = strtab.intern("kernel32.dll!ExitProcess");
+  u32 k = 0;
+  while (k < o.imports.n && o.imports[k] != exit)
+    k++;
+  if (k == o.imports.n)
+    o.imports.push(exit);
+  return k;
+}
+
 void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (m32) {
     emitStart32(o, mainIdx, mainTy, args);
@@ -2900,6 +3228,38 @@ void X86::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   }
   bool mainRet = mainTy != IT_VOID;
   o.startOff = o.text.n;
+  if (pe) {
+    // the loader calls the entry like a function (rsp % 16 == 8); argc and
+    // argv from the runtime (Target::argsFn), the result to ExitProcess
+    put8(o.text, 0x48);
+    put8(o.text, 0x83);
+    put8(o.text, 0xEC);
+    put8(o.text, 0x28);  // sub rsp, 40
+    o.startCfi.push(CfiEvent{o.text.n, CFI_DEF, 0, 48});
+    if (args) {
+      put8(o.text, 0xE8);
+      o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, peArgsFn(o), -4});
+      put32(o.text, 0);
+      put8(o.text, 0x8B);
+      put8(o.text, 0x08);  // mov ecx, [rax]
+      put8(o.text, 0x48);
+      put8(o.text, 0x8D);
+      put8(o.text, 0x50);
+      put8(o.text, 8);  // lea rdx, [rax+8]
+    }
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    put8(o.text, mainRet ? 0x89 : 0x31);
+    put8(o.text, mainRet ? 0xC1 : 0xC9);  // mov ecx, eax or xor ecx, ecx
+    put8(o.text, 0xFF);
+    put8(o.text, 0x15);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_IMPORT, peExit(o), -4});
+    put32(o.text, 0);
+    put8(o.text, 0xCC);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   // argc at rsp (below 2^31, the 32-bit load extends it), argv above it
   if (macho) {
     // dyld enters LC_MAIN like a C function (rdi = argc, rsi = argv, rsp % 16 == 8)
@@ -3071,6 +3431,15 @@ void X86::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], v, 4, bigEndian);
 }
 
+// IMAGE_REL_I386_DIR32 and REL32, IMAGE_REL_AMD64_ADDR32 and REL32: relative
+// to the end of the field
+u16 X86::coffReloc(const Reloc& r, i64& addend) {
+  if (r.kind == REL_ABS32)
+    return m32 ? 6 : 2;
+  addend += 4;
+  return m32 ? 20 : 4;
+}
+
 const char* X86::opName(u16 op) { return op >= OP_COUNT ? names32[op - OP_COUNT] : names[op]; }
 
 const char* X86::regName(u32 r, char* buf) {
@@ -3113,6 +3482,7 @@ u8 X86::symKind(u16 op) {
 Target* targetX86_64() { return new x86::X86(false, false); }
 Target* targetX86_64MacOS() { return new x86::X86(false, true); }
 Target* targetX86_64Krnl() { return new x86::X86(false, false, true); }
+Target* targetX86_64Windows() { return new x86::X86(false, false, false, true); }
 
 // R_X86_64_PLT32 for calls, R_X86_64_PC32 for data and function addresses;
 // i386: R_386_32 for absolute addresses, R_386_PC32 for calls

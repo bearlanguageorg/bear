@@ -677,9 +677,50 @@ struct Sel : ISel {
       return mI(RLWINM, d, a, ((32 - n - len) & 31) | ((31 - n) & 31) << 8);
     return n ? mI(CLRRDI, d, a, n) : mI(CLRLDI, d, a, 64 - len);
   }
+  bool emitShiftMask(Inst* i, Inst* a, u32 n, u32 len) {
+    if ((a->op != ::Op::ShrL && a->op != ::Op::ShrA && a->op != ::Op::Shl) || !isC(a->args[1]))
+      return false;
+    u32 bits = w32 ? 32 : 64;
+    u32 c = (u32)(a->args[1]->imm & (bits - 1));
+    if (!c)
+      return false;
+    u32 rx = reg(a->args[0]);
+    if (n + len <= 32) {
+      if (a->op == ::Op::Shl) {
+        if (c >= n + len)
+          return false;
+        if (n < c) {
+          len -= c - n;
+          n = c;
+        }
+        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | c << 16));
+        return true;
+      }
+      if (n + len + c <= 32) {
+        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16));
+        return true;
+      }
+      if (w32 && a->op == ::Op::ShrL && n < 32 - c) {
+        len = 32 - c - n;
+        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16));
+        return true;
+      }
+    }
+    if (!w32 && !n && a->op != ::Op::Shl) {
+      if (len + c <= 64) {
+        put(mI(CLRLDI, v(i), rx, (64 - len) | ((64 - c) & 63) << 8));
+        return true;
+      }
+      if (a->op == ::Op::ShrL) {
+        put(mI(CLRLDI, v(i), rx, c | ((64 - c) & 63) << 8));
+        return true;
+      }
+    }
+    return false;
+  }
   static bool cmpZeroInBlock(Inst* i) {
     for (Inst* u : i->users)
-      if (u->bb == i->bb && isCmp(u->op) && (isK0(u->args[0]) || isK0(u->args[1])))
+      if (u->bb == i->bb && (u->op == ::Op::CondBr || (isCmp(u->op) && (isK0(u->args[0]) || isK0(u->args[1])))))
         return true;
     return false;
   }
@@ -852,7 +893,7 @@ struct Sel : ISel {
       c.sym = (u32)i->imm;
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), argReg(g.rets[0])));
   }
 
@@ -1018,7 +1059,7 @@ struct Sel : ISel {
     MInst c = mP(SC);
     c.aux = av.n - 1;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), R3));
   }
 
@@ -1244,12 +1285,15 @@ struct Sel : ISel {
       cmp(c, uns, &bit);
       b.imm = bit | (tr ? 0x10 : 0);
     } else {
-      MInst m;
-      m.op = w32 ? CMPWI : CMPDI;
-      m.nu = 1;
-      m.r[0] = reg(c);
-      m.imm = 0;
-      put(m);
+      u32 rc = reg(c);
+      if (!recorded(rc)) {
+        MInst m;
+        m.op = w32 ? CMPWI : CMPDI;
+        m.nu = 1;
+        m.r[0] = rc;
+        m.imm = 0;
+        put(m);
+      }
       b.imm = CR_EQ;
     }
     put(b);
@@ -2113,6 +2157,8 @@ struct Sel : ISel {
         break;
       }
       if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32 || (i->lowBits && i->lowBits <= 32), n, len)) {
+        if (emitShiftMask(i, a, n, len))
+          break;
         put(maskRot(v(i), reg(a), n, len));
         break;
       }
@@ -2159,9 +2205,13 @@ struct Sel : ISel {
           put(mI((u16)((w32 ? SLWI : SLDI) + k), v(i), reg(a), s));
       } else {
         // shift amounts are taken modulo the word size like on the other targets
-        u32 ra = reg(a), rb = reg(b), t = newV();
-        put(maskRot(t, rb, 0, w32 ? 5 : 6));
-        put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, t));
+        u32 ra = reg(a), rb = reg(b), mb = w32 ? 5 : 6;
+        if (!b->zeroAbove || b->zeroAbove > mb) {
+          u32 t = newV();
+          put(maskRot(t, rb, 0, mb));
+          rb = t;
+        }
+        put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, rb));
       }
       break;
     }
@@ -2191,8 +2241,11 @@ struct Sel : ISel {
       if (n == 64 || n == 32) {
         put(mI(n == 64 ? CNTLZD : CNTLZW, v(i), ra, 0));
       } else {
-        u32 t = newV(), c = newV();
-        put(mI(CLRLWI, t, ra, 32 - n));
+        u32 t = ra, c = newV();
+        if (!a->zeroAbove || a->zeroAbove > n) {
+          t = newV();
+          put(mI(CLRLWI, t, ra, 32 - n));
+        }
         put(mI(CNTLZW, c, t, 0));
         put(mI(ADDI, v(i), c, -(i64)(32 - n)));
       }
@@ -2202,7 +2255,7 @@ struct Sel : ISel {
       u32 n = (u32)i->imm, ra = reg(a);
       if (n == 64) {
         put(mI(POPCNTD, v(i), ra, 0));
-      } else if (n == 32 && a->zeroAbove && a->zeroAbove <= 32) {
+      } else if (a->zeroAbove && a->zeroAbove <= n) {
         put(mI(POPCNTW, v(i), ra, 0));
       } else {
         // popcntw counts both 32-bit halves independently, so zero-extend through clrlwi first
@@ -2271,7 +2324,11 @@ struct Sel : ISel {
                                                 : EXTSW,
              v(i), reg(a), 0));
       break;
-    case ::Op::ZExt: put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm)); break;
+    case ::Op::ZExt:
+      if (emitShiftMask(i, a, 0, (u32)i->imm))
+        break;
+      put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm));
+      break;
     // byte swaps exist only within loads and stores (see expand.cc)
     case ::Op::Load: {
       Inst* u = nullptr;

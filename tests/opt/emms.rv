@@ -4,10 +4,10 @@
 // after a vector loop on the paths that leave it, once where they join;
 // not on the path without MMX code in branch(); in loops only where the
 // MMX code is (nested(), calls()): one emms per function but those two
-// (19 with main's inlined copies; 2 per call and return before)
+// (20 with main's inlined copies; 2 per call and return before)
 // ir-target: i386
 // ir-flags: --cpu i686+mmx
-// asm-count: 19 emms
+// asm-count: 20 emms
 // modes: ext
 [16]i32 tab;
 [64]u8 a8, b8, c8;

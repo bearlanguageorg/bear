@@ -1009,17 +1009,17 @@ static const OpCost i860c[OC_COUNT] = {
 // 32 bytes; measured on the Cortex-A720); fmaAcc: an fmadd's late
 // forwarded addend (both guides: 4 (2))
 static const CpuModel models[] = {
-    {"i486", "i386 i386-krnl", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
-    {"i586", "i386 i386-krnl", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
-    {"i686", "i386 i386-krnl", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"k6", "i386 i386-krnl", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"atom", "i386 i386-krnl", "cmov,sse2,sse3,ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
-    {"atom", "x86-64 x86-64-macos x86-64-krnl", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
-    {"bulldozer", "i386 i386-krnl", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"bulldozer", "x86-64 x86-64-macos x86-64-krnl", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"x86-64-v2", "x86-64 x86-64-macos x86-64-krnl", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v3", "x86-64 x86-64-macos x86-64-krnl", "avx2,f16c,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v4", "x86-64 x86-64-macos x86-64-krnl", "avx512,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"i486", "i386 i386-krnl i386-windows", "", false, 1, 1, false, i486, 16, 15, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
+    {"i586", "i386 i386-krnl i386-windows", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
+    {"i686", "i386 i386-krnl i386-windows", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"k6", "i386 i386-krnl i386-windows", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
+    {"atom", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"atom", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"bulldozer", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"x86-64-v2", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v3", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx2,f16c,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v4", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx512,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc ppc-krnl", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc ppc-krnl", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     // POWER4 and 970 fetch aligned 8-word blocks (970FX User's Manual 1.7, 6.1 and

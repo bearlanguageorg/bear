@@ -232,6 +232,22 @@ enum Op : u16 {
   VFMACC_VV,   // d, d, a, b: d += a * b; imm: negated product (1), addend (2)
   VFMACC_VF,   // d, d, rs1 (fp), vs2: d += rs1 * vs2; imm: same
   VFWMACC_VV,  // Zvfh widening f16->f32: d, d, a, b under SEW 16; imm: same
+  VMACC_VV,    // d, d, vs1, vs2: d += vs1 * vs2
+  VMACC_VX,    // d, d, rs1, vs2: d += rs1 * vs2
+  VNMSAC_VV,   // d, d, vs1, vs2: d -= vs1 * vs2
+  VNMSAC_VX,   // d, d, rs1, vs2: d -= rs1 * vs2
+  VWADDU_VV,   // d, vs2, vs1: widening unsigned add (early def)
+  VWADD_VV,    // d, vs2, vs1: widening signed add (early def)
+  VWSUBU_VV,   // d, vs2, vs1: widening unsigned sub (early def)
+  VWSUB_VV,    // d, vs2, vs1: widening signed sub (early def)
+  VWMULU_VV,   // d, vs2, vs1: widening unsigned mul (early def)
+  VWMULU_VX,   // d, vs2, rs1: widening unsigned mul (early def)
+  VWMUL_VV,    // d, vs2, vs1: widening signed mul (early def)
+  VWMUL_VX,    // d, vs2, rs1: widening signed mul (early def)
+  VWMACCU_VV,  // d, d, vs1, vs2: widening unsigned mac
+  VWMACCU_VX,  // d, d, rs1, vs2: widening unsigned mac
+  VWMACC_VV,   // d, d, vs1, vs2: widening signed mac
+  VWMACC_VX,   // d, d, rs1, vs2: widening signed mac
   VMV_V_X,
   VFMV_V_F,  // d, scalar
   VMV1R_V,   // d, s; imm = registers - 1 (whole group, any vl)
@@ -264,6 +280,7 @@ enum Op : u16 {
   VFWCVT_F_F,
   VFNCVT_F_F,  // Zvfhmin: d, s under the narrower SEW
   VNSRL_WI,
+  VNCLIPU_WI,
   VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
   VMSLT_VX,
   VMSLE_VV,
@@ -377,35 +394,6 @@ extern const OpInfo info[];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
   m.op = op;
@@ -423,20 +411,7 @@ inline MInst mU(u16 op, u32 rd, i64 imm) {
   m.imm = imm;
   return m;
 }
-inline MInst mMV(u32 rd, u32 rs) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = rs;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 rd, u32 rs) { return mI(P_MV, rd, rs, 0); }
 
 // auipc and addi, jalr, a load (I-type low part) or a store (S-type), or a 4-byte jal
 enum RelKind : u16 { REL_PCREL_PAIR,
@@ -483,7 +458,9 @@ struct RISCV : Target {
     return true;
   }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
-  bool earlyDef(const MInst& m) override { return m.op >= VZEXT_VF2 && m.op <= VNSRL_WI; }
+  bool earlyDef(const MInst& m) override {
+    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX);
+  }
   bool remat(const MInst& m) override {
     return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO) || m.op == FLI);
   }

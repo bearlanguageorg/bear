@@ -218,12 +218,14 @@ struct JParser {
                 s.push('\t');
             } else if e == 'u' {
                 i32 cp = hex4();
-                if cp >= 0xd800 && cp <= 0xdbff {
-                    if i + 2 <= n && p[i] == '\\' && p[i + 1] == 'u' {
-                        i += 2;
-                        i32 lo = hex4();
-                        if (lo >= 0xdc00 && lo <= 0xdfff)
-                            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                if cp >= 0xd800 && cp <= 0xdbff && i + 2 <= n && p[i] == '\\' && p[i + 1] == 'u' {
+                    i += 2;
+                    i32 lo = hex4();
+                    if lo >= 0xdc00 && lo <= 0xdfff {
+                        cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                    } else {
+                        push_utf8(&s, cp);
+                        cp = lo;
                     }
                 }
                 push_utf8(&s, cp);

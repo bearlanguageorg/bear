@@ -137,8 +137,10 @@ void placeBlocks(MFunc& f, Target& T) {
   if (!known || nb < 3)
     return;
   Vec<i32> idom;
+  Vec<u32> domIn, domOut;
   Vec<Vec<u32>> preds, loops;
   blockDominators(f, idom);
+  blockDomTour(idom, domIn, domOut);
   blockPreds(f, preds);
   naturalLoops(idom, preds, loops);
   auto w = [&](u32 b, u32 k) {
@@ -177,7 +179,7 @@ void placeBlocks(MFunc& f, Target& T) {
   for (u32 b = 0; b < nb; b++)
     for (u32 k = 0; k < to[b].n && !skip[b]; k++) {
       u32 s = to[b][k];
-      if (s != b && s && !table[s] && !skip[s] && !blockDominates(idom, s, b))
+      if (s != b && s && !table[s] && !skip[s] && !blockDominates(domIn, domOut, s, b))
         es.push(Edge{w(b, k) * (to[b].n == 1 ? 2 : 1), b, s, es.n});
     }
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
@@ -1077,6 +1079,10 @@ Target* targetByName(const std::string& name) {
     return targetI386();
   if (name == "i386-krnl")
     return targetI386Krnl();
+  if (name == "x86-64-windows")
+    return targetX86_64Windows();
+  if (name == "i386-windows")
+    return targetI386Windows();
   if (name == "ppc64")
     return targetPPC64();
   if (name == "ppc64be")

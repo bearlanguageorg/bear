@@ -165,6 +165,10 @@ enum class Op : u8 {
   // lanes into one of S byte lanes (a low half, b high half); aux 1: lanes
   // fit signed 8 * S bits
   VNarrow,
+  // VDotB(v0[, v1], coeff) (VC_DOTB): weighted byte dot-product of interleaved
+  // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
+  // signed; aux 1: coeff unsigned, v signed (biased by 0x80)
+  VDotB,
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -258,7 +262,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
-  bool ptr = false;  // Eq, Ne: of pointers (branch probabilities)
+  bool ptr = false;  // Eq, Ne: of pointers; VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
@@ -270,10 +274,18 @@ struct Inst {
   u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;        // source statement, for debug line tables
   Vec<u8> argTy;  // after legalization: Call argument types before the split
-  Block* tgt[2] = {nullptr, nullptr};
-  Inst* fwd = nullptr;  // replacement of a removed phi
+  union {
+    Block* tgt[2] = {nullptr, nullptr};
+    Inst* fwd;  // replacement of a removed phi (never a terminator)
+  };
 };
 static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
+inline bool hasRealUser(const Inst* i) {
+  for (const Inst* u : i->users)
+    if (!u->dead && u->op != Op::DbgValue)
+      return true;
+  return false;
+}
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {
@@ -286,8 +298,6 @@ struct Block {
   bool reachable = false;
   bool rem = false;    // a remainder loop's block (vector, unrolled loops): not unrolled
   Vec<double> weight;  // -O1 layout: each successor edge's estimated frequency
-  Vec<Inst*> defs;
-  Vec<std::pair<u32, Inst*>> incomplete;
   Inst* term() {
     if (!insts.n)
       return nullptr;
@@ -383,7 +393,8 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_PA64,
                      CC_AVR,
                      CC_I386,
-                     CC_BFIN };
+                     CC_BFIN,
+                     CC_MS_X64 };
 
 struct IRFunc {
   Sym name = 0;
@@ -413,6 +424,7 @@ struct IRFunc {
   u32 domBlocks = 0;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
+  bool cConv = false;     // 'fn cdecl': the C convention where the default is another
   bool sret = false;      // the result through memory, the first argument its address
   Vec<InlineSite> sites;  // Loc::site - 1
 };
@@ -570,6 +582,7 @@ enum VecCap : u32 {
   VC_UMIN = 1u << 24,    // UMin, UMax of integer lanes
   VC_NARROW = 1u << 25,  // VNarrow into these integer lanes from double-width lanes
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
+  VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
@@ -726,6 +739,9 @@ struct IRModule {
   Vec<u8> escapes;                  // by global: its address may be in other hands (escapeAnalysis)
   Vec<CallSig> sigs;                // signatures of indirect calls
   const char* syscallFn = nullptr;  // Target::syscallFn
+  const char* argsFn = nullptr;     // Target::argsFn
+  bool pe = false;                  // Target::pe
+  Vec<Sym> imports;                 // pe: the functions system calls name, "dll!function"
   i32 ehFrame = -1;                 // the global of the frame table (eh_frame()), -1 none
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool balance = false;             // sums as balanced trees (wide in-order issue)
@@ -762,7 +778,7 @@ inline bool isPure(Op o) {
   default: return true;
   }
 }
-inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol; }
+inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol && !((i->op == Op::Clz || i->op == Op::Ctz) && i->sign); }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
@@ -818,6 +834,8 @@ bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv, u8 cs =
     return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
   return classesAlias(M, cs, cl);
 }
+// block ids become positions; ensures f->rpo, f->domOrder, f->domIdom are fresh
+void ensureDominators(IRFunc* f);
 // block ids become positions; rpo in reverse postorder, order[id] its
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);

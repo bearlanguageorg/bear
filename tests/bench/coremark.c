@@ -2,7 +2,7 @@
 // port; no CoreMark scores) against EEMBC's C sources (tests/bench/coremark,
 // bench.h's builds): each build must give EEMBC's known CRCs of the 2K
 // performance and validation runs, and the C -O2 build's final CRC; then
-// iterations per second of the performance run, best of BENCH_RUNS; argv[1] names
+// iterations per second of the performance run; argv[1] names
 // the rivr build, argv[2] "c" adds the C rows
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
@@ -33,8 +33,9 @@ int main(int argc, char** argv) {
     }
   if (c) printf("%-22s %10s  (CoreMark workloads, a port: no CoreMark scores)\n", "", "iter/s");
   for (int m = 0; m < (c ? NBUILDS : 1); m++) {
-    double t = BEST(impls[m].run(0, 0, 0x66, ITER, out));
-    printf("%-22s %10.0f\n", impls[m].name, ITER / t);
+    struct Timing t = MEASURE(ITER, n, TIMED(impls[m].run(0, 0, 0x66, n, out)));
+    printf("%-22s %10.0f\n", impls[m].name, 1 / t.seconds);
+    stats(&t, 1);
   }
   return 0;
 }

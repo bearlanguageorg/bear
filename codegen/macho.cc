@@ -44,7 +44,7 @@ enum {
   LC_DYLD_CHAINED_FIXUPS = 0x80000034u,
 };
 
-enum {
+enum : u32 {
   S_REGULAR = 0x0u,
   S_ZEROFILL = 0x1u,
   S_ATTR_PURE_INSTRUCTIONS = 0x80000000u,

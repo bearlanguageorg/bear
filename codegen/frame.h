@@ -35,7 +35,8 @@ inline MInst cfiRestore(MInst m, u32 dwarfReg) {
 // region and enters it again (every block it reaches is one it dominates)
 // and it lies in no loop, else in the first of its dominators that holds
 // this, at worst the entry.
-inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) {
+inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const Vec<u32>* domIn = nullptr,
+                     const Vec<u32>* domOut = nullptr) {
   u32 n = f.blocks.n;
   i32 s = -1;
   for (u32 b = 0; b < n; b++) {
@@ -47,7 +48,7 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need) 
     }
     // the nearest common dominator of s and b
     u32 x = (u32)s;
-    while (!blockDominates(idom, x, b))
+    while (domIn ? !blockDominates(*domIn, *domOut, x, b) : !blockDominates(idom, x, b))
       x = (u32)idom[x];
     s = (i32)x;
   }
@@ -154,8 +155,10 @@ inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
 template <class F>
 void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>& need, F epilogue) {
   Vec<i32> idom;
+  Vec<u32> domIn, domOut;
   blockDominators(f, idom);
-  u32 s = savePoint(f, idom, need), nb = f.blocks.n;
+  blockDomTour(idom, domIn, domOut);
+  u32 s = savePoint(f, idom, need, &domIn, &domOut), nb = f.blocks.n;
   MBlock& e = f.blocks[s];
   u32 line = f.line, file = f.file;
   if (s)
@@ -174,7 +177,7 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>
   Vec<MInst> epi;
   for (u32 b = 0; b < nb; b++) {
     MBlock& mb = f.blocks[b];
-    if (!blockDominates(idom, s, b))
+    if (!blockDominates(domIn, domOut, s, b))
       continue;
     for (u32 k = 0; k < mb.insts.n; k++) {
       if ((mb.insts[k].op != retOp && mb.insts[k].op != tailOp) || (mb.insts[k].flags & MF_DBG))
@@ -200,9 +203,9 @@ void insertFrame(MFunc& f, Vec<MInst>& pro, u16 retOp, u16 tailOp, const Vec<u8>
   if (!s)
     return;
   for (u32 b = 0; b < nb; b++)
-    f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s                   ? FA_SAVE
-                                       : blockDominates(idom, s, b) ? FA_IN
-                                                                    : FA_OUT);
+    f.frameAt.push(idom[b] < 0 ? FA_NONE : b == s                            ? FA_SAVE
+                                       : blockDominates(domIn, domOut, s, b) ? FA_IN
+                                                                             : FA_OUT);
   // the events from the entry state to the body's and back
   auto events = [](const Vec<MInst>& seq, Vec<CfiEvent>& out) {
     for (const MInst& m : seq) {

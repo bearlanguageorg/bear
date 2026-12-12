@@ -638,11 +638,9 @@ fn bool do_global(*Ed ed, *Reader in, *Writer w, isize a1, isize a2, Str rest, b
     if (re.error() >= 0)
         return false;
 
-    Str subcmd = rest.from(pos);
-    if subcmd.n == 0 {
-        Str pcmd("p");
-        subcmd = pcmd;
-    }
+    String subcmd;
+    Str tail = rest.from(pos);
+    subcmd.assign(if (tail.n > 0) tail else Str("p"));
 
     for (isize i = 0; i < ed.last(); i += 1)
         ed.lines.at(i).mark = false;
@@ -666,7 +664,7 @@ fn bool do_global(*Ed ed, *Reader in, *Writer w, isize a1, isize a2, Str rest, b
         if (found < 0)
             break;
         ed.dot = found;
-        if !exec_cmd(ed, in, w, subcmd) {
+        if !exec_cmd(ed, in, w, subcmd.view()) {
             ed.in_global = false;
             return false;
         }

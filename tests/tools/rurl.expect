@@ -31,7 +31,7 @@ hello world
 hello world
 == GET -f /404
 -- exit 22
-E: curl: (22) The requested URL returned error: 404
+E: rurl: (22) The requested URL returned error: 404
 == GET -fs /404
 -- exit 22
 == GET -L /redir
@@ -78,7 +78,7 @@ pong
 cmp ok
 == H2 GET -f /404
 -- exit 22
-E: curl: (22) The requested URL returned error: 404
+E: rurl: (22) The requested URL returned error: 404
 == H2 GET -L /redir
 -- exit 0
 hello h2
@@ -103,7 +103,7 @@ hello world
 hello world
 == FTP bad auth
 -- exit 67
-E: curl: FTP login failed: 530 Login incorrect
+E: rurl: FTP login failed: 530 Login incorrect
 == FTP -I -v SIZE
 -- exit 0
 Content-Length: 12
@@ -121,7 +121,7 @@ E: > QUIT
 E: < 221 Goodbye
 == FTP 550
 -- exit 78
-E: curl: FTP error: 550 No such file
+E: rurl: FTP error: 550 No such file
 == TFTP RRQ small
 -- exit 0
 hello world
@@ -139,10 +139,10 @@ cmp ok
 cmp ok
 == TFTP ERROR
 -- exit 68
-E: curl: TFTP error (1): File not found
+E: rurl: TFTP error (1): File not found
 == help
 -- exit 0
-Usage: curl [OPTION]... URL
+Usage: rurl [OPTION]... URL
 Transfer a URL over HTTP, HTTPS, FTP, or TFTP.
 
 Mandatory arguments to long options are mandatory for short options too.
@@ -170,8 +170,8 @@ Mandatory arguments to long options are mandatory for short options too.
       --help                   display this help and exit
 == unsupported protocol
 -- exit 1
-E: curl: unsupported protocol: gopher://example.com/
+E: rurl: unsupported protocol: gopher://example.com/
 == missing url
 -- exit 1
-E: curl: no URL specified
-E: Try 'curl --help' for more information.
+E: rurl: no URL specified
+E: Try 'rurl --help' for more information.

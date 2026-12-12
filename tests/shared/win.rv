@@ -1,0 +1,41 @@
+// a rivr program loading tests/shared/lib.rv, a DLL (-shared), by its path:
+// main.c's checks of the exported functions and data
+fn usize need(isize dll, *u8 name) {
+    syscall("kernel32.dll!GetProcAddress", dll, name) as usize
+}
+
+fn isize main(isize argc, **u8 argv) {
+    isize dll = syscall("kernel32.dll!LoadLibraryA", argv[1]) as isize;
+    if dll == 0 {
+        printf("LoadLibrary: error %d\n", syscall("kernel32.dll!GetLastError") as u32);
+        return 1;
+    }
+    fn i64(i64, i64) apply = need(dll, "apply") as *u8 as fn i64(i64, i64);
+    fn i64(i64) applyPtr = need(dll, "applyPtr") as *u8 as fn i64(i64);
+    fn i64(i64) bump = need(dll, "bump") as *u8 as fn i64(i64);
+    fn i64() viaPtr = need(dll, "viaPtr") as *u8 as fn i64();
+    fn bool(*i64) same = need(dll, "same") as *u8 as fn bool(*i64);
+    fn f64(f64) scaled = need(dll, "scaled") as *u8 as fn f64(f64);
+    fn u8(i64) letter = need(dll, "letter") as *u8 as fn u8(i64);
+    fn i32() tableSum = need(dll, "tableSum") as *u8 as fn i32();
+    fn i64(i64, i64) classify = need(dll, "classify") as *u8 as fn i64(i64, i64);
+    *i64 counter = need(dll, "counter") as *i64;
+    **i64 counterPtr = need(dll, "counterPtr") as **i64;
+    **u8 name = need(dll, "name") as **u8;
+    *f64 factor = need(dll, "factor") as *f64;
+    *i32 table = need(dll, "table") as *i32;
+
+    printf("%d %d %d\n", apply(0, 21), apply(1, 7), apply(2, 5));
+    printf("%d\n", applyPtr(6));
+    *counter = 37;
+    i64 b = bump(5);
+    printf("%d %d %d\n", b, *counter, viaPtr());
+    **counterPtr = 3;
+    printf("%d %d\n", *counter, same(counter) as i64);
+    printf("%d %c%c %d\n", (scaled(2.0) * 100.0) as i64, letter(0), letter(3), tableSum());
+    table[2] = 30;
+    *factor = 4.0;
+    printf("%d %d\n", tableSum(), (scaled(1.0) * 100.0) as i64);
+    printf("%s %d %d %d\n", *name, classify(3, 2), classify(9, 0), classify(6, 1));
+    0
+}

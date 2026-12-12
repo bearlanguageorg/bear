@@ -1,8 +1,8 @@
 // rivr - SciMark 2.0 benchmark (lib/scimark.rv) against its C
 // kernels (tests/bench/scimark, bench.h's builds) on the default problems:
 // FFT of 1024, SOR 100 x 100, Monte Carlo, sparse 1000 x 1000 with 5000
-// nonzeros, LU 100 x 100; MFLOPS by SciMark's counts, best of BENCH_RUNS runs of a
-// fixed number of cycles, and the composite (their mean). The input data
+// nonzeros, LU 100 x 100; MFLOPS by SciMark's counts,
+// and the composite (their mean). The input data
 // comes from the C generator; each build's results must equal the C -O2
 // build's within 1e-10 (C builds may contract into fused multiply-adds);
 // argv[1] names the rivr build, argv[2] "c" adds the C rows
@@ -46,7 +46,8 @@ static double lua[LUN * LUN], lulu[LUN * LUN];
 static double *sorRows[SORN], *luA[LUN], *luLU[LUN];
 static int spcol[SPNZ], sprow[SPN + 1], pivot[LUN];
 // cycles per run, then SciMark's flops of one cycle
-static const int cycles[5] = {2000, 1000, 4000000, 4000, 200};
+static const int cycles[] = {2000, 1000, 4000000, 4000, 200};
+enum { KERNELS = COUNT(cycles) };
 
 static double flops(int k) {
   double n = FFTN, logn = 10;
@@ -146,14 +147,16 @@ int main(int argc, char** argv) {
   for (int m = 0; m < (c ? NBUILDS : 1); m++) {
     printf("%-22s", impls[m].name);
     double sum = 0;
-    for (int k = 0; k < 5; k++) {
-      memcpy(fftx, fft0, sizeof fftx);
-      double t = BEST(sink = (int64_t)run(&impls[m], k, cycles[k]));
-      double mf = flops(k) * cycles[k] / t / 1e6;
+    struct Timing times[KERNELS];
+    for (int k = 0; k < KERNELS; k++) {
+      times[k] = MEASURE(cycles[k], n, (memcpy(fftx, fft0, sizeof fftx),
+                                        TIMED(sink = (int64_t)run(&impls[m], k, n))));
+      double mf = flops(k) / times[k].seconds / 1e6;
       sum += mf;
       printf(" %8.0f", mf);
     }
-    printf(" %9.0f\n", sum / 5);
+    printf(" %9.0f\n", sum / KERNELS);
+    STATS(times);
   }
   return 0;
 }

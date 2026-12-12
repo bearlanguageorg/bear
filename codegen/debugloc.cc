@@ -13,6 +13,7 @@
 namespace {
 
 const u32 NOREG = UINT32_MAX;
+const u32 DBG_SPILL_KILL = UINT32_MAX;
 
 struct DLoc {
   u32 aux = 0;
@@ -128,10 +129,30 @@ struct Flow {
     }
   }
 
+  void killSpill(u32 slot, Vec<DLoc>& st, Vec<u32>* moved) {
+    for (u32 v = 0; v < nv; v++) {
+      DLoc& l = st[v];
+      if (!l.live())
+        continue;
+      bool dead = false;
+      for (u32 k = 0; k < l.pieces(); k++)
+        if (dbgKind(l.aux, k) == DK_SPILL && l.r[k] == slot)
+          dead = true;
+      if (dead) {
+        l = DLoc();
+        if (moved)
+          moved->push(v);
+      }
+    }
+  }
+
   void transfer(MBlock& b, Vec<DLoc>& st) {
     for (MInst& m : b.insts) {
       if (m.flags & MF_DBG) {
-        st[m.sym] = of(m);
+        if (m.sym == DBG_SPILL_KILL)
+          killSpill(m.r[0], st, nullptr);
+        else
+          st[m.sym] = of(m);
         continue;
       }
       kill(m, st, nullptr, true);
@@ -173,7 +194,7 @@ struct Flow {
   void run() {
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
-        if ((m.flags & MF_DBG) && m.sym + 1 > nv)
+        if ((m.flags & MF_DBG) && m.sym != DBG_SPILL_KILL && m.sym + 1 > nv)
           nv = m.sym + 1;
     if (!nv)
       return;
@@ -244,6 +265,13 @@ struct Flow {
       Vec<u32> moved;
       for (MInst& m : mb.insts) {
         if (m.flags & MF_DBG) {
+          if (m.sym == DBG_SPILL_KILL) {
+            moved.clear();
+            killSpill(m.r[0], st, &moved);
+            for (u32 v : moved)
+              res.push(marker(v, st[v], m));
+            continue;
+          }
           res.push(m);
           st[m.sym] = of(m);
           continue;
@@ -263,7 +291,63 @@ struct Flow {
   }
 };
 
+static bool isSpillWrite(Target& T, const MInst& m) {
+  for (u32 c = 0; m.nd == 1 && m.r[0] < NPHYS && c < RC_COUNT; c++) {
+    MInst l = T.spillLoad(m.r[0], m.sym, (u8)c);
+    if (m.op == l.op && m.nd == l.nd && m.nu == l.nu && m.imm == l.imm && m.aux == l.aux)
+      return false;
+  }
+  SchedInfo si;
+  T.schedInfo(m, si);
+  return !si.load || si.store;
+}
+
 }  // namespace
+
+void markSpillWrites(MFunc& f, Target& T) {
+  if (!f.slots.n)
+    return;
+  Vec<u8> hasDbg;
+  hasDbg.resize(f.slots.n);
+  bool any = false;
+  for (const MBlock& b : f.blocks)
+    for (const MInst& m : b.insts)
+      if (m.flags & MF_DBG)
+        for (u32 k = 0; k < dbgPieces(m); k++)
+          if (dbgKind(m, k) == DK_SPILL && m.r[k] < f.slots.n) {
+            hasDbg[m.r[k]] = 1;
+            any = true;
+          }
+  if (!any)
+    return;
+  for (MBlock& b : f.blocks) {
+    bool hit = false;
+    for (const MInst& m : b.insts)
+      if (!(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym < f.slots.n && hasDbg[m.sym]) {
+        hit = true;
+        break;
+      }
+    if (!hit)
+      continue;
+    Vec<MInst> out;
+    out.reserve(b.insts.n + 4);
+    for (const MInst& m : b.insts) {
+      out.push(m);
+      if (!(m.flags & MF_DBG) && (m.flags & MF_FRAME) && m.sym < f.slots.n && hasDbg[m.sym] && isSpillWrite(T, m)) {
+        MInst k;
+        k.op = OP_DBG;
+        k.flags = MF_DBG;
+        k.sym = DBG_SPILL_KILL;
+        k.r[0] = m.sym;
+        k.line = m.line;
+        k.file = m.file;
+        k.site = m.site;
+        out.push(k);
+      }
+    }
+    b.insts = std::move(out);
+  }
+}
 
 void debugLocations(MFunc& f, Target& T) {
   Flow fl(f, T);

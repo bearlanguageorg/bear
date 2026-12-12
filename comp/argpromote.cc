@@ -90,7 +90,7 @@ struct Promoter {
           if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x)
             return false;
           for (u32 j = 0; j < u->args.n; j++)
-            if (j != k && u->args[j] == x)
+            if (j != k && (u->args[j] == x || (u->args[j]->op == Op::Slot && u->args[j]->imm == s->imm)))
               return false;
         }
       }

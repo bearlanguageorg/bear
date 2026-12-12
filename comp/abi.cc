@@ -76,9 +76,14 @@ struct Abi {
   bool full = false;  // AVR: the rest goes on the stack
   u32 csize = 0;      // the C size of the scalar being placed, 0 unknown
 
-  Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {}
+  // Microsoft x64: stack arguments follow the home space of the four in registers
+  Abi(const IRModule& m, AbiSig& s) : M(m), sig(s) {
+    if (M.cc == CC_MS_X64)
+      st = 32;
+  }
 
-  u32 ngpr() const { return M.cc == CC_SYSV_X64 ? 6 : 8; }
+  u32 ngpr() const { return M.cc == CC_SYSV_X64 ? 6 : M.cc == CC_MS_X64 ? 4
+                                                                        : 8; }
   u32 nfpr() const { return M.cc == CC_ELFV2 ? 13 : 8; }
   static u32 words(u32 size) { return (size + 7) / 8; }
   // the words of an IR value after legalization
@@ -197,6 +202,17 @@ struct Abi {
       return;
     }
     switch (M.cc) {
+    // 1, 2, 4 or 8 bytes in an integer register, others as a pointer to a copy
+    case CC_MS_X64:
+      if (a.size > 8 || (a.size & (a.size - 1))) {
+        indirect(p);
+        return;
+      }
+      if (a.size) {
+        p.pieces.push(piece(IT_W, (u8)a.size, false, 0));
+        place(false);
+      }
+      return;
     case CC_SYSV_X64: {
       u32 ni = 0, nf = 0;
       if (a.size <= 16)
@@ -717,6 +733,14 @@ struct Abi {
   }
   // the next register of a class, else a stack word
   void place(bool fp) {
+    // Microsoft x64: an argument's position selects the register of either class
+    if (M.cc == CC_MS_X64) {
+      if (g < ngpr())
+        loc(sig.locs, false, fp, g++, 0);
+      else
+        stackSlot(8, fp);
+      return;
+    }
     if (fp ? fr < nfpr() : g < ngpr()) {
       loc(sig.locs, false, fp, fp ? fr++ : g++, 0);
       return;
@@ -938,6 +962,14 @@ struct Abi {
       x64Classes(a, p, ni, nf);
       return true;
     }
+    // Microsoft: 1, 2, 4 or 8 bytes in rax, on i386 in eax and edx
+    case CC_MS_X64:
+    case CC_I386:
+      if ((M.cc == CC_I386 && !M.pe) || !a.size || a.size > 8 || (a.size & (a.size - 1)))
+        return false;
+      for (u32 k = 0; k < (a.size + M.wordBits / 8 - 1) / (M.wordBits / 8); k++)
+        p.pieces.push(piece(IT_W, a.size < M.wordBits / 8 ? (u8)a.size : (u8)(M.wordBits / 8), false, k * (M.wordBits / 8)));
+      return true;
     case CC_AAPCS64: {
       u32 s;
       if (u32 n = homogeneous(a, 4, s)) {
@@ -1085,6 +1117,10 @@ struct Abi {
                                                                          : i860                                           ? 12
                                                                          : i386 || bfin                                   ? 3
                                                                                                                           : 8;
+    // Microsoft x64: rax, rdx, rcx, r8, r9 and xmm0-xmm3
+    u32 maxf = M.cc == CC_MS_X64 ? 4 : 8;
+    if (M.cc == CC_MS_X64)
+      maxi = 5;
     bool vfpOk = true, fits = true;
     for (const AbiLeaf& l : a.leaves) {
       if (l.kind == AK_FLOAT) {
@@ -1103,7 +1139,7 @@ struct Abi {
     return fits && ni <= maxi && nf <= (m68k ? 2u : i860      ? 4u
                                                 : avr || bfin ? 0u
                                                 : i386        ? 1u
-                                                              : 8u) &&
+                                                              : maxf) &&
            vfpOk;
   }
   void run(const Vec<AbiArg>& params, const AbiArg& ret) {
@@ -1112,7 +1148,7 @@ struct Abi {
       if (!(ret.multi ? retMulti(ret, sig.ret) : retAggregate(ret, sig.ret))) {
         sig.ret.pieces.clear();
         sig.sret = true;
-        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386;
+        sig.retPtr = M.cc == CC_SYSV_X64 || M.cc == CC_MS_X64 || M.cc == CC_O32 || M.cc == CC_N64 || M.cc == CC_I860 || M.cc == CC_I386;
         if (M.cc == CC_I386)
           sig.pop = 4;
         sig.locFirst.push(sig.locs.n);
@@ -1181,6 +1217,9 @@ struct Abi {
       sig.argStack = g > 3 ? 4 * g : 12;
     else
       sig.argStack = st;
+    // i386 Windows: stdcall, the callee pops its arguments (as MSVC's /Gz)
+    if (M.cc == CC_I386 && M.pe)
+      sig.pop = sig.argStack;
     // result words: integers and floats in their result registers; a pair's
     // low word first, in the higher register on big endian; SPARC numbers
     // singles (doubles in even pairs), V9 aggregates by offset; SH-4 too
@@ -1191,13 +1230,12 @@ struct Abi {
     if (sig.retPtr)
       loc(sig.rets, false, false, ri++, 0);
     // AVR: rivr's several results in r24, r22, r20, r18, the others' words
-    // in 2, 4 or 8 bytes ending at r25
+    // in 2, 4, 6 or 8 bytes ending at r25
     if (M.cc == CC_AVR) {
       u32 n = 0;
       for (AbiPiece& x : sig.ret.pieces)
         n += pieceWords(x.ty);
-      u32 b = n == 1 ? 2 : n == 2 ? 4
-                                  : 8;
+      u32 b = 2 * n;
       for (u32 k = 0; k < n; k++)
         loc(sig.rets, false, false, ret.multi ? 12 - k : (26 - b) / 2 + k, 0);
       return;
@@ -1245,7 +1283,7 @@ void i386Regparm(IRModule& M) {
         if (!i->dead && i->op == Op::Func && (u32)i->imm < M.funcs.n)
           esc[(u32)i->imm] = 1;
   for (IRFunc* f : M.funcs) {
-    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) || esc[f->index] || f->sret || f->abi.pop || !f->abi.locs.n)
+    if (f->exported || !f->blocks.n || (M.hasMain && f->index == M.mainIdx) || esc[f->index] || f->sret || (f->abi.pop && !M.pe) || !f->abi.locs.n)
       continue;
     CallSig& sig = f->abi;
     Vec<u32> sz;
@@ -1265,5 +1303,6 @@ void i386Regparm(IRModule& M) {
       }
     }
     sig.argStack = st;
+    sig.pop = 0;
   }
 }

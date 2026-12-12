@@ -394,6 +394,7 @@ struct Func {
   u32 index = 0;
   bool used = false;
   bool inlineHint = false;   // 'inline fn'
+  bool cConv = false;        // 'fn cdecl'
   bool pub = false;          // exported, visible in every file
   Func* nextSame = nullptr;  // other functions of the name, in other files
   Vec<Var*> vars;

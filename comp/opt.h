@@ -35,7 +35,7 @@ struct Opt {
   template <class Arg>
   u32 widthOf(Inst* x, Arg arg) {
     u32 W = M.wordBits;
-    auto bitsOf = [](u64 v) { u32 n = 0; while (v) { v >>= 1; n++; } return n; };
+    auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
     auto cap = [&](u32 n) { return n < W ? n : W; };
     switch (x->op) {
     case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
@@ -70,6 +70,8 @@ struct Opt {
     case Op::BitRev:
     case Op::Clmul:
     case Op::ClmulH: return (u32)x->imm < W ? (u32)x->imm : W;
+    case Op::RotL:
+    case Op::RotR: return (u32)x->imm && (u32)x->imm < W ? (u32)x->imm : W;
     case Op::Clz:
     case Op::Ctz:
     case Op::Popcnt: return bitsOf((u64)x->imm);
@@ -96,12 +98,25 @@ struct Opt {
         return a > c ? a - c : 0;
       }
       return W;
+    case Op::ShrA:
+      if (arg(0) < W && isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+        u32 a = arg(0), c = (u32)x->args[1]->imm;
+        return a > c ? a - c : 0;
+      }
+      return W;
     case Op::Shl:
       if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
         return cap(arg(0) + (u32)x->args[1]->imm);
       return W;
     case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
-    case Op::RemU: return x->imm ? (u32)x->imm : W;
+    case Op::RemU: {
+      u32 r = x->imm ? (u32)x->imm : W, a = arg(0), b = arg(1);
+      if (a < r)
+        r = a;
+      if (b < r)
+        r = b;
+      return r;
+    }
     case Op::Load:
     case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
     case Op::Phi: {
@@ -123,39 +138,45 @@ struct Opt {
   u32 signWidthOf(Inst* x, Arg arg, u32 u) {
     u32 W = M.wordBits;
     auto max = [](u32 a, u32 b) { return a > b ? a : b; };
-    u32 a = x->args.n ? arg(0) : W, c = x->args.n > 1 ? arg(1) : W, n = W;
-    i64 sh = x->args.n > 1 && isC(x->args[1]) && (u64)x->args[1]->imm < W ? x->args[1]->imm : -1;
+    u32 n = W;
     switch (x->op) {
     case Op::Const: {
       u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-      n = 1;
-      for (; v; v >>= 1)
-        n++;
+      n = v ? 65u - (u32)__builtin_clzll(v) : 1u;
       break;
     }
-    case Op::SExt: n = a < x->imm ? a : (u32)x->imm; break;
+    case Op::SExt: {
+      u32 a = arg(0);
+      n = a < x->imm ? a : (u32)x->imm;
+      break;
+    }
     case Op::Load:
     case Op::Arg:
       if (x->size && x->size * 8u < W)
         n = x->size * 8u + !x->sign;
       break;
     case Op::Add:
-    case Op::Sub: n = max(a, c) + 1; break;
+    case Op::Sub: n = max(arg(0), arg(1)) + 1; break;
     case Op::Neg:
-    case Op::Abs: n = a + 1; break;
-    case Op::Not: n = a; break;
-    case Op::Mul: n = a + c; break;
+    case Op::Abs: n = arg(0) + 1; break;
+    case Op::Not: n = arg(0); break;
+    case Op::Mul: n = arg(0) + arg(1); break;
     case Op::And:
     case Op::Or:
     case Op::Xor:
     case Op::SMin:
     case Op::SMax:
     case Op::UMin:
-    case Op::UMax: n = max(a, c); break;
-    case Op::Shl: n = sh >= 0 ? a + (u32)sh : W; break;
+    case Op::UMax: n = max(arg(0), arg(1)); break;
+    case Op::Shl:
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
+        n = arg(0) + (u32)x->args[1]->imm;
+      break;
     case Op::ShrA:
-      n = sh < 0 ? W : a > sh ? a - (u32)sh
-                              : 1;
+      if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+        u32 a = arg(0), sh = (u32)x->args[1]->imm;
+        n = a > sh ? a - sh : 1;
+      }
       break;
     case Op::Select: n = max(arg(1), arg(2)); break;
     case Op::Phi:
@@ -173,8 +194,9 @@ struct Opt {
   // known unsigned and signed widths of the words of f, cached by irEpoch
   // (optimistic fixpoint over RPO for wtab, single RPO pass for stab)
   Vec<u8> wtab, stab;
-  u64 wEpoch = 0, sEpoch = 0;
-  u64 narrowEpoch = 0, narrowCfgEpoch = 0;
+  u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
+  u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
+  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   void knownWidths();
   void signWidths();
@@ -196,10 +218,13 @@ struct Opt {
   Vec<u32> fedAt, seenAt;  // stamps: the phis a root feeds within an iteration
   Vec<u32> treeAt;         // stamps: the operations of the current tree
   Vec<u64> height;         // by id: of the current tree's operations
+  Vec<u64> fedMemo;        // by id: tree stamp, the depths found unfed from and fed up to
+  Vec<i32> outerLoop;      // by block id: the outermost loop's header, -1 none
   u32 stamp = 0, tree = 0;
   u64 rankOf(Inst* x);
   Inst* emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
   void ranks();
+  void outerLoops();
   void feeds(Inst* r, Vec<Inst*>& wl);
   // x is an inner node of r's tree: of its operation, its one user in the tree
   static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && realUsers(x) == 1; }
@@ -262,13 +287,14 @@ struct Opt {
   void mergeConditions();
   void mergeBlocks();
   void forward(const Vec<u8>* only = nullptr);
-  void collapsePhiBlocks();
+  bool collapsePhiBlocks();
 
   // --- dominator based common subexpression elimination ---
 
   Vec<Block*> rpo;
-  Vec<i32> order, idom;   // by block id
-  Vec<Vec<Block*>> kids;  // dominator tree
+  Vec<i32> order, idom;        // by block id
+  Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
+  Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree
   u64 domEpoch = 0;
   void dominators();
 
@@ -284,7 +310,9 @@ struct Opt {
   void cseBlock(Block* b);
   void cse();
 
-  bool dominates(Block* a, Block* b) { return irDominates(idom, a, b); }
+  bool dominates(Block* a, Block* b) {
+    return a == b || (domIn[a->id] <= domIn[b->id] && domIn[b->id] < domOut[a->id]);
+  }
 
   // --- code hoisting ---
 
@@ -316,37 +344,83 @@ struct Opt {
   // (Braun et al., "Simple and Efficient Construction of SSA Form").
   struct Repair {
     Opt& o;
-    u8 ty;
+    u8 ty = 0;
     Vec<Inst*> end, phi;  // by block id: value at the end, phi at the entry
-    Vec<u8> def;
+    Vec<u32> endGen, phiGen, defGen;
+    Vec<Inst*> us;
+    Vec<u32> seen;
+    Vec<Block*> chain;
+    u32 gen = 0, seenGen = 0;
+    bool numbered = false;
     Inst* none = nullptr;  // the value before any definition, if there is one
     Inst* dead = nullptr;  // the value in blocks left unreachable, if any
-    Repair(Opt& op, u8 t) : o(op), ty(t) {
+    explicit Repair(Opt& op) : o(op) {}
+    Repair(Opt& op, u8 t) : o(op) { reset(t); }
+    void reset(u8 t) {
+      ty = t;
+      none = nullptr;
+      dead = nullptr;
       u32 n = o.f->blocks.n;
-      for (u32 k = 0; k < n; k++)
-        o.f->blocks[k]->id = k;
-      end.resize(n);
-      phi.resize(n);
-      def.resize(n);
+      if (!numbered) {
+        for (u32 k = 0; k < n; k++)
+          o.f->blocks[k]->id = k;
+        numbered = true;
+      }
+      if (end.n < n) {
+        end.resize(n);
+        phi.resize(n);
+        endGen.resize(n);
+        phiGen.resize(n);
+        defGen.resize(n);
+      }
+      if (!++gen) {
+        endGen.fill(0);
+        phiGen.fill(0);
+        defGen.fill(0);
+        gen = 1;
+      }
+    }
+    Inst* getEnd(u32 id) const { return endGen[id] == gen ? end[id] : nullptr; }
+    Inst* getPhi(u32 id) const { return phiGen[id] == gen ? phi[id] : nullptr; }
+    bool isDef(u32 id) const { return defGen[id] == gen; }
+    void setEnd(u32 id, Inst* v) {
+      end[id] = v;
+      endGen[id] = gen;
+    }
+    void setPhi(u32 id, Inst* v) {
+      phi[id] = v;
+      phiGen[id] = gen;
     }
     void define(Block* b, Inst* v) {
-      end[b->id] = v;
-      def[b->id] = 1;
+      setEnd(b->id, v);
+      defGen[b->id] = gen;
     }
     void subst(Inst* old, Inst* nw) {
-      for (Inst*& e : end)
-        if (e == old)
-          e = nw;
+      for (u32 k = 0; k < end.n; k++)
+        if (endGen[k] == gen && end[k] == old)
+          end[k] = nw;
     }
-    Inst* atEnd(Block* b) { return end[b->id] ? end[b->id] : atEntry(b); }
+    Inst* atEnd(Block* b) {
+      Inst* v = getEnd(b->id);
+      return v ? v : atEntry(b);
+    }
     Inst* atEntry(Block* b) {
-      Vec<Block*> chain;
+      u32 base = chain.n;
       Inst* v = nullptr;
       Block* at = b;
       while (at->preds.n == 1) {
         Block* p = at->preds[0];
-        if (end[p->id]) {
-          v = end[p->id];
+        if (Inst* e = getEnd(p->id)) {
+          v = e;
+          break;
+        }
+        if (p == b || chain.n - base >= o.f->blocks.n) {
+          if (dead)
+            v = dead;
+          else if (!none)
+            fatal("internal: SSA repair without a reaching definition");
+          else
+            v = none;
           break;
         }
         chain.push(p);
@@ -361,7 +435,8 @@ struct Opt {
           v = none;
       }
       if (!v) {
-        if (!phi[at->id]) {
+        Inst* ph = getPhi(at->id);
+        if (!ph) {
           Inst* x = o.M.A.make<Inst>();
           x->op = Op::Phi;
           x->ty = ty;
@@ -369,37 +444,75 @@ struct Opt {
           x->bb = at;
           x->loc = at->insts.n ? at->insts[0]->loc : Loc();
           at->insts.insert(0, x);
-          phi[at->id] = x;
-          if (!def[at->id])
-            end[at->id] = x;
+          setPhi(at->id, x);
+          if (!isDef(at->id))
+            setEnd(at->id, x);
           for (Block* p : at->preds)
             addArg(x, atEnd(p));
+          ph = x;
         }
-        v = phi[at->id];
+        v = ph;
       }
-      for (Block* c : chain)
-        end[c->id] = v;
-      if (at != b && !def[b->id] && b->preds.n == 1)
-        end[b->id] = v;
+      for (u32 k = base; k < chain.n; k++)
+        setEnd(chain[k]->id, v);
+      chain.n = base;
+      if (at != b && !isDef(b->id) && b->preds.n == 1)
+        setEnd(b->id, v);
       return v;
     }
     // the uses of v outside the defining blocks and the blocks in skip
     void rewrite(Inst* v, const Vec<u8>* skip = nullptr) {
-      Vec<Inst*> us;
+      us.clear();
+      if (seen.n < o.f->nextId)
+        seen.resize(o.f->nextId);
+      if (!++seenGen) {
+        seen.fill(0);
+        seenGen = 1;
+      }
       for (Inst* u : v->users)
-        if (!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id])
+        if ((!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id]) && seen[u->id] != seenGen) {
+          seen[u->id] = seenGen;
           us.push(u);
+        }
+      if (v->op == Op::Const) {
+        if (v->bb == o.f->blocks[0])
+          return;
+        Inst* c = nullptr;
+        auto entryConst = [&]() -> Inst* {
+          if (!c) {
+            Block* e = o.f->blocks[0];
+            u32 at = 0;
+            while (at < e->insts.n && (e->insts[at]->op == Op::Arg || e->insts[at]->op == Op::Slot))
+              at++;
+            c = o.insertAt(e, at, Op::Const, v->ty, v->loc);
+            c->imm = v->imm;
+          }
+          return c;
+        };
+        for (Inst* u : us) {
+          if (u->dead)
+            continue;
+          if (u->op == Op::Phi) {
+            for (u32 k = 0; k < u->args.n; k++)
+              if (u->args[k] == v)
+                o.setArg(u, k, entryConst());
+          } else if (!isDef(u->bb->id)) {
+            o.swapArg(u, v, entryConst());
+          }
+        }
+        return;
+      }
       for (Inst* u : us) {
         if (u->dead || u->op == Op::Phi)
           continue;
-        if (def[u->bb->id])
+        if (isDef(u->bb->id))
           continue;
         Inst* r = atEntry(u->bb);
         if (r != v)
           o.swapArg(u, v, r);
       }
       for (Inst* u : us) {
-        if (u->dead || u->op != Op::Phi || phi[u->bb->id] == u)
+        if (u->dead || u->op != Op::Phi || getPhi(u->bb->id) == u)
           continue;
         for (u32 k = 0; k < u->args.n; k++) {
           if (u->args[k] != v)
@@ -419,7 +532,8 @@ struct Opt {
   struct Known {
     i64 slo, shi;  // signed, of the compare's width
     u64 ulo, uhi;
-    Vec<i64> ne;
+    i64 ne[18];
+    u32 nNe = 0;
   };
   struct Fact {
     Inst* c;
@@ -430,7 +544,10 @@ struct Opt {
   static bool cmpConst(Op op, Inst* a0, Inst* a1, Inst*& x, i64& c, bool& swapped);
   static bool holds(Op op, bool swapped, i64 v, i64 c);
   bool edgeDecides(Block* T, u32 k, Inst* q, i64& out);
-  bool decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& out);
+  bool decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i64& out, bool rev = false);
+  bool decides(const Vec<Fact>& fs, Op op, Inst* a0, Inst* a1, u32 imm, i64& out) {
+    return decides(fs.p, fs.n, op, a0, a1, imm, out, false);
+  }
   void dominatingConditions();
 
   // A block of phis and a few pure operations that ends in a branch its
@@ -592,34 +709,74 @@ struct Opt {
     Vec<Block*> blocks;
     Vec<u8> on;  // by block id
     Vec<i64> val;
-    Vec<u8> known;        // by instruction id
-    Vec<Vec<Inst*>> set;  // per path block: the values it made known
+    Vec<u8> known;       // by instruction id
+    Vec<Inst*> setVals;  // values made known along the path (mark-rolled back)
+    Vec<u32> canReachX;  // generation-stamped backward reachability to X
+    Vec<Inst*> map;      // scratch clone map (kept null between calls)
+    Repair repair;       // reused across dfaClone calls
+    u32 reachGen = 0;
     u32 insts = 0;
     Block* target = nullptr;
     Inst* state = nullptr;  // from a case edge: the switch's value, case
     i64 stateV = 0;
     bool stateGone = false;  // the path entered the state's phi again, unknown
     bool self = false;       // only paths back to the case they start in
+    explicit DfaPath(Opt& o) : repair(o) {}
   };
   bool dfaKnown(DfaPath& d, Inst* x, i64& v);
   void dfaSet(DfaPath& d, Inst* x, i64 v);
   bool dfaSearch(DfaPath& d, Block* from, Block* b, Block* X);
   void dfaClone(Block* P, DfaPath& d);
-  Vec<Block*> dfaMade;  // the copies this pass made
+  Vec<u8> dfaMade;  // by block id: the copies this pass made
   bool dfaThread() {
     u32 grown = 0, ops = 0;
     bool any = false;
-    dfaMade.clear();
+    dfaMade.resize(f->blocks.n);
+    if (f->blocks.n)
+      dfaMade.fill(0);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
     const u32 budget = ops * 2;
+    DfaPath d(*this);
+    auto clearOn = [&]() {
+      for (Block* blk : d.blocks)
+        d.on[blk->id] = 0;
+    };
+    auto clearKnown = [&]() {
+      d.blocks.clear();
+      for (Inst* x : d.setVals)
+        d.known[x->id] = 0;
+      d.setVals.clear();
+      d.insts = 0;
+      d.target = nullptr;
+      d.state = nullptr;
+      d.stateV = 0;
+      d.stateGone = false;
+      d.self = false;
+    };
+    Vec<Block*> switches;
+    for (Block* X : f->blocks) {
+      Inst* t = X->term();
+      if (t && t->op == Op::Switch && t->args[0]->op == Op::Phi)
+        switches.push(X);
+    }
+    if (!switches.n)
+      return false;
     for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++)
         f->blocks[k]->id = k;
-      for (u32 bi = 0; bi < f->blocks.n && !again; bi++) {
-        Block* X = f->blocks[bi];
+      if (d.on.n < f->blocks.n)
+        d.on.resize(f->blocks.n);
+      if (d.canReachX.n < f->blocks.n)
+        d.canReachX.resize(f->blocks.n);
+      if (d.val.n < f->nextId)
+        d.val.resize(f->nextId);
+      if (d.known.n < f->nextId)
+        d.known.resize(f->nextId);
+      for (u32 si = 0; si < switches.n && !again; si++) {
+        Block* X = switches[si];
         Inst* t = X->term();
         if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi)
           continue;
@@ -635,29 +792,44 @@ struct Opt {
               if (!seen)
                 web.push(a);
             }
+        bool haveReach = false;
         // a case edge whose path keeps the state: the case's own loop
         for (u32 k = 1; k < t->args.n && !again; k++) {
           Block* T = X->succs[k];
           u32 edges = 0;
           for (Block* x : X->succs)
             edges += x == T;
-          bool made = false;
-          for (Block* m : dfaMade)
-            made |= m == T;
-          if (edges != 1 || T == X || made)
+          if (edges != 1 || T == X || dfaMade[T->id])
             continue;
-          DfaPath d;
-          d.on.resize(f->blocks.n);
-          d.val.resize(f->nextId);
-          d.known.resize(f->nextId);
+          if (!haveReach) {
+            // backward BFS from X to prune self-loops that cannot reach X
+            if (!++d.reachGen) {
+              d.canReachX.fill(0);
+              d.reachGen = 1;
+            }
+            Vec<Block*>& bfs = scrBlocks;
+            bfs.clear();
+            d.canReachX[X->id] = d.reachGen;
+            bfs.push(X);
+            for (u32 q = 0; q < bfs.n; q++)
+              for (Block* p : bfs[q]->preds)
+                if (d.canReachX[p->id] != d.reachGen) {
+                  d.canReachX[p->id] = d.reachGen;
+                  bfs.push(p);
+                }
+            haveReach = true;
+          }
           d.state = t->args[0];
           d.stateV = t->args[k]->imm;
           d.self = true;
-          if (!dfaSearch(d, X, T, X) || grown + d.insts > budget)
-            continue;
-          grown += d.insts;
-          dfaClone(X, d);
-          again = any = changed = true;
+          bool found = dfaSearch(d, X, T, X);
+          clearOn();
+          if (found && grown + d.insts <= budget) {
+            grown += d.insts;
+            dfaClone(X, d);
+            again = any = changed = true;
+          }
+          clearKnown();
         }
         for (u32 w = 0; w < web.n && !again; w++) {
           Inst* phi = web[w];
@@ -669,16 +841,16 @@ struct Opt {
             Inst* pt = P->term();
             if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
               continue;
-            DfaPath d;
-            d.on.resize(f->blocks.n);
             d.on[P->id] = 1;
-            d.val.resize(f->nextId);
-            d.known.resize(f->nextId);
-            if (!dfaSearch(d, P, B, X) || grown + d.insts > budget)
-              continue;
-            grown += d.insts;
-            dfaClone(P, d);
-            again = any = changed = true;
+            bool found = dfaSearch(d, P, B, X);
+            d.on[P->id] = 0;
+            clearOn();
+            if (found && grown + d.insts <= budget) {
+              grown += d.insts;
+              dfaClone(P, d);
+              again = any = changed = true;
+            }
+            clearKnown();
           }
         }
       }
@@ -690,7 +862,7 @@ struct Opt {
   void deadSlots();
   static bool loadExtends(Inst* e);
   void narrowLoads();
-  void factorAddShifts();
+  bool factorAddShifts();
   Inst* clone(Inst* i, Block* b);
   Block* blockAfter(Block* after);
   Block* funnel(Block* H, const Vec<Block*>& ps);
@@ -711,9 +883,9 @@ struct Opt {
   enum : u8 { EV_NONE,
               EV_CONST,
               EV_ADDR };
-  EVal evalOf(Inst* x, const Vec<u8>& in, const Vec<EVal>& env, u32 depth = 0);
+  EVal evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env, u32 depth = 0);
   EVal add(EVal a, EVal b);
-  EVal evalInst(Inst* i, const Vec<u8>& in, const Vec<EVal>& env);
+  EVal evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env);
 
   // --- memory known at a loop's entry ---
 
@@ -744,13 +916,14 @@ struct Opt {
   bool recognizeCrc32();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
-  void splitCritical();
+  bool splitCritical();
   static bool passes(Inst* v, Inst* x, u32 depth = 0);
   bool separateNested(Block* H);
   bool rotateLoops();
   u32 needs(Inst* u, u32 k, u32 du);
   // signed widths cached in stab (signWidths)
-  void narrow();
+  void setZeroAbove();
+  void narrow(bool setZero = true);
   void splitPhis(const Vec<u8>& dem);
   bool narrowCompares();
   bool narrowDivisions();
@@ -761,7 +934,10 @@ struct Opt {
   // reached after an escaping use (flow sensitive: before it, no other code
   // holds the address); computed by loads() and the unrolling. By global:
   // its address escapes here now (transformations merge addresses in phis)
-  Vec<u8> slotEscapes, globalEscapes;
+  Vec<u8> slotEscapes;
+  static inline Vec<u32> globalEscapes;
+  static inline u32 globalEscSeq = 0;
+  u32 globalEscGen = 0;
   Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)]
   Vec<i32> slotBit;        // by slot: bit index in slotReachBits, -1 if none
   u32 slotReachW = 0;
@@ -774,7 +950,9 @@ struct Opt {
   void slotEscapeAnalysis();
   bool slotPrivateAt(u32 s, Block* b);
   bool privateObject(Inst* obj);
-  bool globalPrivate(u32 g) { return g < M.escapes.n && !M.escapes[g] && g < globalEscapes.n && !globalEscapes[g]; }
+  bool globalPrivate(u32 g) {
+    return globalEscGen && g < M.escapes.n && !M.escapes[g] && g < globalEscapes.n && globalEscapes[g] != globalEscGen;
+  }
   bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr, u8 cs = TC_ANY, u8 cl = TC_ANY);
   static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
@@ -784,7 +962,19 @@ struct Opt {
   bool forwards(Inst* l, Inst* s);
   bool forwardStore(Inst* l, Inst* s);
   void toExt(Inst* l, Inst* v);
-  void transferLoads(Block* b, Inst* const* ops, u32 nops, Vec<Inst*>& av, bool apply);
+  struct MemOp {
+    Inst* i;
+    Inst* obj;
+    Inst* base;
+    i64 off;
+    u32 size;
+    u8 tc;
+    bool ro, priv;
+  };
+  Vec<MemOp> scrMemOps;
+  Vec<u32> memOpIdx;
+  u64 memOpsEpoch = 0;
+  void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply);
   bool loads();
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
   bool loadPRE(bool haveAvail = false);
@@ -822,8 +1012,19 @@ struct Opt {
   }
   static void bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t);
   static bool sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w);
+  struct DseOp {
+    enum Kind : u8 { Call,
+                     VolObj,
+                     Store,
+                     ReadReach,
+                     LoadObj };
+    Inst* i;
+    u32 key;
+    Kind kind;
+    i64 lo, hi;
+  };
   Inst* accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes = nullptr);
-  void dseBlock(Block* b, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
+  void dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply);
   static bool bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi);
   bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
   void deadStoresTo();
@@ -867,11 +1068,20 @@ struct Opt {
   // branch at a loop's bottom; a loop chain from its testing header is
   // rotated, the header last); from the entry's chain on, the
   // next is the one the placed blocks reach by the heaviest edge.
-  Vec<i32> innermost;   // by block id: its innermost loop, -1 none
-  Vec<Vec<u8>> loopIn;  // per loop: its blocks
-  Vec<i32> loopOfHead;  // by block id: the loop it heads, -1 none
+  Vec<i32> innermost;        // by block id: its innermost loop, -1 none
+  Vec<Vec<u32>> loopBlocks;  // per loop: its block ids
+  Vec<i32> loopParent;       // per loop: enclosing loop, -1 none
+  Vec<i32> loopOfHead;       // by block id: the loop it heads, -1 none
   Vec<Vec<double>> prob;
-  bool inLoop(i32 l, Block* b) { return l >= 0 && loopIn[(u32)l][b->id]; }
+  bool inLoop(i32 l, u32 bid) const {
+    if (l < 0)
+      return false;
+    for (i32 cur = innermost[bid]; cur >= 0; cur = loopParent[(u32)cur])
+      if (cur == l)
+        return true;
+    return false;
+  }
+  bool inLoop(i32 l, Block* b) const { return inLoop(l, b->id); }
   static bool calls(Block* b);
   static bool stores(Block* b);
   static bool returns(Block* b);
@@ -884,8 +1094,11 @@ struct Opt {
   // which no exit is reached
   Vec<i32> ipdom;
   Vec<u32> pnum;
+  Vec<u32> pdomIn, pdomOut;
   void postDominators();
-  bool postdominates(Block* a, Block* b);
+  bool postdominates(Block* a, Block* b) const {
+    return pdomIn[a->id] < pdomIn[b->id] && pdomIn[b->id] < pdomOut[a->id];
+  }
   double branchProb(Block* b);
   void branchProbs();
   double edgeProb(Block* b, u32 k) { return prob[b->id][k]; }
@@ -911,7 +1124,9 @@ struct Opt {
   struct Loop {
     Block *H = nullptr, *P = nullptr;
     u32 pk = 0;
+    u64 cfgEpoch = 0;
     Vec<Block*> latches;
+    Vec<Block*> blocks;
     Vec<u8> in;
   };
   bool loopAt(Block* H, Loop& L);
@@ -1003,7 +1218,7 @@ struct Opt {
   static bool sameAddr(Inst* a, Inst* b);
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
   bool affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth = 0);
-  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, const Vec<u8>* flush = nullptr);
+  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
   bool unswitchLoops();
@@ -1014,6 +1229,7 @@ struct Opt {
     u8 ty;
     u32 c0, cn;  // chk[c0 ..] the cn accesses that may alias X
     u8 tc;       // the TypeClass of all accesses of X, else TC_ANY
+    u8 aux;      // misaligned flag OR'd across accesses of X
   };
   bool countedTest(const Loop& L, Inst*& i0, Inst*& n, bool& down);
 
@@ -1094,6 +1310,8 @@ struct Opt {
   Vec<Fact> scrFacts;
   Vec<HEnt> scrHEnts;
   Vec<Bytes> scrBytes, scrBytes2;
+  Vec<Vec<Bytes>> dseIn;
+  Vec<DseOp> dseOps;
   Vec<Vec<Inst*>> loadIn, loadOut;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool loadsStable = false;

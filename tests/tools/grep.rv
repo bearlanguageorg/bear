@@ -127,10 +127,21 @@ fn bool grep_fd(*Grep g, i64 fd, *u8 name, *Writer w) {
     } else {
         bool ctx = g.before > 0 || g.after > 0;
         *RingLine ring = null;
-        isize rcap = g.before as isize, rlen = 0, rpos = 0;
-        if rcap > 0 {
-            ring = alloc((rcap * sizeof(RingLine)) as i64) as *RingLine;
-            mem_set(ring as *u8, 0, rcap * sizeof(RingLine));
+        isize rcap = 0, rlen = 0, rpos = 0;
+        if g.before > 0 {
+            usize max_cap = (~0 as usize >> 1) / sizeof(RingLine) as usize;
+            if g.before as u64 > max_cap as u64 {
+                fprintf(stderr, "grep: memory exhausted\n");
+                exit(2);
+            }
+            rcap = g.before as isize;
+            isize rbytes = rcap * sizeof(RingLine);
+            ring = alloc(rbytes as i64) as *RingLine;
+            if ring == null {
+                fprintf(stderr, "grep: memory exhausted\n");
+                exit(2);
+            }
+            mem_set(ring as *u8, 0, rbytes);
         }
         i64 after_left = 0, last_printed = 0;
         bool file_printed = false, stopped = false;

@@ -1,5 +1,5 @@
 // flags: lib/std/fs.rv lib/std/proc.rv
-// not-on: avr i860
+// not-on: avr i860 x86-64-windows i386-windows
 // narrow: compile only (execve and statx pointers)
 // std.fs and std.proc: stat, lstat, mkdir, chmod, symlink, readlink, unlink,
 // rmdir, chdir, Dir (getdents64), and run_sh (clone, execve, wait4)

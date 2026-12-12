@@ -155,17 +155,19 @@ enum Op : u16 {
   VCMEQ,  // d, n, m: lane masks of equality
   VUMINV,
   VUMAXV,
-  VSHRN,   // d, n: imm = shift, aux = narrow bits | round << 6
-  VMLA,    // d, d, n, m: d += n * m (imm >> 4: subtract, mls)
-  VMULL,   // d, n, m: widening multiply; imm = narrow size | uns << 2 | q << 3
-  VMLAL,   // d, d, n, m: widening mla/mls; imm = narrow size | uns << 2 | sub << 3 | q << 4
-  VADDL,   // d, n, m: widening add/sub (both narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
-  VADDW,   // d, n, m: widening add/sub (n wide, m narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
-  VUQXTN,  // d, [d,] n: unsigned saturating narrow; imm = narrow size
-  VCNT,    // d, n: cnt vd.8b, vn.8b
-  VADDV,   // d, n: addv bd, vn.8b
-  VUMOV,   // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
-  VPMULL,  // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
+  VSHRN,    // d, n: imm = shift, aux = narrow bits | round << 6
+  VMLA,     // d, d, n, m: d += n * m (imm >> 4: subtract, mls)
+  VMULL,    // d, n, m: widening multiply; imm = narrow size | uns << 2 | q << 3
+  VMLAL,    // d, d, n, m: widening mla/mls; imm = narrow size | uns << 2 | sub << 3 | q << 4
+  VADDL,    // d, n, m: widening add/sub (both narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
+  VADDW,    // d, n, m: widening add/sub (n wide, m narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
+  VUQXTN,   // d, [d,] n: unsigned saturating narrow; imm = narrow size
+  VCNT,     // d, n: cnt vd.8b, vn.8b
+  VADDV,    // d, n: addv <v>d, vn.<t>; imm = sz | (q << 2)
+  VUADDLV,  // d, n: uaddlv <v>d, vn.<t>; imm = sz (0 16b, 1 8h, 2 4s)
+  VADDP,    // d, n: addp dd, vn.2d (scalar pairwise)
+  VUMOV,    // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
+  VPMULL,   // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
   WHILELT,  // rem: p0 = lanes below rem
   PTRUE,    // p0 = all lanes
@@ -246,7 +248,8 @@ enum Op : u16 {
   TSTI,
   TST,
   CSINC,
-  CSINV,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm
+  CSINV,
+  CSNEG,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm / -rm
   SBC,    // rd, rn, rm: rd = rn - rm - !C
   TBZ,
   TBNZ,   // rn, imm = bit, sym = block
@@ -294,49 +297,7 @@ enum RelKind : u16 { REL_CALL26,
                      REL_ADRP_ADD,
                      REL_LO12 };
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mMV(u32 rd, u32 rs) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = rs;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 rd, u32 rs) { return mI(P_MV, rd, rs, 0); }
 
 // emits movz/movn/movk for a 64-bit constant through cb(op, imm16, hw)
 template <class F>
@@ -438,6 +399,7 @@ struct ARM : Target {
   u32 flagsRes() override { return RES0; }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
   // NEON's q registers (16 bytes); SVE's scalable slots are marked by size 0, align 16
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? (ext & EXT_SVE ? 0 : 16) : 8; }
   u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }

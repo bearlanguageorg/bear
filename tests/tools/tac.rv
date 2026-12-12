@@ -29,7 +29,7 @@ struct Rec {
     isize start, len;
 }
 
-const isize CHUNK = 65536;
+const isize CHUNK = IO_STACK_BYTES;
 
 fn isize read_full(i64 fd, *u8 dst, isize n, *i64 err) {
     isize got = 0;

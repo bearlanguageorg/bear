@@ -15,8 +15,9 @@ struct JitImage {
   u8* dataBase = nullptr;
   u64 dataSize = 0;
   Layout L;
-  Vec<u8> symfile;        // as an ELF file: for gdb, the symbols of the frame table
-  void* entry = nullptr;  // gdb's jit_code_entry
+  Vec<u8> symfile;            // as an ELF file: for gdb, the symbols of the frame table
+  void* entry = nullptr;      // gdb's jit_code_entry
+  void* funcTable = nullptr;  // Windows: the registered function table
 
   JitImage() = default;
   JitImage(const JitImage&) = delete;

@@ -169,10 +169,8 @@ I860::I860() {
 
 // division and square root: correctly rounded from multiplications and
 // additions; the integer division from them
-const char* I860::helpers() {
-  extern const char* i860Helpers;
-  return i860Helpers;
-}
+extern const char* i860Helpers;
+const char* I860::helpers() { return i860Helpers; }
 
 void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;

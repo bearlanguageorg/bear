@@ -1,0 +1,18 @@
+// an executable's manifest is in effect: drawn at the monitor's resolution,
+// Common Controls 6 (TaskDialogIndirect is not in version 5), the version
+// functions tell the system's version (RtlGetVersion always does)
+// only: x86-64-windows i386-windows
+// not-modes: obj jit (an object's linker gives the manifest, the JIT's program is the compiler)
+fn isize main() {
+    isize controls = syscall("kernel32.dll!LoadLibraryA", "comctl32.dll") as isize;
+    // OSVERSIONINFOW: its size, the major and minor version
+    [69]u32 v;
+    v[0] = sizeof(v) as u32;
+    syscall("ntdll.dll!RtlGetVersion", &v[0]);
+    u32 told = syscall("kernel32.dll!GetVersion") as u32;
+    printf("aware=%d controls=%d version=%d\n", (syscall("user32.dll!IsProcessDPIAware") as u32 !=
+        0) as i64, (syscall("kernel32.dll!GetProcAddress", controls,
+        "TaskDialogIndirect") as usize != 0) as i64, ((told & 0xff) == v[1] &&
+        (told >> 8 & 0xff) == v[2]) as i64);
+    0
+}

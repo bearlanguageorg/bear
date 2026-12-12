@@ -114,6 +114,19 @@ struct Elf {
 
     fn bool in_bounds(u64 off, u64 sz) return off <= len as u64 && sz <= len as u64 - off;
 
+    fn bool entry_off(u64 base, isize idx, u64 esz, u64 need, *u64 out) {
+        if (idx < 0 || esz == 0 || base > len as u64)
+            return false;
+        u64 avail = len as u64 - base;
+        if (idx as u64 > avail / esz)
+            return false;
+        u64 off = base + idx as u64 * esz;
+        if (!in_bounds(off, need))
+            return false;
+        *out = off;
+        true
+    }
+
     fn u16 r16(isize off) return if (is_be) load_be16(&data[off]) else load_le16(&data[off]);
 
     fn u32 r32(isize off) return if (is_be) load_be32(&data[off]) else load_le32(&data[off]);
@@ -167,11 +180,9 @@ struct Elf {
     }
 
     fn bool get_phdr(isize idx, *Phdr p) {
-        u64 esz = e_phentsize as u64, need = if (is64) 56 else 32;
-        if (idx < 0 || idx >= e_phnum as isize || esz < need)
-            return false;
-        u64 off = e_phoff + idx as u64 * esz;
-        if (!in_bounds(off, need))
+        u64 esz = e_phentsize as u64, need = if (is64) 56 else 32, off = 0;
+        if (idx < 0 || idx >= e_phnum as isize || esz < need ||
+                !entry_off(e_phoff, idx, esz, need, &off))
             return false;
         isize o = off as isize;
         if is64 {
@@ -197,11 +208,9 @@ struct Elf {
     }
 
     fn bool get_shdr(isize idx, *Shdr s) {
-        u64 esz = e_shentsize as u64, need = if (is64) 64 else 40;
-        if (idx < 0 || idx >= e_shnum as isize || esz < need)
-            return false;
-        u64 off = e_shoff + idx as u64 * esz;
-        if (!in_bounds(off, need))
+        u64 esz = e_shentsize as u64, need = if (is64) 64 else 40, off = 0;
+        if (idx < 0 || idx >= e_shnum as isize || esz < need ||
+                !entry_off(e_shoff, idx, esz, need, &off))
             return false;
         isize o = off as isize;
         if is64 {
@@ -232,9 +241,9 @@ struct Elf {
 
     fn bool get_sym(*Shdr sh, isize idx, *Sym sym) {
         u64 need = if (is64) 24 else 16;
-        u64 esz = if (sh.sh_entsize >= need) sh.sh_entsize else need;
-        u64 off = sh.sh_offset + idx as u64 * esz;
-        if (idx < 0 || (idx as u64 + 1) * esz > sh.sh_size || !in_bounds(off, need))
+        u64 esz = if (sh.sh_entsize >= need) sh.sh_entsize else need, off = 0;
+        if (idx < 0 || idx as u64 >= sh.sh_size / esz ||
+                !entry_off(sh.sh_offset, idx, esz, need, &off))
             return false;
         isize o = off as isize;
         if is64 {
@@ -743,8 +752,8 @@ fn dump_relocs(*Elf e, *String out) {
         bool has_symtab = e.get_shdr(sh.sh_link as isize, &symtab);
 
         for (isize j = 0; j < count; j += 1) {
-            u64 off = sh.sh_offset + j as u64 * esz;
-            if (!e.in_bounds(off, need))
+            u64 off = 0;
+            if (!e.entry_off(sh.sh_offset, j, esz, need, &off))
                 break;
             isize o = off as isize;
             u64 r_off, r_info;
@@ -810,8 +819,8 @@ fn dump_dynamic(*Elf e, *String out) {
     u64 esz = if (e.is64) 16 else 8;
     isize max_n = (dyn_sh.sh_size / esz) as isize, count = 0;
     for (isize j = 0; j < max_n; j += 1) {
-        u64 off = dyn_sh.sh_offset + j as u64 * esz;
-        if (!e.in_bounds(off, esz))
+        u64 off = 0;
+        if (!e.entry_off(dyn_sh.sh_offset, j, esz, esz, &off))
             break;
         i64 tag = if (e.is64) e.r64(off as isize) as i64 else e.r32(off as isize) as i32 as i64;
         count += 1;

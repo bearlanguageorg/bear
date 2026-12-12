@@ -138,7 +138,9 @@ static const char* names[] = {
     "addw.v",
     "uqxtn.v",
     "cnt.8b",
-    "addv.8b",
+    "addv.v",
+    "uaddlv.v",
+    "addp.d",
     "umov",
     "pmull",
     "whilelt",
@@ -212,6 +214,7 @@ static const char* names[] = {
     "tst",
     "csinc",
     "csinv",
+    "csneg",
     "sbc",
     "tbz",
     "tbnz",
@@ -297,7 +300,7 @@ ARM::ARM(bool macos, bool krnl) {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT | FT_ABS;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -315,7 +318,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.unpack = true;
   vec.slp = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
@@ -523,6 +526,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case CSEL:
   case CSINC:
   case CSINV:
+  case CSNEG:
   case SBC:
     s.cls = OC_ALU;
     s.uses.push(FLAGS);
@@ -661,6 +665,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VUQXTN:
   case VCNT:
   case VADDV:
+  case VUADDLV:
+  case VADDP:
   case VUMOV:
   case VADDL:
   case VADDW:
@@ -767,6 +773,27 @@ MInst ARM::spillStore(u32 reg, u32 slot, u8 cls) {
   m.flags = MF_FRAME;
   m.sym = slot;
   return m;
+}
+
+bool ARM::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (m.op == LDRX) {
+    if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
+      return false;
+    m = mMV(d, s);
+    return true;
+  }
+  if (ri.cls[d] != RC_FP || ri.cls[s] != RC_FP)
+    return false;
+  if (m.op == LDRD) {
+    m = mMV(d, s);
+    m.op = P_FMV;
+    return true;
+  }
+  if (m.op == LDRQ || m.op == ZLDR) {
+    m = mR(m.op == ZLDR ? ZORR : VORR, d, s, s);
+    return true;
+  }
+  return false;
 }
 
 MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
@@ -904,36 +931,49 @@ void ARM::finalize(MFunc& f) {
     out.reserve(b.insts.n);
     for (u32 j = 0; j < b.insts.n; j++) {
       const MInst& a = b.insts[j];
-      if (j + 1 < b.insts.n && (a.op == LDRQ || a.op == STRQ) && b.insts[j + 1].op == a.op) {
-        const MInst& c = b.insts[j + 1];
-        bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
-        bool st = a.op == STRQ;
-        u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
-        u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
-        i64 lo = a.imm < c.imm ? a.imm : c.imm;
-        if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
-            (st || E(ra) != E(rc))) {
-          u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
-          MInst p = mP(st ? STPQ : LDPQ);
-          if (st) {
-            p.nu = 3;
-            p.r[0] = ba;
-            p.r[1] = r1;
-            p.r[2] = r2;
-          } else {
-            p.nd = 2;
-            p.nu = 1;
-            p.r[0] = r1;
-            p.r[1] = r2;
-            p.r[2] = ba;
+      if (a.op == LDRQ || a.op == STRQ) {
+        u32 k = j + 1;
+        while (k < b.insts.n && (b.insts[k].flags & MF_DBG))
+          k++;
+        if (k < b.insts.n && b.insts[k].op == a.op) {
+          const MInst& c = b.insts[k];
+          bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
+          bool st = a.op == STRQ;
+          u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
+          u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
+          i64 lo = a.imm < c.imm ? a.imm : c.imm;
+          if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
+              (st || E(ra) != E(rc))) {
+            u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
+            MInst p = mP(st ? STPQ : LDPQ);
+            if (st) {
+              p.nu = 3;
+              p.r[0] = ba;
+              p.r[1] = r1;
+              p.r[2] = r2;
+            } else {
+              p.nd = 2;
+              p.nu = 1;
+              p.r[0] = r1;
+              p.r[1] = r2;
+              p.r[2] = ba;
+            }
+            p.imm = lo;
+            p.line = a.line;
+            p.file = a.file;
+            p.site = a.site;
+            if (st) {
+              for (u32 d = j + 1; d < k; d++)
+                out.push(b.insts[d]);
+              out.push(p);
+            } else {
+              out.push(p);
+              for (u32 d = j + 1; d < k; d++)
+                out.push(b.insts[d]);
+            }
+            j = k;
+            continue;
           }
-          p.imm = lo;
-          p.line = a.line;
-          p.file = a.file;
-          p.site = a.site;
-          out.push(p);
-          j++;
-          continue;
         }
       }
       out.push(a);
@@ -1132,7 +1172,11 @@ struct A64Emitter : Emitter {
     case RBIT:
     case CLZ: b32(((m.op == RBIT ? 0xDAC00000u : 0xDAC01000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VCNT: b32(0x0E205800u | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VADDV: b32(0x0E31B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VADDV:
+      b32(0x0E31B800u | (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
+      break;
+    case VUADDLV: b32(0x6E303800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VADDP: b32(0x5EF1B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMOV: b32((m.aux ? 0x4E003C00u : 0x0E003C00u) | (u32)(m.imm & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VPMULL: b32(0x0EE0E000u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case EXTR: {
@@ -1157,9 +1201,10 @@ struct A64Emitter : Emitter {
         b32((m.aux ? 0x7100001F : 0xF100001F) | (u32)m.imm << 10 | E(m.r[0]) << 5);
       break;
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
-    case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case CSINC: b32(0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case CSINV: b32(0xDA800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CSEL: b32((0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
+    case CSINC: b32((0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
+    case CSINV: b32((0xDA800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
+    case CSNEG: b32((0xDA800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u)); break;
     case SBC: b32((m.aux ? 0x5A000000 : 0xDA000000) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // and, orr, eor, ands (tst into xzr) of a bitmask immediate; orr without rn from xzr
     // ands into xzr

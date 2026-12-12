@@ -373,6 +373,10 @@ fn isize main(isize argc, **u8 argv) {
             *u8 stored = if (in.is_stdin) null else in.name;
             isize s = if (decompress) gunzip_file(z, in.fd, 1, shown, null) else gzip_file(d, in.fd,
                 1, stored, shown);
+            if d != null {
+                d.out.flush();
+                check_out_err(&d.out);
+            }
             if (s == 1 || status == 0)
                 status = s;
             continue;
@@ -420,9 +424,5 @@ fn isize main(isize argc, **u8 argv) {
     }
     if (list_mode && list_cnt > 1)
         print_list_row(tot_comp, tot_uncomp, "(totals)");
-    if d != null && (to_stdout || a.operands == 0) {
-        d.out.flush();
-        check_out_err(&d.out);
-    }
     status
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# rivr - loopback HTTP/1.1, HTTP/2, FTP, and TFTP test driver for tests/tools/curl.rv
+# rivr - loopback HTTP/1.1, HTTP/2, FTP, and TFTP test driver for tests/tools/rurl.rv
 # Copyright (C) 2026 René Rebe <rene@exactco.de>
 # SPDX-License-Identifier: GPL-2.0-only
 d=$1

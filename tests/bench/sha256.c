@@ -1,7 +1,7 @@
 // rivr - SHA-256 benchmark: lib/std/crypto/sha.rv as an object against the
 // same algorithm in C (sha256k.c by cc -O2 and, with BENCH_TCC, tcc);
 // checks first that all digests agree with the C reference; argv[1] MiB of
-// data (64), argv[2] the best of so many passes (BENCH_RUNS, 2)
+// data (64), argv[2] the sample count (BENCH_RUNS, 3)
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include <stddef.h>
@@ -9,11 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-#ifndef BENCH_RUNS
-#define BENCH_RUNS 2
-#endif
+#include "timing.h"
 
 // rivr
 void sha256_init(uint32_t* h);
@@ -55,15 +51,10 @@ static const struct { const char* name; HashFn fn; } impls[] = {
 };
 enum { NIMPL = sizeof impls / sizeof impls[0] };
 
-static double now(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return t.tv_sec + t.tv_nsec * 1e-9;
-}
-
 int main(int argc, char** argv) {
   size_t size = (argc > 1 ? strtoull(argv[1], NULL, 0) : 64) << 20;
-  int reps = argc > 2 ? atoi(argv[2]) : BENCH_RUNS;
+  if (argc > 2 && setenv("BENCH_RUNS", argv[2], 1)) { perror("setenv"); return 1; }
+  if (!size) { fprintf(stderr, "empty SHA-256 input\n"); return 1; }
   uint8_t* buf = (uint8_t*)malloc(size);
   if (!buf) { perror("malloc"); return 2; }
   uint64_t x = 0x9e3779b97f4a7c15ull;
@@ -98,20 +89,17 @@ int main(int argc, char** argv) {
   if (bad) return 1;
   printf("digests agree for 0..1024 bytes and %zu MiB\n", size >> 20);
 
-  double best[NIMPL];
+  struct Timing times[NIMPL];
   for (int k = 0; k < NIMPL; k++) {
     uint8_t d[32];
-    best[k] = 1e30;
-    for (int r = 0; r < reps; r++) {
-      double t = now();
-      impls[k].fn(buf, size, d);
-      t = now() - t;
-      if (t < best[k]) best[k] = t;
-    }
+    times[k] = REPEAT(1, impls[k].fn(buf, size, d));
   }
-  printf("%-12s %10s %10s %8s\n", "impl", "MB/s", "ns/block", "vs C");
-  for (int k = 0; k < NIMPL; k++)
-    printf("%-12s %10.1f %10.1f %7.2fx\n", impls[k].name, size / best[k] * 1e-6, best[k] * 1e9 / (size / 64.0), best[2] / best[k]);
+  printf("%-12s %10s %10s %8s %10s %9s\n", "impl", "MB/s", "ns/block", "vs C", timeLabel(), "spread %");
+  for (int k = 0; k < NIMPL; k++) {
+    double t = times[k].seconds;
+    printf("%-12s %10.1f %10.1f %7.2fx %10.1f %9.1f\n", impls[k].name, size / t * 1e-6, t * 1e9 / (size / 64.0),
+           times[2].seconds / t, t * times[k].count * 1e3, times[k].spread);
+  }
   free(buf);
   return 0;
 }

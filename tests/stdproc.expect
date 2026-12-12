@@ -1,0 +1,8 @@
+[a b][c"d][e\][f\"g h][][\\i j\\]["][æ→]
+args=7
+pipe=[piped] same=1 code=7
+first one last none
+env=0
+missing=-2 fork=-38
+any=7 ids=2 none=-10
+alive=0 nohang=0 killed=137

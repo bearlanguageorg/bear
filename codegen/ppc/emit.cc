@@ -1148,7 +1148,7 @@ struct PpcEmitter : Emitter {
       b32(31u << 26 | a << 21 | d << 16 | (sh & 31) << 11 | 413u << 2 | ((sh >> 5) & 1) << 1);
       break;
     }
-    case CLRLDI: b32(rld(0, a, d, 0, (u32)m.imm)); break;
+    case CLRLDI: b32(rld(0, a, d, (u32)(m.imm >> 8) & 63, (u32)m.imm & 63)); break;
     case CMPD: b32(xform(1, d, a, 0)); break;  // L=1, cr0
     case CMPLD: b32(xform(1, d, a, 32)); break;
     case CMPDI: b32(dform(11, 1, d, m.imm)); break;
@@ -1221,7 +1221,7 @@ struct PpcEmitter : Emitter {
     case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31)); break;
     case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824)); break;
     case CLRLWI: b32(rlwinm(a, d, 0, (u32)m.imm, 31)); break;
-    case RLWINM: b32(rlwinm(a, d, 0, (u32)m.imm & 31, (u32)(m.imm >> 8) & 31)); break;
+    case RLWINM: b32(rlwinm(a, d, (u32)(m.imm >> 16) & 31, (u32)m.imm & 31, (u32)(m.imm >> 8) & 31)); break;
     case CLRRDI: b32(rld(1, a, d, 0, 63 - (u32)m.imm)); break;
     case ROTLW: b32(23u << 26 | a << 21 | d << 16 | b << 11 | 31u << 1); break;
     case ROTLD: b32(30u << 26 | a << 21 | d << 16 | b << 11 | 8u << 1); break;
@@ -1588,8 +1588,8 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (krnl) {
     auto put = [&](u32 w) { putN(o.text, w, 4, bigEndian); };
     if (args) {
-      put(dform(w32 ? 32 : 58, R3, R1, 0));      // lwz/ld r3, 0(r1)
-      put(dform(14, R3 + 1, R1, w32 ? 4 : 8));   // addi r4, r1, 4/8
+      put(dform(w32 ? 32 : 58, R3, R1, 0));     // lwz/ld r3, 0(r1)
+      put(dform(14, R3 + 1, R1, w32 ? 4 : 8));  // addi r4, r1, 4/8
     }
     if (w32) {
       put(dform(37, R1, R1, -16));  // stwu r1, -16(r1)

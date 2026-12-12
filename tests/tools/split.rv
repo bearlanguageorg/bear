@@ -34,8 +34,13 @@ fn bool make_name(*String out, *u8 prefix, i64 idx) {
     out.append(prefix);
     i64 base = if (o.numeric) 10 else 26;
     u8 zero = if (o.numeric) '0' else 'a';
+    usize max_sz = ~0 as usize >> 1;
+    if (o.suffix_len as u64 > max_sz as u64)
+        fail("memory exhausted");
     isize slen = o.suffix_len as isize;
     *u8 sbuf = alloc(slen as i64);
+    if (sbuf == null)
+        fail("memory exhausted");
     defer free(sbuf);
     i64 v = idx;
     for (isize k = slen - 1; k >= 0; k -= 1) {
@@ -151,7 +156,7 @@ fn isize main(isize argc, **u8 argv) {
     i64 byte_limit = 0;
     if o.bytes_str != null {
         u64 sz, bool ok = parse_size(o.bytes_str);
-        if (!ok || sz == 0)
+        if (!ok || sz == 0 || sz > (~0 as u64 >> 1))
             fail("invalid number of bytes: '%s'", o.bytes_str);
         byte_limit = sz as i64;
     }

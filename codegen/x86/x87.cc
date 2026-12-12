@@ -428,9 +428,9 @@ struct Stackifier {
       break;
     }
     default:
-      if (u || (d & ~bit(FP0)) || ((d & bit(FP0)) && m.op != P_CALL && m.op != P_CALLR))
+      if (u || (d & ~bit(FP0)) || ((d & bit(FP0)) && m.op != P_CALL && m.op != P_CALLR && m.op != WINCALL))
         fatal("internal: unexpected x87 operands of '%s'", T.opName(m.op));
-      if (m.op == P_CALL || m.op == P_CALLR) {
+      if (m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
         if (stk.n)
           fatal("internal: x87 values live across a call in '%s'", S(f.name));
         out->push(m);
@@ -595,7 +595,7 @@ struct EmmsPlacer {
       return E_MMX;
     if (emms(m))
       return E_EMMS;
-    if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET)
+    if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == P_RET || m.op == WINCALL)
       return E_NEED;
     if (!T.m32)
       return E_NONE;
@@ -1031,7 +1031,7 @@ void X86::stackify(MFunc& f) {
         continue;
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         any |= isX87(m.r[j]);
-      any |= (m.op == P_CALL || m.op == P_CALLR) && (m.aux & RET_X87);
+      any |= (m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) && (m.aux & RET_X87);
     }
   if (!any)
     return;

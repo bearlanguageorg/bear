@@ -1,0 +1,91 @@
+// only: x86-64-windows i386-windows
+// rivr functions that Windows calls, in the system's calling convention
+// (Microsoft x64, stdcall): a window procedure through a message-only
+// window, a callback with a pointer through GDI's LineDDA; functions of DLLs
+// called through pointers, doubles among their arguments
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+// WNDCLASSEXW (WinUser.h)
+struct WndClass {
+    u32 size, style;
+    usize proc;
+    i32 cls, wnd;
+    usize instance, icon, cursor, brush, menu, name, small;
+}
+
+i64 calls = 0;
+
+// WM_USER + 1: a value of all four arguments; else the default
+fn isize proc(usize wnd, u32 msg, usize w, isize l) {
+    calls += 1;
+    if (msg == 0x401)
+        return (w * 1000) as isize + l + (wnd != 0) as isize;
+    syscall("user32.dll!DefWindowProcW", wnd, msg, w, l) as isize
+}
+
+fn point(i32 x, i32 y, *i64 sum) {
+    *sum += (100 * x + y) as i64;
+}
+
+// ASCII at s as UTF-16 at w
+fn wide(*u8 s, *u16 w) {
+    isize n = 0;
+    while s[n] != 0 {
+        w[n] = s[n] as u16;
+        n += 1;
+    }
+    w[n] = 0;
+}
+
+fn isize main() {
+    usize sp = stack_pointer();
+    [16]u16 name;
+    wide("rivr-test", &name[0]);
+    WndClass c = {
+        .size = sizeof(WndClass) as u32,
+        .proc = (proc as *u8) as usize,
+        .instance = syscall("kernel32.dll!GetModuleHandleW", 0) as usize,
+        .name = &name[0] as usize,
+    };
+    printf("class=%d", (syscall("user32.dll!RegisterClassExW", &c) as u16 != 0) as i64);
+    // HWND_MESSAGE: a window that only takes messages
+    usize w = syscall("user32.dll!CreateWindowExW", 0, &name[0], &name[0], 0, 0, 0, 0, 0, -3, 0,
+        c.instance, 0) as usize;
+    printf(" window=%d", (w != 0) as i64);
+    printf(" send=%d %d", syscall("user32.dll!SendMessageW", w, 0x401, 7, 40) as i32,
+        syscall("user32.dll!SendMessageW", w, 0x401, 2, -5) as i32);
+    printf(" call=%d", syscall("user32.dll!CallWindowProcW", (proc as *u8) as usize, w, 0x401, 3,
+        9) as i32);
+    printf(" destroy=%d calls=%d\n", (syscall("user32.dll!DestroyWindow", w) as u32 != 0) as i64,
+        (calls > 3) as i64);
+
+    // the points of a line but its last: (0, 0) to (3, 6)
+    i64 sum = 0;
+    syscall("gdi32.dll!LineDDA", 0, 0, 4, 8, (point as *u8) as usize, &sum);
+    printf("line=%d", sum);
+
+    // HRESULT VarR8Pow(double, double, double *), DWORD GetTickCount()
+    isize dll = syscall("kernel32.dll!LoadLibraryA", "oleaut32.dll") as isize;
+    fn i32(f64, f64, *f64) pow = syscall("kernel32.dll!GetProcAddress", dll,
+        "VarR8Pow") as usize as *u8 as fn i32(f64, f64, *f64);
+    f64 r = 0.0;
+    printf(" pow=%d %d", pow(2.0, 10.0, &r), r as i64);
+    isize kernel = syscall("kernel32.dll!GetModuleHandleW", 0) as isize;
+    fn u32(i32, i32, i32) muldiv = syscall("kernel32.dll!GetProcAddress",
+        syscall("kernel32.dll!LoadLibraryA", "kernel32.dll"),
+        "MulDiv") as usize as *u8 as fn u32(i32, i32, i32);
+    printf(" muldiv=%d", muldiv(-10, 3, 2) as i32);
+
+    // functions of the C convention: size_t strlen(const char *), double pow(double, double)
+    isize crt = syscall("kernel32.dll!LoadLibraryA", "msvcrt.dll") as isize;
+    fn usize(*u8) length = syscall("kernel32.dll!GetProcAddress", crt,
+        "strlen") as usize as *u8 as fn usize(*u8);
+    fn f64(f64, f64) power = syscall("kernel32.dll!GetProcAddress", crt,
+        "pow") as usize as *u8 as fn f64(f64, f64);
+    i64 n = 0;
+    for (isize k = 0; k < 5; k += 1)
+        n += length("rivr") as i64 + power(2.0, k as f64) as i64;
+    printf(" cdecl=%d stack=%d\n", n, (sp == stack_pointer() && kernel != 0) as i64);
+    0
+}

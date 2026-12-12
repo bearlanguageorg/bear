@@ -80,6 +80,10 @@ runner() {
 	i860) m=i860 ;;
 	hppa64) m=parisc64 ;;
 	avr) echo "build/avrrun -t 300"; return ;;
+	# Windows programs run under Wine, on Windows (MSYS2, Cygwin) by themselves
+	x86-64-windows|i386-windows)
+		case " $NORUN " in *" $1 "*) echo -; return ;; esac
+		case $(uname -s) in MINGW*|MSYS*|CYGWIN*) echo "" ;; *) echo "${WINE:-wine}" ;; esac; return ;;
 	bfin) echo "build/bfinrun -t 300"; return ;;
 	esac
 	# "-": compile only, for targets nothing here runs (and those in NORUN)
@@ -122,7 +126,7 @@ runner() {
 high_base() {
 	case $1 in ppc|arm|sparc|m68k|hppa|i860|i386|bfin) echo 0xa0000000 ;; rv64) echo 0x2000000000 ;; ia64) echo 0x6000000000000000 ;;
 	hppa64) echo 0x40000000 ;;
-	mips|mipsel|sh4) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
+	mips|mipsel|sh4|i386-windows) echo 0x60000000 ;; *) echo 0x4000000000 ;; esac
 }
 
 # qemu CPU models of the baselines and of the ext mode: the G3 for 32-bit
@@ -281,8 +285,18 @@ obj_ld() {
 	hppa64) echo "${HPPA64_CROSS}ld -e _start --no-dynamic-linker" ;;
 	bfin) echo "$BFIN_LD" ;;
 	avr) ;;
+	x86-64-windows|i386-windows) [ -n "$WIN_LIBS" ] && echo winld ;;
 	*) echo ld.lld ;;
 	esac
+}
+# Windows objects: lld-link with the DLLs' import libraries of $WIN_LIBS/x64
+# and /x86 (the Windows SDK's Lib/VERSION/um), called as the ELF linkers
+winld() {
+	case $TARGET in i386-*) a=x86 ;; *) a=x64 ;; esac
+	shift 2
+	o=$1
+	shift
+	lld-link /nologo /subsystem:console /debug:dwarf /libpath:$WIN_LIBS/$a /out:$o "$@"
 }
 obj_cc() {
 	case $1 in
@@ -294,6 +308,7 @@ obj_cc() {
 	i860) echo "$I860_CROSS/i860-unknown-linux-gnu-gcc" ;;
 	hppa64) echo "${HPPA64_CROSS}gcc" ;;
 	bfin) command -v ${BFIN_SIM%% *} > /dev/null && echo "$BFIN_CC" ;;
+	x86-64-windows|i386-windows) ;;
 	*) echo "clang --target=$(clang_target $1)" ;;
 	esac
 }
@@ -368,8 +383,11 @@ run_test() {
 	t=$1 n=$2${MODE:+-$MODE} what="$TARGET $OPT${MODE:+ $MODE}"
 	exe=$OUT/$n out=$OUT/$n
 	[ "$MODE" = obj ] && out=$exe.o
-	# "// flags-TARGET: options" only for that target (i386's -mieee)
-	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$TARGET: *,,p" $t) $(target_flags $TARGET) -I ."
+	# "// flags-TARGET: options" only for that target (i386's -mieee), also
+	# on another system (i386-windows: flags-i386)
+	arch=${TARGET%-windows}
+	flags="$(sed -n 's,^// flags: *,,p' $t) $(sed -n "s,^// flags-$arch: *,,p" $t) $(target_flags $TARGET) -I ."
+	[ $arch = $TARGET ] || flags="$(sed -n "s,^// flags-$TARGET: *,,p" $t) $flags"
 	srcs="lib/sys/$TARGET.rv lib/std.rv $t"
 	# "// args: words" are the program's arguments (a batch runner passes none)
 	args=$(sed -n 's,^// args: *,,p' $t)
@@ -438,8 +456,10 @@ check_test() {
 	exp=${t%.rv}.expect
 	# a target of its own C layout (m68k) has its own output, also a mode
 	# of it (i386's x87 excess precision, not with SSE2 floats in ext)
-	[ -f ${t%.rv}.$TARGET.expect ] && exp=${t%.rv}.$TARGET.expect
-	[ -n "$MODE" ] && [ -f ${t%.rv}.$TARGET-$MODE.expect ] && exp=${t%.rv}.$TARGET-$MODE.expect
+	for a in ${TARGET%-windows} $TARGET; do
+		[ -f ${t%.rv}.$a.expect ] && exp=${t%.rv}.$a.expect
+		[ -n "$MODE" ] && [ -f ${t%.rv}.$a-$MODE.expect ] && exp=${t%.rv}.$a-$MODE.expect
+	done
 	if [ -f $exp ] && ! cmp -s $OUT/$n.out $exp; then
 		echo "FAIL $what $n (output)"; diff $exp $OUT/$n.out | head -20 | sed 's/^/  /'
 		return 1
@@ -454,6 +474,29 @@ check_test() {
 	return 0
 }
 
+# "// xfail: TARGET -ON" names a target and level where test t is known to fail
+xfail() {
+	case " $(sed -n 's,^// xfail: *,,p' $1 | tr '\n' ' ') " in *" $TARGET $OPT "*) return 0 ;; esac
+	return 1
+}
+
+# counts "$@", run_test or check_test of the test $2. Where it is known to
+# fail, the failure is reported and not counted, and a pass is a failure:
+# the xfail line goes when it is no longer true
+tally() {
+	if xfail $2; then
+		"$@" > /dev/null
+		case $? in
+		0) echo "FAIL $what $3 (passes, its xfail line expects a failure)"; fail=$((fail+1)) ;;
+		3) ;;
+		*) echo "XFAIL $what $3" ;;
+		esac
+		return
+	fi
+	"$@"
+	case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
+}
+
 # all run tests in one MODE; a batch runner runs the compiled ones at once;
 # a target with a list (tests/TARGET.tests) runs only the programs named there;
 # the other modes than plain run the programs naming them in "// modes:"
@@ -466,10 +509,13 @@ run_all() {
 		case $t in tests/opt/*) n=opt-$n ;; esac
 		[ -f tests/$TARGET.tests ] && ! grep -qx "$n" tests/$TARGET.tests && continue
 		only=$(sed -n 's,^// only: *,,p' $t)
-		[ -n "$only" ] && ! echo "$only" | grep -qw "$TARGET" && continue
+		[ -n "$only" ] && case " $only " in *" $TARGET "*) ;; *) continue ;; esac
+		# "// not-on: TARGET ..." leaves it out there
+		case " $(sed -n 's,^// not-on: *,,p' $t) " in *" $TARGET "*) continue ;; esac
 		[ -n "$MODE" ] && [ -z "$ALL_MODES$ALL" ] && ! sed -n 's,^// modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
-		run_test $t $n
-		case $? in 0) pass=$((pass+1)) ;; 3) ;; *) fail=$((fail+1)) ;; esac
+		# "// not-modes: MODE ..." leaves it out of those, also with ALL_MODES
+		[ -n "$MODE" ] && sed -n 's,^// not-modes: *,,p' $t | grep -qw "${MODE%%-*}" && continue
+		tally run_test $t $n
 	done
 	[ -n "$pending" ] && run_batch
 }
@@ -486,7 +532,7 @@ run_batch() {
 	for p in $pending; do
 		code=missing
 		[ -f $OUT/${p#*:}.code ] && code=$(cat $OUT/${p#*:}.code)
-		if check_test ${p%%:*} ${p#*:} $code; then pass=$((pass+1)); else fail=$((fail+1)); fi
+		tally check_test ${p%%:*} ${p#*:} $code
 	done
 }
 
@@ -639,7 +685,7 @@ part_ext() {
 		# vecspill: vector values spilled to the stack; opt/vperm: structures
 		# permuted (pshufb, vperm); opt/emms: emms after MMX code
 		for vt in vector vec16 vsearch utf8 realign vecspill opt/neon opt/vfloat opt/vapprox opt/vperm opt/emms; do
-			if run_test tests/$vt.rv ${vt#opt/}-$k; then pass=$((pass+1)); else fail=$((fail+1)); fi
+			tally run_test tests/$vt.rv ${vt#opt/}-$k
 		done
 		[ -n "$cpu" ] && unset QEMU_CPU
 		RUN=$run0 EXTS=$exts0
@@ -655,6 +701,9 @@ part_obj() {
 	pass=0 fail=0
 	MODE=obj
 	run_all
+	# the host's C compiler and gdb are not for Windows objects
+	host=$RUN
+	case $TARGET in *-windows) host=- ;; esac
 	occ=$(obj_cc $TARGET)
 	if [ -n "$occ" ] && command -v ${occ%% *} > /dev/null; then
 		if $occ -O2 -ffreestanding -fno-pic -fno-stack-protector \
@@ -677,7 +726,7 @@ part_obj() {
 			echo "FAIL $TARGET $OPT obj C ABI (build)"; sed 's/^/  /' $OUT/check.cerr | head -5; fail=$((fail+1))
 		fi
 	fi
-	if [ -z "$RUN" ] && command -v cc > /dev/null; then
+	if [ -z "$host" ] && command -v cc > /dev/null; then
 		$RIVR -c --target $TARGET $OPT tests/obj/lib.rv -o $OUT/libc.o \
 			&& cc -o $OUT/cmain tests/obj/main.c $OUT/libc.o && $OUT/cmain > $OUT/cmain.out
 		if cmp -s $OUT/cmain.out tests/obj/main.expect; then pass=$((pass+1)); else
@@ -689,7 +738,7 @@ part_obj() {
 	if llvm-dwarfdump --verify $OUT/debug-obj > $OUT/debug-obj.verify 2>&1; then pass=$((pass+1)); else
 		echo "FAIL $TARGET $OPT obj debug (dwarf)"; tail -5 $OUT/debug-obj.verify | sed 's/^/  /'; fail=$((fail+1))
 	fi
-	if [ -z "$RUN" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
+	if [ -z "$host" ] && command -v gdb > /dev/null && command -v ld > /dev/null; then
 		ld -static -o $OUT/debug-bfd $OUT/debug-obj.o
 		timeout ${RIVR_TIMEOUT:-300} gdb -batch -ex "break debug.rv:5" -ex run -ex bt -ex "info locals" $OUT/debug-bfd > $OUT/debug-obj.gdb 2>&1
 		if grep -q "#0  inner (x=3) .*debug.rv:5" $OUT/debug-obj.gdb && grep -q "#2 .* main () .*debug.rv:13" $OUT/debug-obj.gdb \
@@ -705,6 +754,21 @@ part_obj() {
 # C library, else linked by ld.lld only; no text relocations, the
 # same code with -g, valid DWARF, gdb in the library on the host
 part_shared() {
+	# Windows: a DLL, which a rivr program loads by its path
+	case $TARGET in *-windows)
+		pass=0 fail=0
+		if $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/shared.dll 2> $OUT/shared.cerr \
+			&& $RIVR --target $TARGET $OPT lib/sys/$TARGET.rv lib/std.rv tests/shared/win.rv -o $OUT/shared-win 2>> $OUT/shared.cerr; then
+			[ "$RUN" = - ] || $RUN $OUT/shared-win $OUT/shared.dll > $OUT/shared-win.out 2> $OUT/shared-win.err
+			if [ "$RUN" = - ] || cmp -s $OUT/shared-win.out tests/shared/win.expect; then pass=$((pass+1)); else
+				echo "FAIL $TARGET $OPT shared DLL"; diff tests/shared/win.expect $OUT/shared-win.out | head -5 | sed 's/^/  /'; fail=$((fail+1))
+			fi
+		else
+			echo "FAIL $TARGET $OPT shared (compile)"; sed 's/^/  /' $OUT/shared.cerr; fail=$((fail+1))
+		fi
+		summary "$TARGET $OPT shared"
+		return ;;
+	esac
 	if ! $RIVR --target $TARGET $OPT -shared tests/shared/lib.rv -o $OUT/libshared.so 2> $OUT/shared.cerr; then
 		if grep -q "freestanding, its ABI has no dynamic loader\|no position-independent code yet" $OUT/shared.cerr; then
 			echo "$TARGET $OPT shared: not supported"

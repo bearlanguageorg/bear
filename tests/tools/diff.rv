@@ -308,6 +308,7 @@ fn emit_urange(*Writer w, isize s, isize e) {
 }
 
 fn emit_unified(*Writer w, *u8 n1, *u8 n2, *File fa, *File fb, *Vec<Edit> edits, isize ctx) {
+    ctx = min(max(ctx, 0), max(fa.lines.len(), fb.lines.len()));
     w.put("--- ");
     w.put(n1);
     w.byte('\n');

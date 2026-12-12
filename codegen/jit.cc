@@ -8,6 +8,9 @@
 #include "codegen/jit.h"
 #include "comp/ir.h"
 #include <algorithm>
+#ifdef _MSC_VER
+#include <float.h>
+#endif
 #include <sys/mman.h>
 #include <unistd.h>
 #if defined(__APPLE__) && defined(__aarch64__)
@@ -16,7 +19,11 @@
 #endif
 
 const char* hostTarget() {
-#if defined(__x86_64__) && defined(__APPLE__)
+#if defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__))
+  return "x86-64-windows";
+#elif defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+  return "i386-windows";
+#elif defined(__x86_64__) && defined(__APPLE__)
   return "x86-64-macos";
 #elif defined(__x86_64__)
   return "x86-64";
@@ -76,7 +83,11 @@ enum { JIT_NOACTION = 0,
        JIT_REGISTER_FN,
        JIT_UNREGISTER_FN };
 jit_descriptor __jit_debug_descriptor = {1, JIT_NOACTION, nullptr, nullptr};
+#ifdef _MSC_VER
+__declspec(noinline) void __jit_debug_register_code() {}
+#else
 void __attribute__((noinline)) __jit_debug_register_code() { __asm__ volatile("" ::: "memory"); }
+#endif
 }
 
 // written code visible to instruction fetch; IA-64 needs fc.i per line
@@ -100,6 +111,37 @@ static void gdbNotify(jit_code_entry* e, u32 action) {
   __jit_debug_register_code();
   __jit_debug_descriptor.action_flag = JIT_NOACTION;
 }
+
+#ifdef _WIN32
+extern "C" {
+__declspec(dllimport) void* __stdcall LoadLibraryA(const char*);
+__declspec(dllimport) void* __stdcall GetProcAddress(void*, const char*);
+#ifdef _WIN64
+__declspec(dllimport) unsigned char __stdcall RtlAddFunctionTable(void*, unsigned long, unsigned long long);
+__declspec(dllimport) unsigned char __stdcall RtlDeleteFunctionTable(void*);
+#endif
+}
+
+// the address words at iat of the imported functions the code refers to
+// ("dll!function"), as the system's loader fills an image's
+static void bindImports(const Obj& o, u8* iat) {
+  Vec<u8> used;
+  used.resize(o.imports.n);
+  for (const Reloc& r : o.relocs)
+    if (r.skind == RS_IMPORT)
+      used[r.sym] = 1;
+  for (u32 k = 0; k < o.imports.n; k++)
+    if (used[k]) {
+      std::string n(S(o.imports[k]));
+      size_t bang = n.find('!');
+      void* dll = LoadLibraryA(n.substr(0, bang).c_str());
+      void* f = dll ? GetProcAddress(dll, n.c_str() + bang + 1) : nullptr;
+      if (!f)
+        fatal("%s: this system has no such function", n.c_str());
+      memcpy(iat + sizeof f * k, &f, sizeof f);
+    }
+}
+#endif
 
 void JitImage::load(Obj& o, Target& T, bool debug) {
   if (base)
@@ -151,7 +193,15 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
     fatal("cannot protect JIT rodata");
 #else
   // writable and zeroed data stay read-write, the mapping is zeroed
-  size = textSize + roSize + rwSize;
+  // PE: the imported functions' address words follow the data, x86-64's
+  // unwind infos and function table follow those
+  Vec<u8> xdata, pdata;
+  u64 iatOff = textSize + roSize + rwSize, xdataOff = iatOff + sizeof(void*) * o.imports.n, pdataOff = xdataOff;
+  if (T.pe && T.is64) {
+    buildUnwind(xdata, pdata, o, 0, (u32)xdataOff);
+    pdataOff = alignUp(xdataOff + xdata.n, 4);
+  }
+  size = pdataOff + pdata.n;
   if (!size)
     size = page;
   void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -159,6 +209,10 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
     fatal("cannot map %llu bytes for JIT code", (unsigned long long)size);
   base = (u8*)p;
   L = layoutAt(o, (u64)(uintptr_t)base, page);
+  L.iatVA = (u64)(uintptr_t)base + iatOff;
+  o.iatSlot.resize(o.imports.n);
+  for (u32 k = 0; k < o.imports.n; k++)
+    o.iatSlot[k] = (u32)sizeof(void*) * k;
   link(o, T, L);
   // the unwinder of a frame table names the frames from the image's symbols
   if (debug || o.ehSyms >= 0)
@@ -174,6 +228,18 @@ void JitImage::load(Obj& o, Target& T, bool debug) {
     memcpy(base + (L.relroVA - L.textVA), o.relro.p, o.relro.n);
   if (o.data.n)
     memcpy(base + (L.dataVA - L.textVA), o.data.p, o.data.n);
+  if (xdata.n)
+    memcpy(base + xdataOff, xdata.p, xdata.n);
+  if (pdata.n)
+    memcpy(base + pdataOff, pdata.p, pdata.n);
+#ifdef _WIN32
+  bindImports(o, base + iatOff);
+#endif
+#ifdef _WIN64
+  // the system unwinds through the code's frames by its function table
+  if (pdata.n && RtlAddFunctionTable(base + pdataOff, pdata.n / PE_FUNCTION, (u64)(uintptr_t)base))
+    funcTable = base + pdataOff;
+#endif
   if (o.text.n)
     flushCode(base, o.text.n);
   if ((textSize && mprotect(base, textSize, PROT_READ | PROT_EXEC)) ||
@@ -203,6 +269,10 @@ JitImage::~JitImage() {
     gdbNotify(e, JIT_UNREGISTER_FN);
     delete e;
   }
+#ifdef _WIN64
+  if (funcTable)
+    RtlDeleteFunctionTable(funcTable);
+#endif
   if (dataBase)
     munmap(dataBase, dataSize);
   if (base)
@@ -234,19 +304,30 @@ static F fnPtr(void* code) { return (F)code; }
 static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* [3]) { return img.func(o, idx); }
 #endif
 
+// i386-windows: rivr's functions are stdcall
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+#define JIT_CALL __stdcall
+#else
+#define JIT_CALL
+#endif
+
 template <class... A>
 static i64 callMain(void* code, u8 retTy, bool is64, A... a) {
   if (retTy == IT_VOID) {
-    fnPtr<void (*)(A...)>(code)(a...);
+    fnPtr<void(JIT_CALL*)(A...)>(code)(a...);
     return 0;
   }
   if (retTy == IT_I64 && !is64)
-    return fnPtr<long long (*)(A...)>(code)(a...);
-  return (i64)fnPtr<intptr_t (*)(A...)>(code)(a...);
+    return fnPtr<long long(JIT_CALL*)(A...)>(code)(a...);
+  return (i64)fnPtr<intptr_t(JIT_CALL*)(A...)>(code)(a...);
 }
 
 i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
   void* desc[3];
   void* code = entryOf(img, o, idx, desc);
+#if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
+  // the x87 at 64-bit precision, as the start code of an executable sets it
+  _controlfp(_PC_64, _MCW_PC);
+#endif
   return args ? callMain(code, retTy, is64, argc, argv) : callMain(code, retTy, is64);
 }

@@ -67,6 +67,8 @@ Basically an ultra-minimal LLVM, built in layers:
 | `arm64-macos` | Apple Silicon AArch64 with NEON, optionally FP16 and FHM (`--cpu +fhm`); Darwin/XNU ABI (`_`, `x16` + `svc #0x80`, 16 KiB pages) | Mach-O 64-bit PIE executables (with `LC_DYLD_CHAINED_FIXUPS` and built-in ad-hoc SHA-256 `LC_CODE_SIGNATURE`), `-c` `.o`, `-shared` `.dylib`, `-g` `__DWARF`, `MAP_JIT` |
 | `x86-64` | x86-64 with SSE2, optionally AVX2, AVX-512, F16C, MMX, 3DNow! (and its extensions), BMI1, BMI2, LZCNT | System V AMD64, static ELF, shared objects, JIT |
 | `x86-64-macos` | Intel macOS x86-64 with SSE2, optionally AVX2, AVX-512, F16C, BMI1/2, LZCNT; Darwin/XNU ABI (`_`, `0x2000000 \| nr` + `syscall`, 4 KiB pages; verified on macOS 10.14.6 Mojave / Intel Core i7-4850HQ: 246/246 portable tests + `x86-64-v3` AVX2) | Mach-O 64-bit PIE executables (`LC_DYLD_INFO_ONLY` + ad-hoc SHA-256 `LC_CODE_SIGNATURE`), `-c` `.o`, `-shared` `.dylib`, `-g` `__DWARF`, JIT |
+| `x86-64-windows` | Windows x86-64 with SSE2, optionally AVX2, AVX-512, F16C, BMI1/2, LZCNT; Microsoft's x64 calling convention, so Windows calls rivr functions (window procedures); a system call named by a string (`syscall("kernel32.dll!WriteFile", ...)`) imports that function and calls it (words and floats as arguments), the library's POSIX-like calls a runtime function over `kernel32.dll` (`lib/sys/windows.rv`) | PE32+ executables (movable by base relocations, `--image-base` fixes them; import tables, COFF symbols, `-g` DWARF), DLLs (`-shared`), COFF objects for `link.exe` and `lld-link` (`-c`); JIT on Windows (a rivr built by `msvc.bat`) |
+| `i386-windows` | 32-bit Windows x86, the i486 baseline with the x87 (set to 64-bit precision at the start), the extensions of `i386`; functions are stdcall (as MSVC's `/Gz`), imported ones and those called through pointers may also follow the C convention; the runtime of `x86-64-windows` | PE32 executables, DLLs, COFF objects (`_name@bytes`; 64-bit fields aligned to 8 as MSVC's); JIT on Windows (a 32-bit rivr built by `msvc.bat`) |
 | `i386` | 32-bit x86, the i486 baseline with the x87, optionally cmov, MMX, 3DNow! (and its extensions), SSE, SSE2, SSE3, BMI1, BMI2, LZCNT | System V i386, static ELF32, objects, shared objects, JIT |
 | `ppc64` | PowerPC 64 little endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 with ISA 3.0 (`+isa3`: `lxv`/`stxv`, `mod*`, `xxspltib`) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
 | `ppc64be` | PowerPC 64 big endian, POWER4 level (ISA 2.01 without `fsqrt`), POWER8 with VSX by `--cpu power8`, POWER10 with ISA 3.0 (`+isa3`: `lxv`/`stxv`, `mod*`, `xxspltib`) by `--cpu power10` | ELFv2, static ELF, shared objects, JIT |
@@ -6382,6 +6384,43 @@ CPU models and list scheduling (`--cpu NAME`, `codegen/cpu.cc`,
   debug sections (`-g`, verified with Apple `dwarfdump --verify`), Darwin BSD
   syscalls (`x16`, `svc #0x80` + `cneg x0, x0, hs`), and native Apple Silicon
   `MAP_JIT` + separate RW data mapping.
+- `x86-64-windows` and `i386-windows` targets (`codegen/pe.cc`,
+  `lib/sys/windows.rv`): self-contained PE32+ and PE32 executables with import
+  tables, COFF function symbols and DWARF sections (`-g`), on x86-64 the
+  function table with unwind infos (`.pdata`, `.xdata`) for the system's stack
+  walks and exceptions. Windows has no
+  stable system call numbers, so a system call named by a string imports that
+  DLL function (no `extern`); the library's calls are a runtime function over
+  `kernel32.dll` (files, directories, pipes, memory, time; UTF-8 paths and
+  arguments; processes by the system call `NR_SPAWN` of this layer (a file,
+  its arguments, environment and three descriptors) and a `std.proc` of its
+  own in `lib/windows/`, found as `lib/krnl/`'s is (`spawn`, `waitpid`,
+  `getenv`; Windows has no `fork`);
+  no links yet) and, only in programs with socket
+  calls, `ws2_32.dll`; `poll` waits for sockets and asks pipes and consoles
+  again every 10 ms, which Windows cannot wait for with them. Frames of a
+  page or more write to each of their pages first, for the guard page stacks
+  grow through; a throw's backtrace takes its names from an
+  ELF symbol image in the executable, as the JIT's. Executables are unsigned;
+  `signtool` signs them as they are; `-mwindows` writes a windowed program,
+  without a console.
+  `fn cdecl` marks a function that C code calls where the convention differs
+  (`i386-windows`: the C runtime's callbacks; an object names it `_name`).
+  `-c` writes COFF objects: an
+  imported function is the `__imp_` symbol of its DLL's import library, which
+  the object names for the linker (`/DEFAULTLIB`), `i386-windows` by its
+  stdcall name with the C name as the alternative. `-shared` writes a DLL
+  exporting the `pub` functions and data by name (no entry function, no
+  import library: `LoadLibrary`, a named system call, or `lib /def`).
+  Images list their address words (`.reloc`), so the loader places DLLs and,
+  without `--image-base`, executables where it likes (ASLR). Executables
+  carry a manifest (a resource section): run as the user, Common Controls 6,
+  drawn at each monitor's resolution (a program sizes its windows by their
+  DPI), written for Windows Vista to 11; without one Windows runs a program
+  as one from before Windows XP. `--win-manifest FILE` gives another (an empty
+  file: none), `--win-icon FILE.ico` the file's icon.
+  Verified on Windows 10 and, by `tests/run.sh`, under Wine 10 (all but
+  `stdsys`: Wine opens Linux's `/dev/zero`).
 - Codegen & optimizer improvements: `Opt::factorAddShifts()` (common left-shift
   factoring and balanced add trees), ARM64 `VXTL` shift fusion (`ushll`/`sshll #k`),
   ARM64 `FEAT_FHM` (`--cpu +fhm`: `fmlal`/`fmlal2`/`fmlsl`/`fmlsl2`), zero-cost
@@ -6567,9 +6606,11 @@ passes. There are no byte-identity or compile-only sweeps over the other
 targets and CPU models: their regressions are found and fixed when those
 targets are used. A hardware benchmark is one run of the final state,
 compared with the previous recorded numbers, without A/B pairs, repeats or
-variant runs. Within a run each build is timed `BENCH_RUNS` times and the
-best time counts (default 2; earlier results are the best of 5, Dhrystone
-the best of 3).
+variant runs. Within a run `make bench` takes the best of `BENCH_RUNS`
+samples (default 3, target 100 ms each) or the median for thorough runs
+(500 ms or more per sample, see README.md). Earlier results
+used fixed workloads and the best time, usually of two samples and five
+for LINPACK.
 
 `tests/run.sh` runs each mode of each target and level (plain with the
 error, warning and debug tests, `base`, `soft`, `pic`, `cpu`, `ext`, `obj`,

@@ -350,7 +350,8 @@ struct Sel : ISel {
       bool u = c->op == ::Op::LeU;
       if (cI(b)) {
         i64 n = cv(b) + 1;
-        bool wraps = u ? (u64)cv(b) == (w64 ? ~0ull : 0xffffffffull) : cv(b) == (w64 ? INT64_MAX : INT32_MAX);
+        // cv() sign extends: the largest unsigned value is -1 in both widths
+        bool wraps = u ? cv(b) == -1 : cv(b) == (w64 ? INT64_MAX : INT32_MAX);
         if (!w64)
           n = (i32)n;
         if (!wraps && fits16(n)) {
@@ -618,7 +619,7 @@ struct Sel : ISel {
     }
     put(c);
     mf.hasCalls = true;
-    if (i->ty != IT_VOID && i->users.n)
+    if (i->ty != IT_VOID && hasRealUser(i))
       put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
   }
 
@@ -671,7 +672,7 @@ struct Sel : ISel {
     MInst c = mP(SYSCALL);
     c.aux = av.n;
     put(c);
-    if (i->users.n)
+    if (hasRealUser(i))
       put(mMV(v(i), V0));
   }
 

@@ -1,0 +1,200 @@
+// rivr - examples/win_forms: a Windows Forms window whose behaviour is rivr
+// code. The program hosts the .NET Framework 4 of Windows 10 and 11;
+// win_forms.cs beside it makes the controls and hands their events to the
+// function event here, which reads and sets the controls through the
+// functions the C# side gives it.
+// Limits:
+// - the host calls only a static method of the form int Name(string): one
+//   address in decimal is all that is passed, the rest goes through it;
+// - this is the .NET Framework 4, not the later .NET, which is hosted
+//   another way and not part of Windows;
+// - events arrive on the window's thread: it draws nothing and takes no
+//   input while one is handled;
+// - a throw in a function the C# side calls ends the program (its message
+//   and backtrace on the standard error, which a program started from the
+//   desktop does not have), it does not become a .NET exception;
+// - a .NET exception in a function called from here passes through the rivr
+//   functions without their deferred statements; the host's call returns
+//   it as an error.
+// Usage: win_forms [-t]   (-t: the C# side enters a text and selects each
+// entry itself, the results go to the standard output)
+// Build: rivr --target x86-64-windows -O2 -mwindows examples/win_forms.rv -o win_forms.exe
+//        %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc /nologo /target:library
+//          /out:win_forms.dll examples\win_forms.cs
+// (or --target i386-windows, the same win_forms.dll serves both)
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.crypto.sha;
+import std.deflate;
+import std.sys;
+
+// the controls, as win_forms.cs numbers them, and the event of the start
+const i32 START = 0;
+const i32 INPUT = 1;
+const i32 KIND = 2;
+const i32 HASH = 3;
+const i32 RESULT = 4;
+
+// what the two sides give each other: event and test are from here, the
+// other functions the C# side's
+struct Link {
+    usize event, get_text, set_text, add_item;
+    i32 test;
+}
+
+Link link;
+i32 kind;
+
+fn set(i32 control, *u8 text) {
+    fn (i32, *u8, i32) f = (link.set_text as *u8) as fn (i32, *u8, i32);
+    f(control, text, strlen(text) as i32);
+}
+
+fn add(i32 control, *u8 text) {
+    fn (i32, *u8, i32) f = (link.add_item as *u8) as fn (i32, *u8, i32);
+    f(control, text, strlen(text) as i32);
+}
+
+// the selected checksum of the input's text (UTF-8), in hexadecimal
+fn show() {
+    fn i32(i32, *u8, i32) get = (link.get_text as *u8) as fn i32(i32, *u8, i32);
+    i32 n = get(INPUT, null, 0);
+    *u8 text = alloc(n as i64 + 1);
+    get(INPUT, text, n);
+    [SHA256_SIZE]u8 sum;
+    isize m = SHA256_SIZE;
+    if kind == 0 {
+        u32 c = crc32(text, n as isize);
+        m = sizeof(c) as isize;
+        for (isize k = 0; k < m; k += 1)
+            sum[k] = (c >> (8 * (m - 1 - k)) as u32) as u8;
+    } else if kind == 1 {
+        sha1(text, n as isize, &sum[0]);
+        m = SHA1_SIZE;
+    } else {
+        sha256(text, n as isize, &sum[0]);
+    }
+    free(text);
+    [2 * SHA256_SIZE + 1]u8 out;
+    for (isize k = 0; k < m; k += 1)
+        snprintf(&out[2 * k], 3, "%02x", sum[k] as u32);
+    set(RESULT, &out[0]);
+    if (link.test != 0)
+        printf("%d %s\n", kind, &out[0]);
+}
+
+// called by the C# side: a control's event and its value (the entry selected)
+fn event(i32 control, i32 value) {
+    if control == START {
+        add(KIND, "CRC-32");
+        add(KIND, "SHA-1");
+        add(KIND, "SHA-256");
+        set(HASH, "Hash");
+        return;
+    }
+    if (control == KIND)
+        kind = value;
+    show();
+}
+
+fn widen(*u8 s, *u16 out, isize n) {
+    if ((syscall("kernel32.dll!MultiByteToWideChar", 65001, 0, s, -1, out, n) as u32) == 0)
+        out[0] = 0;
+}
+
+// a windowed program has no console: the failed step in a message box (with
+// -t on the standard output)
+fn isize fail(*u8 what, i32 hr) {
+    [128]u8 text;
+    [128]u16 wide;
+    snprintf(&text[0], sizeof(text) as isize, "%s: %x", what, hr as u32);
+    if link.test != 0 {
+        printf("%s\n", &text[0]);
+        return 1;
+    }
+    widen(&text[0], &wide[0], countof(wide) as isize);
+    syscall("user32.dll!MessageBoxW", 0, &wide[0], 0, 0x10);
+    1
+}
+
+// a GUID's bytes: its three little-endian fields, then eight bytes as written
+fn guid(*u8 g, u32 a, u32 b, u32 c, u64 d) {
+    for (isize k = 0; k < 4; k += 1)
+        g[k] = (a >> (8 * k) as u32) as u8;
+    for (isize k = 0; k < 2; k += 1) {
+        g[4 + k] = (b >> (8 * k) as u32) as u8;
+        g[6 + k] = (c >> (8 * k) as u32) as u8;
+    }
+    for (isize k = 0; k < 8; k += 1)
+        g[8 + k] = (d >> (56 - 8 * k) as u64) as u8;
+}
+
+// method k of the COM object at p: the object's first word points to its functions
+fn *u8 method(usize p, isize k) {
+    *usize table = *(p as **usize);
+    table[k] as *u8
+}
+
+fn isize main(isize argc, **u8 argv) {
+    link.event = (event as *u8) as usize;
+    link.test = (argc > 1 && argv[1][0] == '-' && argv[1][1] == 't') as i32;
+
+    // Windows Forms needs a single-threaded apartment (COINIT_APARTMENTTHREADED)
+    syscall("ole32.dll!CoInitializeEx", 0, 2);
+
+    // the runtime's host (metahost.h, mscoree.h): ICLRMetaHost.GetRuntime,
+    // ICLRRuntimeInfo.GetInterface, ICLRRuntimeHost.Start
+    [16]u8 clsidMeta, iidMeta, iidInfo, clsidHost, iidHost;
+    guid(&clsidMeta[0], 0x9280188d, 0x0e8e, 0x4867, 0xb30c7fa83884e8de);
+    guid(&iidMeta[0], 0xd332db9e, 0xb9b3, 0x4125, 0x8207a14884f53216);
+    guid(&iidInfo[0], 0xbd39d1d2, 0xba2f, 0x486a, 0x89b0b4b0cb466891);
+    guid(&clsidHost[0], 0x90f1a06e, 0x7712, 0x4762, 0x86b57a5eba6bdb02);
+    guid(&iidHost[0], 0x90f1a06c, 0x7712, 0x4762, 0x86b57a5eba6bdb02);
+    usize meta = 0, info = 0, host = 0;
+    i32 hr = syscall("mscoree.dll!CLRCreateInstance", &clsidMeta[0], &iidMeta[0], &meta) as i32;
+    if (hr != 0)
+        return fail("CLRCreateInstance", hr);
+    [16]u16 version;
+    widen("v4.0.30319", &version[0], countof(version) as isize);
+    fn i32(usize, *u16, *u8, *usize) getRuntime = method(meta, 3) as fn i32(usize, *u16, *u8,
+        *usize);
+    hr = getRuntime(meta, &version[0], &iidInfo[0], &info);
+    if (hr != 0)
+        return fail("the .NET Framework 4", hr);
+    fn i32(usize, *u8, *u8, *usize) getInterface = method(info, 9) as fn i32(usize, *u8, *u8,
+        *usize);
+    hr = getInterface(info, &clsidHost[0], &iidHost[0], &host);
+    if (hr != 0)
+        return fail("ICLRRuntimeHost", hr);
+    fn i32(usize) start = method(host, 3) as fn i32(usize);
+    hr = start(host);
+    if (hr != 0)
+        return fail("starting the runtime", hr);
+
+    // win_forms.dll beside this program: WinForms.Run(the address of link)
+    [1024]u16 path;
+    isize n = syscall("kernel32.dll!GetModuleFileNameW", 0, &path[0],
+        countof(path)) as u32 as isize;
+    if (n < 4 || n == countof(path) as isize)
+        return fail("the program's path", 0);
+    path[n - 3] = 'd';
+    path[n - 2] = 'l';
+    path[n - 1] = 'l';
+    [16]u16 kind, name;
+    [24]u8 number;
+    [24]u16 arg;
+    widen("WinForms", &kind[0], countof(kind) as isize);
+    widen("Run", &name[0], countof(name) as isize);
+    snprintf(&number[0], sizeof(number) as isize, "%d", (&link as *u8) as usize as i64);
+    widen(&number[0], &arg[0], countof(arg) as isize);
+    u32 result = 0;
+    fn i32(usize, *u16, *u16, *u16, *u16, *u32) execute = method(host, 11) as fn i32(usize, *u16,
+        *u16, *u16, *u16, *u32);
+    hr = execute(host, &path[0], &kind[0], &name[0], &arg[0], &result);
+    if (hr != 0)
+        return fail("win_forms.dll", hr);
+    result as isize
+}

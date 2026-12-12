@@ -221,6 +221,8 @@ struct Expander {
   }
   // a misaligned load that its byte swap reads in reversed order
   bool swappedLoad(Inst* ld, Inst* next) {
+    if (ld->vol)
+      return false;
     Inst* u = onlyUser(ld);
     return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
   }
@@ -1128,9 +1130,10 @@ struct Expander {
           continue;
         }
         // a misaligned store as bytes, of a stored byte swap's operand reversed
+        // unless the swap stays its operand's swapped load (the load's only user)
         if (i->op == Op::Store && misaligned(i) && !has(FT_MISALIGNED)) {
           Inst* v = i->args[1];
-          bool rev = v->op == Op::Bswap && v->imm == i->size * 8u;
+          bool rev = v->op == Op::Bswap && v->imm == i->size * 8u && (has(FT_BSWAP) || swappedStores(v) || !swapLoad(v));
           storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev);
           dead.push(i);
           continue;
@@ -1184,14 +1187,16 @@ bool swapLoad(Inst* s) {
     return false;
   if (nonDbgUser(a, n) != s || n != 1)
     return false;
-  // the swap directly follows its load (debug markers aside), no store comes between
-  Block* b = a->bb;
-  for (u32 j = 0; j < b->insts.n; j++)
-    if (b->insts[j] == a) {
-      while (++j < b->insts.n && b->insts[j]->op == Op::DbgValue)
-        ;
-      return j < b->insts.n && b->insts[j] == s;
-    }
+  // the load can move to its swap: nothing between them writes memory
+  bool after = false;
+  for (Inst* x : a->bb->insts) {
+    if (x == s)
+      return after;
+    if (x == a)
+      after = true;
+    else if (after && !x->dead && x->op != Op::DbgValue && !isPure(x))
+      return false;
+  }
   return false;
 }
 

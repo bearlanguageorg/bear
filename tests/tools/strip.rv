@@ -102,13 +102,15 @@ fn bool is_debug_name(*u8 name) {
     s.starts_with(Str(".debug_")) || s.starts_with(Str(".zdebug_")) || s.eq_c(".gdb_index")
 }
 
+fn bool in_bounds(u64 off, u64 sz, u64 fsize) {
+    off <= fsize && sz <= fsize - off
+}
+
 fn *u8 sec_name(*u8 buf, u64 fsize, *Shdr shstr, u32 off) {
-    if (shstr == null || shstr.offset >= fsize || off as u64 >= shstr.size)
+    if (shstr == null || !in_bounds(shstr.offset, off as u64 + 1, fsize) ||
+            off as u64 >= shstr.size)
         return "";
-    u64 pos = shstr.offset + off as u64;
-    if (pos >= fsize)
-        return "";
-    &buf[pos]
+    &buf[shstr.offset + off as u64]
 }
 
 fn bool write_output(*u8 dst, *u8 data, isize len, i64 mode) {
@@ -190,7 +192,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
     }
 
     u64 min_shent = if (is64) SHDR64_SIZE else SHDR32_SIZE;
-    if shentsize as u64 < min_shent || shoff + shnum as u64 * shentsize as u64 > fsize {
+    if shentsize as u64 < min_shent || !in_bounds(shoff, shnum as u64 * shentsize as u64, fsize) {
         fprintf(stderr, "strip: %s: invalid section header table\n", src_path);
         return false;
     }
@@ -199,7 +201,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
     Vec<Phdr> phdrs;
     u64 base_end = ehdr_size, min_phent = if (is64) PHDR64_SIZE else PHDR32_SIZE;
     if phnum > 0 && phoff > 0 && phentsize as u64 >= min_phent &&
-            phoff + phnum as u64 * phentsize as u64 <= fsize {
+            in_bounds(phoff, phnum as u64 * phentsize as u64, fsize) {
         u64 phend = phoff + phnum as u64 * phentsize as u64;
         if (phend > base_end)
             base_end = phend;
@@ -213,7 +215,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
                 ph.offset = rd32(&p[4], be) as u64;
                 ph.filesz = rd32(&p[16], be) as u64;
             }
-            if (ph.filesz > 0 && ph.offset + ph.filesz <= fsize)
+            if (ph.filesz > 0 && in_bounds(ph.offset, ph.filesz, fsize))
                 if (ph.offset + ph.filesz > base_end)
                     base_end = ph.offset + ph.filesz;
             phdrs.push(ph);
@@ -248,11 +250,11 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         }
         s.keep = true;
         s.in_seg = false;
-        if s.type != SHT_NOBITS && s.size > 0 {
+        if s.type != SHT_NOBITS && s.size > 0 && in_bounds(s.offset, s.size, fsize) {
             for (isize j = 0; j < phdrs.len(); j += 1) {
                 Phdr ph = *phdrs.at(j);
-                if ph.filesz > 0 && s.offset < ph.offset + ph.filesz &&
-                        s.offset + s.size > ph.offset {
+                if ph.filesz > 0 && in_bounds(ph.offset, ph.filesz, fsize) &&
+                        s.offset < ph.offset + ph.filesz && s.offset + s.size > ph.offset {
                     s.in_seg = true;
                     break;
                 }
@@ -313,7 +315,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         *Shdr s = secs.at(i);
         if (s.keep && ((s.flags & SHF_ALLOC) != 0 || s.in_seg) && s.type != SHT_NOBITS &&
                 s.size > 0)
-            if (s.offset + s.size <= fsize && s.offset + s.size > base_end)
+            if (in_bounds(s.offset, s.size, fsize) && s.offset + s.size > base_end)
                 base_end = s.offset + s.size;
     }
 
@@ -338,7 +340,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         *Shdr s = secs.at(i);
         if (!s.keep)
             continue;
-        if s.type == SHT_NOBITS || s.offset < base_end {
+        if s.type == SHT_NOBITS || in_bounds(s.offset, s.size, base_end) {
             s.new_offset = s.offset;
         } else if s.size == 0 {
             s.new_offset = cursor;
@@ -349,7 +351,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
                 cursor += 1;
             }
             s.new_offset = cursor;
-            if s.offset + s.size <= fsize {
+            if in_bounds(s.offset, s.size, fsize) {
                 out.append_bytes(&buf[s.offset], s.size as isize);
                 cursor += s.size;
             }
@@ -398,7 +400,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
             wr32(&shbuf[32], s.addralign as u32, be);
             wr32(&shbuf[36], s.entsize as u32, be);
         }
-        out.append_bytes(&shbuf[0], shentsize as isize);
+        out.append_bytes(&shbuf[0], min_shent as isize);
     }
 
     // patch ELF header
@@ -407,6 +409,7 @@ fn bool strip_elf(*u8 src_path, *u8 dst_path, bool debug_only) {
         wr64(&obuf[40], new_shoff, be);
     else
         wr32(&obuf[32], new_shoff as u32, be);
+    wr16(&obuf[if (is64) 58 else 46], min_shent as u16, be);
     wr16(&obuf[if (is64) 60 else 48], new_shnum, be);
     u16 new_shstr = if ((shstrndx as isize) <
         idx_map.len()) (*idx_map.at(shstrndx as isize)) as u16 else shstrndx;

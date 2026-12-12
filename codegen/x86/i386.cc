@@ -32,7 +32,8 @@ void X86::init32() {
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them
   elfRelative = 8;            // R_386_RELATIVE, with pic
   baseAddr = krnl ? 0x10000000u : 0x8048000u;
-  maxAlign = 4;  // i386 psABI: doubles and long longs 4-byte aligned
+  // i386 psABI: doubles and long longs 4-byte aligned; Microsoft's compiler: 8
+  maxAlign = pe ? 0 : 4;
   excessFloat = true;
 
   static const u32 order[] = {RCX, RDX, RAX, RBX, RBP};
@@ -91,9 +92,13 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case P_TAIL:
   case P_CALL:
   case P_CALLR:
+  case WINCALL:
     for (u32 k = 0; k < countof(retRegs32); k++)
       if (m.aux >> k & 1)
         uses.push(retRegs32[k]);
+    // Windows: ebx holds esp over a call through a pointer or of an imported function
+    if (pe && (m.op == P_CALLR || m.op == WINCALL))
+      uses.push(RBX);
     if (m.op == P_TAIL)
       break;
     for (u32 r : retRegs32)
@@ -272,6 +277,10 @@ bool X86::enableExt32(std::string_view name) {
 // -mieee: contraction of x87 products as with exact rounding (only there
 // does it save a rounding); the extensions are enabled before
 bool X86::machineOption(std::string_view name) {
+  if (pe && (name == "windows" || name == "console")) {
+    peGui = name == "windows";
+    return true;
+  }
   if (!m32 || (name != "ieee" && name != "no-ieee"))
     return false;
   ieee = name == "ieee";
@@ -331,7 +340,51 @@ u32 X86::vecPoolEntry(IRModule& M, const u8* d, u32 size) {
 // 16-byte aligned at the call), exit(eax) by int 0x80
 void X86::emitStart32(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   o.startOff = o.text.n;
+  if (pe) {
+    // the loader calls the entry with esp only word aligned and the x87
+    // rounding to 53 bits, here to its 64 as elsewhere; argc and argv from
+    // the runtime (Target::argsFn), the result to ExitProcess
+    put8(o.text, 0x83);
+    put8(o.text, 0xE4);
+    put8(o.text, 0xF0);  // and esp, -16
+    put8(o.text, 0xDB);
+    put8(o.text, 0xE3);  // fninit
+    if (args) {
+      put8(o.text, 0xE8);
+      o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, peArgsFn(o), -4});
+      put32(o.text, 0);
+      put8(o.text, 0x8D);
+      put8(o.text, 0x50);
+      put8(o.text, 4);  // lea edx, [eax+4]
+      for (int k = 0; k < 3; k++)
+        put8(o.text, 0x52);  // push edx
+      put8(o.text, 0xFF);
+      put8(o.text, 0x30);  // push dword [eax]
+    }
+    put8(o.text, 0xE8);
+    o.relocs.push(Reloc{o.text.n, REL_PC32, RS_FUNC, mainIdx, -4});
+    put32(o.text, 0);
+    if (mainTy != IT_VOID)
+      put8(o.text, 0x50);  // push eax
+    else {
+      put8(o.text, 0x6A);
+      put8(o.text, 0);
+    }  // push 0
+    put8(o.text, 0xFF);
+    put8(o.text, 0x15);
+    u32 exit = peExit(o);
+    importArgs(o, exit, 4);
+    o.relocs.push(Reloc{o.text.n, REL_ABS32, RS_IMPORT, exit, 0});
+    put32(o.text, 0);
+    put8(o.text, 0xCC);
+    o.startSize = o.text.n - o.startOff;
+    return;
+  }
   if (krnl) {
+    // Skip task_init_context's C return address and arg0 to reach the aligned argc/argv frame.
+    put8(o.text, 0x83);
+    put8(o.text, 0xC4);
+    put8(o.text, 8);  // add esp, 8
     if (args) {
       put8(o.text, 0x8D);
       put8(o.text, 0x44);
@@ -451,3 +504,4 @@ void X86::finishText(Obj& o) {
 
 Target* targetI386() { return new x86::X86(true, false, false); }
 Target* targetI386Krnl() { return new x86::X86(true, false, true); }
+Target* targetI386Windows() { return new x86::X86(true, false, false, true); }

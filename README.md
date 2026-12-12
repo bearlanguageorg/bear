@@ -8,8 +8,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 ## Goal
 
 - **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~4.3 MB, ~112 KLOC of dependency-free C++17).
-- **Self-contained native codegen**: own encoders, linker, ELF & Mach-O 64-bit writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
-- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 31 targets (Linux, macOS, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
+- **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
+- **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
 ## Architecture
 
@@ -29,17 +29,19 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Front end (`front/`)**: C-like declarations, Rust-like precedence, `if`/`switch` expressions, RAII (`defer`, destructors, destructive `move` + local escape checking), single inheritance & virtual dispatch, monomorphized generics & variadics, inline `asm` (raw bytes/words with register constraints & clobbers), clang-style diagnostics, and a built-in formatter (`rivr --format`).
 - **Optimizer (`comp/`)**: SSA value numbering, constant/algebraic folding, TBAA (`-fstrict-aliasing`), SROA, load/store forwarding, Load PRE, dead store elimination, inlining, argument promotion, loop rotation/unswitching/LICM/IV reduction/LFTR/unrolling, size optimization (`-Os`, `-Oz`), generic target-feature expansion & 64-bit legalization, and a loop + early-exit + SLP vectorizer.
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
-- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `curl`, `ssh`, `tar`, `gzip`, `make`, …).
+- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, …).
 
 ## Targets
 
-15 backend families for 31 targets (default: host target via `rivr --host-target`):
+15 backend families for 33 targets (default: host target via `rivr --host-target`):
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
 | `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
 | `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
+| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
 | `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
+| `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
 | `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
 | `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4, NEON | ELF32, `.o`, `.so`, JIT |
@@ -58,6 +60,30 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 | `bfin` | Analog Devices Blackfin (ADSP-BF5xx, `LSETUP`, 2×16-bit DSP SIMD, soft-float) | ELF32, `.o` |
 | `avr` | 8-bit AVR (ATmega2560, 16-bit words, Harvard `dataVA`, freestanding PoC) | ELF32, `.o` |
 
+### krnl targets
+
+On `i386-krnl`, the entry stub skips the return address and task argument that
+krnl places below the aligned process stack. This gives `main` the loader's
+`argc` and `argv` and preserves stack alignment for calls.
+
+The krnl runtime uses synchronous shared-memory completions for binary I/O,
+the console control endpoint for terminal modes and the clock devices for
+real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
+exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
+arguments. Child processes inherit the kernel environment.
+
+In raw mode, the krnl console obtains the terminal dimensions from an ANSI
+cursor position report. `vi` clears the display on entry and uses 24 rows
+and 80 columns if the terminal does not answer.
+
+`xargs` splits command lines at krnl's byte and argument limits. On krnl,
+`install` rejects ownership and timestamp options before copying because
+the filesystem services cannot apply them.
+
+The krnl overlay supplies smaller initial stream buffers, stack scratch
+space and DEFLATE buffers to fit the guest stack and heap mapping limits.
+Linux retains its original buffer sizes.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:
@@ -70,6 +96,37 @@ make test-all                                # full sweep across -O0, -O1, -O2, 
 make test-tools                              # test the 128 Unix tool ports against host tools
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
+
+`make bench` calibrates each implementation of each kernel separately. A short
+pilot estimates how much work fits in 100 ms. The driver then times that
+amount of work three times. Quick and default use the fastest sample
+(`best ms`). Thorough uses the median elapsed time (`median ms`). Numeric
+targets of 500 ms or more use the median and smaller targets use the best
+time. All modes report `spread %` as the range of elapsed times divided by
+the median. The pilot and correctness checks are excluded.
+
+```sh
+BENCH_MS=quick make bench                    # best of three, 50 ms per sample
+PIN=2 make bench                             # best of three, 100 ms on CPU 2
+BENCH_MS=thorough make bench                 # median of three, 500 ms per sample
+BENCH_MS=250 BENCH_RUNS=5 make bench         # custom duration and sample count
+BENCH_MS=0 BENCH_RUNS=1 make bench           # original workloads, one sample
+```
+
+The target applies to one sample, so a single core spends roughly 0.3 s per
+case at the defaults, plus calibration, setup and checks. Workloads use whole
+iterations. A single 64 MiB SHA-256 hash can take longer than the target.
+`RUNS` fixes the Dhrystone iteration count when set. Richards reports the
+time normalized to one million idle task runs. The same settings work with
+`REMOTE=user@host`. The separate `make bench-deflate` has its own timing.
+
+On Windows, `msvc.bat` builds `build\rivr.exe` with Microsoft's compiler
+(from a Visual Studio "x64 Native Tools" prompt, or the x86 one for a
+32-bit rivr): a cross compiler for every target, with `--jit` for
+`x86-64-windows` (the 32-bit one: `i386-windows`). `comp/msvc/` holds
+what the sources need there: GCC's builtins and `__int128` (`gnu.h`,
+included by `util.h`) and the few POSIX calls (`unistd.h`, `sys/mman.h`).
+The test scripts need a POSIX shell.
 
 Common invocations:
 

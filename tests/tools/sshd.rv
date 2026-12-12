@@ -380,7 +380,7 @@ fn bool run_exec(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, Str cmd, **u8 en
         }
 
         if idx_out >= 0 && (pfds[idx_out].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
-            isize lim = min(IO_BUF, min(*rwin as isize, rmax as isize));
+            isize lim = min(IO_BUF as u32, min(*rwin, rmax)) as isize;
             i64 nr = read(child_out, &buf[0], lim as i64);
             if nr > 0 {
                 conn.tx_pkt.clear();
@@ -396,8 +396,9 @@ fn bool run_exec(*SshConn conn, u32 rchan, *u32 rwin, u32 rmax, Str cmd, **u8 en
             }
         }
 
-        if idx_err >= 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR)) != 0 {
-            isize lim = min(IO_BUF, min(*rwin as isize, rmax as isize));
+        if idx_err >= 0 && *rwin > 0 && (pfds[idx_err].revents & (POLLIN | POLLHUP | POLLERR)) !=
+                0 {
+            isize lim = min(IO_BUF as u32, min(*rwin, rmax)) as isize;
             i64 nr = read(child_err, &buf[0], lim as i64);
             if nr > 0 {
                 conn.tx_pkt.clear();
@@ -520,12 +521,14 @@ fn bool server_session(*SshConn conn, **u8 envp) {
         switch msg {
         case SSH_MSG_CHANNEL_OPEN:
             Str ctype;
-            if (!r.get_s(&ctype) || !r.get_u32(&rchan) || !r.get_u32(&rwin) || !r.get_u32(&rmax))
+            u32 c_rchan = 0, c_rwin = 0, c_rmax = 0;
+            if (!r.get_s(&ctype) || !r.get_u32(&c_rchan) || !r.get_u32(&c_rwin) ||
+                    !r.get_u32(&c_rmax))
                 return false;
             if !ctype.eq_c("session") || chan_open {
                 conn.tx_pkt.clear();
                 conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_OPEN_FAILURE);
-                conn.tx_pkt.put_u32(rchan);
+                conn.tx_pkt.put_u32(c_rchan);
                 conn.tx_pkt.put_u32(3);
                 conn.tx_pkt.put_cstr("unsupported channel");
                 conn.tx_pkt.put_cstr("");
@@ -533,8 +536,9 @@ fn bool server_session(*SshConn conn, **u8 envp) {
                     return false;
                 continue;
             }
-            if (rmax == 0 || rmax > SSH_MAX_CHAN_PKT)
-                rmax = SSH_MAX_CHAN_PKT;
+            rchan = c_rchan;
+            rwin = c_rwin;
+            rmax = if (c_rmax == 0 || c_rmax > SSH_MAX_CHAN_PKT) SSH_MAX_CHAN_PKT else c_rmax;
             chan_open = true;
             conn.tx_pkt.clear();
             conn.tx_pkt.put_u8(SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
@@ -545,6 +549,8 @@ fn bool server_session(*SshConn conn, **u8 envp) {
             if (!conn.send_packet(conn.tx_pkt.p, conn.tx_pkt.n))
                 return false;
         case SSH_MSG_CHANNEL_REQUEST:
+            if (!chan_open)
+                return false;
             u32 recip = 0;
             Str rtype;
             bool want_reply = false;

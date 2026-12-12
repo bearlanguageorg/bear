@@ -762,21 +762,77 @@ struct Lower {
     b->insts.insert(phiEnd(b), i);
     return i;
   }
+  // SSA construction state (reused across functions)
+  struct DefEnt {
+    u64 key;
+    Inst* val;
+  };
+  Vec<DefEnt> defTab;
+  u32 defCount = 0;
+  Vec<Vec<std::pair<u32, Inst*>>> incomplete;
+  void ssaReset() {
+    defCount = 0;
+    if (!defTab.n)
+      defTab.resize(64);
+    else if (defTab.n > 256)
+      defTab.resize(256);
+    defTab.fill(DefEnt{0, nullptr});
+    for (u32 k = 0; k < incomplete.n; k++)
+      incomplete[k].clear();
+  }
+  static u32 defHash(u64 k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdull;
+    k ^= k >> 33;
+    return (u32)k;
+  }
+  void defGrow() {
+    u32 n = defTab.n * 2, mask = n - 1;
+    Vec<DefEnt> nxt;
+    nxt.resize(n);
+    nxt.fill(DefEnt{0, nullptr});
+    for (const DefEnt& e : defTab) {
+      if (!e.val)
+        continue;
+      u32 s = defHash(e.key) & mask;
+      while (nxt[s].val)
+        s = (s + 1) & mask;
+      nxt[s] = e;
+    }
+    defTab = std::move(nxt);
+  }
   void writeVar(u32 v, Block* b, Inst* val) {
-    if (b->defs.n <= v)
-      b->defs.resize(nvars > v ? nvars : v + 1);
-    b->defs[v] = val;
+    if (defCount * 2 >= defTab.n)
+      defGrow();
+    u64 key = ((u64)b->id << 32) | v;
+    u32 mask = defTab.n - 1, s = defHash(key) & mask;
+    while (defTab[s].val) {
+      if (defTab[s].key == key) {
+        defTab[s].val = val;
+        return;
+      }
+      s = (s + 1) & mask;
+    }
+    defTab[s] = DefEnt{key, val};
+    defCount++;
   }
   Inst* readVar(u32 v, Block* b) {
-    if (v < b->defs.n && b->defs[v])
-      return res(b->defs[v]);
+    u64 key = ((u64)b->id << 32) | v;
+    u32 mask = defTab.n - 1, s = defHash(key) & mask;
+    while (defTab[s].val) {
+      if (defTab[s].key == key)
+        return res(defTab[s].val);
+      s = (s + 1) & mask;
+    }
     return readVarRec(v, b);
   }
   Inst* readVarRec(u32 v, Block* b) {
     Inst* val;
     if (!b->sealed) {
       val = newPhi(b, varTy[v]);
-      b->incomplete.push(std::make_pair(v, val));
+      if (incomplete.n <= b->id)
+        incomplete.resize(b->id + 1);
+      incomplete[b->id].push(std::make_pair(v, val));
       dbgPhi(v, b, val);
     } else if (b->preds.n == 1) {
       val = readVar(v, b->preds[0]);
@@ -825,9 +881,13 @@ struct Lower {
     return same;
   }
   void seal(Block* b) {
-    for (auto& p : b->incomplete)
-      addPhiOperands(p.first, p.second);
-    b->incomplete.clear();
+    if (b->id < incomplete.n) {
+      for (u32 k = 0; k < incomplete[b->id].n; k++) {
+        auto p = incomplete[b->id][k];
+        addPhiOperands(p.first, p.second);
+      }
+      incomplete[b->id].clear();
+    }
     b->sealed = true;
   }
 
@@ -901,6 +961,9 @@ struct Lower {
     sigDone[g->index] = 1;
     bool mainVoid = g->ret->kind == Type::Void && std::string_view(S(g->name)) == "main";
     signature(g->ty, mainVoid, s);
+    // 'fn cdecl' where the functions pop their arguments: the caller does
+    if (g->cConv && M.cc == CC_I386 && M.pe)
+      s.pop = 0;
     return s;
   }
   void signature(Type* ft, bool retWord, AbiSig& s) {
@@ -1519,15 +1582,29 @@ struct Lower {
     if (e->builtin && e->builtin != BI_SYSCALL)
       return builtin(e);
     if (e->builtin) {
-      // system call arguments are words
-      for (Expr* a : e->args) {
-        Inst* v = rval(a);
-        av.push(toWord(v));
+      // a system call named by a string calls that imported function
+      // (IRModule::imports, its index in imm)
+      bool imp = e->args[0]->k == EK::Str;
+      if (imp && !M.pe)
+        errorAt(e->loc, "system calls by name need a target that imports them");
+      if (imp && !strchr(S(e->args[0]->sym), '!'))
+        errorAt(e->loc, "an imported function is named \"dll!function\"");
+      // system call arguments are words, an imported function's also floats
+      for (u32 k = imp; k < e->args.n; k++) {
+        Inst* a = rval(e->args[k]);
+        av.push(a->ty == IT_F32 || a->ty == IT_F64 ? a : toWord(a));
       }
       Inst* c = emit(Op::Syscall);
-      // freestanding: a call of the runtime's function of word parameters,
-      // missing arguments 0
-      if (Func* g = sysFn(e->loc)) {
+      if (imp) {
+        u32 k = 0;
+        while (k < M.imports.n && M.imports[k] != e->args[0]->sym)
+          k++;
+        if (k == M.imports.n)
+          M.imports.push(e->args[0]->sym);
+        c->imm = k;
+      } else if (Func* g = sysFn(e->loc)) {
+        // freestanding: a call of the runtime's function of word parameters,
+        // missing arguments 0
         while (av.n < g->params.n)
           av.push(cnst(0));
         av.resize(g->params.n);
@@ -2547,6 +2624,7 @@ struct Lower {
     f->name = fn->name;
     f->loc = curLoc = fn->loc;
     f->index = fn->index;
+    f->cConv = fn->cConv;
     f->nparams = fn->params.n;
     f->inlineHint = fn->inlineHint;
     f->exported = fn->pub;
@@ -2585,6 +2663,7 @@ struct Lower {
       }
     }
     vnReset();
+    ssaReset();
     mem.clear();
     memBlock = nullptr;
     cur = newBlock(true);
