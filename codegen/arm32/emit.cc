@@ -75,6 +75,8 @@ static const char* names[OP_COUNT] = {
     "vcmp",
     "vcvt.f64.f32",
     "vcvt.f32.f64",
+    "vcvtb.f32.f16",
+    "vcvtb.f16.f32",
     "vcvt.f.i",
     "vcvt.i.f",
     "vmov.sr",
@@ -243,7 +245,7 @@ ARM32::ARM32() {
   ri.scratchFree[RC_FP] = 3;
 }
 
-// idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma; neon: the
+// idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma, vcvtb; neon: the
 // ARMv7 Advanced SIMD unit with 32 d registers (ARM DDI 0406C, A7.4): integer
 // lanes of 8 to 32 bits (64-bit ones do not arise on 32-bit words), f32 add,
 // sub and mul (flushing denormals, no IEEE division), rotates as vshl and
@@ -257,7 +259,8 @@ bool ARM32::enableExt(std::string_view name) {
   }
   if (all || name == "vfpv4") {
     ext |= EXT_VFPV4;
-    features |= FT_FMA;
+    features |= FT_FMA | FT_F16CVT;
+    halfFromDouble = false;
   }
   if ((all || name == "neon") && !(ext & EXT_NEON)) {
     ext |= EXT_NEON;
@@ -480,6 +483,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case VABS:
   case VCVTDS:
   case VCVTSD:
+  case VCVTSH:
+  case VCVTHS:
   case VCVTFI:
   case VCVTIF:
   case VMOVSR:
@@ -636,6 +641,8 @@ static u32 predCost(const MInst& m) {
   case VABS:
   case VCVTDS:
   case VCVTSD:
+  case VCVTSH:
+  case VCVTHS:
   case VCVTFI:
   case VCVTIF:
   case VMOVSR:
@@ -1428,6 +1435,8 @@ struct A32Emitter : Emitter {
       vdp(0x0EB40A40, m.imm, d, D0, a);
       w(AL, 0x0EF1FA10);  // vmrs APSR_nzcv, fpscr
       break;
+    case VCVTSH: w(cc, 0x0EB20A40 | sd(d) | sm(a)); break;
+    case VCVTHS: w(cc, 0x0EB30A40 | sd(d) | sm(a)); break;
     case VCVTDS: w(cc, 0x0EB70AC0 | dd(d) | sm(a)); break;
     case VCVTSD: w(cc, 0x0EB70BC0 | sd(d) | dm(a)); break;
     // to float from a signed (bit 7) or unsigned integer in a single

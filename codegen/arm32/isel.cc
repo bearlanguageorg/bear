@@ -396,7 +396,7 @@ struct Sel : ISel {
   void fconst(u32 d, Inst* c) {
     bool dbl = c->ty == IT_F64;
     u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
-    i32 e = vfpImm(bits, dbl);
+    i32 e = c->ty == IT_F16 ? -1 : vfpImm(bits, dbl);
     if (e >= 0) {
       MInst m = mI(VMOVI, d, 0, e | (dbl ? 0x100 : 0));
       m.nu = 0;
@@ -458,7 +458,7 @@ struct Sel : ISel {
     else if (isC(a) && !isFloatTy(a->ty))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a), a->ty == IT_F32));
+      put(mov(dst, reg(a), a->ty != IT_F64));
   }
 
   // the product of a sum or difference that mla or mls takes: a
@@ -765,9 +765,10 @@ struct Sel : ISel {
   }
 
   void load(Inst* i) {
-    MInst m = mI(LDR, v(i), 0, 0);
+    bool half = i->ty == IT_F16;
+    MInst m = mI(LDR, half ? newV() : v(i), 0, 0);
     Form form = FW;
-    if (isFloatTy(i->ty)) {
+    if (!half && isFloatTy(i->ty)) {
       m.op = i->size == 4 ? VLDRS : VLDRD;
       form = FV;
     } else if (i->size == 1) {
@@ -780,12 +781,20 @@ struct Sel : ISel {
     if (!updateForm(m, i, false))
       addrMode(i->args[0], m, 1, i->size, form);
     put(m);
+    if (half)
+      put(mI(VMOVSR, v(i), m.r[0], 0));
   }
   void store(Inst* i) {
     Inst* x = i->args[1];
-    MInst m = mS(STR, 0, reg(x), 0);
+    u32 val = reg(x);
+    if (x->ty == IT_F16) {
+      u32 t = newV();
+      put(mI(VMOVRS, t, val, 0));
+      val = t;
+    }
+    MInst m = mS(STR, 0, val, 0);
     Form form = FW;
-    if (isFloatTy(x->ty)) {
+    if (isFloatTy(x->ty) && x->ty != IT_F16) {
       m.op = i->size == 4 ? VSTRS : VSTRD;
       form = FV;
     } else if (i->size == 1)
@@ -807,9 +816,9 @@ struct Sel : ISel {
     return l.single && (l.reg & 1) ? S0 + l.reg : D0 + l.reg / 2;
   }
   static u16 stackOp(u8 ty, bool load) {
-    return ty == IT_F32 ? (load ? VLDRS : VSTRS) : ty == IT_F64 ? (load ? VLDRD : VSTRD)
-                                               : load           ? LDR
-                                                                : STR;
+    return ty == IT_F32 || ty == IT_F16 ? (load ? VLDRS : VSTRS) : ty == IT_F64 ? (load ? VLDRD : VSTRD)
+                                                               : load           ? LDR
+                                                                                : STR;
   }
   void call(Inst* i) {
     const CallSig& g = callSig(i);
@@ -826,7 +835,7 @@ struct Sel : ISel {
         put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off));
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k], i->args[k + first]->ty == IT_F32));
+        put(mov(argReg(al[k]), av[k], i->args[k + first]->ty != IT_F64));
         c.aux |= argBit(al[k]);
       }
     if (first) {
@@ -837,7 +846,7 @@ struct Sel : ISel {
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), argReg(g.rets[0]), i->ty == IT_F32));
+      put(mov(v(i), argReg(g.rets[0]), i->ty != IT_F64));
   }
 
   bool tailOk(Inst* i) override { return true; }
@@ -848,7 +857,7 @@ struct Sel : ISel {
       av.push(reg(a));
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++) {
-      put(mov(argReg(g.locs[k]), av[k], i->args[k]->ty == IT_F32));
+      put(mov(argReg(g.locs[k]), av[k], i->args[k]->ty != IT_F64));
       c.aux |= argBit(g.locs[k]);
     }
     c.sym = (u32)i->imm;
@@ -1046,6 +1055,13 @@ struct Sel : ISel {
     case ::Op::FConv:
       if (i->ty == a->ty)
         put(mov(v(i), reg(a), !dbl));
+      else if (a->ty == IT_F16) {
+        u32 t = i->ty == IT_F64 ? newV(RC_FP) : v(i);
+        put(mI(VCVTSH, t, reg(a), 0));
+        if (i->ty == IT_F64)
+          put(mI(VCVTDS, v(i), t, 0));
+      } else if (i->ty == IT_F16)
+        put(mI(VCVTHS, v(i), reg(a), 0));
       else
         put(mI(i->ty == IT_F64 ? VCVTDS : VCVTSD, v(i), reg(a), 0));
       break;
@@ -1325,7 +1341,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l), i->ty == IT_F32));
+        put(mov(v(i), argReg(l), i->ty != IT_F64));
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
@@ -1333,7 +1349,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32)); break;
+    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty != IT_F64)); break;
     case ::Op::Sp: put(mov(v(i), SP, false)); break;
     case ::Op::FAdd:
     case ::Op::FSub:
@@ -1357,7 +1373,11 @@ struct Sel : ISel {
     case ::Op::Bitcast:
       if (isFloatTy(i->ty))
         put(mI(VMOVSR, v(i), reg(a), 0));
-      else
+      else if (a->ty == IT_F16) {
+        u32 t = newV();
+        put(mI(VMOVRS, t, reg(a), 0));
+        put(mI(UXTH, v(i), t, 0));
+      } else
         put(mI(VMOVRS, v(i), reg(a), 0));
       break;
     case ::Op::Add:

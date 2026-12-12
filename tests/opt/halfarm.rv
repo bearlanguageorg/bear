@@ -1,0 +1,24 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: arm
+// ir-flags: --cpu +vfpv4
+// asm: vcvtb.f32.f16
+// asm: vcvtb.f16.f32
+// asm-not: __extendhfsf2
+// asm-not: __truncsfhf2
+
+pub fn f16 scale(*f16 p, f32 x) {
+    p[1] = (p[0] as f32 * x) as f16;
+    p[1]
+}
+
+volatile f32 factor;
+
+fn isize main() {
+    [3]f16 a = [1.5, 2.0, 3.0];
+    factor = 0.5;
+    f16 v = scale(&a[0], factor);
+    if (v != 0.75 || a[0] != 1.5 || a[1] != v || a[2] != 3.0) 1 else 0
+}

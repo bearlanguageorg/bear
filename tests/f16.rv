@@ -1,4 +1,4 @@
-// modes: soft ext jit
+// modes: soft ext jit cpu
 // IEEE 754 binary16: each operation rounded once to f16 (to nearest even)
 volatile f64 vd;
 volatile f32 vs;

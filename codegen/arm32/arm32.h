@@ -128,6 +128,8 @@ enum Op : u16 {
   VCMP,   // a, b, then vmrs into the flags
   VCVTDS,
   VCVTSD,  // d, a: single to double, double to single
+  VCVTSH,
+  VCVTHS,  // VFPv4, half in the low 16 bits of a single
   VCVTFI,
   VCVTIF,  // d, a: to float, to integer (in a single); imm |= 2 unsigned
   VMOVSR,
