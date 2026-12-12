@@ -89,6 +89,10 @@ struct Sched {
   // (from lhs0) the stores in lhsFrom; the next slot at the region's start
   Vec<Edge> lhs;
   Vec<u32> gid, gpos, lhs0, lhsFrom;
+  // reusable per-region scheduling scratch
+  Vec<u32> scSucc0, scNpred, scReady, scCand, scHeight, scH1, simReady;
+  Vec<Edge> scEs, scBk;
+  Vec<u8> scDone, simDone;
   u32 gslot = 0;
   // a dispatch group: its cycle, number and next slot, the instructions dispatched
   struct Grp {
@@ -445,8 +449,8 @@ struct Sched {
 
   // the model's cycles to run nodes in order (in-order issue)
   u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es, const Vec<Edge>& bk) {
-    Vec<u32> ready;
-    Vec<u8> done;
+    Vec<u32>& ready = simReady;
+    Vec<u8>& done = simDone;
     ready.resize(order.n);
     ready.fill(0);
     done.resize(order.n);
@@ -571,8 +575,8 @@ struct Sched {
   // the model's cycles to run the region's nodes in order from group G
   u32 simGroups(const Vec<u32>& order, u32 s, Grp& G, const Vec<u32>& succ0, const Vec<Edge>& es,
                 const Vec<Edge>& bk) {
-    Vec<u32> ready;
-    Vec<u8> done;
+    Vec<u32>& ready = simReady;
+    Vec<u8>& done = simDone;
     ready.resize(order.n);
     ready.fill(0);
     done.resize(order.n);
@@ -609,10 +613,12 @@ struct Sched {
     for (u32 k = 0; k < n; k++)
       order.push(k);
     before = simGroups(order, s, B, succ0, es, bk);
-    Vec<u32> ready, cand;
-    Vec<u8> done;
+    Vec<u32>& ready = scReady;
+    Vec<u32>& cand = scCand;
+    Vec<u8>& done = scDone;
     ready.resize(n);
     ready.fill(0);
+    cand.clear();
     done.resize(n);
     done.fill(0);
     gid.fill(NONE);
@@ -669,19 +675,24 @@ struct Sched {
   void listSchedule(u32 s, u32 e, Vec<u32>& order, u32& before, u32& after) {
     u32 n = e - s;
     msort(edges, [](const Edge& a, const Edge& b) { return a.from < b.from; });
-    Vec<u32> succ0, npred, ready, cand;
-    Vec<Edge> es;
+    Vec<u32>& succ0 = scSucc0;
+    Vec<u32>& npred = scNpred;
+    Vec<u32>& ready = scReady;
+    Vec<u32>& cand = scCand;
+    Vec<Edge>& es = scEs;
     succ0.resize(n + 1);
     succ0.fill(0);
     npred.resize(n);
     npred.fill(0);
+    es.clear();
     for (Edge& x : edges) {
       succ0[x.from - s + 1]++;
       npred[x.to - s]++;
       es.push(Edge{x.from - s, x.to - s, x.lat});
     }
-    Vec<Edge> bk;
-    Vec<u8> done;
+    Vec<Edge>& bk = scBk;
+    Vec<u8>& done = scDone;
+    bk.clear();
     for (Edge& x : brks)
       bk.push(Edge{x.from - s, x.to - s, x.lat});
     done.resize(n);
@@ -689,7 +700,7 @@ struct Sched {
     for (u32 k = 0; k < n; k++)
       succ0[k + 1] += succ0[k];
     // the critical path from each node to the end
-    Vec<u32> height;
+    Vec<u32>& height = scHeight;
     height.resize(n);
     for (u32 k = n; k-- > 0;) {
       u32 h = nodes[s + k].lat;
@@ -700,7 +711,8 @@ struct Sched {
     }
     // a recurrence: the def's latency and its read's path one pass ahead
     if (carried.n) {
-      Vec<u32> h1;
+      Vec<u32>& h1 = scH1;
+      h1.clear();
       for (u32 h : height)
         h1.push(h);
       for (const Edge& x : carried)
@@ -722,6 +734,7 @@ struct Sched {
     order.clear();
     ready.resize(n);
     ready.fill(0);
+    cand.clear();
     for (u32 k = 0; k < n; k++)
       if (!npred[k])
         cand.push(k);

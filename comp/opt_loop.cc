@@ -3645,11 +3645,10 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
 }
 
 bool Opt::replaceArrayRefs() {
-  slotEscapeAnalysis();
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     heads.push(b);
-  bool any = false, fresh = false;
+  bool any = false, fresh = false, escDone = false;
   Loop L;
   // the carried values per loop: at most a third of the registers of their class
   u32 budget[2] = {std::max(1u, M.addr.intRegs / 3u), std::max(1u, M.addr.fpRegs / 3u)};
@@ -3657,7 +3656,13 @@ bool Opt::replaceArrayRefs() {
     if (!fresh)
       dominators();
     fresh = true;
-    if (order[H->id] < 0 || !loopAt(H, L) || !replaceRefs(L, budget))
+    if (order[H->id] < 0 || !loopAt(H, L))
+      continue;
+    if (!escDone) {
+      slotEscapeAnalysis();
+      escDone = true;
+    }
+    if (!replaceRefs(L, budget))
       continue;
     any = changed = true;
     fresh = false;

@@ -33,75 +33,121 @@ struct Range {
 // sorted, disjoint ranges
 struct Ranges {
   static constexpr bool relocatable = true;
-  Vec<Range> r;
-  void finish() {
-    msort(r, [](const Range& a, const Range& b) { return a.s < b.s; });
-    u32 k = 0;
-    for (u32 i = 0; i < r.n; i++) {
-      if (k && r[i].s <= r[k - 1].e + 1) {
-        if (r[i].e > r[k - 1].e)
-          r[k - 1].e = r[i].e;
-      } else
-        r[k++] = r[i];
-    }
-    r.resize(k);
+  Range inl[2];
+  u32 n = 0;
+  Vec<Range> ext;
+  const Range* data() const { return ext.n ? ext.p : inl; }
+  Range* data() { return ext.n ? ext.p : inl; }
+  const Range& operator[](u32 i) const { return data()[i]; }
+  Range& operator[](u32 i) { return data()[i]; }
+  void clear() {
+    n = 0;
+    ext.clear();
   }
-  u32 start() const { return r[0].s; }
-  u32 end() const { return r[r.n - 1].e; }
+  void push(Range x) {
+    if (!ext.n) {
+      if (n < 2) {
+        inl[n++] = x;
+        return;
+      }
+      ext.reserve(4);
+      ext.push(inl[0]);
+      ext.push(inl[1]);
+    }
+    ext.push(x);
+    n = ext.n;
+  }
+  void finish() {
+    if (n <= 1)
+      return;
+    if (!ext.n) {
+      if (inl[1].s < inl[0].s) {
+        Range tmp = inl[0];
+        inl[0] = inl[1];
+        inl[1] = tmp;
+      }
+      if (inl[1].s <= inl[0].e + 1) {
+        if (inl[1].e > inl[0].e)
+          inl[0].e = inl[1].e;
+        n = 1;
+      }
+      return;
+    }
+    msort(ext, [](const Range& a, const Range& b) { return a.s < b.s; });
+    u32 k = 0;
+    for (u32 i = 0; i < ext.n; i++) {
+      if (k && ext[i].s <= ext[k - 1].e + 1) {
+        if (ext[i].e > ext[k - 1].e)
+          ext[k - 1].e = ext[i].e;
+      } else
+        ext[k++] = ext[i];
+    }
+    if (k <= 2) {
+      for (u32 i = 0; i < k; i++)
+        inl[i] = ext[i];
+      ext.clear();
+      n = k;
+    } else {
+      ext.resize(k);
+      n = k;
+    }
+  }
+  u32 start() const { return data()[0].s; }
+  u32 end() const { return data()[n - 1].e; }
   bool covers(u32 p) const {
-    u32 lo = 0, hi = r.n;
+    const Range* rp = data();
+    u32 lo = 0, hi = n;
     while (lo < hi) {
       u32 mid = (lo + hi) / 2;
-      if (r[mid].e < p)
+      if (rp[mid].e < p)
         lo = mid + 1;
       else
         hi = mid;
     }
-    return lo < r.n && r[lo].s <= p;
+    return lo < n && rp[lo].s <= p;
   }
   bool coversFrom(u32 p, u32& cur) const {
-    u32 rn = r.n;
-    const Range* rp = r.p;
-    while (cur < rn && rp[cur].e < p)
+    const Range* rp = data();
+    while (cur < n && rp[cur].e < p)
       cur++;
-    return cur < rn && rp[cur].s <= p;
+    return cur < n && rp[cur].s <= p;
   }
   // the end of the last range before p, 0 if none, advancing cur monotonically
   u32 endBeforeFrom(u32 p, u32& cur) const {
-    u32 rn = r.n;
-    const Range* rp = r.p;
-    while (cur < rn && rp[cur].e < p)
+    const Range* rp = data();
+    while (cur < n && rp[cur].e < p)
       cur++;
     return cur ? rp[cur - 1].e : 0;
   }
   // first position both cover, NONE if disjoint
   u32 intersect(const Ranges& o) const {
-    if (!r.n || !o.r.n || r[r.n - 1].e < o.r[0].s || o.r[o.r.n - 1].e < r[0].s)
+    const Range *rp = data(), *op = o.data();
+    if (!n || !o.n || rp[n - 1].e < op[0].s || op[o.n - 1].e < rp[0].s)
       return NONE;
     u32 i = 0, j = 0;
-    if (o.r.n > 8 && o.r[0].e < r[0].s) {
-      u32 lo = 0, hi = o.r.n;
+    if (o.n > 8 && op[0].e < rp[0].s) {
+      u32 lo = 0, hi = o.n;
       while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        if (o.r[mid].e < r[0].s)
+        if (op[mid].e < rp[0].s)
           lo = mid + 1;
         else
           hi = mid;
       }
       j = lo;
-    } else if (r.n > 8 && r[0].e < o.r[0].s) {
-      u32 lo = 0, hi = r.n;
+    } else if (n > 8 && rp[0].e < op[0].s) {
+      u32 lo = 0, hi = n;
       while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        if (r[mid].e < o.r[0].s)
+        if (rp[mid].e < op[0].s)
           lo = mid + 1;
         else
           hi = mid;
       }
       i = lo;
     }
-    while (i < r.n && j < o.r.n) {
-      const Range &a = r[i], &b = o.r[j];
+    while (i < n && j < o.n) {
+      const Range &a = rp[i], &b = op[j];
       if (a.e < b.s)
         i++;
       else if (b.e < a.s)
@@ -111,18 +157,17 @@ struct Ranges {
     }
     return NONE;
   }
-  // first position both cover from o.r[cur] onward, advancing cur past ranges ending before r[0].s
+  // first position both cover from o[cur] onward, advancing cur past ranges ending before r[0].s
   u32 intersectFrom(const Ranges& o, u32& cur) const {
-    u32 s0 = r[0].s, on = o.r.n;
-    const Range* op = o.r.p;
+    const Range *rp = data(), *op = o.data();
+    u32 s0 = rp[0].s, on = o.n;
     while (cur < on && op[cur].e < s0)
       cur++;
-    if (cur >= on || r[r.n - 1].e < op[cur].s)
+    if (cur >= on || rp[n - 1].e < op[cur].s)
       return NONE;
-    if (op[cur].s <= r[0].e)
+    if (op[cur].s <= rp[0].e)
       return s0 > op[cur].s ? s0 : op[cur].s;
-    u32 i = 1, j = cur, rn = r.n;
-    const Range* rp = r.p;
+    u32 i = 1, j = cur, rn = n;
     while (i < rn && j < on) {
       const Range &a = rp[i], &b = op[j];
       if (a.e < b.s)
@@ -187,27 +232,47 @@ bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
       for (u32 j = 0; j < is.n; j++) {
         MInst& m = is[j];
         bool dead = false;
-        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd && T.symKind(m.op) != SYM_BLOCK) {
-          us.clear();
-          ds.clear();
-          instOperands(T, f, m, us, ds, clob);
-          dead = !clob && ds.n;
-          for (u32 d : ds) {
-            if (!isVreg(d)) {
-              dead = false;
-              break;
+        if (!(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && m.nd) {
+          bool maybe = true;
+          if (m.op != OP_ASM) {
+            for (u32 q = 0; q < m.nd; q++) {
+              u32 d = m.r[q];
+              if (!isVreg(d)) {
+                maybe = false;
+                break;
+              }
+              u32 self = 0;
+              u32 nops = (u32)m.nd + m.nu;
+              for (u32 i = 0; i < nops; i++)
+                self += m.r[i] == d;
+              if (uses[d - VREG0] > self) {
+                maybe = false;
+                break;
+              }
             }
-            u32 self = 0;
-            for (u32 u : us)
-              self += u == d;
-            if (uses[d - VREG0] != self)
-              dead = false;
           }
-          if (dead) {
-            for (u32 u : us)
-              if (isVreg(u))
-                uses[u - VREG0]--;
-            again = killed = true;
+          if (maybe && T.symKind(m.op) != SYM_BLOCK) {
+            us.clear();
+            ds.clear();
+            instOperands(T, f, m, us, ds, clob);
+            dead = !clob && ds.n;
+            for (u32 d : ds) {
+              if (!isVreg(d)) {
+                dead = false;
+                break;
+              }
+              u32 self = 0;
+              for (u32 u : us)
+                self += u == d;
+              if (uses[d - VREG0] != self)
+                dead = false;
+            }
+            if (dead) {
+              for (u32 u : us)
+                if (isVreg(u))
+                  uses[u - VREG0]--;
+              again = killed = true;
+            }
           }
         }
         if (!dead)
@@ -636,11 +701,11 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   for (u32 w = 0; w < countof(allocSet.w); w++)
     for (u64 m = allocSet.w[w] | prevAlloc.w[w]; m; m &= m - 1) {
       u32 r = w * 64 + (u32)__builtin_ctzll(m);
-      fixed[r].r.clear();
-      fixedNoCall[r].r.clear();
+      fixed[r].clear();
+      fixedNoCall[r].clear();
     }
   prevAlloc = allocSet;
-  calls.r.clear();
+  calls.clear();
   RegSet allocCallerSaved;
   for (u32 w = 0; w < countof(allocSet.w); w++)
     allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
@@ -700,28 +765,28 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             rok[x] = 1;
           }
           if (openEnd[x] != NONE) {
-            live[x].r.push(Range{pv, openEnd[x]});
+            live[x].push(Range{pv, openEnd[x]});
             openEnd[x] = NONE;
           } else
-            live[x].r.push(Range{pv, pd});
+            live[x].push(Range{pv, pd});
         } else if (allocSet.has(d)) {
           bool open = fixOpen.has(d);
           u32 fe = open ? fixEnd[d] : pd;
-          fixed[d].r.push(Range{pd, fe});
+          fixed[d].push(Range{pd, fe});
           if (!splitCall || open)
-            fixedNoCall[d].r.push(Range{pd, fe});
+            fixedNoCall[d].push(Range{pd, fe});
           if (open)
             fixOpen.clr(d);
         }
       }
       if (clob) {
-        calls.r.push(Range{pd, pd});
+        calls.push(Range{pd, pd});
         for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
           for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1) {
             u32 r = w * 64 + (u32)__builtin_ctzll(m);
-            fixed[r].r.push(Range{pd, pd});
+            fixed[r].push(Range{pd, pd});
             if (!splitCall)
-              fixedNoCall[r].r.push(Range{pd, pd});
+              fixedNoCall[r].push(Range{pd, pd});
           }
       }
       for (u32 u : uses) {
@@ -746,15 +811,15 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     }
     for (u32 x : opened)
       if (openEnd[x] != NONE) {
-        live[x].r.push(Range{bs, openEnd[x]});
+        live[x].push(Range{bs, openEnd[x]});
         openEnd[x] = NONE;
       }
     // physical registers are never live across blocks
     for (u32 w = 0; w < countof(fixOpen.w); w++)
       for (u64 m = fixOpen.w[w]; m; m &= m - 1) {
         u32 r = w * 64 + (u32)__builtin_ctzll(m);
-        fixed[r].r.push(Range{bs, fixEnd[r]});
-        fixedNoCall[r].r.push(Range{bs, fixEnd[r]});
+        fixed[r].push(Range{bs, fixEnd[r]});
+        fixedNoCall[r].push(Range{bs, fixEnd[r]});
       }
   }
   for (u32 x = 0; x < nv; x++)
@@ -774,7 +839,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     raw[x] = weight[x];
   Vec<u32> starts[RC_COUNT];
   for (u32 x = 0; x < nv; x++)
-    if (live[x].r.n)
+    if (live[x].n)
       starts[f.vclass[x]].push(live[x].start());
   for (u32 c = 0; c < RC_COUNT; c++)
     msort(starts[c], [](u32 a, u32 b) { return a < b; });
@@ -791,11 +856,12 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   };
   for (u32 x = 0; x < nv; x++) {
     const Ranges& ix = live[x];
-    if (!ix.r.n)
+    if (!ix.n)
       continue;
     u32 size = 0;
-    for (const Range& r : ix.r)
-      size += r.e - r.s + 1;
+    const Range* rp = ix.data();
+    for (u32 k = 0; k < ix.n; k++)
+      size += rp[k].e - rp[k].s + 1;
     weight[x] /= size / 2.0 + 25;
     // no interval of the class starts inside: spilling it frees a register
     // for nobody (Chaitin 1982: infinite cost), evict others instead
@@ -811,7 +877,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     }
   calls.finish();
   // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
-  auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.r.n && ri.vecClobbered.has(r); };
+  auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.n && ri.vecClobbered.has(r); };
 
   // the block of position p; intervals within one block
   auto blockOf = [&](u32 p) {
@@ -854,7 +920,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   // intervals; each vreg only competes for registers of its class
   Vec<u32> order;
   for (u32 x = 0; x < nv; x++)
-    if (live[x].r.n)
+    if (live[x].n)
       order.push(x);
   msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
   Vec<i32> assign, spill;
@@ -899,7 +965,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   auto inSub = [&](u32 r) { return ri.sub[1].has(r); };
   Vec<u32> restricted;
   for (u32 x = 0; x < f.vsub.n; x++)
-    if (f.vsub[x] && live[x].r.n)
+    if (f.vsub[x] && live[x].n)
       restricted.push(x);
   auto spillTo = [&](u32 x) {
     if (remat[x])
@@ -914,7 +980,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   liveCur.resize(nv);
   liveEnd.resize(nv);
   for (u32 x = 0; x < nv; x++)
-    if (live[x].r.n)
+    if (live[x].n)
       liveEnd[x] = live[x].end();
   u32 freeUntil[NPHYS], lastUse[NPHYS], fixedCur[NPHYS], fixedNoCallCur[NPHYS], callsCur;
   double cost[NPHYS];
@@ -998,9 +1064,9 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       for (u32 r : ord(c)) {
         if (!freeUntil[r])
           continue;
-        u32 fx = fixed[r].r.n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
+        u32 fx = fixed[r].n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
         for (u32 a : ri.alias[r])
-          if (fixed[a].r.n) {
+          if (fixed[a].n) {
             u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
             fx = p < fx ? p : fx;
           }
@@ -1054,7 +1120,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
                                                                        : -1;
             if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r) &&
-                allowed(q, (u32)r) && (!fixed[r].r.n || live[q].intersect(fixed[r]) == NONE))
+                allowed(q, (u32)r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE))
               pick = r;
           }
         }
@@ -1097,7 +1163,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
               }
               if (pick < 0)
                 pick = (i32)r;
-              u32 fe = fixedCur[r] ? fixed[r].r[fixedCur[r] - 1].e : 0;
+              u32 fe = fixedCur[r] ? fixed[r][fixedCur[r] - 1].e : 0;
               u32 u = fe > lastUse[r] ? fe : lastUse[r];
               // last read by the defining instruction itself: no anti dependence
               // (after the registers never used)
@@ -1144,14 +1210,14 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         }
         // evict the cheapest register's intervals, or spill x
         for (u32 r : ord(c))
-          cost[r] = !allowed(x, r) || (fixed[r].r.n && ix.intersectFrom(fixed[r], fixedCur[r]) != NONE) ||
+          cost[r] = !allowed(x, r) || (fixed[r].n && ix.intersectFrom(fixed[r], fixedCur[r]) != NONE) ||
                             (vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)
                         ? -1
                         : 0;
         // not evicted across classes: storage another class holds stays
         for (u32 r : ord(c))
           for (u32 a : ri.alias[r])
-            if (fixed[a].r.n && ix.intersectFrom(fixed[a], fixedCur[a]) != NONE)
+            if (fixed[a].n && ix.intersectFrom(fixed[a], fixedCur[a]) != NONE)
               cost[r] = -1;
         auto held = [&](u32 y) {
           if (inOrd[c].has(assign[y]))
@@ -1202,10 +1268,10 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
             if (nCrossed && spillCost > 0 && callCost < spillCost) {
               auto fixedConflict = [&](u32 r) {
-                if (fixedNoCall[r].r.n && ix.intersectFrom(fixedNoCall[r], fixedNoCallCur[r]) != NONE)
+                if (fixedNoCall[r].n && ix.intersectFrom(fixedNoCall[r], fixedNoCallCur[r]) != NONE)
                   return true;
                 for (u32 a : ri.alias[r])
-                  if (fixedNoCall[a].r.n && ix.intersectFrom(fixedNoCall[a], fixedNoCallCur[a]) != NONE)
+                  if (fixedNoCall[a].n && ix.intersectFrom(fixedNoCall[a], fixedNoCallCur[a]) != NONE)
                     return true;
                 return false;
               };
@@ -1242,7 +1308,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
                     i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
                                                                                : -1;
                     if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall[r] && allowed(q, (u32)r) &&
-                        (!fixedNoCall[r].r.n || live[q].intersect(fixedNoCall[r]) == NONE))
+                        (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
                       csPick = r;
                   }
                 }
@@ -1453,19 +1519,19 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         c[r] = 0;
       Ranges span;
       for (u32 b : L.body[l])
-        span.r.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
+        span.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
       if (L.pre[l] >= 0) {
         u32 P = (u32)L.pre[l];
         if (first[P + 1] > first[P])
-          span.r.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
+          span.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
       }
       span.finish();
       callIn[l] = calls.intersect(span) != NONE;
       for (u32 r = 0; r < NPHYS; r++)
-        if (fixed[r].r.n && fixed[r].intersect(span) != NONE)
+        if (fixed[r].n && fixed[r].intersect(span) != NONE)
           add(c, r, HUGE_VAL);
       for (u32 y = 0; y < nv; y++)
-        if (assign[y] >= 0 && live[y].r.n && live[y].intersect(span) != NONE)
+        if (assign[y] >= 0 && live[y].n && live[y].intersect(span) != NONE)
           add(c, (u32)assign[y], weight[y] == HUGE_VAL ? HUGE_VAL : raw[y]);
       return c;
     };

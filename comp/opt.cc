@@ -2659,6 +2659,9 @@ void Opt::cseBlock(Block* b) {
 }
 
 void Opt::cse() {
+  if (cseEpoch == irEpoch && cseCfgEpoch == f->cfgEpoch)
+    return;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   dominators();
   u32 n = 64;
   while (n < f->nextId)
@@ -2668,6 +2671,10 @@ void Opt::cse() {
   heads.fill(-1);
   ents.clear();
   cseBlock(f->blocks[0]);
+  if (irEpoch == e0 && f->cfgEpoch == c0) {
+    cseEpoch = e0;
+    cseCfgEpoch = c0;
+  }
 }
 
 bool Opt::ordered(Inst* i) {
@@ -5712,6 +5719,10 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   o.narrowEpoch = 0;
   o.narrowCfgEpoch = 0;
   o.sroaEpoch = 0;
+  o.cseEpoch = 0;
+  o.cseCfgEpoch = 0;
+  o.promoteEpoch = 0;
+  o.deadSlotsEpoch = 0;
   o.wKeep = false;
   if (o.stamp > 0x7fffffffu) {
     o.fedAt.fill(0);

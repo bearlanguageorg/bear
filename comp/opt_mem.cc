@@ -209,15 +209,28 @@ void Opt::sroa() {
 }
 
 void Opt::promote() {
-  u32 ns = f->slots.n;
-  if (!ns)
+  if (promoteEpoch == irEpoch)
     return;
-  Vec<u8> bad, kind, sizes;
+  u64 e0 = irEpoch;
+  u32 ns = f->slots.n;
+  if (!ns) {
+    promoteEpoch = e0;
+    return;
+  }
+  Vec<u8>& bad = scrByte;
+  Vec<u8>& kind = scrByte2;
+  Vec<u8>& sizes = scrDem;
   bad.resize(ns);
+  bad.fill(0);
   kind.resize(ns);
+  kind.fill(0);
   sizes.resize(ns);
-  Vec<Vec<Inst*>> acc;
-  acc.resize(ns);
+  sizes.fill(0);
+  static Vec<Vec<Inst*>> acc;
+  if (acc.n < ns)
+    acc.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    acc[s].n = 0;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead || i->op != Op::Slot)
@@ -242,12 +255,23 @@ void Opt::promote() {
         acc[s].push(u);
       }
     }
+  bool any = false;
+  for (u32 s = 0; s < ns; s++)
+    if (!bad[s] && acc[s].n) {
+      any = true;
+      break;
+    }
+  if (!any) {
+    promoteEpoch = e0;
+    return;
+  }
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<u32> mark, bseen;
   Vec<Block*> blks;
   u32 mgen = 0;
   Repair r(*this);
+  bool promoted = false;
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !acc[s].n)
       continue;
@@ -325,21 +349,32 @@ void Opt::promote() {
     }
     f->slots[s].size = 0;
     f->slots[s].align = 1;
-    changed = true;
+    changed = promoted = true;
   }
+  if (!promoted && irEpoch == e0)
+    promoteEpoch = e0;
 }
 
 // A slot that is only written, at its address plus constants (nothing
 // reads it, its address does not escape), needs none of its stores.
 void Opt::deadSlots() {
-  u32 ns = f->slots.n;
-  if (!ns)
+  if (deadSlotsEpoch == irEpoch)
     return;
-  Vec<u8> bad;
+  u64 e0 = irEpoch;
+  u32 ns = f->slots.n;
+  if (!ns) {
+    deadSlotsEpoch = e0;
+    return;
+  }
+  Vec<u8>& bad = scrByte;
   bad.resize(ns);
-  Vec<Vec<Inst*>> stores;
-  stores.resize(ns);
-  Vec<Inst*> work;
+  bad.fill(0);
+  static Vec<Vec<Inst*>> stores;
+  if (stores.n < ns)
+    stores.resize(ns);
+  for (u32 s = 0; s < ns; s++)
+    stores[s].n = 0;
+  Vec<Inst*>& work = scrInsts;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead || i->op != Op::Slot)
@@ -364,12 +399,15 @@ void Opt::deadSlots() {
         }
       }
     }
+  bool killed = false;
   for (u32 s = 0; s < ns; s++) {
     if (bad[s] || !stores[s].n)
       continue;
     for (Inst* st : stores[s])
-      if (!st->dead)
+      if (!st->dead) {
         kill(st);
+        killed = true;
+      }
     if (M.debug)
       for (DbgVar& v : f->dbgVars)
         if (v.slot == (i32)s)
@@ -377,6 +415,8 @@ void Opt::deadSlots() {
     f->slots[s].size = 0;
     f->slots[s].align = 1;
   }
+  if (!killed && irEpoch == e0)
+    deadSlotsEpoch = e0;
 }
 
 // an extension of a load that extends from no more bits (zero extension
