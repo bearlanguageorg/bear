@@ -218,7 +218,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     }
     // (j + c) << s is j << s plus c << s, unless j + c is computed anyway
     // (an induction variable's next value): then j would stay live too
-    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() &&
+    if (x->op == Op::Add && isC(x->args[1]) && onlyAddresses(x) && indexDisp() && !condUser(x) &&
         !__builtin_add_overflow(d, (i64)((u64)x->args[1]->imm << s), &nd) && dispOk(nd)) {
       d = nd;
       x = x->args[0];
@@ -1613,9 +1613,9 @@ void ISel::run() {
         fatal("internal: an update form not taken");
       // 32-bit forms compute the low half from the operands' low halves
       // and clear the upper one: exact where only the low half is read,
-      // or where the value fits in it
+      // or where the value fits in it (not Abs: the sign is its operand's top bit)
       bool fits = i->zeroAbove && i->zeroAbove <= 32;
-      if (short32() && i->ty == IT_W && ((i->lowBits && i->lowBits <= 32) || fits))
+      if (short32() && i->ty == IT_W && i->op != ::Op::Abs && ((i->lowBits && i->lowBits <= 32) || fits))
         narrow32(i, from, fits);
       if (i->vol)
         for (u32 mi = from; mi < cb->insts.n; mi++)

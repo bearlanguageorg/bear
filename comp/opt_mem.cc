@@ -1275,7 +1275,14 @@ bool Opt::loads() {
     u32 cnt = scrU32b[b->id];
     if (!cnt)
       continue;
-    transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, loadIn[b->id], true);
+    Vec<Inst*>& av = loadIn[b->id];
+    // without the accesses that earlier blocks' replacements removed or made extensions
+    u32 w = 0;
+    for (Inst* x : av)
+      if (!x->dead && (x->op == Op::Load || x->op == Op::VLoad || x->op == Op::Store || x->op == Op::VStore))
+        av[w++] = x;
+    av.n = w;
+    transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
   }
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     loadsEpoch = e0;

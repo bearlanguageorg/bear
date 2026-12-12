@@ -1,0 +1,93 @@
+// exit: 42
+// miscompiles and internal errors found by differential fuzzing: a narrow
+// signed load keeps its sign when an extension of a value derived from it is
+// removed; abs of a value whose low half alone is read takes the sign of the
+// whole; a compare of byte loads as the carry of adc/sbb reads no wider
+// memory operand; the address matcher leaves the sum that takes a compare as
+// its carry whole; an access replaced in one block is not available to the next
+i32 g1 = -1;
+i16 g7 = 0;
+i8 g10 = -128;
+i8 g3 = 0;
+i64 gabs = 0x180000001;
+u8 ga = 0;
+u8 gb = 1;
+u16 gc = 5;
+u16 gg = 3;
+u16 gk = 2;
+u8 g11 = 0;
+[64]u16 ga12;
+
+struct S {
+    [2]i64 a;
+    i32 b;
+}
+
+S s, t;
+u64 h;
+
+fn u64 signXor() {
+    g1 ^= 1;
+    g1 as u64
+}
+
+fn u32 signNot() {
+    u32 w = (~g10) as u32;
+    if (1 >= (w as i16))
+        return 1;
+    g7 as u32
+}
+
+fn u8 signSet(i8 a) {
+    i64 v = 1;
+    switch (g3 as i64) + v {
+    case 0:
+    default:
+        g3 = -1;
+    }
+    1
+}
+
+fn i32 absLow() return abs(gabs) as i32;
+
+fn i64 carryBytes() return 1 + ((ga <= gb) as u16) as i64;
+
+fn i64 carrySum() return ((gk <= gg) as i64) + 1 + (gg as i64);
+
+fn carryDiv() {
+    ga12[45] /= ((((g11 <= 0) as u16) - 2) + ga12[1]);
+}
+
+fn copy() {
+    s = t;
+    h += ((1 > s.b) || (s.b < 1)) as u64;
+}
+
+fn isize main() {
+    isize bad = 0;
+    if (signXor() != 0xfffffffffffffffe)
+        bad |= 1;
+    if (signNot() != 0)
+        bad |= 2;
+    signSet(1);
+    g3 = (g3 | g3);
+    if (g3 as i64 != -1)
+        bad |= 4;
+    if (absLow() != -2147483647)
+        bad |= 8;
+    if (carryBytes() != 2)
+        bad |= 16;
+    if (carrySum() != 5)
+        bad |= 32;
+    ga12[45] = 65535;
+    carryDiv();
+    if (ga12[45] != 1)
+        bad |= 64;
+    copy();
+    copy();
+    if (h != 2)
+        bad |= 128;
+    if (bad != 0)
+        return bad;
+    42
+}

@@ -893,6 +893,18 @@ struct Sel : ISel {
       Inst* x = a == l ? b : a;
       if (x == l)
         return false;
+      // adc and sbb read the compare as the carry flag: that form must still hold with l in memory
+      for (Inst* c : u->users)
+        if (c->op == ::Op::Add || c->op == ::Op::Sub || c->op == ::Op::Neg) {
+          u8 was = folded[l->id];
+          bool inv, form = carry(u, inv);
+          folded[l->id] = F_MEM;
+          bool ok = carry(u, inv);
+          folded[l->id] = was;
+          if (form && !ok)
+            return false;
+          break;
+        }
       u32 bits = l->size * 8;
       if (!isC(x))
         return !l->sign && x->zeroAbove && x->zeroAbove <= bits &&

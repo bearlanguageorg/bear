@@ -3777,37 +3777,40 @@ void Opt::narrow(bool setZero) {
           cands.push(i);
         }
       }
-  while (wl.n) {
-    Inst* i = wl.p[--wl.n];
-    queuedP[i->id] = 0;
-    u32 d = 0;
-    for (Inst* u : i->users) {
-      if (u->op == Op::DbgValue)
-        continue;
-      u32 du = u->ty == IT_W ? demP[u->id] : W;
-      Inst** ap = u->args.p;
-      u32 na = u->args.n;
-      for (u32 k = 0; k < na; k++)
-        if (ap[k] == i) {
-          u32 n = needs(u, k, du);
-          if (n > d) {
-            d = n;
-            if (d >= W)
-              break;
+  auto propagate = [&]() {
+    while (wl.n) {
+      Inst* i = wl.p[--wl.n];
+      queuedP[i->id] = 0;
+      u32 d = 0;
+      for (Inst* u : i->users) {
+        if (u->op == Op::DbgValue)
+          continue;
+        u32 du = u->ty == IT_W ? demP[u->id] : W;
+        Inst** ap = u->args.p;
+        u32 na = u->args.n;
+        for (u32 k = 0; k < na; k++)
+          if (ap[k] == i) {
+            u32 n = needs(u, k, du);
+            if (n > d) {
+              d = n;
+              if (d >= W)
+                break;
+            }
           }
-        }
-      if (d >= W)
-        break;
-    }
-    if (d == demP[i->id])
-      continue;
-    demP[i->id] = (u8)d;
-    for (Inst* a : i->args)
-      if (!a->dead && a->ty == IT_W && !skipLeaf(a->op) && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
-        queuedP[a->id] = 1;
-        wl.push(a);
+        if (d >= W)
+          break;
       }
-  }
+      if (d == demP[i->id])
+        continue;
+      demP[i->id] = (u8)d;
+      for (Inst* a : i->args)
+        if (!a->dead && a->ty == IT_W && !skipLeaf(a->op) && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
+          queuedP[a->id] = 1;
+          wl.push(a);
+        }
+    }
+  };
+  propagate();
   // a user that reads only bits an extension or a mask keeps takes its
   // operand (per use; markers keep the extended value)
   if (cands.n) {
@@ -3853,8 +3856,28 @@ void Opt::narrow(bool setZero) {
       }
   if (needSign && sEpoch != irEpoch)
     signWidths();
-  u8* stabP = stab.p;
-  u32 stabN = stab.n;
+  // a value that is the sign extension of its low bits already (of loads:
+  // loadExtends, so narrowLoads keeps their sign); its operands then feed
+  // the extension's users: their demanded bits are propagated again
+  if (needSign) {
+    // signWidths used the scratch flags
+    queued.resize(f->nextId);
+    queuedP = queued.p;
+    if (queued.n)
+      memset(queuedP, 0, queued.n);
+    for (Inst* i : cands) {
+      Inst* x = i->dead || i->op != Op::SExt ? nullptr : i->args[0];
+      if (!x || demP[i->id] <= i->imm || x->ty != IT_W || x->op == Op::Load || x->id >= stab.n || !stab[x->id] ||
+          stab[x->id] > i->imm)
+        continue;
+      replace(i, x);
+      if (!skipLeaf(x->op) && !queuedP[x->id]) {
+        queuedP[x->id] = 1;
+        wl.push(x);
+      }
+    }
+    propagate();
+  }
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W)
@@ -3865,11 +3888,6 @@ void Opt::narrow(bool setZero) {
     if (i->dead)
       continue;
     if ((i->op == Op::SExt || i->op == Op::ZExt) && demP[i->id] <= i->imm)
-      replace(i, i->args[0]);
-    // a value that is the sign extension of its low bits already (of
-    // loads: loadExtends, so narrowLoads keeps their sign)
-    else if (i->op == Op::SExt && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load && i->args[0]->id < stabN && stabP[i->args[0]->id] &&
-             stabP[i->args[0]->id] <= i->imm)
       replace(i, i->args[0]);
     // a mask that keeps every bit the users read (LLVM's SimplifyDemandedBits)
     else if (i->op == Op::And && demP[i->id] < W)
