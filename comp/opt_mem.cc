@@ -1182,7 +1182,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
       continue;
     Inst *same = nullptr, *st = nullptr, *wid = nullptr;
     for (Inst* a : av) {
-      if (!covers(a, i))
+      if (a->dead || !covers(a, i))
         continue;
       if (a->op == Op::Store || a->op == Op::VStore) {
         if (forwards(i, a)) {
