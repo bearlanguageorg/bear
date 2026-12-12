@@ -214,6 +214,7 @@ static const char* names[] = {
     "tst",
     "csinc",
     "csinv",
+    "csneg",
     "sbc",
     "tbz",
     "tbnz",
@@ -299,7 +300,7 @@ ARM::ARM(bool macos, bool krnl) {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT | FT_ABS;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -525,6 +526,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case CSEL:
   case CSINC:
   case CSINV:
+  case CSNEG:
   case SBC:
     s.cls = OC_ALU;
     s.uses.push(FLAGS);
@@ -1181,6 +1183,7 @@ struct A64Emitter : Emitter {
     case CSEL: b32(0x9A800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case CSINC: b32(0x9A800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case CSINV: b32(0xDA800000 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case CSNEG: b32(0xDA800400 | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case SBC: b32((m.aux ? 0x5A000000 : 0xDA000000) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     // and, orr, eor, ands (tst into xzr) of a bitmask immediate; orr without rn from xzr
     // ands into xzr

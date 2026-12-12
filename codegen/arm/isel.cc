@@ -2618,6 +2618,17 @@ struct Sel : ISel {
       else
         put(mR(SUB, v(i), XZR, reg(a)));
       break;
+    case ::Op::Abs: {
+      u32 ra = reg(a);
+      MInst c = mP(CMPI);
+      c.nu = 1;
+      c.r[0] = ra;
+      put(c);
+      MInst m = mR(CSNEG, v(i), ra, ra);
+      m.imm = GE;
+      put(m);
+      break;
+    }
     case ::Op::Not:
       if (!fusedNotOf(i))
         put(mR(ORN, v(i), XZR, reg(a)));
@@ -2645,7 +2656,11 @@ struct Sel : ISel {
       u64 low = i->lowBits && i->lowBits < 64 ? (1ull << i->lowBits) - 1 : ~0ull;
       auto all = [&](Inst* k) { return isC(k) && ((u64)k->imm & low) == low; };
       bool ones = all(b) && isK0(y), zeros = isK0(b) && all(y);
-      u32 rx = ones || zeros ? XZR : reg(b), ry = ones || zeros ? XZR : reg(y);
+      bool incB = !ones && !zeros && isC(b) && b->imm == 1;
+      bool incY = !ones && !zeros && !incB && isC(y) && y->imm == 1;
+      u32 rx = ones || zeros ? XZR : incB ? reg(y)
+                                          : reg(b);
+      u32 ry = ones || zeros || incB || incY ? XZR : reg(y);
       u8 cc = NE;
       // the flags of an earlier select's or cset's compare of a serve again
       if (!flagsHold(a, cc)) {
@@ -2661,8 +2676,10 @@ struct Sel : ISel {
         }
         flagsSet(a, cc);
       }
-      MInst m = mR(ones || zeros ? CSINV : CSEL, v(i), rx, ry);
-      m.imm = ones ? cc ^ 1 : cc;
+      u16 op = ones || zeros ? CSINV : incB || incY ? CSINC
+                                                    : CSEL;
+      MInst m = mR(op, v(i), rx, ry);
+      m.imm = ones || incB ? cc ^ 1 : cc;
       put(m);
       break;
     }

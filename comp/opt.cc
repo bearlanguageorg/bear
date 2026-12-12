@@ -438,6 +438,23 @@ bool Opt::knownBits(Inst* i) {
       return true;
     }
     return false;
+  case Op::DivS:
+  case Op::RemS: {
+    u32 w = i->imm ? (u32)i->imm : M.wordBits;
+    if (width(i->args[0]) < w && width(i->args[1]) < w) {
+      i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
+      changed = true;
+      return true;
+    }
+    return false;
+  }
+  case Op::ShrA:
+    if (width(i->args[0]) < M.wordBits) {
+      i->op = Op::ShrL;
+      changed = true;
+      return true;
+    }
+    return false;
   case Op::Eq:
   case Op::Ne: {
     Inst *a = i->args[0], *b = i->args[1];
@@ -1726,12 +1743,17 @@ void Opt::ifConvert() {
     } else {
       continue;
     }
-    if ((st0 && st1) || J == B || J->preds.n < 2)
+    if (J == B || J->preds.n < 2)
       continue;
+    bool bothStores = st0 && st1;
     // a single conditional store overwriting an unconditional store to the same
-    // address in B with no intervening memory ops becomes store(p, select(...))
-    Inst *stSide = st0 ? st0 : st1, *stPrior = nullptr;
-    if (stSide) {
+    // address in B, or matching stores on both branches, becomes store(p, select(...))
+    Inst *stSide = !bothStores ? (st0 ? st0 : st1) : nullptr, *stPrior = nullptr;
+    if (bothStores) {
+      if ((M.size >= 2 && !(M.features & FT_SELECT)) || st0->args[0] != st1->args[0] || st0->size != st1->size ||
+          st0->imm != st1->imm || st0->args[1]->ty != IT_W || st1->args[1]->ty != IT_W)
+        continue;
+    } else if (stSide) {
       if (M.size >= 2 && !(M.features & FT_SELECT))
         continue;
       for (u32 k = B->insts.n - 1; k-- > 0;) {
@@ -1761,7 +1783,7 @@ void Opt::ifConvert() {
         hasB = true;
     }
     bool ok = k0 != ~0u && k1 != ~0u && k0 != k1 && !(h0 && h1 && hasB);
-    u32 nphis = stPrior ? 1u : 0u;
+    u32 nphis = (bothStores || stPrior) ? 1u : 0u;
     Inst* c = t->args[0];
     auto fminmax = [&](Inst* p, Inst* a0, Inst* a1) {
       return (p->ty == IT_F32 || p->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
@@ -1782,7 +1804,18 @@ void Opt::ifConvert() {
     u32 stSize = 0, stTc = 0, stAux = 0;
     i64 stImm = 0;
     Loc stLoc;
-    if (stPrior) {
+    if (bothStores) {
+      stAddr = st0->args[0];
+      stV0 = st0->args[1];
+      stV1 = st1->args[1];
+      stSize = st0->size;
+      stTc = st0->tc == st1->tc ? st0->tc : (u8)TC_ANY;
+      stAux = st0->aux | st1->aux;
+      stImm = st0->imm;
+      stLoc = st0->loc;
+      kill(st0);
+      kill(st1);
+    } else if (stPrior) {
       stAddr = stPrior->args[0];
       stV0 = st0 ? stSide->args[1] : stPrior->args[1];
       stV1 = st0 ? stPrior->args[1] : stSide->args[1];
@@ -2539,7 +2572,8 @@ void Opt::cseBlock(Block* b) {
       heads[h & mask] = (i32)ents.n - 1;
       continue;
     }
-    if (!numberable(i))
+    bool vecConst = !i->dead && M.vec.bytes && (i->op == Op::VSplat || i->op == Op::VPack);
+    if (!numberable(i) && !vecConst)
       continue;
     u64 h = valueHash(i);
     Inst* found = nullptr;

@@ -1902,6 +1902,11 @@ struct Sel : ISel {
     case ORM:
     case XORM:
     case IMULM:  // the low 4 bytes of the operand
+    case ANDN:
+    case BZHI:
+    case BLSR:
+    case BLSI:
+    case BLSMSK:
       m.aux = 1;
       return true;
     // a 32-bit shift takes its count modulo 32
@@ -2334,11 +2339,11 @@ struct Sel : ISel {
     put(m);
     return d;
   }
-  u32 xshift(u16 op, u32 a, i64 n) {
+  u32 xshift(u16 op, u32 a, i64 n, bool full = false) {
     u32 d = newV(RC_VEC);
     if (vex()) {
       MInst m = mRRi(op, d, a, n);
-      m.aux = x128();
+      m.aux = full ? (u32)X_VEX : x128();
       put(m);
       return d;
     }
@@ -2426,6 +2431,24 @@ struct Sel : ISel {
       return;
     }
     u32 x = reg(b);
+    auto knownByte = [](Inst* v) {
+      if (v->op == ::Op::ShrL && isC(v->args[1])) {
+        u32 bits = 8u * laneBytes(v->ty);
+        return v->args[1]->imm >= (i64)(bits - 8) && v->args[1]->imm < (i64)bits;
+      }
+      if (v->op == ::Op::And) {
+        auto mask = [](Inst* y) { return y->op == ::Op::VSplat && isC(y->args[0]) && (u64)y->args[0]->imm <= 0xff; };
+        return mask(v->args[0]) || mask(v->args[1]);
+      }
+      return false;
+    };
+    bool packFast = (i->sign && (s == 0 || sse41())) || (s == 0 && knownByte(b));
+    bool preShift = avx() && L < 3 && L > s && !packFast;
+    if (preShift) {
+      u32 sh = (8u << L) - (8u << s);
+      u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
+      x = xshift(sr, xshift(sl, x, sh, true), sh, true);
+    }
     u32 lo = x, hi = 0;
     if (avx()) {
       hi = newV(RC_VEC);
@@ -2446,19 +2469,8 @@ struct Sel : ISel {
       hi = 0;
       L = 2;
     }
-    auto knownByte = [](Inst* v) {
-      if (v->op == ::Op::ShrL && isC(v->args[1])) {
-        u32 bits = 8u * laneBytes(v->ty);
-        return v->args[1]->imm >= (i64)(bits - 8) && v->args[1]->imm < (i64)bits;
-      }
-      if (v->op == ::Op::And) {
-        auto mask = [](Inst* y) { return y->op == ::Op::VSplat && isC(y->args[0]) && (u64)y->args[0]->imm <= 0xff; };
-        return mask(v->args[0]) || mask(v->args[1]);
-      }
-      return false;
-    };
     if (L > s) {
-      if ((i->sign && (s == 0 || sse41())) || (s == 0 && knownByte(b))) {
+      if (packFast) {
         if (L == 2) {
           lo = xop(s == 1 ? PACKUSDW : PACKSSDW, lo, hi ? hi : lo);
           hi = 0;
@@ -2466,11 +2478,13 @@ struct Sel : ISel {
         if (s == 0)
           lo = xop(PACKUSWB, lo, hi ? hi : lo);
       } else {
-        u32 sh = (8u << L) - (8u << s);
-        u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
-        lo = xshift(sr, xshift(sl, lo, sh), sh);
-        if (hi)
-          hi = xshift(sr, xshift(sl, hi, sh), sh);
+        if (!preShift) {
+          u32 sh = (8u << L) - (8u << s);
+          u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
+          lo = xshift(sr, xshift(sl, lo, sh), sh);
+          if (hi)
+            hi = xshift(sr, xshift(sl, hi, sh), sh);
+        }
         if (L == 2) {
           lo = xop(PACKSSDW, lo, hi ? hi : lo);
           hi = 0;

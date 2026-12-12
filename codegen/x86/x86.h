@@ -615,6 +615,14 @@ struct X86 : Target {
     case VZERO:
     case VONES:
     case PSHUFD:
+    case PSLLW:
+    case PSRLW:
+    case PSRAW:
+    case PSLLD:
+    case PSRLD:
+    case PSRAD:
+    case PSLLQ:
+    case PSRLQ:
     case VPBROADCAST:
     case VPBROADCASTG:
     case P_LA:

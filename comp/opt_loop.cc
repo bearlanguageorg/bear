@@ -1468,7 +1468,8 @@ Inst* Opt::hoistExpr(const Loop& L, Inst* x, Block* P) {
   x->bb = P;
   changed = true;
   for (Inst* y : P->insts)
-    if (y != x && !y->dead && numberable(y) && valueEqual(x, y)) {
+    if (y != x && !y->dead && (numberable(y) || (M.vec.bytes && (y->op == Op::VSplat || y->op == Op::VPack))) &&
+        valueEqual(x, y)) {
       replace(x, y);
       return y;
     }

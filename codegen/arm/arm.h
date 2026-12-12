@@ -248,7 +248,8 @@ enum Op : u16 {
   TSTI,
   TST,
   CSINC,
-  CSINV,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm
+  CSINV,
+  CSNEG,  // rd, rn, rm, imm = condition: rd = cond ? rn : rm + 1 / ~rm / -rm
   SBC,    // rd, rn, rm: rd = rn - rm - !C
   TBZ,
   TBNZ,   // rn, imm = bit, sym = block

@@ -1391,35 +1391,6 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
           mb.insts[o++] = mb.insts[k];
       mb.insts.resize(o);
     }
-    // -Os/-Oz: xor r32, r32 (2-3 bytes) instead of mov $0, r32 (5-6 bytes) when flags are dead
-    if (f.size) {
-      for (u32 k = 0; k < mb.insts.n; k++) {
-        MInst& m = mb.insts[k];
-        if ((m.flags & MF_DBG) || m.op != MOVRI || m.imm != 0)
-          continue;
-        bool ok = true, killed = false;
-        for (u32 j = k + 1; j < mb.insts.n; j++) {
-          const MInst& u = mb.insts[j];
-          if (u.flags & MF_DBG)
-            continue;
-          u8 a = flagsRW(u);
-          if (a & 1) {
-            ok = false;
-            break;
-          }
-          if (a & 2) {
-            killed = true;
-            break;
-          }
-        }
-        if (ok && (killed || !lo)) {
-          m.op = XOR;
-          m.r[1] = m.r[2] = m.r[0];
-          m.nu = 2;
-          m.aux = 1;
-        }
-      }
-    }
   }
 }
 
@@ -1522,6 +1493,29 @@ void X86::afterAlloc(MFunc& f) {
   }
   solveFlags();
   optCompare(f, in);
+  // xor r32, r32 (2-3 bytes, zero-extends and breaks false dependencies) instead
+  // of mov $0, r32 (5-6 bytes) when flags are dead
+  solveFlags();
+  for (u32 b = 0; b < nb; b++) {
+    MBlock& mb = f.blocks[b];
+    u8 l = liveOut(b);
+    for (u32 k = mb.insts.n; k-- > 0;) {
+      MInst& m = mb.insts[k];
+      if (!l && !(m.flags & (MF_DBG | MF_DATA | MF_PCREL)) && !m.sym && m.op == MOVRI && m.imm == 0) {
+        m.op = XOR;
+        m.r[1] = m.r[2] = m.r[0];
+        m.nu = 2;
+        m.aux = 1;
+        l = 0;
+        continue;
+      }
+      u8 a = flagsRW(m);
+      if (a & 2)
+        l = 0;
+      if (a & 1)
+        l = 1;
+    }
+  }
 }
 
 // at entry rsp is 8 mod 16 because of the return address (esp 12 mod 16)

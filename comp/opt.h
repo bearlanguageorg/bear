@@ -98,12 +98,25 @@ struct Opt {
         return a > c ? a - c : 0;
       }
       return W;
+    case Op::ShrA:
+      if (arg(0) < W && isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+        u32 a = arg(0), c = (u32)x->args[1]->imm;
+        return a > c ? a - c : 0;
+      }
+      return W;
     case Op::Shl:
       if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
         return cap(arg(0) + (u32)x->args[1]->imm);
       return W;
     case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
-    case Op::RemU: return x->imm ? (u32)x->imm : W;
+    case Op::RemU: {
+      u32 r = x->imm ? (u32)x->imm : W, a = arg(0), b = arg(1);
+      if (a < r)
+        r = a;
+      if (b < r)
+        r = b;
+      return r;
+    }
     case Op::Load:
     case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
     case Op::Phi: {

@@ -4,11 +4,12 @@
 // n > 0: one les of n); a branch on a condition invariant in a loop moves
 // before it, one copy of the loop per outcome (unswitching, -O2): sum's
 // neg test (one ne) before two loops, nested's flag test (computed in its
-// inner loop) before two copies of the nest: 11 loop branches, 7 without
-// unswitching. A condition that changes inside the loop (alt) stays; a
+// inner loop) before two copies of the nest: 10 loop branches, 7 without
+// unswitching (effects' matching stores to calls if-convert into one loop).
+// A condition that changes inside the loop (alt) stays; a
 // loop that runs zero times takes no side effect of either copy; exit
 // values of both copies meet after the loop
-// ir-count: 11 p880
+// ir-count: 10 p880
 // ir-count: 1 les %0, %2
 // ir-count: 1 ne %3, %4
 i64 calls;
