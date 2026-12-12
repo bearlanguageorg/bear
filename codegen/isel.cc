@@ -298,6 +298,10 @@ bool ISel::sameAt(Inst* a, Inst* u, u64 m) {
 bool ISel::bitInsert(Inst* i, Insert& r) {
   if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::Add))
     return false;
+  if (i->op == Op::Add)
+    for (Inst* u : i->users)
+      if (!u->dead && u->op == Op::AddC && u->args.n > 2 && u->args[2] == i)
+        return false;
   u32 W = M.wordBits;
   u64 all = lowOnes(W), dem = i->lowBits ? lowOnes(i->lowBits) : all;
   Vec<InsSrc> src;

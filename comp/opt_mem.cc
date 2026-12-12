@@ -893,9 +893,9 @@ static bool sameVl(Inst* a, Inst* b) {
 // null if the types differ. The load becomes the extension in place.
 bool Opt::forwards(Inst* l, Inst* s) {
   Inst* v = s->args[1];
-  if (s->size != l->size || !sameAddr(s->args[0], l->args[0]))
-    return false;
   if (l->op == Op::VLoad) {
+    if (s->size != l->size || !sameAddr(s->args[0], l->args[0]))
+      return false;
     if (s->op != Op::VStore || s->args.n != 3 || l->args.n != 2 || s->imm || l->imm)
       return false;
     if ((s->aux != 0 && s->aux != 2) || (l->aux != 0 && l->aux != 2))
@@ -906,9 +906,16 @@ bool Opt::forwards(Inst* l, Inst* s) {
   }
   if (l->op != Op::Load || s->op != Op::Store)
     return false;
-  if (isFloatTy(l->ty) || isFloatTy(v->ty))
-    return l->ty == v->ty;
-  return l->ty == IT_W && v->ty == IT_W;
+  if (s->size == l->size && sameAddr(s->args[0], l->args[0])) {
+    if (isFloatTy(l->ty) || isFloatTy(v->ty))
+      return l->ty == v->ty;
+    return l->ty == IT_W && v->ty == IT_W;
+  }
+  if (l->ty != IT_W || v->ty != IT_W || s->size <= l->size || !l->size)
+    return false;
+  i64 soff = 0, loff = 0;
+  Inst *sb = addrBase(s->args[0], soff), *lb = addrBase(l->args[0], loff);
+  return sameAddr(sb, lb) && soff <= loff && loff + (i64)l->size <= soff + (i64)s->size;
 }
 
 bool Opt::forwardStore(Inst* l, Inst* s) {
@@ -927,6 +934,21 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
   }
   if (l->ty != IT_W || v->ty != IT_W)
     return false;
+  if (s->size > l->size) {
+    i64 soff = 0, loff = 0;
+    addrBase(s->args[0], soff);
+    addrBase(l->args[0], loff);
+    u32 sh = (u32)(M.bigEndian ? (soff + (i64)s->size) - (loff + (i64)l->size) : loff - soff) * 8u;
+    if (sh) {
+      u32 at = 0;
+      while (at < l->bb->insts.n && l->bb->insts[at] != l)
+        at++;
+      Inst* r = insertAt(l->bb, at, Op::ShrL, IT_W, l->loc);
+      addArg(r, v);
+      addArg(r, constBefore(r, (i64)sh, IT_W));
+      v = r;
+    }
+  }
   if (l->size * 8u >= M.wordBits) {
     replace(l, v);
     return true;
@@ -1011,8 +1033,12 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
       if (i->op == Op::Store) {
         bool red = false;
         for (Inst* x : av)
-          if (covers(x, i) && x->args[0] == i->args[0] && x->size == i->size &&
-              ((x->op == Op::Store && x->args[1] == i->args[1]) || (x->op == Op::Load && x == i->args[1]))) {
+          if (covers(x, i) && sameAddr(x->args[0], i->args[0]) && x->size == i->size &&
+              ((x->op == Op::Store &&
+                (x->args[1] == i->args[1] ||
+                 (isC(x->args[1]) && isC(i->args[1]) && x->args[1]->ty == i->args[1]->ty &&
+                  x->args[1]->imm == i->args[1]->imm))) ||
+               (x->op == Op::Load && x == i->args[1]))) {
             red = true;
             break;
           }
@@ -1405,7 +1431,7 @@ bool Opt::loadPRE(bool haveAvail) {
         for (Inst* a : out[p->id]) {
           if (a->dead || !covers(a, i))
             continue;
-          if (a->op == Op::Store ? forwards(i, a) && a->args[1]->ty == i->ty
+          if (a->op == Op::Store ? a->size == i->size && forwards(i, a) && a->args[1]->ty == i->ty
                                  : a->op == Op::Load && a->ty == i->ty && a->size == i->size && a->sign == i->sign && a->aux == i->aux &&
                                        a->imm == i->imm && sameAddr(a->args[0], ad)) {
             v = a;

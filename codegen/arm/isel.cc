@@ -802,6 +802,10 @@ struct Sel : ISel {
     case SDIV:
     case UDIV:
     case LSLV:
+    case CSEL:
+    case CSINC:
+    case CSINV:
+    case CSNEG:
       m.aux = 1;
       return true;
     // an element of at most 32 bits (N 0): the low half's pattern
@@ -969,7 +973,32 @@ struct Sel : ISel {
     Inst* u = realUser(s);
     return u && (u->op == ::Op::And || u->op == ::Op::Or || u->op == ::Op::Xor) && low32(u) && fusedShift(u) == s;
   }
-  bool absorbed(Inst* x) override { return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x); }
+  static u16 selFoldOp(Inst* op, Inst* base) {
+    if (op->ty != IT_W)
+      return 0;
+    if (op->op == ::Op::Add && ((op->args[0] == base && isC(op->args[1]) && op->args[1]->imm == 1) ||
+                                (op->args[1] == base && isC(op->args[0]) && op->args[0]->imm == 1)))
+      return CSINC;
+    if (op->op == ::Op::Neg && op->args[0] == base)
+      return CSNEG;
+    if (op->op == ::Op::Not && op->args[0] == base)
+      return CSINV;
+    return 0;
+  }
+  bool fusedSelOp(Inst* x) {
+    if (x->ty != IT_W || (x->op != ::Op::Add && x->op != ::Op::Neg && x->op != ::Op::Not))
+      return false;
+    if (realUsers(x) != 1 || (x->id < folded.n && folded[x->id]))
+      return false;
+    Inst* u = realUser(x);
+    if (!u || u->op != ::Op::Select || u->bb != x->bb || u->args[0] == x)
+      return false;
+    Inst *b = u->args[1], *y = u->args[2];
+    return (x == b && selFoldOp(b, y)) || (x == y && selFoldOp(y, b));
+  }
+  bool absorbed(Inst* x) override {
+    return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x) || fusedSelOp(x);
+  }
   void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
@@ -2343,6 +2372,8 @@ struct Sel : ISel {
         put(mI(FMOV_XF, v(i), reg(a), ftype(a->ty)));
       break;
     case ::Op::Add:
+      if (fusedSelOp(i))
+        break;
       if (folded[a->id] == F_COND || folded[b->id] == F_COND)
         condOp(i, folded[a->id] == F_COND ? b : a, folded[a->id] == F_COND ? a : b);
       else if ((a->op == ::Op::Slot && isC(b)) || (b->op == ::Op::Slot && isC(a))) {
@@ -2613,6 +2644,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Neg:
+      if (fusedSelOp(i))
+        break;
       if (folded[a->id] == F_COND)
         condOp(i, nullptr, a);
       else
@@ -2630,7 +2663,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Not:
-      if (!fusedNotOf(i))
+      if (!fusedNotOf(i) && !fusedSelOp(i))
         put(mR(ORN, v(i), XZR, reg(a)));
       break;
     case ::Op::Eq:
@@ -2651,16 +2684,42 @@ struct Sel : ISel {
       break;
     // csel d, x, y on the condition's compare, or on the value against 0
     case ::Op::Select: {
-      // a mask of the condition: csetm (csinv of xzr)
+      // a mask of the condition: csetm (csinv of xzr), or csinc/csneg/csinv
       Inst* y = i->args[2];
       u64 low = i->lowBits && i->lowBits < 64 ? (1ull << i->lowBits) - 1 : ~0ull;
       auto all = [&](Inst* k) { return isC(k) && ((u64)k->imm & low) == low; };
-      bool ones = all(b) && isK0(y), zeros = isK0(b) && all(y);
-      bool incB = !ones && !zeros && isC(b) && b->imm == 1;
-      bool incY = !ones && !zeros && !incB && isC(y) && y->imm == 1;
-      u32 rx = ones || zeros ? XZR : incB ? reg(y)
-                                          : reg(b);
-      u32 ry = ones || zeros || incB || incY ? XZR : reg(y);
+      u16 op = CSEL;
+      u32 rx = 0, ry = 0;
+      bool inv = false;
+      if (u16 fop = selFoldOp(b, y)) {
+        op = fop;
+        rx = ry = isK0(y) ? XZR : reg(y);
+        inv = true;
+      } else if (u16 fop = selFoldOp(y, b)) {
+        op = fop;
+        rx = ry = isK0(b) ? XZR : reg(b);
+      } else if (all(b)) {
+        op = CSINV;
+        rx = isK0(y) ? XZR : reg(y);
+        ry = XZR;
+        inv = true;
+      } else if (all(y)) {
+        op = CSINV;
+        rx = isK0(b) ? XZR : reg(b);
+        ry = XZR;
+      } else if (isC(b) && b->imm == 1) {
+        op = CSINC;
+        rx = isK0(y) ? XZR : reg(y);
+        ry = XZR;
+        inv = true;
+      } else if (isC(y) && y->imm == 1) {
+        op = CSINC;
+        rx = isK0(b) ? XZR : reg(b);
+        ry = XZR;
+      } else {
+        rx = isK0(b) ? XZR : reg(b);
+        ry = isK0(y) ? XZR : reg(y);
+      }
       u8 cc = NE;
       // the flags of an earlier select's or cset's compare of a serve again
       if (!flagsHold(a, cc)) {
@@ -2676,10 +2735,8 @@ struct Sel : ISel {
         }
         flagsSet(a, cc);
       }
-      u16 op = ones || zeros ? CSINV : incB || incY ? CSINC
-                                                    : CSEL;
       MInst m = mR(op, v(i), rx, ry);
-      m.imm = ones || incB ? cc ^ 1 : cc;
+      m.imm = inv ? cc ^ 1 : cc;
       put(m);
       break;
     }

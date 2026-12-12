@@ -1328,9 +1328,11 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
         if ((p.flags & MF_DBG) || drop[j])
           continue;
         bool logic = p.op == AND || p.op == OR || p.op == XOR || p.op == ANDI || p.op == ORI || p.op == XORI ||
-                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN;
+                     p.op == ANDM || p.op == ORM || p.op == XORM || p.op == ANDN || p.op == BLSR || p.op == BLSI;
+        bool shift = (p.op == SHLI || p.op == SHRI || p.op == SARI) && (p.imm & (w32 ? 31 : 63)) != 0;
         bool arith = p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI || p.op == ADDM || p.op == SUBM ||
-                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI || p.op == SBBI;
+                     p.op == NEG || p.op == INC || p.op == DEC || p.op == ADC || p.op == SBB || p.op == ADCI ||
+                     p.op == SBBI || shift;
         if ((logic || arith) && p.nd == 1 && p.r[0] == reg && p.aux <= 1 && (m32 || (p.aux != 0) == w32)) {
           found = true;
           isLogic = logic;

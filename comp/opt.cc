@@ -464,7 +464,57 @@ bool Opt::knownBits(Inst* i) {
       replace(i, a);
       return true;
     }
+    if (a->ty == IT_W && isC(b)) {
+      u32 w = i->imm ? (u32)i->imm : M.wordBits, wa = width(a);
+      if (wa < w && ((u64)b->imm & lowMask(w)) > lowMask(wa)) {
+        toConst(i, i->op == Op::Ne ? 1 : 0, IT_W);
+        return true;
+      }
+    }
     return foldMaskedCmp(i);
+  }
+  case Op::LtS:
+  case Op::LeS:
+  case Op::LtU:
+  case Op::LeU: {
+    Inst *a = i->args[0], *b = i->args[1];
+    if (a->ty != IT_W || isC(a) == isC(b))
+      return false;
+    u32 w = i->imm ? (u32)i->imm : M.wordBits;
+    bool lhsC = isC(a);
+    Inst *x = lhsC ? b : a, *k = lhsC ? a : b;
+    u32 wx = width(x);
+    if (wx >= w)
+      return false;
+    u64 hi = lowMask(wx);
+    bool lt = i->op == Op::LtS || i->op == Op::LtU;
+    if (i->op == Op::LtU || i->op == Op::LeU) {
+      u64 u = (u64)k->imm & lowMask(w);
+      if (lhsC ? (lt ? u >= hi : u > hi) : (lt ? u == 0 : false)) {
+        toConst(i, 0, IT_W);
+        return true;
+      }
+      if (lhsC ? (!lt && u == 0) : (lt ? u > hi : u >= hi)) {
+        toConst(i, 1, IT_W);
+        return true;
+      }
+      return false;
+    }
+    i64 s = canonW(k->imm, w);
+    if (lhsC ? (lt ? s >= (i64)hi : s > (i64)hi) : (lt ? s <= 0 : s < 0)) {
+      toConst(i, 0, IT_W);
+      return true;
+    }
+    if (lhsC ? (lt ? s < 0 : s <= 0) : (lt ? s > (i64)hi : s >= (i64)hi)) {
+      toConst(i, 1, IT_W);
+      return true;
+    }
+    if (s == 0 && (lhsC == lt)) {
+      i->op = lhsC ? Op::Ne : Op::Eq;
+      changed = true;
+      return true;
+    }
+    return false;
   }
   default: return false;
   }
@@ -1793,6 +1843,9 @@ void Opt::ifConvert() {
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
         ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]);
+        for (Inst* u : p->users)
+          if (!u->dead && u->op == Op::Switch && u->args[0] == p)
+            ok = false;
       }
     if (!ok || !nphis)
       continue;

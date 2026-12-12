@@ -817,11 +817,12 @@ struct Vectorizer : VecBase {
     case Op::FNe:
     case Op::FLt:
     case Op::FLe:
-      return fl && !mixed && x->args[0]->ty == laneTy(lane) && (c & VC_LOGIC) &&
-             (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
+      return fl && !mixed &&
+             (x->args[0]->ty == laneTy(lane) || (x->args[0]->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF))) &&
+             (c & VC_LOGIC) && (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
     // selects by their condition's mask, phis of joins by their edges'
     case Op::Select: return !fl && !mixed && x->ty == IT_W && cond(x->args[0]);
-    case Op::Phi: return !mixed && (fl ? ft : x->ty == IT_W) && (c & VC_LOGIC);
+    case Op::Phi: return !mixed && (fl ? ft || (x->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF)) : x->ty == IT_W) && (c & VC_LOGIC);
     case Op::FAdd:
     case Op::FSub:
     case Op::FNeg: return ft && (c & VC_FADD);
@@ -2098,10 +2099,22 @@ struct Vectorizer : VecBase {
     return y;
   }
   Inst* splat(Inst* x) {
+    u8 vt = vty(x);
+    auto widen = [&](Block* b) {
+      if (x->ty == IT_F16 && vt == IT_VF32) {
+        if (x->op == Op::Const) {
+          Inst* v = make(b, Op::Const, IT_F32);
+          v->imm = encodeFloat(IT_F32, decodeFloat(IT_F16, x->imm));
+          return v;
+        }
+        return make(b, Op::FConv, IT_F32, use(x, b));
+      }
+      return use(x, b);
+    };
     if (x->id < remat.n && remat[x->id])
-      return make(curB, Op::VSplat, vty(x), use(x, curB));
+      return make(curB, Op::VSplat, vt, widen(curB));
     if (!splats[x->id])
-      splats[x->id] = make(G, Op::VSplat, vty(x), use(x, G));
+      splats[x->id] = make(G, Op::VSplat, vt, widen(G));
     return splats[x->id];
   }
   // a compare's value is 0 or 1: the negated mask; the counter of a scalable

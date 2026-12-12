@@ -2321,7 +2321,11 @@ struct Sel : ISel {
                                                 : EXTSW,
              v(i), reg(a), 0));
       break;
-    case ::Op::ZExt: put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm)); break;
+    case ::Op::ZExt:
+      if (emitShiftMask(i, a, 0, (u32)i->imm))
+        break;
+      put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm));
+      break;
     // byte swaps exist only within loads and stores (see expand.cc)
     case ::Op::Load: {
       Inst* u = nullptr;

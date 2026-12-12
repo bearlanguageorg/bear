@@ -585,7 +585,22 @@ struct Sel : ISel {
   }
 
   void ext(Inst* d, Inst* a, bool sign) {
-    u32 bits = (u32)d->imm, rd = v(d), ra = reg(a);
+    u32 bits = (u32)d->imm, rd = v(d);
+    if (!sign && bits == 16 && !zbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
+      u32 s = (u32)a->args[1]->imm & 63;
+      if (s && s + 16 <= 64) {
+        u32 rx = reg(a->args[0]);
+        if (s == 48) {
+          put(mI(SRLI, rd, rx, 48));
+        } else {
+          u32 t = newV();
+          put(mI(SLLI, t, rx, 48 - s));
+          put(mI(SRLI, rd, t, 48));
+        }
+        return;
+      }
+    }
+    u32 ra = reg(a);
     if (sign && bits == 32) {
       put(mI(ADDIW, rd, ra, 0));
       return;
@@ -868,7 +883,16 @@ struct Sel : ISel {
     case ADDI: m.op = ADDIW; return true;
     case SLL: m.op = SLLW; return true;
     case SLLI: m.op = SLLIW; return true;
+    case ADDW:
+    case SUBW:
+    case MULW:
+    case ADDIW:
     case SLLW:
+    case SLLIW:
+    case SRLW:
+    case SRLIW:
+    case SRAW:
+    case SRAIW:
     case ROLW:
     case RORW:
     case RORIW:
