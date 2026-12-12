@@ -44,7 +44,7 @@ struct ISel {
   u32 line = 0;
   u32 file = 0;
   u32 site = 0;
-  void put(MInst m);
+  void put(const MInst& m);
 
   // Condition flags shared by the users of one compare: flagsCond's
   // compare set them (true where condition flagsCc holds) and no

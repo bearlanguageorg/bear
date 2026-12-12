@@ -394,35 +394,6 @@ extern const OpInfo info[];
 
 inline bool fits12(i64 v) { return v >= -2048 && v <= 2047; }
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
   m.op = op;
@@ -440,20 +411,7 @@ inline MInst mU(u16 op, u32 rd, i64 imm) {
   m.imm = imm;
   return m;
 }
-inline MInst mMV(u32 rd, u32 rs) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = rs;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 rd, u32 rs) { return mI(P_MV, rd, rs, 0); }
 
 // auipc and addi, jalr, a load (I-type low part) or a store (S-type), or a 4-byte jal
 enum RelKind : u16 { REL_PCREL_PAIR,

@@ -198,41 +198,6 @@ enum RelKind : u16 { REL_IMM64,
                      REL_GPREL64,
                      REL_GPREL22 };  // REL_PCREL21B, REL_GPREL22 | slot << 4
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
-
 struct IA64 : Target {
   IA64();
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;

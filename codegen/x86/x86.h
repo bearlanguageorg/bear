@@ -506,59 +506,12 @@ inline constexpr u32 winRegs[] = {RCX, RDX, R8, R9}, winRetRegs[] = {RAX, RDX, R
 inline u32 argRegOf(bool win, u32 k) { return win ? winRegs[k] : argRegs[k]; }
 inline u32 retRegOf(bool win, u32 k) { return win ? winRetRegs[k] : retRegs[k]; }
 
-inline MInst m2(u16 op, u32 d, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.r[2] = b;
-  return m;
-}
-inline MInst m2i(u16 op, u32 d, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.imm = imm;
-  return m;
-}
-inline MInst mRR(u16 op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) {
-  MInst m = mRR(op, d, s);
-  m.imm = imm;
-  return m;
-}
-inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = base;
-  m.imm = disp;
-  return m;
-}
-inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = disp;
-  return m;
-}
+inline MInst m2(u16 op, u32 d, u32 b) { return mR(op, d, d, b); }
+inline MInst m2i(u16 op, u32 d, i64 imm) { return mI(op, d, d, imm); }
+inline MInst mRR(u16 op, u32 d, u32 s) { return mI(op, d, s, 0); }
+inline MInst mRRi(u16 op, u32 d, u32 s, i64 imm) { return mI(op, d, s, imm); }
+inline MInst mLd(u16 op, u32 d, u32 base, i64 disp) { return mI(op, d, base, disp); }
+inline MInst mSt(u16 op, u32 base, u32 val, i64 disp) { return mS(op, base, val, disp); }
 inline MInst mRI(u32 d, i64 imm) {
   MInst m;
   m.op = MOVRI;
@@ -568,11 +521,6 @@ inline MInst mRI(u32 d, i64 imm) {
   return m;
 }
 inline MInst mMV(u32 d, u32 s) { return mRR(P_MV, d, s); }
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
 
 struct X86 : Target {
   u32 immCost(::Op op, i64 v) const override { return v >= INT32_MIN && v <= INT32_MAX ? 0 : 1; }

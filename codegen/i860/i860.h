@@ -164,41 +164,6 @@ enum RelKind : u16 { REL_PC26,
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 const u32 AUX_D = 1u << 30, AUX_UPD = 1u << 29, AUX_UREG = 1u << 28;
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
-
 struct I860 : Target {
   I860();
   const char* helpers() override;

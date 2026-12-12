@@ -151,45 +151,8 @@ enum Op : u16 {
   OP_COUNT
 };
 
-inline MInst mR(Op op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst m2(Op op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst m2T(Op op, u32 d, u32 s) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = d;
-  m.r[2] = s;
-  return m;
-}
-inline MInst mI(Op op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
+inline MInst m2(Op op, u32 d, u32 s) { return mI(op, d, s, 0); }
+inline MInst m2T(Op op, u32 d, u32 s) { return mR(op, d, d, s); }
 inline MInst mLI(u32 d, i64 imm) {
   MInst m;
   m.op = LI;
@@ -198,20 +161,7 @@ inline MInst mLI(u32 d, i64 imm) {
   m.imm = imm;
   return m;
 }
-inline MInst mMV(u32 d, u32 s) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst mP(Op op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 struct BFIN : Target {
   u32 ext = 0;

@@ -174,49 +174,7 @@ enum RelKind : u16 { REL_PCREL17,
                      REL_PCREL22,
                      REL_PCREL_LR };
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mMV(u32 d, u32 s) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 // optional extensions of the 32-bit target (hppa64: all in PA 2.0): PA 2.0
 // instructions in narrow mode (a PA-8000 or later), fmpyfadd, MAX-1 and MAX-2

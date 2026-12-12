@@ -161,6 +161,13 @@ struct MInst {
   u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
 };
 
+// machine instructions by their operands (out of line: one copy for all
+// backends): none; d = a op imm; d = a op b; val to base + imm, no result
+MInst mP(u16 op);
+MInst mI(u16 op, u32 d, u32 a, i64 imm);
+MInst mR(u16 op, u32 d, u32 a, u32 b);
+MInst mS(u16 op, u32 base, u32 val, i64 imm);
+
 static constexpr u32 DBG_PIECES = 2;
 inline u32 dbgKind(u32 aux, u32 k) { return (aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(u32 aux) { return (aux >> 8) & 3; }

@@ -155,49 +155,7 @@ enum Ext : u32 { EXT_R1 = 1u << 0,
 inline bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 inline bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
 
-inline MInst mR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mMV(u32 d, u32 s) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = s;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
 // registers per file in the aux masks of P_ENTRY, P_CALL and P_RET: the
 // argument registers $4-$11 and f12-f19, the result registers

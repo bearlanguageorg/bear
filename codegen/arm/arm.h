@@ -297,49 +297,7 @@ enum RelKind : u16 { REL_CALL26,
                      REL_ADRP_ADD,
                      REL_LO12 };
 
-inline MInst mR(u16 op, u32 rd, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.r[2] = b;
-  return m;
-}
-inline MInst mI(u16 op, u32 rd, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = a;
-  m.imm = imm;
-  return m;
-}
-inline MInst mS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return m;
-}
-inline MInst mMV(u32 rd, u32 rs) {
-  MInst m;
-  m.op = P_MV;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = rd;
-  m.r[1] = rs;
-  return m;
-}
-inline MInst mP(u16 op) {
-  MInst m;
-  m.op = op;
-  return m;
-}
+inline MInst mMV(u32 rd, u32 rs) { return mI(P_MV, rd, rs, 0); }
 
 // emits movz/movn/movk for a 64-bit constant through cb(op, imm16, hw)
 template <class F>

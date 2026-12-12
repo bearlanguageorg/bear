@@ -3,13 +3,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/isel.h"
 
-void ISel::put(MInst m) {
-  m.line = line;
-  m.file = file;
-  m.site = site;
+MInst mP(u16 op) {
+  MInst m;
+  m.op = op;
+  return m;
+}
+
+MInst mI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+
+MInst mR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+
+MInst mS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+
+void ISel::put(const MInst& m) {
   if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
     flagsCond = nullptr;
   cb->insts.push(m);
+  MInst& n = cb->insts.back();
+  n.line = line;
+  n.file = file;
+  n.site = site;
 }
 
 bool ISel::writesFlags(const MInst& m) {
