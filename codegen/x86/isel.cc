@@ -3121,7 +3121,7 @@ struct Sel : ISel {
         k.r[0] = ra;
         k.r[1] = rb;
         k.imm = cc;
-        k.aux = f64 ? X_W : 0;
+        k.aux = f64 ? (u32)X_W : 0u;
         put(k);
         MInst mv = mP(VPMOVM2);
         mv.nd = 1;
