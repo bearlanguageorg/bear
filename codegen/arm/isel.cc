@@ -840,10 +840,18 @@ struct Sel : ISel {
     }
   }
 
-  // the product of a sum or difference that madd or msub takes: a word
+  // the product of a sum, difference or negation that madd or msub takes: a word
   // multiplication only it uses, in its block, not beside an immediate
-  static Inst* fusedProduct(Inst* s) {
-    if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub))
+  Inst* fusedProduct(Inst* s) const {
+    if (s->ty != IT_W)
+      return nullptr;
+    if (s->op == ::Op::Neg) {
+      if (fusedSelOp(s) || (s->id < folded.n && folded[s->id]))
+        return nullptr;
+      Inst* m = s->args[0];
+      return m->op == ::Op::Mul && m->ty == IT_W && m->bb == s->bb && realUsers(m) == 1 ? m : nullptr;
+    }
+    if (s->op != ::Op::Add && s->op != ::Op::Sub)
       return nullptr;
     // a sum takes the product on either side, a difference as its subtrahend
     for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
@@ -915,7 +923,7 @@ struct Sel : ISel {
       return nullptr;
     if (s->op != ::Op::Add && s->op != ::Op::Sub && s->op != ::Op::And && s->op != ::Op::Or && s->op != ::Op::Xor)
       return nullptr;
-    if (fusedProduct(s) || fusedNot(s))
+    if (fusedProduct(s) || fusedNot(s) || fusedSelOp(s))
       return nullptr;
     Inst *fhi, *flo;
     u32 fk;
@@ -973,19 +981,52 @@ struct Sel : ISel {
     Inst* u = realUser(s);
     return u && (u->op == ::Op::And || u->op == ::Op::Or || u->op == ::Op::Xor) && low32(u) && fusedShift(u) == s;
   }
-  static u16 selFoldOp(Inst* op, Inst* base) {
+  static u16 selFoldOp(Inst* op, Inst*& src) {
     if (op->ty != IT_W)
       return 0;
-    if (op->op == ::Op::Add && ((op->args[0] == base && isC(op->args[1]) && op->args[1]->imm == 1) ||
-                                (op->args[1] == base && isC(op->args[0]) && op->args[0]->imm == 1)))
-      return CSINC;
-    if (op->op == ::Op::Neg && op->args[0] == base)
+    if (op->op == ::Op::Add) {
+      if (isC(op->args[1]) && op->args[1]->imm == 1) {
+        src = op->args[0];
+        return CSINC;
+      }
+      if (isC(op->args[0]) && op->args[0]->imm == 1) {
+        src = op->args[1];
+        return CSINC;
+      }
+    }
+    if (op->op == ::Op::Neg) {
+      src = op->args[0];
       return CSNEG;
-    if (op->op == ::Op::Not && op->args[0] == base)
+    }
+    if (op->op == ::Op::Not) {
+      src = op->args[0];
       return CSINV;
+    }
     return 0;
   }
-  bool fusedSelOp(Inst* x) {
+  u16 selFolded(Inst* u, Inst*& finst, Inst*& src, Inst*& other, bool& inv) const {
+    auto ok = [&](Inst* x) {
+      return x->ty == IT_W && x->bb == u->bb && x != u->args[0] && realUsers(x) == 1 &&
+             !(x->id < folded.n && folded[x->id]);
+    };
+    Inst *b = u->args[1], *y = u->args[2];
+    if (ok(b))
+      if (u16 fop = selFoldOp(b, src)) {
+        finst = b;
+        other = y;
+        inv = true;
+        return fop;
+      }
+    if (ok(y))
+      if (u16 fop = selFoldOp(y, src)) {
+        finst = y;
+        other = b;
+        inv = false;
+        return fop;
+      }
+    return 0;
+  }
+  bool fusedSelOp(Inst* x) const {
     if (x->ty != IT_W || (x->op != ::Op::Add && x->op != ::Op::Neg && x->op != ::Op::Not))
       return false;
     if (realUsers(x) != 1 || (x->id < folded.n && folded[x->id]))
@@ -993,8 +1034,9 @@ struct Sel : ISel {
     Inst* u = realUser(x);
     if (!u || u->op != ::Op::Select || u->bb != x->bb || u->args[0] == x)
       return false;
-    Inst *b = u->args[1], *y = u->args[2];
-    return (x == b && selFoldOp(b, y)) || (x == y && selFoldOp(y, b));
+    Inst *finst = nullptr, *src = nullptr, *other = nullptr;
+    bool inv = false;
+    return selFolded(u, finst, src, other, inv) && finst == x;
   }
   bool absorbed(Inst* x) override {
     return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x) || fusedSelOp(x);
@@ -2583,7 +2625,7 @@ struct Sel : ISel {
     case ::Op::Ctz: {
       u32 bits = (u32)i->imm, ra = reg(a);
       u32 src = ra;
-      if (bits < 32) {
+      if (bits < 32 && !i->sign) {
         src = newV();
         MInst o = mI(ORRI, src, ra, logImm(1ull << bits, true));
         o.aux = 1;
@@ -2601,7 +2643,7 @@ struct Sel : ISel {
     case ::Op::Popcnt: {
       u32 bits = (u32)i->imm, ra = reg(a);
       u32 src = ra;
-      if (bits < 32) {
+      if (bits < 32 && (!a->zeroAbove || a->zeroAbove > bits)) {
         src = newV();
         MInst z = mI(UBFM, src, ra, (bits - 1) << 8);
         z.aux = 1;
@@ -2646,6 +2688,15 @@ struct Sel : ISel {
     case ::Op::Neg:
       if (fusedSelOp(i))
         break;
+      if (Inst* m = fusedProduct(i)) {
+        u32 rn = reg(m->args[0]), rm = reg(m->args[1]);
+        MInst x = mR(MSUB, v(i), rn, rm);
+        x.nu = 3;
+        x.aux = low32(i);
+        x.r[3] = XZR;
+        put(x);
+        break;
+      }
       if (folded[a->id] == F_COND)
         condOp(i, nullptr, a);
       else
@@ -2691,13 +2742,11 @@ struct Sel : ISel {
       u16 op = CSEL;
       u32 rx = 0, ry = 0;
       bool inv = false;
-      if (u16 fop = selFoldOp(b, y)) {
+      Inst *finst = nullptr, *src = nullptr, *other = nullptr;
+      if (u16 fop = selFolded(i, finst, src, other, inv)) {
         op = fop;
-        rx = ry = isK0(y) ? XZR : reg(y);
-        inv = true;
-      } else if (u16 fop = selFoldOp(y, b)) {
-        op = fop;
-        rx = ry = isK0(b) ? XZR : reg(b);
+        rx = isK0(other) ? XZR : reg(other);
+        ry = isK0(src) ? XZR : reg(src);
       } else if (all(b)) {
         op = CSINV;
         rx = isK0(y) ? XZR : reg(y);

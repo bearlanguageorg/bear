@@ -441,6 +441,7 @@ struct ARM : Target {
   u32 flagsRes() override { return RES0; }
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
   // NEON's q registers (16 bytes); SVE's scalable slots are marked by size 0, align 16
   u32 spillSize(u8 cls) override { return cls == RC_VEC ? (ext & EXT_SVE ? 0 : 16) : 8; }
   u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }

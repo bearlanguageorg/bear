@@ -775,6 +775,27 @@ MInst ARM::spillStore(u32 reg, u32 slot, u8 cls) {
   return m;
 }
 
+bool ARM::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (m.op == LDRX) {
+    if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
+      return false;
+    m = mMV(d, s);
+    return true;
+  }
+  if (ri.cls[d] != RC_FP || ri.cls[s] != RC_FP)
+    return false;
+  if (m.op == LDRD) {
+    m = mMV(d, s);
+    m.op = P_FMV;
+    return true;
+  }
+  if (m.op == LDRQ || m.op == ZLDR) {
+    m = mR(m.op == ZLDR ? ZORR : VORR, d, s, s);
+    return true;
+  }
+  return false;
+}
+
 MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
   MInst m = mR(ADDLSL, d, base, index);
   m.imm = shift;

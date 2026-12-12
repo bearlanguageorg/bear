@@ -556,6 +556,8 @@ struct Target : TargetCost {
   virtual MInst spillStore(u32 reg, u32 slot, u8 cls) = 0;
   // a register copy d = s cheaper than a reload, for a slot s still holds
   virtual bool reloadCopy(u32 d, u32 s, MInst& m) { return false; }
+  // true when copy m transfers the whole register (safe to propagate its spill slot)
+  virtual bool fullCopy(const MInst& m) { return false; }
   // m reads its use r[j] from spill slot s instead (a memory operand form,
   // MF_FRAME); a def tied to r[j] then goes to the slot too (read-modify-write)
   virtual bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) { return false; }

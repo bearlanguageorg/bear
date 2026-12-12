@@ -2475,7 +2475,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
           continue;
         i32 srcSlot = h.slot[cs];
         h.after(m, s);
-        if (srcSlot >= 0 && T.ri.cls[cd] == RC_INT && !m.aux && !m.imm && !aliases(cd, cs))
+        if (srcSlot >= 0 && (T.ri.cls[cd] == RC_INT ? !m.aux && !m.imm : T.fullCopy(m)) && !aliases(cd, cs))
           h.slot[cd] = srcSlot;
         killCopy(cd);
         if (!aliases(cd, cs))

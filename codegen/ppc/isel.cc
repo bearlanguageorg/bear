@@ -2241,8 +2241,11 @@ struct Sel : ISel {
       if (n == 64 || n == 32) {
         put(mI(n == 64 ? CNTLZD : CNTLZW, v(i), ra, 0));
       } else {
-        u32 t = newV(), c = newV();
-        put(mI(CLRLWI, t, ra, 32 - n));
+        u32 t = ra, c = newV();
+        if (!a->zeroAbove || a->zeroAbove > n) {
+          t = newV();
+          put(mI(CLRLWI, t, ra, 32 - n));
+        }
         put(mI(CNTLZW, c, t, 0));
         put(mI(ADDI, v(i), c, -(i64)(32 - n)));
       }
@@ -2252,7 +2255,7 @@ struct Sel : ISel {
       u32 n = (u32)i->imm, ra = reg(a);
       if (n == 64) {
         put(mI(POPCNTD, v(i), ra, 0));
-      } else if (n == 32 && a->zeroAbove && a->zeroAbove <= 32) {
+      } else if (a->zeroAbove && a->zeroAbove <= n) {
         put(mI(POPCNTW, v(i), ra, 0));
       } else {
         // popcntw counts both 32-bit halves independently, so zero-extend through clrlwi first

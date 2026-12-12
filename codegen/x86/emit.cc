@@ -114,10 +114,14 @@ static const char* names[] = {
     "subps",
     "mulps",
     "divps",
+    "minps",
+    "maxps",
     "addpd",
     "subpd",
     "mulpd",
     "divpd",
+    "minpd",
+    "maxpd",
     "punpcklbw",
     "punpcklwd",
     "punpcklqdq",
@@ -224,6 +228,9 @@ static const char* names[] = {
     "kcmpugt",
     "kcmpult",
     "kcmpeq",
+    "cmpps",
+    "cmppd",
+    "kcmpf",
     "vpmovm2",
     "vpmovb2m",
     "vptestmb",
@@ -399,7 +406,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
     vec.caps[k] |= VC_WIDEN;
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT | VC_NARROW;
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_RED;
+  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
   elfAbsWord = 1;   // R_X86_64_64
@@ -721,9 +728,15 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case ADDPS:
   case SUBPS:
   case MULPS:
+  case MINPS:
+  case MAXPS:
   case ADDPD:
   case SUBPD:
   case MULPD:
+  case MINPD:
+  case MAXPD:
+  case CMPPS:
+  case CMPPD:
   case PFADD:
   case PFSUB:
   case PFMUL:
@@ -991,6 +1004,40 @@ u32 X86::vecAux() const {
                                                      : 0u;
 }
 
+static bool vecCommutOp(u16 op) {
+  switch (op) {
+  case PADDB:
+  case PADDW:
+  case PADDD:
+  case PADDQ:
+  case PADDUSB:
+  case PADDUSW:
+  case PMINUB:
+  case PMAXUB:
+  case PMINSW:
+  case PMAXSW:
+  case PAND:
+  case POR:
+  case PXOR:
+  case PMULLW:
+  case PCMPEQD:
+  case ADDPS:
+  case MULPS:
+  case ADDPD:
+  case MULPD:
+  case PMINSB:
+  case PMINSD:
+  case PMINUW:
+  case PMINUD:
+  case PMAXSB:
+  case PMAXSD:
+  case PMAXUW:
+  case PMAXUD:
+  case PMADDWD: return true;
+  default: return false;
+  }
+}
+
 // the memory operand forms of the ALU, compare and scalar SSE operations;
 // read-modify-write where the def fills the whole slot (no 32-bit form on x86-64)
 bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
@@ -999,8 +1046,14 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   // vector operations d = a op s: s from the slot (whole vectors; 16-byte
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
-    if (j != 2 || m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
+    if (m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
         (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
+      return false;
+    if (j == 1) {
+      if (!(m.aux & (X_VEX | X_EVEX)) || !vecCommutOp(m.op))
+        return false;
+      m.r[1] = m.r[2];
+    } else if (j != 2)
       return false;
     m.r[2] = RSP;
     m.aux |= X_MEM;
@@ -1081,13 +1134,21 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   case FMAX: {
     static const u16 fm[] = {FADDM, FSUBM, FMULM, FDIVM, 0, 0, 0, 0, 0, FMINM, FMAXM};
     static_assert(countof(fm) == FMAX - FADD + 1);
-    if (j != 2 || m.nu != 2 || (!(ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) && m.r[0] != m.r[1]) || m.aux > 1)
+    bool vex = ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512);
+    if (m.nu != 2 || m.aux > 1)
+      return false;
+    u32 reg = m.r[1];
+    if (j == 1) {
+      if (!vex || (m.op != FADD && m.op != FMUL))
+        return false;
+      reg = m.r[2];
+    } else if (j != 2 || (!vex && m.r[0] != m.r[1]))
       return false;
     x.op = fm[m.op - FADD];
     x.nd = 1;
     x.nu = 2;
     x.r[0] = m.r[0];
-    x.r[1] = m.r[1];
+    x.r[1] = reg;
     x.r[2] = RSP;
     x.aux = m.aux;
     break;
@@ -1111,10 +1172,35 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
 }
 
 bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
-  if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
-    return false;
-  m = mMV(d, s);
-  return true;
+  if (m.op == LD64) {
+    if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
+      return false;
+    m = mMV(d, s);
+    return true;
+  }
+  if (m.op == LDF) {
+    if (ri.cls[d] != RC_FP || ri.cls[s] != RC_FP)
+      return false;
+    m = mRR(P_FMV, d, s);
+    return true;
+  }
+  if (m.op == MOVDQU_LD) {
+    u32 aux = vecAux();
+    bool mm = aux & X_MMX;
+    auto ok = [&](u32 r) { return mm ? isMM(r) : (!isMM(r) && (ri.cls[r] == RC_FP || ri.cls[r] == RC_VEC)); };
+    if (!ok(d) || !ok(s))
+      return false;
+    m = mRR(MOVDQA, d, s);
+    m.aux = aux;
+    if (m32 && mm)
+      m.flags = MF_TGT;
+    return true;
+  }
+  return false;
+}
+
+bool X86::fullCopy(const MInst& m) {
+  return !m.imm && m.op == MOVDQA && m.aux == vecAux();
 }
 
 // vector units beyond the SSE2 baseline: SSSE3 (pshufb splats), SSE4.1
@@ -1218,8 +1304,8 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
     vec.caps[2] |= VC_NARROW;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "avx2") {
@@ -1232,8 +1318,8 @@ bool X86::enableExt64(std::string_view name) {
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[5] = VC_FLOAT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
@@ -2601,18 +2687,22 @@ struct X64Emitter : Emitter {
     case SUBPS:
     case MULPS:
     case DIVPS:
+    case MINPS:
+    case MAXPS:
     case ADDPD:
     case SUBPD:
     case MULPD:
     case DIVPD:
+    case MINPD:
+    case MAXPD:
     case PUNPCKLBW:
     case PUNPCKLWD:
     case PUNPCKLQDQ:
     case PUNPCKLDQ: {
       static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xDA, 0xDE, 0xEA, 0xEE, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
-                              0x58, 0x5C, 0x59, 0x5E, 0x58, 0x5C, 0x59, 0x5E, 0x60, 0x61, 0x6C, 0x62};
+                              0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x60, 0x61, 0x6C, 0x62};
       u32 k = m.op - PADDB;
-      vx(m, m.op >= ADDPS && m.op <= DIVPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
+      vx(m, m.op >= ADDPS && m.op <= MAXPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
       break;
     }
     // 3DNow!: 0F 0F modrm, then the operation (AMD 21928, table 2)
@@ -2872,6 +2962,18 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x15, r1, 0, r0, true, m.imm);
       b8(0);
       break;
+    case CMPPS:
+    case CMPPD:
+      vx(m, m.op == CMPPS ? 0 : 0x66, 1, 0xC2, r0, r1, r2, false);
+      b8((u8)m.imm);
+      break;
+    case KCMPF: {
+      MInst e = m;
+      e.aux = X_EVEX | (m.aux & X_W);
+      vx(e, m.aux & X_W ? 0x66 : 0, 1, 0xC2, 2, r0, r1, false);
+      b8((u8)m.imm);
+      break;
+    }
     // k2 is register 2 in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:

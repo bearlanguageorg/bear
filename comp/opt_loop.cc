@@ -1458,8 +1458,15 @@ bool Opt::loopAt(Block* H, Loop& L) {
 bool Opt::invariantOp(const Loop& L, Inst* x) {
   Op o = x->op;
   bool vecInv = M.vec.bytes && (o == Op::VSplat || o == Op::VPack);
-  if ((!numberable(x) && !vecInv) || !x->args.n || (isVecTy(x->ty) && !vecInv) || (o >= Op::DivS && o <= Op::RemU))
+  if ((!numberable(x) && !vecInv) || !x->args.n || (isVecTy(x->ty) && !vecInv))
     return false;
+  if (o >= Op::DivS && o <= Op::RemU) {
+    Inst* b = x->args[1];
+    u32 w = x->imm ? (u32)x->imm : M.wordBits;
+    u64 m = lowMask(w), bv = (u64)b->imm & m;
+    if (!isC(b) || !bv || ((o == Op::DivS || o == Op::RemS) && bv == m))
+      return false;
+  }
   for (Inst* a : x->args)
     if (L.in[a->bb->id] && !isC(a))
       return false;

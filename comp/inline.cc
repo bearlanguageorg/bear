@@ -438,6 +438,14 @@ struct Inliner {
               in[w] = 1;
         });
   }
+  bool hasLoop(IRFunc* g) {
+    Vec<u8> in;
+    cyclic(g, in);
+    for (u8 v : in)
+      if (v)
+        return true;
+    return false;
+  }
 
   // strongly connected components of the call graph, callees first (Tarjan)
   void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
@@ -685,26 +693,32 @@ struct Inliner {
       own.push(b);
     }
     Vec<Inst*> calls;
+    Vec<u8> atEntry;
     Vec<u8> inLoop;
     for (Vec<u32>& c : sccs)
       for (u32 fi : c) {
         IRFunc* f = M.funcs[fi];
         calls.clear();
+        atEntry.clear();
         // not on a path that throws: cold, and throw's runtime keeps its frame
         for (Block* b : f->blocks)
           for (Inst* i : b->insts)
             if (!i->dead && i->op == Op::Call && comp[(u32)i->imm] != comp[fi] &&
-                !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER))
+                !(b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)) {
               calls.push(i);
+              atEntry.push(b == f->blocks[0]);
+            }
         bool cyclicValid = false, inlined = false;
-        for (Inst* call : calls) {
+        for (u32 ci = 0; ci < calls.n; ci++) {
+          Inst* call = calls[ci];
+          bool entry = atEntry[ci];
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
           if (own[g->index])
             continue;
           // don't pull a multi-page frame from a conditional call into the caller
-          if (!g->inlineHint && call->bb != f->blocks[0] && g->slots.n) {
+          if (!g->inlineHint && !entry && g->slots.n) {
             u64 sb = 0;
             for (const Slot& s : g->slots)
               sb += s.size;
@@ -712,8 +726,11 @@ struct Inliner {
               continue;
           }
           u32 gc = callCost(M, g, call, costs[g->index]);
-          // once: its body moves, unless into an inline function, whose copies would each take one
-          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint && !(M.hasMain && g->index == M.mainIdx);
+          // once: its body moves, unless into an inline function, whose copies would each take one;
+          // at a conditional call site, keep large loopy callees out of line to avoid bloating the caller
+          bool once = (program || !g->exported) && sites[g->index] == 1 && !f->inlineHint &&
+                      !(M.hasMain && g->index == M.mainIdx) &&
+                      !(!entry && gc > 2 * SMALL && hasLoop(g));
           // a leaf called in a loop: the -O3 budget (its call is all the overhead)
           bool hot = false;
           if (!M.size && M.level < 3 && !g->inlineHint && !once && gc > SMALL && gc <= 2 * SMALL && leaf(g)) {

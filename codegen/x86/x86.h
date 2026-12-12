@@ -195,10 +195,14 @@ enum Op : u16 {
   SUBPS,
   MULPS,
   DIVPS,
+  MINPS,
+  MAXPS,
   ADDPD,
   SUBPD,
   MULPD,
   DIVPD,
+  MINPD,
+  MAXPD,
   PUNPCKLBW,
   PUNPCKLWD,
   PUNPCKLQDQ,
@@ -317,7 +321,10 @@ enum Op : u16 {
   KCMPUGT,  // AVX-512 a, b/[mem]: k2 = lanes a >u b (vpcmpu* imm8=6)
   KCMPULT,  // AVX-512 a, b/[mem]: k2 = lanes a <u b (vpcmpu* imm8=1)
   // AVX-512 lane masks through k2; imm (or X_LANE if X_MEM) = log2 lane bytes
-  KCMPEQ,   // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
+  KCMPEQ,  // a, b/[mem]: k2 = lanes equal (vpcmpeq*)
+  CMPPS,   // SSE/AVX: d, a, b, imm = cc (0 eq, 1 lt, 2 le)
+  CMPPD,
+  KCMPF,    // AVX-512 a, b: k2 = float lanes cmp (imm = cc, aux = X_W for f64)
   VPMOVM2,  // d = k2 lanes all ones (vpmovm2*)
   VPMOVB2M,
   VPTESTMB,  // a: k2 = byte sign bits / nonzero bytes
@@ -581,6 +588,7 @@ struct X86 : Target {
   MInst spillLoad(u32 reg, u32 slot, u8 cls) override;
   MInst spillStore(u32 reg, u32 slot, u8 cls) override;
   bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool fullCopy(const MInst& m) override;
   bool foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) override;
   // x87 values spill as 80 bits: intermediates may lie outside the double
   // range; vectors whole, aligned as the ABI's stack (16 bytes) at most,

@@ -59,9 +59,9 @@ static const VecForm vecForms[] = {
     {::Op::Neg, VL_16, VS_NEG, PSUBW},
     {::Op::Neg, VL_32, VS_NEG, PSUBD},
     {::Op::Neg, VL_64, VS_NEG, PSUBQ},
-    {::Op::And, VL_INT, VS_BIN, PAND},
-    {::Op::Or, VL_INT, VS_BIN, POR},
-    {::Op::Xor, VL_INT, VS_BIN, PXOR},
+    {::Op::And, VL_INT | VL_F32 | VL_F64, VS_BIN, PAND},
+    {::Op::Or, VL_INT | VL_F32 | VL_F64, VS_BIN, POR},
+    {::Op::Xor, VL_INT | VL_F32 | VL_F64, VS_BIN, PXOR},
     // EVEX.W1 turns vpmulld into vpmullq, vpsrad into vpsraq
     {::Op::Mul, VL_16, VS_BIN, PMULLW},
     {::Op::Mul, VL_32 | VL_64, VS_BIN, PMULLD},
@@ -83,8 +83,12 @@ static const VecForm vecForms[] = {
     {::Op::FMul, VL_F64, VS_BIN, MULPD},
     {::Op::FDiv, VL_F32, VS_BIN, DIVPS},
     {::Op::FDiv, VL_F64, VS_BIN, DIVPD},
+    {::Op::FMin, VL_F32, VS_BIN, MINPS},
+    {::Op::FMin, VL_F64, VS_BIN, MINPD},
+    {::Op::FMax, VL_F32, VS_BIN, MAXPS},
+    {::Op::FMax, VL_F64, VS_BIN, MAXPD},
 };
-const u32 N3DNOW = 13, NSSEF = 8, NVEC = countof(vecForms);
+const u32 N3DNOW = 13, NSSEF = 12, NVEC = countof(vecForms);
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
@@ -3105,6 +3109,42 @@ struct Sel : ISel {
       vbin(PAND, v(i), e, s);
       break;
     }
+    case ::Op::FEq:
+    case ::Op::FLt:
+    case ::Op::FLe: {
+      u32 cc = i->op == ::Op::FEq ? 0 : i->op == ::Op::FLt ? 1
+                                                           : 2;
+      u32 ra = reg(a), rb = reg(b);
+      if (evex()) {
+        MInst k = mP(KCMPF);
+        k.nu = 2;
+        k.r[0] = ra;
+        k.r[1] = rb;
+        k.imm = cc;
+        k.aux = f64 ? X_W : 0;
+        put(k);
+        MInst mv = mP(VPMOVM2);
+        mv.nd = 1;
+        mv.r[0] = v(i);
+        mv.imm = f64 ? 3 : 2;
+        put(mv);
+        break;
+      }
+      u16 op = f64 ? CMPPD : CMPPS;
+      if (vex()) {
+        MInst m = mRR(op, v(i), ra);
+        m.nu = 2;
+        m.r[2] = rb;
+        m.imm = cc;
+        put(vm(m));
+      } else {
+        vcopy(v(i), ra);
+        MInst m = m2(op, v(i), rb);
+        m.imm = cc;
+        put(vm(m));
+      }
+      break;
+    }
     case ::Op::VAll:
       if (!folded[i->id]) {
         u8 cc = allLanes(i, newV());
@@ -3721,7 +3761,7 @@ struct Sel : ISel {
       }
       MInst m = mRR(LZCNT, v(i), x);
       m.aux = n <= 32;
-      if (n < 32) {
+      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
         m.r[1] = newV();
         put(mRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x));
       }
@@ -3739,7 +3779,7 @@ struct Sel : ISel {
       if (!bmi()) {
         MInst b = mRR(BSF, v(i), x);
         b.aux = n <= 32;
-        if (n < 32) {
+        if (n < 32 && !i->sign) {
           u32 t = newV();
           put(mMV(t, x));
           MInst o = m2i(ORI, t, 1ll << n);
@@ -3761,7 +3801,7 @@ struct Sel : ISel {
       }
       MInst m = mRR(TZCNT, v(i), x);
       m.aux = n <= 32;
-      if (n < 32) {
+      if (n < 32 && !i->sign) {
         u32 t = newV();
         put(mMV(t, x));
         MInst o = m2i(ORI, t, 1ll << n);
@@ -3777,7 +3817,7 @@ struct Sel : ISel {
       u32 n = (u32)i->imm, x = reg(a);
       MInst m = mRR(POPCNT, v(i), x);
       m.aux = n <= 32;
-      if (n < 32) {
+      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
         m.r[1] = newV();
         put(mRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x));
       }

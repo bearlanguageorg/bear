@@ -1770,8 +1770,11 @@ struct Sel : ISel {
       if (n == 64 || n == 32) {
         put(mI(n == 64 ? CLZ : CLZW, v(i), ra, 0));
       } else {
-        u32 t = newV(), c = newV();
-        put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+        u32 t = ra, c = newV();
+        if (!a->zeroAbove || a->zeroAbove > n) {
+          t = newV();
+          put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+        }
         put(mI(CLZW, c, t, 0));
         put(mI(ADDI, v(i), c, -(i64)(32 - n)));
       }
@@ -1779,7 +1782,7 @@ struct Sel : ISel {
     }
     case ::Op::Ctz: {
       u32 n = (u32)i->imm, ra = reg(a);
-      if (n == 64 || n == 32) {
+      if (n == 64 || n == 32 || i->sign) {
         put(mI(n == 64 ? CTZ : CTZW, v(i), ra, 0));
       } else {
         u32 t = newV();
@@ -1798,7 +1801,7 @@ struct Sel : ISel {
     }
     case ::Op::Popcnt: {
       u32 n = (u32)i->imm, ra = reg(a);
-      if (n == 64 || n == 32) {
+      if (n == 64 || n == 32 || (a->zeroAbove && a->zeroAbove <= n)) {
         put(mI(n == 64 ? CPOP : CPOPW, v(i), ra, 0));
       } else {
         u32 t = newV();

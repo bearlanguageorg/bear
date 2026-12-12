@@ -1140,7 +1140,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
     }
     if (i->op != Op::Load && i->op != Op::VLoad)
       continue;
-    Inst *same = nullptr, *st = nullptr;
+    Inst *same = nullptr, *st = nullptr, *wid = nullptr;
     for (Inst* a : av) {
       if (!covers(a, i))
         continue;
@@ -1157,6 +1157,13 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
         same = a;
         break;
       }
+      if (!wid && i->op == Op::Load && a->op == Op::Load && i->ty == IT_W && a->ty == IT_W &&
+          !a->aux && !i->aux && !a->imm && !i->imm && a->size >= i->size && i->size) {
+        i64 aoff = 0, ioff = 0;
+        Inst *ab = addrBase(a->args[0], aoff), *ib = addrBase(i->args[0], ioff);
+        if (sameAddr(ab, ib) && aoff <= ioff && ioff + (i64)i->size <= aoff + (i64)a->size)
+          wid = a;
+      }
     }
     if (st) {
       if (apply)
@@ -1166,6 +1173,31 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
     if (same) {
       if (apply)
         replace(i, same);
+      continue;
+    }
+    if (wid) {
+      if (apply) {
+        Inst* v = wid;
+        if (wid->size > i->size) {
+          i64 aoff = 0, ioff = 0;
+          addrBase(wid->args[0], aoff);
+          addrBase(i->args[0], ioff);
+          u32 sh = (u32)(M.bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
+          if (sh) {
+            u32 at = 0;
+            while (at < i->bb->insts.n && i->bb->insts[at] != i)
+              at++;
+            Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc);
+            addArg(r, v);
+            addArg(r, constBefore(r, (i64)sh, IT_W));
+            v = r;
+          }
+        }
+        if (i->size * 8u >= M.wordBits)
+          replace(i, v);
+        else
+          toExt(i, v);
+      }
       continue;
     }
     if (av.n < CAP)

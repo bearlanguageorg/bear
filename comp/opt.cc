@@ -433,7 +433,7 @@ bool Opt::knownBits(Inst* i) {
     }
     return false;
   case Op::SExt:
-    if (width(i->args[0]) < i->imm) {
+    if (width(i->args[0]) < i->imm || signWidth(i->args[0]) <= (u32)i->imm) {
       replace(i, i->args[0]);
       return true;
     }
@@ -2702,6 +2702,12 @@ bool Opt::sameOp(Inst* x, Inst* y) {
     return false;
   if (x->args.n == 1)
     return sameOperand(x->args[0], y->args[0]);
+  if (x->args.n > 2) {
+    for (u32 k = 0; k < x->args.n; k++)
+      if (!sameOperand(x->args[k], y->args[k]))
+        return false;
+    return true;
+  }
   return (sameOperand(x->args[0], y->args[0]) && sameOperand(x->args[1], y->args[1])) ||
          (commutative(x->op) && sameOperand(x->args[0], y->args[1]) && sameOperand(x->args[1], y->args[0]));
 }
