@@ -5,12 +5,23 @@
 import sys;
 import std.io;
 import std.sys;
+import std.string;
+import std.vector;
 
 pub fn i64 getpid() return 0;
 pub fn i64 fork() return -38;
 pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
 
+pub const i64 WNOHANG = 1;
+
 pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) {
+    if (options & WNOHANG) != 0 {
+        i64 rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 1);
+        if (rc == KRNL_ERR_AGAIN) return 0;
+        if (rc < 0) return rc;
+        if (status != null) *status = ((rc as i32) & 0xff) << 8;
+        return pid;
+    }
     i64 rc = KRNL_ERR_AGAIN;
     while (rc == KRNL_ERR_AGAIN)
         rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 0);
@@ -52,7 +63,7 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
             sr = krnl_ring_call(KRNL_OP_STAT, 0, resolved as usize as u64, krnl_cstrlen(resolved),
                 0, 0, (&st) as usize as u64);
     }
-    if (sr != 0 || st.kind != 1 || st.size < 52 || st.size > 163840)
+    if (sr != 0 || st.kind != 1 || st.size < 52 || st.size > 524288)
         return -2;
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
@@ -92,11 +103,112 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     free(elf_buf);
     if (tid < 0)
         return tid;
+    // Register child as foreground task on /dev/consctl so Ctrl-C delivers SIGINT
+    [24]u8 fgcmd;
+    fgcmd[0] = 'f'; fgcmd[1] = 'g'; fgcmd[2] = ' ';
+    [12]u8 ttmp;
+    isize tn = 0;
+    i64 tv = tid;
+    if (tv == 0) { ttmp[0] = '0'; tn = 1; }
+    else {
+        while (tv > 0) { ttmp[tn] = ('0' + (tv % 10) as u8); tv /= 10; tn += 1; }
+    }
+    isize fp2 = 3;
+    while (tn > 0) { tn -= 1; fgcmd[fp2] = ttmp[tn]; fp2 += 1; }
+    fgcmd[fp2] = 0;
+    krnl_writefile("/dev/consctl", &fgcmd[0], fp2 as i64);
+
     i64 rc = KRNL_ERR_AGAIN;
     while (rc == KRNL_ERR_AGAIN)
         rc = krnl_ring_call(KRNL_OP_WAIT, tid as u32, 0, 0, 0);
+    krnl_writefile("/dev/consctl", "fg 0", 4);
     rc
 }
 
 pub fn **u8 envp_of(isize argc, **u8 argv) return &argv[argc + 1];
 pub fn *u8 getenv(**u8 envp, *u8 name) return null;
+
+pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+    [4]*u8 argv;
+    argv[0] = "/ext2/bin/sh";
+    argv[1] = "-c";
+    argv[2] = cmd;
+    argv[3] = null;
+    spawn("/ext2/bin/sh", &argv[0], envp)
+}
+
+pub struct ProcInfo {
+    i64 pid, ppid, pgrp, session, tty_nr, nice, utime, stime, start_time, vsize, rss_k;
+    u32 uid;
+    u8 state;
+    [32]u8 comm;
+}
+
+pub fn bool list_procs(*Vec<ProcInfo> out) {
+    [512]u8 buf;
+    i64 fd = krnl_open("/proc/ps", O_RDONLY);
+    if (fd < 0) return false;
+    i64 n = krnl_read(fd, &buf[0], 511);
+    krnl_close(fd);
+    if (n <= 0) return false;
+    buf[n as isize] = 0;
+
+    // Parse "#<pid> <name> <state>" tokens from /proc/ps
+    isize i = 0;
+    while i < n as isize {
+        while (i < n as isize && (buf[i] == ' ' || buf[i] == '\n')) i += 1;
+        if (i >= n as isize || buf[i] != '#') break;
+        i += 1;
+        i64 pid = 0;
+        while i < n as isize && buf[i] >= '0' && buf[i] <= '9' {
+            pid = pid * 10 + (buf[i] - '0') as i64;
+            i += 1;
+        }
+        while (i < n as isize && buf[i] == ' ') i += 1;
+        ProcInfo pr;
+        pr.pid = pid;
+        pr.ppid = 1;
+        pr.pgrp = pid;
+        pr.session = 1;
+        pr.tty_nr = 0;
+        pr.nice = 0;
+        pr.utime = 0;
+        pr.stime = 0;
+        pr.start_time = 0;
+        pr.vsize = 65536;
+        pr.rss_k = 64;
+        pr.uid = 0;
+        isize c = 0;
+        while i < n as isize && buf[i] != ' ' && buf[i] != '\n' {
+            if (c < 31) { pr.comm[c] = buf[i]; c += 1; }
+            i += 1;
+        }
+        pr.comm[c] = 0;
+        while (i < n as isize && buf[i] == ' ') i += 1;
+        pr.state = if (i < n as isize && buf[i] != ' ' && buf[i] != '\n') buf[i] else 'R';
+        if (i < n as isize) i += 1;
+        out.push(pr);
+    }
+    true
+}
+
+pub fn bool read_proc_info(i64 pid, *ProcInfo out) {
+    Vec<ProcInfo> all;
+    if (!list_procs(&all)) return false;
+    for (isize i = 0; i < all.len(); i += 1) {
+        *ProcInfo p = all.at(i);
+        if p.pid == pid {
+            *out = *p;
+            return true;
+        }
+    }
+    false
+}
+
+pub fn bool read_proc_cmdline(i64 pid, *String out) {
+    out.clear();
+    ProcInfo pr;
+    if (!read_proc_info(pid, &pr)) return false;
+    out.append(&pr.comm[0]);
+    true
+}

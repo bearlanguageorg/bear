@@ -202,3 +202,10 @@ pub fn i64 umount2(*u8 tgt, i64 flags) {
     }
     0
 }
+
+u64 g_krnl_umask = 0o22;
+pub fn i64 umask(i64 mask) {
+    i64 prev = g_krnl_umask as i64;
+    g_krnl_umask = (mask as u64) & 0o777;
+    prev
+}

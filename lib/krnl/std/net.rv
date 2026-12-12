@@ -174,17 +174,48 @@ pub fn i64 tcp_listen(u32 ip, u16 port) {
     p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
     append_cstr(&ctl_path[0], p, 64, "/ctl");
 
+    [64]u8 listen_path;
+    p = append_cstr(&listen_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&listen_path[0], p, 64, &cid[0]);
+    append_cstr(&listen_path[0], p, 64, "/listen");
+
     i64 ctl = krnl_open(&ctl_path[0], O_RDWR);
     if (ctl < 0) { krnl_close(cfd); return ctl; }
     [64]u8 cmd;
     p = append_cstr(&cmd[0], 0, 64, "announce *!");
     p = append_u32(&cmd[0], p, 64, port as u32);
-    krnl_write(ctl, &cmd[0], p as i64);
+    if krnl_write(ctl, &cmd[0], p as i64) < 0 {
+        krnl_close(ctl);
+        krnl_close(cfd);
+        return -98;
+    }
     krnl_close(ctl);
-    cfd
+    i64 lfd = krnl_open(&listen_path[0], O_RDONLY);
+    krnl_close(cfd);
+    lfd
 }
 
-pub fn i64 tcp_accept(i64 lfd) return -38;
+pub fn i64 tcp_accept(i64 lfd) {
+    if (lfd < 0) return -9;
+    [16]u8 cid;
+    i64 n = 0;
+    for (isize tries = 0; tries < 2000; tries += 1) {
+        krnl_lseek(lfd, 0, 0);
+        n = krnl_read(lfd, &cid[0], 15);
+        if (n > 0 && cid[0] >= '0' && cid[0] <= '9') break;
+        krnl_ring_call(KRNL_OP_YIELD, 0, 0, 0, 0);
+    }
+    if (n <= 0 || cid[0] < '0' || cid[0] > '9') return -11;
+    isize clen = 0;
+    while clen < n as isize && cid[clen] >= '0' && cid[clen] <= '9' { clen += 1; }
+    cid[clen] = 0;
+
+    [64]u8 data_path;
+    isize p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&data_path[0], p, 64, &cid[0]);
+    append_cstr(&data_path[0], p, 64, "/data");
+    krnl_open(&data_path[0], O_RDWR)
+}
 pub fn i64 sock_shutdown(i64 fd, i64 how) return 0;
 pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return krnl_write(fd, buf, len as i64);
 pub fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) { *ip = 0; *port = 0; false }
