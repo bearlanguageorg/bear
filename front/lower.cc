@@ -52,11 +52,8 @@ struct Lower {
       if (td.flag) {
         if (p->op == Op::Slot)
           p = slotAt((u32)p->imm);
-        else if (p->op == Op::Global) {
-          Inst* g = emit(Op::Global);
-          g->imm = p->imm;
-          p = vn(g);
-        }
+        else if (p->op == Op::Global)
+          p = vnEmit(Op::Global, nullptr, nullptr, IT_W, p->imm);
       }
       Inst* c = emit(Op::Call, p);
       c->imm = td.dtor->index;
@@ -202,21 +199,42 @@ struct Lower {
       vnHeads[b] = (i32)k;
     }
   }
-  Inst* vn(Inst* i) {
-    u64 h = valueHash(i) ^ (u64)(uintptr_t)i->bb * 0x9E3779B97F4A7C15ull;
+  static bool vnSameArg(Inst* a, Inst* b) {
+    return a == b || (isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm);
+  }
+  static u64 vnArgKey(Inst* a) {
+    return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
+  }
+  Inst* vnEmit(Op op, Inst* a = nullptr, Inst* b = nullptr, u8 ty = IT_W, i64 imm = 0, u8 size = 0, bool sign = false, u32 aux = 0) {
+    u32 nargs = (a ? 1u : 0u) + (b ? 1u : 0u);
+    bool useAux = op == Op::Crc32 || op == Op::FMA;
+    u64 h = (u64)op * 1000003u ^ (u64)ty * 7919u ^ (u64)imm * 31u ^ (u64)size << 8 ^ (u64)sign ^
+            (useAux ? (u64)aux * 131u : 0);
+    if (nargs) {
+      u64 a0 = vnArgKey(a), a1 = b ? vnArgKey(b) : 0;
+      if (commutative(op) && a1 < a0)
+        std::swap(a0, a1);
+      h = h ^ a0 ^ (a1 * 31);
+    }
+    h ^= (u64)(uintptr_t)cur * 0x9E3779B97F4A7C15ull;
     u32 mask = vnHeads.n - 1;
     for (i32 e = vnHeads[h & mask]; e >= 0; e = vnEnts[e].next) {
       Inst* x = vnEnts[e].i;
-      if (vnEnts[e].h != h || x->bb != i->bb || !valueEqual(x, i))
+      if (vnEnts[e].h != h || x->bb != cur || x->op != op || x->ty != ty || x->imm != imm || x->size != size ||
+          x->sign != sign || (useAux && x->aux != aux) || x->args.n != nargs)
         continue;
-      cur->insts.pop();
-      for (Inst* a : i->args)
-        removeUser(a, i);
-      i->args.clear();
-      i->dead = true;
-      irEpoch++;
-      return x;
+      bool eq = !nargs || (nargs == 1 ? vnSameArg(x->args[0], a)
+                                      : ((vnSameArg(x->args[0], a) && vnSameArg(x->args[1], b)) ||
+                                         (commutative(op) && vnSameArg(x->args[0], b) && vnSameArg(x->args[1], a))));
+      if (eq)
+        return x;
     }
+    Inst* i = emit(op, a, b);
+    i->ty = ty;
+    i->imm = imm;
+    i->size = size;
+    i->sign = sign;
+    i->aux = aux;
     vnEnts.push(VnEnt{h, i, vnHeads[h & mask]});
     vnHeads[h & mask] = (i32)vnEnts.n - 1;
     if (vnEnts.n > 2 * vnHeads.n)
@@ -262,18 +280,11 @@ struct Lower {
   }
   // word constants are kept sign extended from the word size
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
-  Inst* cnst(i64 v) {
-    Inst* i = emit(Op::Const);
-    i->imm = canon(v);
-    return vn(i);
-  }
+  Inst* cnst(i64 v) { return vnEmit(Op::Const, nullptr, nullptr, IT_W, canon(v)); }
   Inst* icnst(i64 v, u8 ty) {
     if (!isWideTy(ty))
       return cnst(v);
-    Inst* i = emit(Op::Const);
-    i->imm = canonTy(v, ty, M.wordBits);
-    i->ty = ty;
-    return vn(i);
+    return vnEmit(Op::Const, nullptr, nullptr, ty, canonTy(v, ty, M.wordBits));
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
@@ -293,10 +304,7 @@ struct Lower {
       if (op == Op::Sub && isC(b))
         return bin(Op::Add, a, cnst((i64)(0 - (u64)b->imm)));
     }
-    Inst* i = emit(op, a, b);
-    if (!isCmp(op))
-      i->ty = a->ty;
-    return vn(i);
+    return vnEmit(op, a, b, isCmp(op) ? (u8)IT_W : a->ty);
   }
   Inst* un(Op op, Inst* a) {
     i64 r;
@@ -304,9 +312,7 @@ struct Lower {
       return icnst(r, a->ty);
     if (a->op == op)
       return op == Op::Abs ? a : a->args[0];  // abs(abs(x)), -(-x), ~~x
-    Inst* i = emit(op, a);
-    i->ty = a->ty;
-    return vn(i);
+    return vnEmit(op, a, nullptr, a->ty);
   }
 
   // --- floating point ---
@@ -323,12 +329,7 @@ struct Lower {
     varTy.push(ty);
     return nvars++;
   }
-  Inst* fcnst(u64 bits, u8 ty) {
-    Inst* i = emit(Op::Const);
-    i->imm = (i64)bits;
-    i->ty = ty;
-    return vn(i);
-  }
+  Inst* fcnst(u64 bits, u8 ty) { return vnEmit(Op::Const, nullptr, nullptr, ty, (i64)bits); }
   // constants are folded at their own precision
   static double fval(Inst* c) { return decodeFloat(c->ty, c->imm); }
   bool mainVoid = false;
@@ -339,18 +340,14 @@ struct Lower {
     i64 r;
     if (foldable(a) && foldable(b) && foldBinary(op, ty, a->imm, b->imm, M.wordBits, r))
       return isFCmp(op) ? cnst(r) : fcnst((u64)r, ty);
-    Inst* i = emit(op, a, b);
-    i->ty = isFCmp(op) ? (u8)IT_W : ty;
-    return vn(i);
+    return vnEmit(op, a, b, isFCmp(op) ? (u8)IT_W : ty);
   }
   Inst* fneg(Inst* a) {
     if (foldable(a))
       return fcnst((u64)a->imm ^ 1ull << (floatBits(a->ty) - 1), a->ty);
     if (a->op == Op::FNeg)
       return a->args[0];
-    Inst* i = emit(Op::FNeg, a);
-    i->ty = a->ty;
-    return vn(i);
+    return vnEmit(Op::FNeg, a, nullptr, a->ty);
   }
   Inst* farith(Tok op, Inst* a, Inst* b) {
     switch (op) {
@@ -421,9 +418,7 @@ struct Lower {
         g.align = M.wordBits / 8;
         M.ehFrame = (i32)M.globals.n - 1;
       }
-      Inst* g = emit(Op::Global);
-      g->imm = M.ehFrame;
-      return vn(g);
+      return vnEmit(Op::Global, nullptr, nullptr, IT_W, M.ehFrame);
     }
     if (e->builtin == BI_STACK_POINTER || e->builtin == BI_PROGRAM_COUNTER)
       return emit(e->builtin == BI_STACK_POINTER ? Op::Sp : Op::Pc);
@@ -446,11 +441,7 @@ struct Lower {
       u8 rty = ity(e->ty->plain());
       if (isC(crc) && isC(val))
         return icnst((i64)foldCrc32((u32)crc->imm, (u64)val->imm, bytes, castagnoli), rty);
-      Inst* i = emit(Op::Crc32, crc, val);
-      i->ty = rty;
-      i->size = (u8)bytes;
-      i->aux = castagnoli ? 1 : 0;
-      return vn(i);
+      return vnEmit(Op::Crc32, crc, val, rty, 0, (u8)bytes, false, castagnoli ? 1 : 0);
     }
     Type* t = e->ty->plain();
     u8 ty = ity(t);
@@ -493,10 +484,7 @@ struct Lower {
       i64 r;
       if (isC(a) && foldUnary(op, ty, ty, a->imm, t->bits, false, M.wordBits, r))
         return icnst(r, ty);
-      Inst* i = emit(op, a);
-      i->ty = ty;
-      i->imm = t->bits;
-      return vn(i);
+      return vnEmit(op, a, nullptr, ty, t->bits);
     }
     case BI_BSWAP:
     case BI_BITREV: {
@@ -504,10 +492,7 @@ struct Lower {
       i64 r;
       if (isC(a) && foldUnary(op, ty, ty, a->imm, t->bits, false, M.wordBits, r))
         return norm(icnst(r, ty), t);
-      Inst* i = emit(op, a);
-      i->ty = ty;
-      i->imm = t->bits;
-      return norm(vn(i), t);
+      return norm(vnEmit(op, a, nullptr, ty, t->bits), t);
     }
     case BI_UMULH:
     case BI_SMULH: {
@@ -530,10 +515,7 @@ struct Lower {
       i64 r;
       if (isC(a) && isC(b) && foldBinary(op, ty, a->imm, b->imm, M.wordBits, r, t->bits))
         return icnst(r, ty);
-      Inst* i = emit(op, a, b);
-      i->ty = ty;
-      i->imm = t->bits;
-      return vn(i);
+      return vnEmit(op, a, b, ty, t->bits);
     }
     case BI_ABS:
       if (!s)
@@ -550,12 +532,7 @@ struct Lower {
   }
 
   // value conversions between integer and float, and between float widths
-  Inst* conv(Op op, Inst* a, u8 ty, bool sign) {
-    Inst* i = emit(op, a);
-    i->ty = ty;
-    i->sign = sign;
-    return vn(i);
-  }
+  Inst* conv(Op op, Inst* a, u8 ty, bool sign) { return vnEmit(op, a, nullptr, ty, 0, 0, sign); }
   // the target's system call function (Target::syscallFn), null for system calls
   Func* sysFn(Loc l) {
     if (!M.syscallFn)
@@ -590,17 +567,11 @@ struct Lower {
       return v;
     if (v->op == Op::Load && v->size * 8u <= bits && v->sign == sign)
       return v;
-    Inst* i = emit(op, v);
-    i->imm = bits;
-    return vn(i);
+    return vnEmit(op, v, nullptr, IT_W, bits);
   }
   Inst* norm(Inst* v, Type* t) { return t->isInt() ? normBits(v, t->bits, t->sign) : v; }
 
-  Inst* ext(Op op, Inst* v, u32 bits) {
-    Inst* i = emit(op, v);
-    i->imm = bits;
-    return vn(i);
-  }
+  Inst* ext(Op op, Inst* v, u32 bits) { return vnEmit(op, v, nullptr, IT_W, bits); }
   bool rvU32(Type* t) { return M.abiExt == ABI_EXT_SEXT32 && t->isInt() && !t->sign && t->bits == 32 && M.wordBits == 64; }
   static bool half(Type* t) { return t->isFloat() && t->bits == 16; }
   // a narrow argument or result in the calling convention's form to rivr's
@@ -893,18 +864,11 @@ struct Lower {
 
   // --- memory ---
   Inst* slotAddr(Var* v) {
-    if (v->global) {
-      Inst* g = emit(Op::Global);
-      g->imm = v->id;
-      return vn(g);
-    }
+    if (v->global)
+      return vnEmit(Op::Global, nullptr, nullptr, IT_W, v->id);
     return slotAt(slotOf[v->id]);
   }
-  Inst* slotAt(u32 slot) {
-    Inst* s = emit(Op::Slot);
-    s->imm = slot;
-    return vn(s);
-  }
+  Inst* slotAt(u32 slot) { return vnEmit(Op::Slot, nullptr, nullptr, IT_W, slot); }
 
   // --- calling convention (comp/abi.cc) ---
   Vec<AbiSig> sigs;
@@ -1445,10 +1409,7 @@ struct Lower {
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s, w))
       return norm(s.value ? s.value : icnst(s.k, a->ty), t);
-    Inst* i = emit(op, a, b);
-    i->ty = a->ty;
-    i->imm = w;
-    return norm(vn(i), t);
+    return norm(vnEmit(op, a, b, a->ty, w), t);
   }
 
   // branches on condition e: && and || short-circuit into the targets
@@ -1822,11 +1783,7 @@ struct Lower {
     case EK::Float: return fcnst(e->ival, ity(e->ty));
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Null: return cnst(0);
-    case EK::Str: {
-      Inst* g = emit(Op::Global);
-      g->imm = strIndex(e->sym);
-      return vn(g);
-    }
+    case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
     case EK::Move: {
       Var* v = e->a->var;
       if (v->id < dropFlag.n && dropFlag[v->id])
@@ -1834,18 +1791,14 @@ struct Lower {
       return rval(e->a);
     }
     case EK::Addr: {
-      Inst* g = emit(e->fn ? Op::Func : Op::Global);
-      g->imm = e->fn ? e->fn->index : e->var ? e->var->id
-                                             : strIndex(e->sym);
-      g = vn(g);
+      Inst* g = vnEmit(e->fn ? Op::Func : Op::Global, nullptr, nullptr, IT_W,
+                       e->fn ? e->fn->index : e->var ? e->var->id
+                                                     : strIndex(e->sym));
       return e->ival ? bin(Op::Add, g, cnst((i64)e->ival)) : g;
     }
     case EK::Name:
-      if (e->fn) {
-        Inst* g = emit(Op::Func);
-        g->imm = e->fn->index;
-        return vn(g);
-      }
+      if (e->fn)
+        return vnEmit(Op::Func, nullptr, nullptr, IT_W, e->fn->index);
       if (e->var->value)
         return rval(e->var->value);
       if (e->var->mem)

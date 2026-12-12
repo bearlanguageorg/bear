@@ -5498,10 +5498,27 @@ void Opt::fixpoint(bool late) {
 // vectorization and widening-add selection fuse pairs and cut critical-path depth.
 bool Opt::factorAddShifts() {
   bool any = false;
+  struct Term {
+    Inst *base, *orig;
+    u32 sh;
+  };
+  auto oneRealUse = [](Inst* x) {
+    u32 n = 0;
+    for (Inst* u : x->users)
+      if (!u->dead && u->op != Op::DbgValue && ++n > 1)
+        return false;
+    return n == 1;
+  };
+  Vec<Term> terms;
+  Vec<Inst*> work, created, consts, groups, items;
+  Vec<u32> shifts;
   for (Block* b : f->blocks) {
     for (u32 idx = 0; idx < b->insts.n; idx++) {
       Inst* root = b->insts[idx];
       if (root->dead || root->op != Op::Add || isVecTy(root->ty) || isFloatTy(root->ty))
+        continue;
+      auto isChildAdd = [&](Inst* x) { return x->op == Op::Add && x->ty == root->ty && x->bb == b && oneRealUse(x); };
+      if (!isChildAdd(root->args[0]) && !isChildAdd(root->args[1]))
         continue;
       // Only process the top of an Add tree in this block
       bool isRoot = true;
@@ -5512,19 +5529,8 @@ bool Opt::factorAddShifts() {
         }
       if (!isRoot)
         continue;
-      struct Term {
-        Inst *base, *orig;
-        u32 sh;
-      };
-      auto oneRealUse = [](Inst* x) {
-        u32 n = 0;
-        for (Inst* u : x->users)
-          if (!u->dead && u->op != Op::DbgValue && ++n > 1)
-            return false;
-        return n == 1;
-      };
-      Vec<Term> terms;
-      Vec<Inst*> work;
+      terms.clear();
+      work.clear();
       work.push(root);
       while (work.n && terms.n < 32) {
         Inst* x = work.back();
@@ -5563,7 +5569,7 @@ bool Opt::factorAddShifts() {
       if (!worth && !(nZero >= 2 && zeroAfterShift))
         continue;
 
-      Vec<Inst*> created;
+      created.clear();
       auto mkAdd = [&](Inst* x, Inst* y) -> Inst* {
         Inst* a = M.A.make<Inst>();
         a->id = f->nextId++;
@@ -5592,7 +5598,7 @@ bool Opt::factorAddShifts() {
       };
 
       // Collect distinct shift amounts in ascending order (0 first)
-      Vec<u32> shifts;
+      shifts.clear();
       for (const Term& t : terms) {
         bool seen = false;
         for (u32 s : shifts)
@@ -5609,10 +5615,10 @@ bool Opt::factorAddShifts() {
             std::swap(shifts[i], shifts[j]);
 
       // Keep constant terms at the root so (sum + (1 << (s-1))) >> s still fuses to rshrn
-      Vec<Inst*> consts;
-      Vec<Inst*> groups;
+      consts.clear();
+      groups.clear();
       for (u32 sh : shifts) {
-        Vec<Inst*> items;
+        items.clear();
         Inst* singleOrig = nullptr;
         for (const Term& t : terms)
           if (t.sh == sh) {

@@ -4233,6 +4233,21 @@ bool Opt::countedLoops() {
 // 8-byte Op::Crc32(8) + tail.
 bool Opt::recognizeCrc32() {
   const u32 POLY_IEEE = 0xedb88320u, POLY_C = 0x82f63b78u;
+  bool hasShr1 = false, hasXor = false, hasCrc = false;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op == Op::ShrL && isC(i->args[1]) && i->args[1]->imm == 1)
+        hasShr1 = true;
+      else if (i->op == Op::Xor)
+        hasXor = true;
+      else if (i->op == Op::Crc32)
+        hasCrc = true;
+    }
+  bool hasBit = hasShr1 && hasXor;
+  if (!hasBit && !hasCrc)
+    return false;
   auto stripExt = [](Inst* x) {
     while ((x->op == Op::SExt || x->op == Op::ZExt) && x->imm == 32)
       x = x->args[0];
@@ -4297,7 +4312,7 @@ bool Opt::recognizeCrc32() {
   };
 
   bool anyBit = false;
-  for (bool progress = true; progress;) {
+  for (bool progress = hasBit; progress;) {
     progress = false;
     dominators();
     for (u32 bi = 1; bi < f->blocks.n; bi++) {
@@ -4696,6 +4711,7 @@ bool Opt::recognizeCrc32() {
         res->size = 1;
         res->aux = castagnoli ? 1 : 0;
         H->insts.insert(H->insts.n - 1, res);
+        hasCrc = true;
       } else {
         // Software 256-entry rodata table lookup: (cIn >> 8) ^ T[cIn & 0xff]
         Inst* s0 = cIn;
@@ -4751,7 +4767,7 @@ bool Opt::recognizeCrc32() {
     irCleanup(f);
     fixpoint();
   }
-  if (lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
+  if (!hasCrc || lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
     return anyBit;
 
   bool anyWide = false;

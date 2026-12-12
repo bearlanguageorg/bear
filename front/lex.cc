@@ -223,99 +223,83 @@ struct Lexer {
     return true;
   }
 
+  static Tok lookupKw(std::string_view w) {
+    switch (w.size()) {
+    case 2:
+      switch (w[0]) {
+      case 'a': return w == "as" ? T_AS : T_IDENT;
+      case 'f': return w == "fn" ? T_FN : T_IDENT;
+      case 'i': return w == "if" ? T_IF : T_IDENT;
+      default: return T_IDENT;
+      }
+    case 3:
+      switch (w[0]) {
+      case 'a': return w == "asm" ? T_ASM : T_IDENT;
+      case 'f': return w == "for" ? T_FOR : T_IDENT;
+      case 'p': return w == "pub" ? T_PUB : T_IDENT;
+      default: return T_IDENT;
+      }
+    case 4:
+      switch (w[0]) {
+      case 'a': return w == "auto" ? T_AUTO : T_IDENT;
+      case 'c': return w == "case" ? T_CASE : T_IDENT;
+      case 'e': return w == "else" ? T_ELSE : w == "enum" ? T_ENUM
+                                                          : T_IDENT;
+      case 'm': return w == "move" ? T_MOVE : T_IDENT;
+      case 'n': return w == "null" ? T_NULL : T_IDENT;
+      case 't': return w == "true" ? T_TRUE : T_IDENT;
+      default: return T_IDENT;
+      }
+    case 5:
+      switch (w[0]) {
+      case 'b': return w == "break" ? T_BREAK : T_IDENT;
+      case 'c': return w == "const" ? T_CONST : T_IDENT;
+      case 'd': return w == "defer" ? T_DEFER : T_IDENT;
+      case 'f': return w == "false" ? T_FALSE : T_IDENT;
+      case 't': return w == "throw" ? T_THROW : T_IDENT;
+      case 'u': return w == "union" ? T_UNION : T_IDENT;
+      case 'w': return w == "while" ? T_WHILE : T_IDENT;
+      default: return T_IDENT;
+      }
+    case 6:
+      switch (w[0]) {
+      case 'i': return w == "inline" ? T_INLINE : w == "import" ? T_IMPORT
+                                                                : T_IDENT;
+      case 'r': return w == "return" ? T_RETURN : T_IDENT;
+      case 's':
+        if (w == "struct")
+          return T_STRUCT;
+        if (w == "sizeof")
+          return T_SIZEOF;
+        if (w == "switch")
+          return T_SWITCH;
+        if (w == "static")
+          return T_STATIC;
+        return T_IDENT;
+      default: return T_IDENT;
+      }
+    case 7:
+      switch (w[0]) {
+      case 'a': return w == "alignof" ? T_ALIGNOF : T_IDENT;
+      case 'c': return w == "countof" ? T_COUNTOF : T_IDENT;
+      case 'd': return w == "default" ? T_DEFAULT : T_IDENT;
+      case 'p': return w == "private" ? T_PRIVATE : T_IDENT;
+      case 'v': return w == "virtual" ? T_VIRTUAL : T_IDENT;
+      default: return T_IDENT;
+      }
+    case 8:
+      switch (w[0]) {
+      case 'c': return w == "continue" ? T_CONTINUE : T_IDENT;
+      case 'v': return w == "volatile" ? T_VOLATILE : T_IDENT;
+      default: return T_IDENT;
+      }
+    default: return T_IDENT;
+    }
+  }
+
   void run(Vec<Token>& out) {
-    static const struct {
-      std::string_view s;
-      Tok t;
-    } kws[] = {
-        {"fn", T_FN},
-        {"const", T_CONST},
-        {"auto", T_AUTO},
-        {"if", T_IF},
-        {"else", T_ELSE},
-        {"while", T_WHILE},
-        {"return", T_RETURN},
-        {"break", T_BREAK},
-        {"continue", T_CONTINUE},
-        {"true", T_TRUE},
-        {"false", T_FALSE},
-        {"as", T_AS},
-        {"struct", T_STRUCT},
-        {"enum", T_ENUM},
-        {"inline", T_INLINE},
-        {"volatile", T_VOLATILE},
-        {"sizeof", T_SIZEOF},
-        {"alignof", T_ALIGNOF},
-        {"countof", T_COUNTOF},
-        {"switch", T_SWITCH},
-        {"case", T_CASE},
-        {"default", T_DEFAULT},
-        {"union", T_UNION},
-        {"null", T_NULL},
-        {"for", T_FOR},
-        {"pub", T_PUB},
-        {"defer", T_DEFER},
-        {"static", T_STATIC},
-        {"private", T_PRIVATE},
-        {"virtual", T_VIRTUAL},
-        {"import", T_IMPORT},
-        {"throw", T_THROW},
-        {"move", T_MOVE},
-        {"asm", T_ASM},
-    };
-    // longest punctuators first
-    static const struct {
-      std::string_view s;
-      Tok t;
-    } puncts[] = {
-        {"<<<=", T_ROTLEQ},
-        {">>>=", T_ROTREQ},
-        {"<<<", T_ROTL},
-        {">>>", T_ROTR},
-        {"...", T_ELLIPSIS},
-        {"..", T_DOTDOT},
-        {"<<=", T_SHLEQ},
-        {">>=", T_SHREQ},
-        {"<<", T_SHL},
-        {">>", T_SHR},
-        {"==", T_EQ},
-        {"!=", T_NE},
-        {"<=", T_LE},
-        {">=", T_GE},
-        {"&&", T_ANDAND},
-        {"||", T_OROR},
-        {"+=", T_PLUSEQ},
-        {"-=", T_MINUSEQ},
-        {"*=", T_STAREQ},
-        {"/=", T_SLASHEQ},
-        {"%=", T_PERCENTEQ},
-        {"&=", T_AMPEQ},
-        {"|=", T_PIPEEQ},
-        {"^=", T_CARETEQ},
-        {"(", T_LPAREN},
-        {")", T_RPAREN},
-        {"{", T_LBRACE},
-        {"}", T_RBRACE},
-        {"[", T_LBRACK},
-        {"]", T_RBRACK},
-        {",", T_COMMA},
-        {";", T_SEMI},
-        {":", T_COLON},
-        {"+", T_PLUS},
-        {"-", T_MINUS},
-        {"*", T_STAR},
-        {"/", T_SLASH},
-        {"%", T_PERCENT},
-        {"&", T_AMP},
-        {"|", T_PIPE},
-        {"^", T_CARET},
-        {"~", T_TILDE},
-        {"!", T_BANG},
-        {"<", T_LT},
-        {">", T_GT},
-        {"=", T_ASSIGN},
-        {".", T_DOT},
-    };
+    out.reserve(n / 4);
+    Vec<char> buf;
     bool afterBad = false;
     for (;;) {
       skip();
@@ -332,12 +316,7 @@ struct Lexer {
         u32 b = i;
         while (i < n && (isIdStart(s[i]) || isDigit(s[i])))
           i++;
-        t.k = T_IDENT;
-        for (auto& k : kws)
-          if (std::string_view(s + b, i - b) == k.s) {
-            t.k = k.t;
-            break;
-          }
+        t.k = lookupKw(std::string_view(s + b, i - b));
         if (t.k == T_IDENT)
           t.sym = strtab.intern(s + b, i - b);
       } else if (isDigit(c)) {
@@ -405,7 +384,7 @@ struct Lexer {
         }
       } else if (c == '"') {
         i++;
-        Vec<char> buf;
+        buf.clear();
         while (i < n && s[i] != '"' && s[i] != '\n')
           buf.push((char)escape());
         if (i < n && s[i] == '"')
@@ -415,17 +394,127 @@ struct Lexer {
         t.k = T_STR;
         t.sym = strtab.intern(buf.p ? buf.p : "", buf.n);
       } else {
-        bool found = false;
-        for (auto& p : puncts) {
-          u32 l = (u32)p.s.size();
-          if (i + l <= n && std::string_view(s + i, l) == p.s) {
-            t.k = p.t;
-            i += l;
-            found = true;
+        char c1 = i + 1 < n ? s[i + 1] : 0;
+        switch (c) {
+        case '(':
+          t.k = T_LPAREN;
+          i++;
+          break;
+        case ')':
+          t.k = T_RPAREN;
+          i++;
+          break;
+        case '{':
+          t.k = T_LBRACE;
+          i++;
+          break;
+        case '}':
+          t.k = T_RBRACE;
+          i++;
+          break;
+        case '[':
+          t.k = T_LBRACK;
+          i++;
+          break;
+        case ']':
+          t.k = T_RBRACK;
+          i++;
+          break;
+        case ',':
+          t.k = T_COMMA;
+          i++;
+          break;
+        case ';':
+          t.k = T_SEMI;
+          i++;
+          break;
+        case ':':
+          t.k = T_COLON;
+          i++;
+          break;
+        case '~':
+          t.k = T_TILDE;
+          i++;
+          break;
+        case '+': t.k = c1 == '=' ? (i += 2, T_PLUSEQ) : (i++, T_PLUS); break;
+        case '-': t.k = c1 == '=' ? (i += 2, T_MINUSEQ) : (i++, T_MINUS); break;
+        case '*': t.k = c1 == '=' ? (i += 2, T_STAREQ) : (i++, T_STAR); break;
+        case '/': t.k = c1 == '=' ? (i += 2, T_SLASHEQ) : (i++, T_SLASH); break;
+        case '%': t.k = c1 == '=' ? (i += 2, T_PERCENTEQ) : (i++, T_PERCENT); break;
+        case '^': t.k = c1 == '=' ? (i += 2, T_CARETEQ) : (i++, T_CARET); break;
+        case '!': t.k = c1 == '=' ? (i += 2, T_NE) : (i++, T_BANG); break;
+        case '=': t.k = c1 == '=' ? (i += 2, T_EQ) : (i++, T_ASSIGN); break;
+        case '&': t.k = c1 == '&' ? (i += 2, T_ANDAND) : c1 == '=' ? (i += 2, T_AMPEQ)
+                                                                   : (i++, T_AMP);
             break;
+        case '|': t.k = c1 == '|' ? (i += 2, T_OROR) : c1 == '=' ? (i += 2, T_PIPEEQ)
+                                                                 : (i++, T_PIPE);
+            break;
+        case '.':
+          if (c1 == '.') {
+            if (i + 2 < n && s[i + 2] == '.') {
+              t.k = T_ELLIPSIS;
+              i += 3;
+            } else {
+              t.k = T_DOTDOT;
+              i += 2;
+            }
+          } else {
+            t.k = T_DOT;
+            i++;
           }
-        }
-        if (!found) {
+          break;
+        case '<':
+          if (c1 == '<') {
+            if (i + 2 < n && s[i + 2] == '<') {
+              if (i + 3 < n && s[i + 3] == '=') {
+                t.k = T_ROTLEQ;
+                i += 4;
+              } else {
+                t.k = T_ROTL;
+                i += 3;
+              }
+            } else if (i + 2 < n && s[i + 2] == '=') {
+              t.k = T_SHLEQ;
+              i += 3;
+            } else {
+              t.k = T_SHL;
+              i += 2;
+            }
+          } else if (c1 == '=') {
+            t.k = T_LE;
+            i += 2;
+          } else {
+            t.k = T_LT;
+            i++;
+          }
+          break;
+        case '>':
+          if (c1 == '>') {
+            if (i + 2 < n && s[i + 2] == '>') {
+              if (i + 3 < n && s[i + 3] == '=') {
+                t.k = T_ROTREQ;
+                i += 4;
+              } else {
+                t.k = T_ROTR;
+                i += 3;
+              }
+            } else if (i + 2 < n && s[i + 2] == '=') {
+              t.k = T_SHREQ;
+              i += 3;
+            } else {
+              t.k = T_SHR;
+              i += 2;
+            }
+          } else if (c1 == '=') {
+            t.k = T_GE;
+            i += 2;
+          } else {
+            t.k = T_GT;
+            i++;
+          }
+          break;
+        default:
           if (c >= 32 && c < 127)
             errorAt(t.loc, "unexpected character '%c'", c);
           else

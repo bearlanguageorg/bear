@@ -216,6 +216,8 @@ struct Sema {
   void setMoveState(Var* v, u8 st) {
     if (deferDepth || !v || v->global)
       return;
+    if (!st && v->id >= moved.n)
+      return;
     if (v->id >= moved.n)
       moved.resize(v->id + 1);
     moved[v->id] = st;

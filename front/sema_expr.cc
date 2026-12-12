@@ -1624,13 +1624,14 @@ void Sema::checkMovesStmt(Stmt* s) {
         checkMovesStmt(s->else_);
       }
     }
-    if (hasNext)
-      for (u32 k = 0; k < fn->vars.n; k++) {
+    if (hasNext) {
+      u32 lim = fn->vars.n < nextIter.n ? fn->vars.n : nextIter.n;
+      for (u32 k = 0; k < lim; k++) {
         Var* v = fn->vars[k];
-        u8 st = k < nextIter.n ? nextIter[k] : 0;
-        if ((k < before.n ? before[k] : 0) == 0 && st != 0)
+        if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
           errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
       }
+    }
     restoreMoved(afterCond);
     if (hasNext)
       joinMoved(nextIter);
@@ -1987,13 +1988,14 @@ void Sema::stmt(Stmt* s) {
         stmt(s->else_);
       }
     }
-    if (hasNext)
-      for (u32 k = 0; k < outerVars; k++) {
+    if (hasNext) {
+      u32 lim = outerVars < nextIter.n ? outerVars : nextIter.n;
+      for (u32 k = 0; k < lim; k++) {
         Var* v = fn->vars[k];
-        u8 st = k < nextIter.n ? nextIter[k] : 0;
-        if ((k < before.n ? before[k] : 0) == 0 && st != 0)
+        if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
           errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
       }
+    }
     restoreMoved(afterCond);
     if (hasNext)
       joinMoved(nextIter);
