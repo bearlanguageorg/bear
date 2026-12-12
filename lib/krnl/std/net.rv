@@ -7,6 +7,7 @@ import std.io;
 import std.string;
 
 pub const i64 AF_INET = 2;
+pub const i64 AF_INET6 = 10;
 pub const i64 SHUT_RD = 0;
 pub const i64 SHUT_WR = 1;
 pub const i64 SHUT_RDWR = 2;
@@ -157,6 +158,78 @@ pub fn i64 tcp_connect(u32 ip, u16 port) {
 
 pub fn i64 tcp_connect_timeout(u32 ip, u16 port, i64 timeout_ms) {
     tcp_connect(ip, port)
+}
+
+pub fn isize resolve_ipv6(Str host, *u8 out_buf, isize cap) {
+    if (host.n <= 0 || cap < 4) return -1;
+    i64 fd = krnl_open("/net/dns", O_RDWR);
+    if (fd < 0) return -1;
+    [96]u8 q;
+    isize p = append_cstr(&q[0], 0, 96, "resolve6 ");
+    isize i = 0;
+    while i < host.n && p + 2 < 96 {
+        q[p] = host.p[i];
+        p += 1;
+        i += 1;
+    }
+    q[p] = '\n'; p += 1;
+    if krnl_write(fd, &q[0], p as i64) < 0 {
+        krnl_close(fd);
+        return -1;
+    }
+    i64 n = krnl_read(fd, out_buf, (cap - 1) as i64);
+    krnl_close(fd);
+    if (n <= 0) return -1;
+    isize len = n as isize;
+    while len > 0 && (out_buf[len - 1] == '\n' || out_buf[len - 1] == '\r' || out_buf[len - 1] == ' ') {
+        len -= 1;
+    }
+    out_buf[len] = 0;
+    len
+}
+
+pub fn i64 tcp_connect_v6(Str ip6, u16 port) {
+    i64 cfd = krnl_open("/net/tcp/clone", O_RDWR);
+    if (cfd < 0) return cfd;
+    [16]u8 cid;
+    i64 cn = krnl_read(cfd, &cid[0], 15);
+    if (cn <= 0) { krnl_close(cfd); return -5; }
+    isize clen = 0;
+    while clen < cn as isize && cid[clen] >= '0' && cid[clen] <= '9' { clen += 1; }
+    cid[clen] = 0;
+
+    [64]u8 ctl_path;
+    isize p = append_cstr(&ctl_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&ctl_path[0], p, 64, &cid[0]);
+    append_cstr(&ctl_path[0], p, 64, "/ctl");
+
+    [64]u8 data_path;
+    p = append_cstr(&data_path[0], 0, 64, "/net/tcp/");
+    p = append_cstr(&data_path[0], p, 64, &cid[0]);
+    append_cstr(&data_path[0], p, 64, "/data");
+
+    i64 ctl = krnl_open(&ctl_path[0], O_RDWR);
+    if (ctl < 0) { krnl_close(cfd); return ctl; }
+
+    [96]u8 cmd;
+    p = append_cstr(&cmd[0], 0, 96, "connect [");
+    isize i = 0;
+    while i < ip6.n && p + 12 < 96 {
+        cmd[p] = ip6.p[i];
+        p += 1;
+        i += 1;
+    }
+    p = append_cstr(&cmd[0], p, 96, "]!");
+    p = append_u32(&cmd[0], p, 96, port as u32);
+    if krnl_write(ctl, &cmd[0], p as i64) < 0 {
+        krnl_close(ctl);
+        krnl_close(cfd);
+        return -111;
+    }
+    krnl_close(ctl);
+    i64 dfd = krnl_open(&data_path[0], O_RDWR);
+    krnl_close(cfd);
+    dfd
 }
 
 pub fn i64 tcp_listen(u32 ip, u16 port) {
