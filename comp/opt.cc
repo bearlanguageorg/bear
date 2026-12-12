@@ -1361,18 +1361,54 @@ void Opt::ranks() {
     }
 }
 
-// the phis r feeds through operations of the same iteration: a recurrence adds them last
+// by block id: the header of the outermost natural loop around it, -1 none.
+// Loops of different headers are disjoint or nested, so the first header in
+// reverse postorder whose loop reaches a block is its outermost one's.
+void Opt::outerLoops() {
+  outerLoop.resize(f->blocks.n);
+  outerLoop.fill(-1);
+  Vec<Block*> work;
+  for (Block* h : rpo) {
+    if (outerLoop[h->id] >= 0)
+      continue;
+    for (Block* p : h->preds)
+      if (order[p->id] >= 0 && dominates(h, p)) {
+        outerLoop[h->id] = (i32)h->id;
+        if (outerLoop[p->id] < 0) {
+          outerLoop[p->id] = (i32)h->id;
+          work.push(p);
+        }
+      }
+    while (work.n) {
+      Block* x = work.back();
+      work.pop();
+      for (Block* p : x->preds)
+        if (order[p->id] >= 0 && outerLoop[p->id] < 0) {
+          outerLoop[p->id] = (i32)h->id;
+          work.push(p);
+        }
+    }
+  }
+}
+
+// the phis r feeds through operations of the same iteration: a recurrence
+// adds them last. Those asked for are read in r's tree or head its block:
+// they dominate r, so what leads from r to them stays in the loops around
+// r (each operation's block dominates the next one's, up to a latch).
 void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
   stamp++;
   fedAt.resize(f->nextId);
   seenAt.resize(f->nextId);
+  i32 top = outerLoop[r->bb->id];
+  if (top < 0)
+    return;
   wl.clear();
   wl.push(r);
   while (wl.n) {
     Inst* x = wl.back();
     wl.pop();
     for (Inst* u : x->users)
-      if (u->dead || u->id >= fedAt.n)
+      if (u->dead || u->id >= fedAt.n || outerLoop[u->bb->id] != top)
         continue;
       else if (u->op == Op::Phi)
         fedAt[u->id] = stamp;
@@ -1416,8 +1452,8 @@ void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
         if (b->insts[p] == a)
           at = p + 1;
     if (at < j) {
-      b->insts.erase(j);
-      b->insts.insert(at, x);
+      memmove(b->insts.p + at + 1, b->insts.p + at, (size_t)(j - at) * sizeof(Inst*));
+      b->insts[at] = x;
     }
   }
 }
@@ -1463,6 +1499,7 @@ u32 Opt::liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
 // earliest available operands first, constants last for immediates and addresses
 bool Opt::reassociateByRank() {
   ranks();
+  outerLoops();
   bool any = false;
   Vec<Inst*>&ls = scrInsts, &st = scrInsts2, &sorted = scrInsts3;
   Vec<u64>& key = scrU64;
@@ -1489,8 +1526,10 @@ bool Opt::reassociateByRank() {
       treeAt.resize(f->nextId);
       tree++;
       bool chain = true;
+      u32 ops = 0;  // the tree's operations: all in b, before r
       for (Inst* n = r; n;) {
         treeAt[n->id] = tree;
+        ops++;
         bool i0 = innerOf(n->args[0], r), i1 = innerOf(n->args[1], r);
         chain &= !(i0 && i1);
         if (i0 && i1)
@@ -1506,9 +1545,12 @@ bool Opt::reassociateByRank() {
         ls.clear();
         st.clear();
         st.push(r);
+        tree++;
+        ops = 0;
         while (st.n) {
           Inst* n = st.back();
           st.pop();
+          ops += treeAt[n->id] != tree;
           treeAt[n->id] = tree;
           for (Inst* a : n->args)
             (innerOf(a, r) ? st : ls).push(a);
@@ -1564,9 +1606,9 @@ bool Opt::reassociateByRank() {
         return depFed(depFed, x, 0);
       };
       auto at = [&](Inst* x) { return isFed(x) ? late + ls.n + (rankOf(x) & 0xffffffffu) : rankOf(x); };
-      u32 lo = 0;
-      while (treeAt[b->insts[lo]->id] != tree)
-        lo++;
+      u32 lo = k;
+      for (u32 left = ops - 1; left;)
+        left -= treeAt[b->insts[--lo]->id] == tree;
       height.resize(f->nextId);
       for (u32 p = lo; p <= k; p++) {
         Inst* n = b->insts[p];

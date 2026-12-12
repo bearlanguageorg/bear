@@ -219,10 +219,12 @@ struct Opt {
   Vec<u32> treeAt;         // stamps: the operations of the current tree
   Vec<u64> height;         // by id: of the current tree's operations
   Vec<u64> fedMemo;        // by id: tree stamp, the depths found unfed from and fed up to
+  Vec<i32> outerLoop;      // by block id: the outermost loop's header, -1 none
   u32 stamp = 0, tree = 0;
   u64 rankOf(Inst* x);
   Inst* emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
   void ranks();
+  void outerLoops();
   void feeds(Inst* r, Vec<Inst*>& wl);
   // x is an inner node of r's tree: of its operation, its one user in the tree
   static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && realUsers(x) == 1; }
