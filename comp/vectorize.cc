@@ -993,11 +993,12 @@ struct Vectorizer : VecBase {
     if (flane != IT_VF32 || U.caps[IT_VF16 - IT_V8] || mixed || reds.n || groups.n || !mem.n ||
         !(U.caps[IT_V16 - IT_V8] & VC_SMIN))
       return false;
+    auto okF16 = [&](Inst* v) { return laneValue(v) || v->op == Op::Const; };
     for (const Mem& m : mem) {
       u8 ty = m.op->op == Op::Store ? m.op->args[1]->ty : m.op->ty;
       if (m.sz != 2 || ty != IT_F16)
         return false;
-      if (m.op->op == Op::Store && !every[ri[m.op->bb->id]])
+      if (m.op->op == Op::Store && (!every[ri[m.op->bb->id]] || !okF16(m.op->args[1])))
         return false;
     }
     auto edgeFrom = [](Block* p, Block* join, Block*& brB, bool& isTrue) {
@@ -1016,20 +1017,24 @@ struct Vectorizer : VecBase {
       }
       return false;
     };
+    bool hasMax = false;
     for (Inst* x : seq) {
       if (x->op == Op::Switch || x->op == Op::Select)
         return false;
       if (role[x->id] != 1)
         continue;
       if (x->op == Op::FMax) {
-        if (x->ty != IT_F16 || (!isNonNegF16(x->args[0]) && !isNonNegF16(x->args[1])))
-          return false;
-      } else if (x->op == Op::FLt || x->op == Op::FLe) {
-        if (x->args[0]->ty != IT_F16 || x->args[1]->ty != IT_F16 || !branchesOnly(x) ||
+        if (x->ty != IT_F16 || !okF16(x->args[0]) || !okF16(x->args[1]) ||
             (!isNonNegF16(x->args[0]) && !isNonNegF16(x->args[1])))
           return false;
+        hasMax = true;
+      } else if (x->op == Op::FLt || x->op == Op::FLe) {
+        if (x->args[0]->ty != IT_F16 || x->args[1]->ty != IT_F16 || !branchesOnly(x) || !okF16(x->args[0]) ||
+            !okF16(x->args[1]) || (!isNonNegF16(x->args[0]) && !isNonNegF16(x->args[1])))
+          return false;
+        hasMax = true;
       } else if (x->op == Op::Phi) {
-        if (x->ty != IT_F16 || x->args.n != 2)
+        if (x->ty != IT_F16 || x->args.n != 2 || !okF16(x->args[0]) || !okF16(x->args[1]))
           return false;
         Block *b0 = nullptr, *b1 = nullptr;
         bool t0 = false, t1 = false;
@@ -1046,7 +1051,7 @@ struct Vectorizer : VecBase {
         return false;
       }
     }
-    return true;
+    return hasMax;
   }
   // floats: their accesses' lanes; integers: the narrowest lanes, at least
   // the widest access, that compute every value as the scalar code

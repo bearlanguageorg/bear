@@ -1,0 +1,118 @@
+// exit: 0
+// CRC loop recognition soundness:
+// 1. 16-iteration data-phi loops must not strip ZExt(8)
+// 2. wide-integer (u64) CRC loops on 32-bit targets must not rewrite IT_I64 to IT_W
+
+volatile u16 v_crc16 = 0x1234;
+volatile u16 v_data16 = 0xabcd;
+volatile u32 v_crc32 = 0xdeadbeef;
+volatile u8 v_byte = 0x5a;
+
+pub fn u16 crc16_trunc8_pre(u16 crc, u16 data) {
+    u16 c = crc;
+    u16 d = data;
+    for (i32 b = 0; b < 16; b += 1) {
+        u16 bit = (c ^ d) & 1;
+        d = ((d as u8) >> 1) as u16;
+        if (bit != 0)
+            c = (c >> 1) ^ 0xa001;
+        else
+            c >>= 1;
+    }
+    c
+}
+
+pub fn u16 crc16_trunc8_post(u16 crc, u16 data) {
+    u16 c = crc;
+    u16 d = data;
+    for (i32 b = 0; b < 16; b += 1) {
+        u16 bit = (c ^ d) & 1;
+        d = ((d >> 1) as u8) as u16;
+        if (bit != 0)
+            c = (c >> 1) ^ 0xa001;
+        else
+            c >>= 1;
+    }
+    c
+}
+
+pub fn u64 crc32_u64(u32 crc, u8 byte) {
+    u64 c = (crc as u64) ^ (byte as u64);
+    for (i32 b = 0; b < 8; b += 1)
+        c = (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0);
+    c
+}
+
+pub fn u64 crc16_u64_dphi(u16 crc, u16 data) {
+    u64 c = crc as u64;
+    u64 d = data as u64;
+    for (i32 b = 0; b < 16; b += 1) {
+        u64 bit = (c ^ d) & 1;
+        d >>= 1;
+        if (bit != 0)
+            c = (c >> 1) ^ 0xa001;
+        else
+            c >>= 1;
+    }
+    c
+}
+
+fn u16 ref_step(u16 c, u16 bit) {
+    if (bit != 0) (c >> 1) ^ 0xa001 else c >> 1
+}
+
+fn u64 ref_step32(u64 c) {
+    (c >> 1) ^ (if ((c & 1) != 0) 0xedb88320 else 0)
+}
+
+fn isize main() {
+    fn u16(u16, u16) step16 = ref_step;
+    fn u64(u64) step32 = ref_step32;
+
+    u16 c0 = v_crc16;
+    u16 d0 = v_data16;
+
+    // Reference for crc16_trunc8_pre
+    u16 rc = c0;
+    u16 rd = d0;
+    for (i32 b = 0; b < 16; b += 1) {
+        u16 bit = (rc ^ rd) & 1;
+        rd = ((rd as u8) >> 1) as u16;
+        rc = step16(rc, bit);
+    }
+    if (crc16_trunc8_pre(c0, d0) != rc)
+        return 1;
+
+    // Reference for crc16_trunc8_post
+    rc = c0;
+    rd = d0;
+    for (i32 b = 0; b < 16; b += 1) {
+        u16 bit = (rc ^ rd) & 1;
+        rd = ((rd >> 1) as u8) as u16;
+        rc = step16(rc, bit);
+    }
+    if (crc16_trunc8_post(c0, d0) != rc)
+        return 2;
+
+    // Reference for crc32_u64
+    u32 c32 = v_crc32;
+    u8 by = v_byte;
+    u64 rc64 = (c32 as u64) ^ (by as u64);
+    for (i32 b = 0; b < 8; b += 1)
+        rc64 = step32(rc64);
+    if (crc32_u64(c32, by) != rc64)
+        return 3;
+
+    // Reference for crc16_u64_dphi
+    rc = c0;
+    rd = d0;
+    for (i32 b = 0; b < 16; b += 1) {
+        u16 bit = (rc ^ rd) & 1;
+        rd >>= 1;
+        rc = step16(rc, bit);
+    }
+    if (crc16_u64_dphi(c0, d0) != rc as u64)
+        return 4;
+
+    0
+}

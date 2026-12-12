@@ -1,0 +1,65 @@
+// exit: 0
+// f16 loops with non-constant loop-invariant f16 values must not take the
+// integer SMax f16Max path (which only splats f16 constants)
+
+pub fn fill_f16(*f16 out, f16 v, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = v;
+}
+
+pub fn max_inv_f16(*f16 out, *f16 a, f16 v, isize n) {
+    f16 zero = 0.0 as f16;
+    for (isize i = 0; i < n; i += 1) {
+        f16 x = a[i];
+        out[i] = if (x < zero) v else x;
+    }
+}
+
+pub fn relu_f16(*f16 out, *f16 a, isize n) {
+    f16 zero = 0.0 as f16;
+    for (isize i = 0; i < n; i += 1) {
+        f16 x = a[i];
+        out[i] = if (x < zero) zero else x;
+    }
+}
+
+fn f32 wide(f16 x) {
+    return x as f32;
+}
+
+fn f16 half(f32 x) {
+    return x as f16;
+}
+
+fn isize main() {
+    const isize N = 67;
+    fn f32(f16) cw = wide;
+    fn f16(f32) ch = half;
+    [N]f16 a;
+    [N]f16 out;
+    for (isize i = 0; i < N; i += 1)
+        a[i] = ch((i - 33) as f32 * 0.25);
+
+    f16 v = ch(-1.5);
+    fill_f16(&out[0], v, N);
+    for (isize i = 0; i < N; i += 1)
+        if (cw(out[i]) != cw(v))
+            return 1;
+
+    f16 repl = ch(0.5);
+    max_inv_f16(&out[0], &a[0], repl, N);
+    for (isize i = 0; i < N; i += 1) {
+        f32 expect = if (cw(a[i]) < 0.0) cw(repl) else cw(a[i]);
+        if (cw(out[i]) != expect)
+            return 2;
+    }
+
+    relu_f16(&out[0], &a[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f32 expect = if (cw(a[i]) < 0.0) 0.0 else cw(a[i]);
+        if (cw(out[i]) != expect)
+            return 3;
+    }
+
+    0
+}

@@ -4458,11 +4458,12 @@ bool Opt::recognizeCrc32() {
         cPhi = phis[1 - ivIdx];
       } else {
         Inst *p0 = phis[ivIdx == 0 ? 1 : 0], *p1 = phis[ivIdx == 2 ? 1 : 2];
+        auto stripZD = [&](Inst* x) { return iters == 16 ? stripZ16(x) : stripZData(x); };
         auto isDataPhi = [&](Inst* p) {
           if (width(p->args[pk]) > iters)
             return false;
-          Inst* nx = stripZData(p->args[lk]);
-          return nx->op == Op::ShrL && stripZData(nx->args[0]) == p && isK(nx->args[1], 1);
+          Inst* nx = stripZD(p->args[lk]);
+          return nx->op == Op::ShrL && stripZD(nx->args[0]) == p && isK(nx->args[1], 1);
         };
         if (isDataPhi(p0)) {
           dPhi = p0;
@@ -4474,6 +4475,8 @@ bool Opt::recognizeCrc32() {
           continue;
         }
       }
+      if (cPhi->ty != IT_W || (dPhi && dPhi->ty != IT_W))
+        continue;
 
       // only cPhi may escape the loop
       bool escapes = false;
