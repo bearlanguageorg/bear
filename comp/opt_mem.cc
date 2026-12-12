@@ -1173,13 +1173,11 @@ bool Opt::loads() {
     return false;
   }
   bool stable = availLoads(loadIn, loadOut);
-  Vec<Inst*>& av = scrAv;
   for (Block* b : rpo) {
     u32 cnt = scrU32b[b->id];
     if (!cnt)
       continue;
-    copyInstVec(av, loadIn[b->id]);
-    transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
+    transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, loadIn[b->id], true);
   }
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     loadsEpoch = e0;

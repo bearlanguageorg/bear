@@ -1,0 +1,160 @@
+// exit: 0
+// dependent running sums: coupled integer reductions a += x; b += a (post)
+// and b += a; a += x (pre) vectorize across element widths with exact
+// modular wraparound, non-zero initial values, remainders and live-out iv
+// ir-target: x86-64
+// ir: vload
+// modes: ext
+fn u64 post32(u32 a0, u32 b0, *u8 p, isize n) {
+    u32 a = a0, b = b0;
+    isize i = 0;
+    while i < n {
+        a += p[i] as u32;
+        b += a;
+        i += 1;
+    }
+    ((b as u64) << 32) | a as u64
+}
+
+fn u64 pre32(u32 a0, u32 b0, *u8 p, isize n) {
+    u32 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        b += a;
+        a += p[i] as u32;
+    }
+    ((b as u64) << 32) | a as u64
+}
+
+fn u32 post16(u16 a0, u16 b0, *u16 p, isize n) {
+    u16 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        a += p[i];
+        b += a;
+    }
+    ((b as u32) << 16) | a as u32
+}
+
+fn u32 post8(u8 a0, u8 b0, *u8 p, isize n) {
+    u8 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        a += p[i];
+        b += a;
+    }
+    ((b as u32) << 8) | a as u32
+}
+
+fn u64 post64(u64 a0, u64 b0, *u64 p, isize n) {
+    u64 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        a += p[i];
+        b += a;
+    }
+    b ^ (a * 131)
+}
+
+fn u64 pre64(u64 a0, u64 b0, *u64 p, isize n) {
+    u64 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        b += a;
+        a += p[i];
+    }
+    b ^ (a * 131)
+}
+
+fn u64 cond32(u32 a0, u32 b0, *u8 p, isize n) {
+    u32 a = a0, b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        if (p[i] > 100)
+            a += p[i] as u32;
+        b += a;
+    }
+    ((b as u64) << 32) | a as u64
+}
+
+// narrowing wrap in a (u32) widened into b (u64): must preserve 32-bit wrap
+fn u64 wrap_widen(u32 a0, u64 b0, *u32 p, isize n) {
+    u32 a = a0;
+    u64 b = b0;
+    for (isize i = 0; i < n; i += 1) {
+        a += p[i];
+        b += a as u64;
+    }
+    b ^ a as u64
+}
+
+fn isize unity() {
+    1
+}
+
+fn isize main() {
+    const isize N = 200;
+    [N]u8 a8;
+    [N]u16 a16;
+    [N]u32 a32;
+    [N]u64 a64;
+    fn isize() unit = unity;
+    isize one = unit();
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = (i * 37 + 11) as u8;
+        a16[i] = (i * 2131 + 7) as u16;
+        a32[i] = (i as u32) * 0x1000101 + 0x70000001;
+        a64[i] = (i as u64) * 0x123456789abcdef + 5;
+    }
+    fn u64(u32, u32, *u8, isize) kpost32 = post32;
+    fn u64(u32, u32, *u8, isize) kpre32 = pre32;
+    fn u32(u16, u16, *u16, isize) kpost16 = post16;
+    fn u32(u8, u8, *u8, isize) kpost8 = post8;
+    fn u64(u64, u64, *u64, isize) kpost64 = post64;
+    fn u64(u64, u64, *u64, isize) kpre64 = pre64;
+    fn u64(u32, u32, *u8, isize) kcond32 = cond32;
+    fn u64(u32, u64, *u32, isize) kww = wrap_widen;
+    isize bad = 0;
+    for (isize n = 0; n < N; n += 1) {
+        u32 pa = 0xfffffff0, pb = 0xfffffff5;
+        u32 ra = 0xfffffff0, rb = 0xfffffff5;
+        u16 a1 = 0xfff0, b1 = 0xffe0;
+        u8 a0 = 240, b0 = 250;
+        u64 pa64 = 0xfffffffffffffff0, pb64 = 0xfffffffffffffff5;
+        u64 ra64 = 0xfffffffffffffff0, rb64 = 0xfffffffffffffff5;
+        u32 ca = 0xfffffff0, cb = 0xfffffff5;
+        u32 wa = 0xf0000000;
+        u64 wb = 17;
+        for (isize j = 0; j < n; j += 1) {
+            isize i = (j * one) / one;
+            pa += a8[i] as u32;
+            pb += pa;
+            rb += ra;
+            ra += a8[i] as u32;
+            a1 += a16[i];
+            b1 += a1;
+            a0 += a8[i];
+            b0 += a0;
+            pa64 += a64[i];
+            pb64 += pa64;
+            rb64 += ra64;
+            ra64 += a64[i];
+            if (a8[i] > 100)
+                ca += a8[i] as u32;
+            cb += ca;
+            wa += a32[i];
+            wb += wa as u64;
+        }
+        if (kpost32(0xfffffff0, 0xfffffff5, &a8[0], n) != (((pb as u64) << 32) | pa as u64))
+            bad += 1;
+        if (kpre32(0xfffffff0, 0xfffffff5, &a8[0], n) != (((rb as u64) << 32) | ra as u64))
+            bad += 1;
+        if (kpost16(0xfff0, 0xffe0, &a16[0], n) != (((b1 as u32) << 16) | a1 as u32))
+            bad += 1;
+        if (kpost8(240, 250, &a8[0], n) != (((b0 as u32) << 8) | a0 as u32))
+            bad += 1;
+        if (kpost64(0xfffffffffffffff0, 0xfffffffffffffff5, &a64[0], n) != (pb64 ^ (pa64 * 131)))
+            bad += 1;
+        if (kpre64(0xfffffffffffffff0, 0xfffffffffffffff5, &a64[0], n) != (rb64 ^ (ra64 * 131)))
+            bad += 1;
+        if (kcond32(0xfffffff0, 0xfffffff5, &a8[0], n) != (((cb as u64) << 32) | ca as u64))
+            bad += 1;
+        if (kww(0xf0000000, 17, &a32[0], n) != (wb ^ wa as u64))
+            bad += 1;
+    }
+    bad
+}

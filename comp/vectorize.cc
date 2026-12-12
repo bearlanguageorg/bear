@@ -118,7 +118,7 @@ struct Vectorizer : VecBase {
   Inst *iv = nullptr, *inc = nullptr, *step = nullptr, *n = nullptr, *i0 = nullptr, *cmp = nullptr;
   // the counter (and its step iv + 1, then also the counter) as lane values:
   // lane j of a vector of elements idx.. holds idx + j
-  bool ivLane = false, stepLane = false;
+  bool ivLane = false, stepLane = false, ivOut = false;
   u8 lane = IT_VOID;   // vector type of the loop
   u32 S = 0;           // lane bytes
   u8 flane = IT_VOID;  // float loops: the lane type of their accesses
@@ -145,7 +145,8 @@ struct Vectorizer : VecBase {
   // reductions r = phi(init, root), root r op x1 op x2 ... on each path by
   // operations of one kind (op: Add, Sub, Xor, Or or And), phis and selects,
   // maybe extended (ext); acc their accumulator in the loops being emitted,
-  // wide the word that flushed narrow lanes added up to
+  // wide the word that flushed narrow lanes added up to; dep (~0u: none) a
+  // dependent running sum b += a_next (pre false) or b += a (pre true)
   struct Red {
     Inst* phi;
     Inst* op;
@@ -153,8 +154,22 @@ struct Vectorizer : VecBase {
     Inst* root;
     Inst* acc;
     Inst* wide = nullptr;
+    u32 dep = ~0u;
+    bool pre = false;
   };
   Vec<Red> reds;
+  bool isDepBase(u32 id) const {
+    for (const Red& r : reds)
+      if (r.dep == id)
+        return true;
+    return false;
+  }
+  bool hasDep() const {
+    for (const Red& r : reds)
+      if (r.dep != ~0u)
+        return true;
+    return false;
+  }
   // sums in lanes narrower than their result: the vector steps each
   // accumulator takes before its lanes are added to the word (0: no flushes)
   u32 flushAt = 0;
@@ -1344,7 +1359,9 @@ struct Vectorizer : VecBase {
     return false;
   }
   // a read-only vector constant in .rodata, deduplicated by prefix and bytes
-  Inst* rodataVec(Vec<u8>&& data, u8 ty, u32 sz, u32 lanes, std::string_view pfx) {
+  Inst* rodataVec(Vec<u8>&& data, u8 ty, u32 sz, u32 lanes, std::string_view pfx, Block* at = nullptr) {
+    if (!at)
+      at = G;
     u32 gi = 0, align = U.align > U.bytes ? U.align : U.bytes;
     for (; gi < M.globals.n; gi++) {
       const Global& o = M.globals[gi];
@@ -1364,9 +1381,9 @@ struct Vectorizer : VecBase {
       if (M.escapes.n)
         M.escapes.push((u8)0);
     }
-    Inst* a = make(G, Op::Global, IT_W);
+    Inst* a = make(at, Op::Global, IT_W);
     a->imm = gi;
-    Inst* v = make(G, Op::VLoad, ty, a, k(G, lanes));
+    Inst* v = make(at, Op::VLoad, ty, a, k(at, lanes));
     v->size = (u8)sz;
     v->aux = 2;
     return v;
@@ -1405,12 +1422,26 @@ struct Vectorizer : VecBase {
     z->imm = 0;
     return dotOnly() ? z : make(G, Op::VSplat, lane, z);
   }
+  struct DepCand {
+    Inst* b;
+    Inst* a;
+    Inst* add;
+    Inst* ext;
+    Inst* src;
+    bool pre;
+  };
   // float sums (FAdd, FSub) only where they may be reassociated (GCC's
   // -fassociative-math, LLVM's reassoc reductions): partial sums in lanes
-  bool reduction(Inst* r) {
+  bool reduction(Inst* r, const Vec<DepCand>& deps) {
     bool fl = (r->ty == IT_F32 || r->ty == IT_F64) && M.assoc;
     if (r->ty != IT_W && !fl)
       return false;
+    auto isDepUse = [&](Inst* v, Inst* y) {
+      for (const DepCand& d : deps)
+        if (d.a == r && d.src == v && d.add == y)
+          return true;
+      return false;
+    };
     Inst* u = r->args[pb];
     u32 id = reds.n;
     Red red{r, nullptr, nullptr, u, nullptr};
@@ -1421,7 +1452,7 @@ struct Vectorizer : VecBase {
       Inst* v = work.back();
       work.pop();
       for (Inst* y : v->users) {
-        if (dbg(y))
+        if (dbg(y) || isDepUse(v, y))
           continue;
         if (!inLoop(y)) {
           if (v == r)
@@ -1472,7 +1503,7 @@ struct Vectorizer : VecBase {
         continue;
       bool sel = x->op == Op::Select, all = x != u;
       for (Inst* y : x->users)
-        all &= dbg(y) || (role[y->id] == 5 && extd[y->id]);
+        all &= dbg(y) || isDepUse(x, y) || (role[y->id] == 5 && extd[y->id]);
       extd[x->id] = isExt(x) || all;
       if (x->op == Op::Phi || sel) {
         for (u32 k = 0; k < x->args.n; k++)
@@ -1521,6 +1552,8 @@ struct Vectorizer : VecBase {
       }
       if (isVecFloat(lane) || !(c & (add ? VC_ADD : VC_LOGIC)) || (!U.bytes && !(c & VC_RED)))
         return false;
+      if (r.dep != ~0u && !U.bytes && (!(c & VC_MUL) || !(c & VC_IOTA)))
+        return false;
       if (bits >= M.wordBits)
         continue;
       // lowBits: the optimizer's demanded bits (Opt::narrow) of r and its users
@@ -1528,6 +1561,8 @@ struct Vectorizer : VecBase {
       if (r.ext && (!low || r.ext->imm < low))
         low = (u32)r.ext->imm;
       if (add && (!low || low > bits)) {
+        if (r.dep != ~0u || isDepBase(q))
+          return false;
         u32 at = narrowSteps(q, bits);
         if (!at)
           return false;
@@ -1776,9 +1811,92 @@ struct Vectorizer : VecBase {
     role.fill(0);
     chain.resize(f->nextId);
     role[inc->id] = role[step->id] = 3;
-    for (Inst* r : phis)
-      if (!reduction(r))
+    // detect dependent running sums b += a_next (or b += a) before tracing base reductions
+    Vec<DepCand> deps;
+    auto isDepPhi = [&](Inst* p) {
+      for (const DepCand& d : deps)
+        if (d.b == p)
+          return true;
+      return false;
+    };
+    for (Inst* b : phis) {
+      if (b->ty != IT_W)
+        continue;
+      Inst *u = b->args[pb], *ext = nullptr, *add = u;
+      if (!inBody(u) || !always(u->bb))
+        continue;
+      if (isExt(u)) {
+        bool ok = true;
+        for (Inst* y : u->users)
+          ok &= dbg(y) || y == b;
+        if (!ok)
+          continue;
+        ext = u;
+        add = u->args[0];
+        if (!inBody(add) || !always(add->bb))
+          continue;
+      }
+      if (add->op != Op::Add || add->ty != IT_W)
+        continue;
+      bool bOk = true, addOk = true;
+      for (Inst* y : b->users)
+        if (!dbg(y) && inLoop(y) && y != add)
+          bOk = false;
+      for (Inst* y : add->users)
+        if (!dbg(y) && y != (ext ? ext : b))
+          addOk = false;
+      if (!bOk || !addOk)
+        continue;
+      Inst* src = add->args[0] == b ? add->args[1] : add->args[1] == b ? add->args[0]
+                                                                       : nullptr;
+      if (!src || src == b)
+        continue;
+      for (Inst* a : phis) {
+        if (a == b || a->ty != IT_W)
+          continue;
+        Inst* au = a->args[pb];
+        if (src == a) {
+          deps.push(DepCand{b, a, add, ext, src, true});
+          break;
+        }
+        if (src == au || (isExt(au) && src == au->args[0])) {
+          deps.push(DepCand{b, a, add, ext, src, false});
+          break;
+        }
+      }
+    }
+    for (const DepCand& d : deps)
+      if (isDepPhi(d.a))
         return false;
+    for (Inst* r : phis)
+      if (!isDepPhi(r) && !reduction(r, deps))
+        return false;
+    for (const DepCand& d : deps) {
+      u32 aid = ~0u;
+      for (u32 q = 0; q < reds.n; q++)
+        if (reds[q].phi == d.a)
+          aid = q;
+      if (aid == ~0u || isFloat(reds[aid]) || reds[aid].op->op != Op::Add)
+        return false;
+      // base truncation narrower than b's demanded width breaks the modular identity
+      if (reds[aid].ext) {
+        u32 bLow = d.ext ? (u32)d.ext->imm : d.b->lowBits;
+        if (!bLow || bLow > (u32)reds[aid].ext->imm)
+          return false;
+      }
+      u32 bid = reds.n;
+      Red red{d.b, d.add, d.ext, d.b->args[pb], nullptr};
+      red.dep = aid;
+      red.pre = d.pre;
+      role[d.b->id] = 4;
+      role[d.add->id] = 5;
+      chain[d.add->id] = bid;
+      if (d.ext) {
+        role[d.ext->id] = 5;
+        chain[d.ext->id] = bid;
+      }
+      reds.push(red);
+    }
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : seq) {
       if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm)
@@ -1806,8 +1924,13 @@ struct Vectorizer : VecBase {
       for (Inst* u : x->users) {
         if (dbg(u))
           continue;
-        if (!inLoop(u) && !constLike(x))
+        if (!inLoop(u) && !constLike(x)) {
+          if (x == iv) {
+            ivOut = true;
+            continue;
+          }
           return false;
+        }
         if (x == iv) {
           if (u == cmp || role[u->id] == 3 || role[u->id] == 2)
             continue;
@@ -1846,7 +1969,8 @@ struct Vectorizer : VecBase {
         return false;
     }
     for (Inst* x : seq)
-      if (role[x->id] == 5 && x->op != Op::Phi && !isExt(x) && !operand(x->op == Op::Select ? x->args[0] : redX(x)))
+      if (role[x->id] == 5 && reds[chain[x->id]].dep == ~0u && x->op != Op::Phi && !isExt(x) &&
+          !operand(x->op == Op::Select ? x->args[0] : redX(x)))
         return false;
     ranges.resize(f->nextId);
     ranged.resize(f->nextId);
@@ -1871,6 +1995,9 @@ struct Vectorizer : VecBase {
       return 0;
     }
     u32 c = 1;
+    if (role[x->id] == 5 && reds[chain[x->id]].dep != ~0u)
+      return isExt(x) ? 0 : U.bytes ? 1
+                                    : 3;
     u32 g = x->op == Op::Load || x->op == Op::Store ? grp[memIdx(x)] : ~0u;
     if (g != ~0u && groups[g].perm)
       return permCost(groups[g], x);
@@ -2368,7 +2495,8 @@ struct Vectorizer : VecBase {
     for (u32 j = 0; j < nb; j++) {
       Inst* x = seq[j];
       bool br = x->op == Op::CondBr || x->op == Op::Switch;
-      if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id])
+      if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id] ||
+          (role[x->id] == 5 && reds[chain[x->id]].dep != ~0u))
         continue;
       if ((x->op == Op::ZExt && !extIsLane(x)) || (x->op == Op::UAddSat && x->imm < 8 * S))
         splatsNeeded++;
@@ -2423,7 +2551,7 @@ struct Vectorizer : VecBase {
     alias.resize(f->nextId);
     for (u32 j = nb; j-- > 0;) {
       Inst* x = seq[j];
-      if (role[x->id] != 5 || x->op == Op::Phi || x->op == Op::Select)
+      if (role[x->id] != 5 || reds[chain[x->id]].dep != ~0u || x->op == Op::Phi || x->op == Op::Select)
         continue;
       Inst* a = isExt(x) ? x->args[0] : role[x->args[0]->id] == 4 || role[x->args[1]->id] == 4 ? redX(x)
                                                                                                : nullptr;
@@ -2439,7 +2567,8 @@ struct Vectorizer : VecBase {
       Inst* x = seq[j];
       if (dotOnly() && role[x->id] == 5 && redX(x)->op != Op::FMul)
         ones = true;
-      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id] || (dotOnly() && (x->op == Op::FMul || role[x->id] == 5)))
+      if (!lv(x) || role[x->id] == 2 || aff[x->id] || alias[x->id] || (role[x->id] == 5 && reds[chain[x->id]].dep != ~0u) ||
+          (dotOnly() && (x->op == Op::FMul || role[x->id] == 5)))
         continue;
       u32 g = x->op == Op::Load ? grp[memIdx(x)] : ~0u;
       span(g != ~0u && groups[g].seg ? at[groups[g].first->id] : j, last[x->id] == ~0u ? nb : last[x->id]);
@@ -2531,7 +2660,7 @@ struct Vectorizer : VecBase {
     // interleaving c of the four copies: c - 1 more accumulators per
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
-    for (inter = U.bytes ? 4 : 1; inter > 1; inter /= 2)
+    for (inter = U.bytes && !hasDep() ? 4 : 1; inter > 1; inter /= 2)
       if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs)
         break;
     if (need <= U.regs)
@@ -2548,7 +2677,8 @@ struct Vectorizer : VecBase {
       for (u32 j = 0; j < nb; j++) {
         Inst* x = seq[j];
         bool br = x->op == Op::CondBr || x->op == Op::Switch;
-        if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id])
+        if (!(role[x->id] == 1 || role[x->id] == 5 || x->op == Op::Store || br) || aff[x->id] ||
+            (role[x->id] == 5 && reds[chain[x->id]].dep != ~0u))
           continue;
         bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL ||
                      x->op == Op::RotR || x->op == Op::SExt || x->op == Op::ZExt || x->op == Op::CondBr;
@@ -2822,7 +2952,10 @@ struct Vectorizer : VecBase {
   // a reduction's chain node: what the operations on each lane's path
   // combined (null: nothing, the identity); the root's goes to the accumulator
   void delta(Block* b, Inst* x) {
-    Red& r = reds[chain[x->id]];
+    u32 id = chain[x->id];
+    Red& r = reds[id];
+    if (r.dep != ~0u)
+      return;
     Op op = r.op->op;
     auto d = [&](Inst* y) { return role[y->id] == 4 ? nullptr : vmap[y->id]; };
     // t on the lanes of mask m, else v; null the identity: 0, all ones for And
@@ -2860,9 +2993,21 @@ struct Vectorizer : VecBase {
     // the accumulator: lanes, or a word and the vector's reduction
     // a compare's 0 or 1 is its negated mask: subtracted instead
     if (isVecTy(r.acc->ty)) {
+      for (Red& d : reds)
+        if (d.dep == id)
+          d.acc = make(b, Op::Add, lane, d.acc, r.acc);
       bool neg = op == Op::Add && v->op == Op::Neg && v->bb == b;
       r.acc = make(b, neg ? Op::Sub : op, lane, r.acc, neg ? v->args[0] : v);
       return;
+    }
+    for (Red& d : reds) {
+      if (d.dep != id)
+        continue;
+      Inst* w0 = d.pre ? make(b, Op::Sub, IT_W, curVl, k(b, 1)) : curVl;
+      Inst* w = make(b, Op::Sub, lane, make(b, Op::VSplat, lane, w0), make(b, Op::VIota, lane, k(b, 0), curVl));
+      Inst* wt = make(b, Op::VRed, IT_W, make(b, Op::Mul, lane, v, w), curVl);
+      wt->imm = (i64)Op::Add;
+      d.acc = make(b, Op::Add, IT_W, make(b, Op::Add, IT_W, d.acc, make(b, Op::Mul, IT_W, curVl, r.acc)), wt);
     }
     u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
     Inst* s = make(b, Op::VRed, ty, v, curVl);
@@ -3236,6 +3381,38 @@ struct Vectorizer : VecBase {
     }
   }
 
+  // weighted horizontal sum of fixed-width accumulator acc: sum_j w[j] * acc[j]
+  // where w[j] = L - j (post-update) or L - 1 - j (pre-update)
+  Inst* weightedLanes(Block* b, Inst* acc, bool pre) {
+    u32 n = U.bytes / S;
+    if (caps() & VC_MUL) {
+      Vec<u8> data;
+      data.reserve(U.bytes);
+      for (u32 j = 0; j < n; j++) {
+        u64 val = pre ? (u64)(n - 1 - j) : (u64)(n - j);
+        for (u32 k = 0; k < S; k++)
+          data.push((u8)(val >> (8 * (M.bigEndian ? S - 1 - k : k))));
+      }
+      Inst* w = rodataVec(std::move(data), lane, S, n, ".Lvwt", b);
+      return lanes(b, make(b, Op::Mul, lane, acc, w), Op::Add, false);
+    }
+    Inst* s = make(b, Op::Slot, IT_W);
+    s->imm = f->slots.n;
+    f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
+    Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
+    st->size = (u8)S;
+    Inst* v = nullptr;
+    for (u32 j = 0; j < n; j++) {
+      u64 wt = pre ? (u64)(n - 1 - j) : (u64)(n - j);
+      if (!wt)
+        continue;
+      Inst* l = make(b, Op::Load, IT_W, j ? make(b, Op::Add, IT_W, s, k(b, j * S)) : s);
+      l->size = (u8)S;
+      Inst* term = wt == 1 ? l : make(b, Op::Mul, IT_W, l, k(b, (i64)wt));
+      v = v ? make(b, Op::Add, IT_W, v, term) : term;
+    }
+    return v ? v : k(b, 0);
+  }
   // fixed width: the induction variables' first vectors from the counter's
   // i0 + j: constants j (i0 + j for a constant i0) loaded from .rodata,
   // plus i0 (with peeling the counter a); their steps a * lanes
@@ -3714,7 +3891,7 @@ struct Vectorizer : VecBase {
   // the vector loops from G and cur (peeled: from H's counter), ending in a
   // branch to after; returns the index there, result the reductions
   Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
-    Inst* i = pl ? iv : use(i0, G);
+    Inst *i = pl ? iv : use(i0, G), *iStart = i;
     openStreams(i);
     // accumulators: lanes from the identity (fixed width, narrow sums), or
     // the initial word (scalable units, which reduce each vector)
@@ -3850,8 +4027,8 @@ struct Vectorizer : VecBase {
           body(t, i, 0, vl);
           br(t, exit);
           cur = exit;
-          // with a tail the scalar loop continues past the partial vector
-          if (tail) {
+          // with a tail or live-out counter, track the end index past the partial vector
+          if (tail || ivOut) {
             Inst* e = make(exit, Op::Phi, IT_W);
             addArg(e, i);
             addArg(e, end);
@@ -3864,10 +4041,22 @@ struct Vectorizer : VecBase {
       }
     }
     // reductions combine the lanes and the initial value there
+    Inst* total = nullptr;
     for (Red& r : reds) {
       Inst* v = r.acc;
-      if (U.bytes)
-        v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, dotOnly() ? r.acc : lanes(cur, r));
+      if (U.bytes) {
+        if (r.dep != ~0u) {
+          if (!total)
+            total = make(cur, Op::Sub, IT_W, i, iStart);
+          Inst* sp = lanes(cur, r.acc, Op::Add, false);
+          Inst* sw = weightedLanes(cur, reds[r.dep].acc, r.pre);
+          Inst* ta = make(cur, Op::Mul, IT_W, total, reds[r.dep].wide);
+          Inst* tp = make(cur, Op::Mul, IT_W, sp, k(cur, U.bytes / S));
+          v = make(cur, Op::Add, IT_W, make(cur, Op::Add, IT_W, r.wide, ta), make(cur, Op::Add, IT_W, tp, sw));
+        } else {
+          v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, dotOnly() ? r.acc : lanes(cur, r));
+        }
+      }
       if (r.ext) {
         v = make(cur, r.ext->op, IT_W, v);
         v->imm = r.ext->imm;
@@ -4091,8 +4280,7 @@ struct Vectorizer : VecBase {
       }
       return;
     }
-    for (u32 j = 0; j < reds.n; j++) {
-      Inst* r = reds[j].phi;
+    auto wireOut = [&](Inst* r, Inst* val) {
       Vec<Inst*> out;
       bool realOut = false;
       for (Inst* u : r->users)
@@ -4103,13 +4291,13 @@ struct Vectorizer : VecBase {
       if (!realOut) {
         for (Inst* u : out)
           clearDbg(u);
-        continue;
+        return;
       }
       Inst* p = make(X, Op::Phi, r->ty);
       X->insts.pop();
       X->insts.insert(0, p);
       for (Block* q : X->preds)
-        addArg(p, q == cur ? result[j] : r);
+        addArg(p, q == cur ? val : r);
       for (Inst* u : out)
         for (Inst*& a : u->args)
           if (a == r) {
@@ -4117,7 +4305,11 @@ struct Vectorizer : VecBase {
             removeUser(r, u);
             p->users.push(u);
           }
-    }
+    };
+    for (u32 j = 0; j < reds.n; j++)
+      wireOut(reds[j].phi, result[j]);
+    if (ivOut)
+      wireOut(iv, i);
   }
 };
 
