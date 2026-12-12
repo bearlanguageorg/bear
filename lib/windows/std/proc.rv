@@ -7,6 +7,7 @@ import sys;
 import std.sys;
 
 pub const i64 WNOHANG = 1;
+pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 
 pub fn i64 fork() return -38;
 

@@ -55,11 +55,9 @@ pub struct Stat {
 }
 
 fn bool has_prefix(*u8 s, *u8 pfx, isize n) {
-    for (isize i = 0; i < n; i += 1) {
-        if s[i] != pfx[i] {
+    for (isize i = 0; i < n; i += 1)
+        if (s[i] != pfx[i])
             return false;
-        }
-    }
     true
 }
 
@@ -79,9 +77,8 @@ fn u64 parse_num_base(*u8 s, isize start, u64 base) {
     isize i = start;
     while s[i] >= '0' && s[i] <= '9' {
         u64 d = (s[i] - '0') as u64;
-        if d >= base {
+        if (d >= base)
             break;
-        }
         v = v * base + d;
         i += 1;
     }
@@ -97,9 +94,8 @@ fn isize find_key(*u8 buf, *u8 key, isize klen) {
                 break;
             }
         }
-        if m {
+        if (m)
             return i + klen;
-        }
     }
     -1
 }
@@ -138,17 +134,14 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
             if (ino >= 0)
                 sx.ino = parse_num_base(&resp[0], ino, 10);
             isize nl = find_key(&resp[0], "nlink=", 6);
-            if nl >= 0 {
+            if (nl >= 0)
                 sx.nlink = parse_num_base(&resp[0], nl, 10) as u32;
-            }
             isize sz = find_key(&resp[0], "size=", 5);
-            if sz >= 0 {
+            if (sz >= 0)
                 sx.size = parse_num_base(&resp[0], sz, 10);
-            }
             isize mt = find_key(&resp[0], "mtime=", 6);
-            if mt >= 0 {
+            if (mt >= 0)
                 sx.mtime_sec = parse_num_base(&resp[0], mt, 10) as i64;
-            }
         }
     }
     0
@@ -220,9 +213,8 @@ pub fn i64 mkdir(*u8 path, i64 mode) {
 }
 
 pub fn i64 chmod(*u8 path, i64 mode) {
-    if path == null {
+    if (path == null)
         return -22;
-    }
     [6]u8 oct;
     oct[0] = '0';
     oct[1] = ('0' as i64 + ((mode >> 6) & 7)) as u8;
@@ -247,9 +239,8 @@ pub fn i64 chmod(*u8 path, i64 mode) {
 }
 
 pub fn i64 symlink(*u8 target, *u8 linkpath) {
-    if target == null || linkpath == null {
+    if (target == null || linkpath == null)
         return -22;
-    }
     [104]u8 cmd;
     if has_prefix(linkpath, "/ext2/", 6) {
         isize cl = buf_append(&cmd[0], 0, countof(cmd), "symlink ");
@@ -273,7 +264,7 @@ pub fn i64 readlink(*u8 path, *u8 buf, i64 n) {
         return -22;
     String full;
     if path[0] != '/' {
-        [64]u8 cwd;
+        [256]u8 cwd;
         i64 rc = getcwd(&cwd[0], sizeof(cwd));
         if (rc < 0)
             return rc;
@@ -286,6 +277,8 @@ pub fn i64 readlink(*u8 path, *u8 buf, i64 n) {
     String cmd;
     cmd.append("readlink ");
     cmd.append(if (ext) &path[6] else &path[4]);
+    if (cmd.len() > KRNL_INLINE_BYTES as isize)
+        return -36;
     [128]u8 target;
     i64 len = krnl_ctl_query(if (ext) "/ext2/.ctl" else "/fs/ctl", cmd.c(), cmd.len() as i64,
         &target[0], sizeof(target));
@@ -333,9 +326,8 @@ pub fn i64 getcwd(*u8 buf, isize n) {
 }
 
 pub fn i64 link(*u8 oldpath, *u8 newpath) {
-    if oldpath == null || newpath == null {
+    if (oldpath == null || newpath == null)
         return -22;
-    }
     if has_prefix(oldpath, "/ext2/", 6) && has_prefix(newpath, "/ext2/", 6) {
         [104]u8 cmd;
         isize cl = buf_append(&cmd[0], 0, 104, "link ");
@@ -361,9 +353,8 @@ pub fn i64 chown(*u8 path, u32 uid, u32 gid) return 0;
 pub fn i64 lchown(*u8 path, u32 uid, u32 gid) return 0;
 
 pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
-    if path == null {
+    if (path == null)
         return -22;
-    }
     if has_prefix(path, "/ext2/", 6) {
         [104]u8 cmd;
         isize cl = buf_append(&cmd[0], 0, 104, "touch ");
@@ -408,6 +399,9 @@ pub fn i64 ioctl(i64 fd, u64 req, *u8 arg) {
                 return -25;
             return 0;
         }
+        flags[0] = 0;
+        flags[1] = 0;
+        flags[2] = 0;
         if (mode.starts_with(Str("mode=cooked ")))
             flags[3] = ICANON | ECHO;
         else if (mode.starts_with(Str("mode=raw ")))

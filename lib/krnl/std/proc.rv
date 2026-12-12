@@ -16,14 +16,12 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
 
 pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) {
     i64 rc = KRNL_ERR_AGAIN;
-    while rc == KRNL_ERR_AGAIN {
+    while (rc == KRNL_ERR_AGAIN)
         rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 0);
-    }
     if (rc < 0)
         return rc;
-    if status != null {
+    if (status != null)
         *status = ((rc as i32) & 0xff) << 8;
-    }
     pid
 }
 
@@ -40,35 +38,30 @@ fn isize pappend(*u8 dst, isize pos, isize cap, *u8 src) {
 
 // Spawn an ELF binary from path (or /ext2/bin/<path>) with argv and wait for its exit code.
 pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
-    if path == null {
+    if (path == null)
         return -22;
-    }
     [128]u8 full;
     *u8 resolved = path;
     KrnlStatInfo st;
     i64 sr = KRNL_ERR_AGAIN;
-    while sr == KRNL_ERR_AGAIN {
-        sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0,
-                            0, (&st) as usize as u64);
-    }
+    while (sr == KRNL_ERR_AGAIN)
+        sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
+            (&st) as usize as u64);
     if (sr != 0 || st.kind != 1) && path[0] != '/' {
         isize fp = pappend(&full[0], 0, 128, "/ext2/bin/");
         pappend(&full[0], fp, 128, path);
         resolved = &full[0];
         sr = KRNL_ERR_AGAIN;
-        while sr == KRNL_ERR_AGAIN {
-            sr = krnl_ring_call(KRNL_OP_STAT, 0, resolved as usize as u64, krnl_cstrlen(resolved), 0,
-                                0, (&st) as usize as u64);
-        }
+        while (sr == KRNL_ERR_AGAIN)
+            sr = krnl_ring_call(KRNL_OP_STAT, 0, resolved as usize as u64, krnl_cstrlen(resolved),
+                0, 0, (&st) as usize as u64);
     }
-    if sr != 0 || st.kind != 1 || st.size < 52 || st.size > 163840 {
+    if (sr != 0 || st.kind != 1 || st.size < 52 || st.size > 163840)
         return -2;
-    }
     i64 total = st.size as i64;
     *u8 elf_buf = alloc(total);
-    if elf_buf == null {
+    if (elf_buf == null)
         return -12;
-    }
     i64 fd = krnl_open(resolved, O_RDONLY);
     if fd < 0 {
         free(elf_buf);
@@ -77,9 +70,8 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     i64 off = 0;
     while off < total {
         i64 n = krnl_read(fd, &elf_buf[off], total - off);
-        if n <= 0 {
+        if (n <= 0)
             break;
-        }
         off += n;
     }
     krnl_close(fd);
@@ -116,13 +108,11 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
         2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64,
         (1 << 32) | (0xffff << 16) | 1);
     free(elf_buf);
-    if tid < 0 {
+    if (tid < 0)
         return tid;
-    }
     i64 rc = KRNL_ERR_AGAIN;
-    while rc == KRNL_ERR_AGAIN {
+    while (rc == KRNL_ERR_AGAIN)
         rc = krnl_ring_call(KRNL_OP_WAIT, tid as u32, 0, 0, 0);
-    }
     rc
 }
 
@@ -151,7 +141,7 @@ pub fn i64 run_sh(*u8 cmd, **u8 envp) {
     n = pappend(&args[0], n, countof(args), cmd);
     *u8 sh = "sh";
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
-        (&args[0]) as usize as u64, n as u64);
+        (&args[0]) as usize as u64, n as u64, (1 << 32) | (0xffff << 16) | 1);
     if (tid < 0)
         return tid;
     i32 status = 0;

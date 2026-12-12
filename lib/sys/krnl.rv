@@ -35,9 +35,9 @@ pub const u8 KRNL_OP_PROTECT = 33;
 pub const u8 KRNL_OP_DUP2 = 49;
 
 // krnl abi::SqeFlags & spawn flags
-pub const u8 KRNL_SQE_SHM       = 1;
-pub const u8 KRNL_SQE_LINK      = 2;
-pub const u8 KRNL_SQE_LAST_FD   = 4;
+pub const u8 KRNL_SQE_SHM = 1;
+pub const u8 KRNL_SQE_LINK = 2;
+pub const u8 KRNL_SQE_LAST_FD = 4;
 pub const u8 KRNL_SQE_WAIT_REPLY = 8;
 pub const u32 KRNL_SPAWN_ELF_BUF = 512;
 pub const u32 KRNL_SPAWN_ARGV = 4096;
@@ -102,7 +102,7 @@ u64 g_krnl_seq = 1;
 u32 g_krnl_shm_id;
 *u8 g_krnl_shm_buf;
 const i64 KRNL_FDS = 32;
-const i64 KRNL_INLINE_BYTES = 104;
+pub const i64 KRNL_INLINE_BYTES = 104;
 const i64 KRNL_SHM_BYTES = 4096;
 const i64 KRNL_HALF_PAGE = KRNL_SHM_BYTES / 2;
 
@@ -267,11 +267,14 @@ pub fn bool krnl_winsize(*u16 size) {
         return false;
     isize start = cons_len;
     for (isize retry = 0; retry < 15 && cons_len < sizeof(cons_pending); retry += 1) {
-        while (krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, 10) == KRNL_ERR_AGAIN) {}
-        i64 n = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY,
-            fd as u32, 0, (sizeof(cons_pending) - cons_len) as u32, 0, 0, g_krnl_shm_id as u64);
+        while krnl_ring_call(KRNL_OP_SLEEP, 0, 0, 0, 10) == KRNL_ERR_AGAIN {}
+        isize space = sizeof(cons_pending) - cons_len;
+        i64 n = krnl_ring_call_flags(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY, fd as u32, 0,
+            space as u32, 0, 0, g_krnl_shm_id as u64);
         if (n <= 0)
             continue;
+        if (n as isize > space)
+            return false;
         for (isize i = 0; i < n as isize; i += 1) {
             cons_pending[cons_len] = g_krnl_shm_buf[i];
             cons_len += 1;
@@ -377,7 +380,7 @@ pub fn i64 krnl_write(i64 fd, *u8 buf, i64 n) {
     if (n <= 0)
         return 0;
     i64 h = fd;
-    bool is_std = (fd == 1 || fd == 2);
+    bool is_std = (fd == 1 || fd == 2 || fd == g_krnl_cons_fd);
     // For stdout/stderr, try direct fd first (supports pipes!); fall back to /dev/cons on EBADF.
     if is_std {
         i64 off = 0;
@@ -454,7 +457,7 @@ pub fn i64 krnl_protect(*u8 p, i64 n, i64 prot) {
 }
 
 fn krnl_push_sqe(u8 opcode, u8 sqe_flags, u32 handle, u64 addr, u32 len, u32 op_flags,
-                 u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
+        u64 offset = 0, u64 aux0 = 0, u64 aux1 = 0, u64 aux2 = 0) {
     u32 slot = g_krnl_ring.sq_tail & g_krnl_ring.mask;
     g_krnl_ring.sq[slot].opcode = opcode;
     g_krnl_ring.sq[slot].flags = sqe_flags;
@@ -489,12 +492,10 @@ fn bool krnl_drain_cqes(i64 count, *i64 out_res) {
 // Native batched 3-SQE linked readfile (kOpen -> kRead(SHM) -> kClose)
 // The server can batch the chain and return the byte count in res[1].
 pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
-    if path == null || buf == null || count < 0 {
+    if (path == null || buf == null || count < 0)
         return -22;
-    }
-    if count == 0 {
+    if (count == 0)
         return 0;
-    }
     if count <= KRNL_HALF_PAGE && krnl_ensure_shm() {
         krnl_ring_ensure();
         u32 plen = krnl_cstrlen(path);
@@ -504,23 +505,19 @@ pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
         if krnl_drain_cqes(countof(res), &res[0]) {
-            if res[0] < 0 {
+            if (res[0] < 0)
                 return res[0];
-            }
-            if res[1] < 0 {
+            if (res[1] < 0)
                 return res[1];
-            }
             i64 n = if (res[1] < count) res[1] else count;
-            for (i64 i = 0; i < n; i += 1) {
+            for (i64 i = 0; i < n; i += 1)
                 buf[i] = g_krnl_shm_buf[i];
-            }
             return n;
         }
     }
     i64 fd = krnl_open(path, 0);
-    if fd < 0 {
+    if (fd < 0)
         return fd;
-    }
     i64 off = 0;
     while off < count {
         i64 r = krnl_read(fd, &buf[off], count - off);
@@ -537,41 +534,37 @@ pub fn i64 krnl_readfile(*u8 path, *u8 buf, i64 count) {
 // Native batched 3-SQE linked writefile (kOpen -> kWrite(SHM) -> kClose)
 // Kernel fuses this into a single 1-IPC OpCode::kWriteFile on fused-capable servers (ext2-srv).
 pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
-    if path == null || count < 0 || (count > 0 && buf == null) {
+    if (path == null || count < 0 || (count > 0 && buf == null))
         return -22;
-    }
     krnl_ring_ensure();
     u32 plen = krnl_cstrlen(path);
     u32 wflags = KRNL_OPEN_WRITE | KRNL_OPEN_CREATE | KRNL_OPEN_TRUNC;
     if count <= KRNL_HALF_PAGE && krnl_ensure_shm() {
-        for (i64 i = 0; i < count; i += 1) {
+        for (i64 i = 0; i < count; i += 1)
             g_krnl_shm_buf[KRNL_HALF_PAGE + i] = buf[i];
-        }
         krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, path as usize as u64, plen, wflags);
         krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY | KRNL_SQE_LINK |
             KRNL_SQE_LAST_FD, 0, 0, count as u32, 0, KRNL_HALF_PAGE as u64, g_krnl_shm_id as u64,
             0);
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
-        if !krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0 {
+        if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0)
             return if (res[0] < 0) res[0] else if (res[1] < 0) res[1] else -2;
-        }
         return res[1];
     }
     if count <= KRNL_INLINE_BYTES {
         krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, path as usize as u64, plen, wflags);
-        krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, buf as usize as u64, count as u32, 0);
+        krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, buf as usize as u64,
+            count as u32, 0);
         krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
         [3]i64 res;
-        if !krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0 {
+        if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0)
             return -2;
-        }
         return res[1];
     }
     i64 fd = krnl_open(path, 1 | 64 | 512);  // O_WRONLY | O_CREAT | O_TRUNC
-    if fd < 0 {
+    if (fd < 0)
         return fd;
-    }
     i64 off = 0;
     while off < count {
         i64 w = krnl_write(fd, &buf[off], count - off);
@@ -587,25 +580,24 @@ pub fn i64 krnl_writefile(*u8 path, *u8 buf, i64 count) {
 
 // Native batched 4-SQE control transaction (kOpen(RW) -> kWrite(cmd) -> kRead(SHM) -> kClose in one syscall)
 pub fn i64 krnl_ctl_query(*u8 ctl_path, *u8 cmd, i64 cmd_len, *u8 resp, i64 resp_cap) {
-    if ctl_path == null || cmd == null || cmd_len <= 0 || cmd_len > KRNL_INLINE_BYTES {
+    if (ctl_path == null || cmd == null || cmd_len <= 0 || cmd_len > KRNL_INLINE_BYTES)
         return -22;
-    }
-    if !krnl_ensure_shm() {
+    if (!krnl_ensure_shm())
         return -5;
-    }
     krnl_ring_ensure();
-    i64 rlen = if (resp != null && resp_cap > 1) (if (resp_cap - 1 > 512) 512 else resp_cap - 1) else 16;
+    i64 rlen = if (resp != null && resp_cap > 1) (if (resp_cap - 1 > 512) 512 else resp_cap -
+        1) else 16;
     g_krnl_shm_buf[0] = 0;
     krnl_push_sqe(KRNL_OP_OPEN, KRNL_SQE_LINK, 0, ctl_path as usize as u64, krnl_cstrlen(ctl_path),
-                  KRNL_OPEN_READ | KRNL_OPEN_WRITE);
-    krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, cmd as usize as u64, cmd_len as u32, 0);
+        KRNL_OPEN_READ | KRNL_OPEN_WRITE);
+    krnl_push_sqe(KRNL_OP_WRITE, KRNL_SQE_LINK | KRNL_SQE_LAST_FD, 0, cmd as usize as u64,
+        cmd_len as u32, 0);
     krnl_push_sqe(KRNL_OP_READ, KRNL_SQE_SHM | KRNL_SQE_WAIT_REPLY | KRNL_SQE_LINK |
         KRNL_SQE_LAST_FD, 0, 0, rlen as u32, 0, 0, g_krnl_shm_id as u64, 0);
     krnl_push_sqe(KRNL_OP_CLOSE, KRNL_SQE_LAST_FD, 0, 0, 0, 0);
     [4]i64 res;
-    if !krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0 || res[2] < 0 {
+    if (!krnl_drain_cqes(countof(res), &res[0]) || res[0] < 0 || res[1] < 0 || res[2] < 0)
         return -2;
-    }
     if resp != null && resp_cap > 1 {
         i64 n = if (res[2] < rlen) res[2] else rlen;
         i64 slen = 0;
