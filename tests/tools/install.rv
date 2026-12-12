@@ -259,6 +259,10 @@ fn isize main(isize argc, **u8 argv) {
         "[OPTION]... SOURCE DEST\n  or:  install [OPTION]... SOURCE... DIRECTORY\n  or:  install [OPTION]... -t DIRECTORY SOURCE...\n  or:  install [OPTION]... -d DIRECTORY...",
         "Copy files and set attributes.", &OPTS[0], countof(OPTS));
     a.parse(argc, argv);
+    if (!CAN_CHOWN && (o.owner_str != null || o.group_str != null))
+        usage_error("setting ownership is unsupported on this target");
+    if (!CAN_SET_TIMES && o.preserve)
+        usage_error("preserving timestamps is unsupported on this target");
 
     u32 mode = 0x1ed;  // 0755
     if o.mode_str != null {

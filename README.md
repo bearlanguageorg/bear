@@ -66,6 +66,10 @@ On `i386-krnl`, the entry stub skips the return address and task argument that
 krnl places below the aligned process stack. This gives `main` the loader's
 `argc` and `argv` and preserves stack alignment for calls.
 
+`xargs` splits command lines at krnl's byte and argument limits. On krnl,
+`install` rejects ownership and timestamp options before copying because
+the filesystem services cannot apply them.
+
 ## Building and Testing
 
 Requires only a C++17 compiler (`g++` or `clang++`) and `make`:

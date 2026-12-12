@@ -378,18 +378,35 @@ fn isize main(isize argc, **u8 argv) {
                 status = if (rc == 126 || rc == 127) rc as isize else 123;
         }
     } else {
+        // Add complete arguments up to the kernel's count and packed byte limits.
         i64 max_isize = (~0 as usize >> 1) as i64;
         isize batch_max = if (o.max_args > 0) (if (o.max_args >
             max_isize) max_isize else o.max_args) as isize else 1024;
-        isize idx = 0;
+        isize base_bytes = 0, idx = 0;
+        if (SPAWN_ARG_BYTES > 0)
+            for (isize j = 0; j < base_cmd.len(); j += 1)
+                base_bytes += strlen(*base_cmd.at(j)) as isize + 1;
         while idx < items.len() {
             Vec<*u8> args;
             for (isize j = 0; j < base_cmd.len(); j += 1)
                 args.push(*base_cmd.at(j));
-            isize rem = items.len() - idx;
-            isize end = idx + (if (batch_max < rem) batch_max else rem);
-            for (isize j = idx; j < end; j += 1)
-                args.push(*items.at(j));
+            isize end = idx, bytes = base_bytes;
+            while end < items.len() && end - idx < batch_max {
+                if (SPAWN_ARG_COUNT > 0 && args.len() >= SPAWN_ARG_COUNT)
+                    break;
+                *u8 item = *items.at(end);
+                if SPAWN_ARG_BYTES > 0 {
+                    bytes += strlen(item) as isize + 1;
+                    if (bytes > SPAWN_ARG_BYTES)
+                        break;
+                }
+                args.push(item);
+                end += 1;
+            }
+            if end == idx {
+                fprintf(stderr, "xargs: argument list too long\n");
+                return 1;
+            }
             i64 rc = run_cmd(&args);
             if (rc != 0)
                 status = if (rc == 126 || rc == 127) rc as isize else 123;

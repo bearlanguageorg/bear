@@ -9,6 +9,8 @@ import std.fs;
 import std.string;
 import std.vector;
 
+// Zero leaves the limit to execve.
+pub const isize SPAWN_ARG_COUNT = 0, SPAWN_ARG_BYTES = 0;
 pub const i64 WNOHANG = 1;
 
 // Linux struct rusage (18 isize words on 32- and 64-bit targets)

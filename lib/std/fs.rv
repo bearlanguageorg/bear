@@ -19,6 +19,7 @@ pub const u8 DT_DIR = 4;
 pub const u8 DT_REG = 8;
 pub const u8 DT_LNK = 10;
 
+pub const bool CAN_CHOWN = true, CAN_SET_TIMES = true;
 pub const i64 UTIME_NOW = 0x3fffffff;
 pub const i64 UTIME_OMIT = 0x3ffffffe;
 
