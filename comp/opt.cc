@@ -1530,15 +1530,39 @@ bool Opt::reassociateByRank() {
           return x->id < fedAt.n && fedAt[x->id] == stamp;
         if (x->bb != b || !isPure(x) || dep > 16)
           return false;
+        // memoized by depth: a search from deeper finds no more, one from
+        // higher no less (unmemoized it is exponential in shared operands)
+        u64 m = fedMemo[x->id];
+        u32 no = 17, yes = 0;
+        if (m >> 16 == tree) {
+          no = m >> 8 & 0xff;
+          yes = m & 0xff;
+        }
+        if (dep < yes || dep >= no)
+          return dep < yes;
+        bool fed = false;
         for (Inst* a : x->args)
-          if (self(self, a, dep + 1))
-            return true;
-        return false;
+          if (self(self, a, dep + 1)) {
+            fed = true;
+            break;
+          }
+        if (fed)
+          yes = dep + 1;
+        else
+          no = dep;
+        fedMemo[x->id] = (u64)tree << 16 | no << 8 | yes;
+        return fed;
       };
       u64 late = 0, h = 0;
       for (Inst* x : ls)
         late = rankOf(x) > late ? rankOf(x) : late;
-      auto isFed = [&](Inst* x) { return (phi || hasPhi) && depFed(depFed, x, 0); };
+      auto isFed = [&](Inst* x) {
+        if (!phi && !hasPhi)
+          return false;
+        if (fedMemo.n < f->nextId)
+          fedMemo.resize(f->nextId);
+        return depFed(depFed, x, 0);
+      };
       auto at = [&](Inst* x) { return isFed(x) ? late + ls.n + (rankOf(x) & 0xffffffffu) : rankOf(x); };
       u32 lo = 0;
       while (treeAt[b->insts[lo]->id] != tree)

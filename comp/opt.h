@@ -218,6 +218,7 @@ struct Opt {
   Vec<u32> fedAt, seenAt;  // stamps: the phis a root feeds within an iteration
   Vec<u32> treeAt;         // stamps: the operations of the current tree
   Vec<u64> height;         // by id: of the current tree's operations
+  Vec<u64> fedMemo;        // by id: tree stamp, the depths found unfed from and fed up to
   u32 stamp = 0, tree = 0;
   u64 rankOf(Inst* x);
   Inst* emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
