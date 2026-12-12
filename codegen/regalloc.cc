@@ -965,9 +965,10 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   };
   auto inSub = [&](u32 r) { return ri.sub[1].has(r); };
   Vec<u32> restricted;
-  for (u32 x = 0; x < f.vsub.n; x++)
-    if (f.vsub[x] && live[x].n)
-      restricted.push(x);
+  if (f.vsub.n)
+    for (u32 x : order)
+      if (x < f.vsub.n && f.vsub[x])
+        restricted.push(x);
   auto spillTo = [&](u32 x) {
     if (remat[x])
       return;
@@ -1006,6 +1007,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       fixedNoCallCur[r] = 0;
     }
     callsCur = 0;
+    u32 restLo = 0;
     // the last use of y's register before pos
     auto leave = [&](u32 y, u32 pos) {
       u32 e = live[y].endBeforeFrom(pos, liveCur[y]);
@@ -1131,9 +1133,18 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         // an unrestricted vreg overlapping restricted ones leaves them their
         // subset where another register is free; also leave registers held by
         // inactive copy-hinted intervals so their partners can coalesce into them
-        if (!(x < f.vsub.n && f.vsub[x]))
-          for (u32 k = 0; k < restricted.n && !avoid; k++)
-            avoid = ix.intersectFrom(live[restricted[k]], liveCur[restricted[k]]) != NONE;
+        if (!(x < f.vsub.n && f.vsub[x])) {
+          while (restLo < restricted.n && liveEnd[restricted[restLo]] < pos)
+            restLo++;
+          for (u32 k = restLo; k < restricted.n && !avoid; k++) {
+            u32 y = restricted[k];
+            if (live[y].start() > end)
+              break;
+            if (liveEnd[y] < pos)
+              continue;
+            avoid = ix.intersectFrom(live[y], liveCur[y]) != NONE;
+          }
+        }
         RegSet inact;
         bool hasInact = false;
         for (u32 y : inactive)

@@ -164,29 +164,48 @@ std::string preludeFloat(bool sqrt, bool fma, bool round);
 // every virtual register an instruction reads is defined somewhere in the
 // function: a read without one would take a physical register's old value
 static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
-  Vec<u8> def;
-  def.resize(mf.nvregs);
-  def.fill(0);
-  Vec<u32> uses, defs;
+  u32 nv = mf.nvregs - VREG0;
+  if (!nv)
+    return;
+  static Vec<u8> state;
+  static Vec<u32> uses, defs, pending;
+  state.resize(nv);
+  state.fill(0);
+  pending.clear();
+  u8* st = state.p;
   bool clobber;
-  for (int pass = 0; pass < 2; pass++)
-    for (MBlock& b : mf.blocks)
-      for (MInst& m : b.insts) {
-        if (m.flags & MF_DBG)
-          continue;
-        uses.clear();
-        defs.clear();
-        instOperands(T, mf, m, uses, defs, clobber);
-        if (!pass) {
-          for (u32 r : defs)
-            if (isVreg(r) && r < def.n)
-              def[r] = 1;
-          continue;
+  for (MBlock& b : mf.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      uses.clear();
+      defs.clear();
+      instOperands(T, mf, m, uses, defs, clobber);
+      for (u32 r : defs)
+        if (isVreg(r) && r - VREG0 < nv)
+          st[r - VREG0] |= 1;
+      for (u32 r : uses)
+        if (isVreg(r) && r - VREG0 < nv) {
+          u32 x = r - VREG0;
+          if (!(st[x] & 3)) {
+            st[x] = 2;
+            pending.push(x);
+          }
         }
-        for (u32 r : uses)
-          if (isVreg(r) && r < def.n && !def[r])
-            fatal("internal: '%s' reads v%u, never defined in '%s'", T.opName(m.op), r - VREG0, S(f->name));
-      }
+    }
+  for (u32 x : pending)
+    if (!(st[x] & 1))
+      for (MBlock& b : mf.blocks)
+        for (MInst& m : b.insts) {
+          if (m.flags & MF_DBG)
+            continue;
+          uses.clear();
+          defs.clear();
+          instOperands(T, mf, m, uses, defs, clobber);
+          for (u32 r : uses)
+            if (r == x + VREG0)
+              fatal("internal: '%s' reads v%u, never defined in '%s'", T.opName(m.op), x, S(f->name));
+        }
 }
 
 // the 64-bit helpers a backend with FT_MULDIV64 selects inline: no call
@@ -520,7 +539,6 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       for (Inst* i : b->insts) {
         i->args.reset();
         i->users.reset();
-        i->argTy.reset();
       }
       b->insts.reset();
       b->preds.reset();

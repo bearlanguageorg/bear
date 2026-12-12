@@ -9,9 +9,7 @@
 // schoolbook method on halves (Knuth, TAOCP vol. 2, 4.3.1, algorithm M).
 // Operations without a short sequence of half operations (division,
 // conversions to and from floats) call the runtime helpers of the builtin
-// prelude; targets with FT_FCVT64 keep the conversions on word pairs. Calls
-// keep the original argument types in argTy so the target can assign
-// registers per its ABI.
+// prelude; targets with FT_FCVT64 keep the conversions on word pairs.
 #include "fold.h"
 
 namespace {
@@ -116,12 +114,6 @@ struct Legalizer {
     Inst* c = mk(templ ? templ->op : Op::Call, ty == WT ? HT : ty);
     c->imm = fn;
     c->aux = templ ? templ->aux : 0;
-    if (templ && templ->argTy.n)
-      for (u8 t : templ->argTy)
-        c->argTy.push(t);
-    else
-      for (u32 j = 0; j < n; j++)
-        c->argTy.push(args[j]->ty);
     for (Inst* a : words)
       addArg(c, a);
     // the result in pieces, CallRes may become dead

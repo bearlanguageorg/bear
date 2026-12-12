@@ -286,8 +286,6 @@ struct Inliner {
         c->tc = i->tc;
         c->imm = i->imm;
         c->aux = i->aux;
-        for (u8 t : i->argTy)
-          c->argTy.push(t);
         if (i->op == Op::Slot || i->op == Op::SlotEnd)
           c->imm += slotBase;
         if (i->op == Op::DbgValue)
@@ -567,8 +565,6 @@ struct Inliner {
           c->sign = i->sign;
           c->aux = i->aux;
           c->imm = fnIdx;
-          for (u8 t : i->argTy)
-            c->argTy.push(t);
         } else {
           c = make(nf, nb, i->op, i->ty, i->loc);
           c->size = i->size;
@@ -578,8 +574,6 @@ struct Inliner {
           c->tc = i->tc;
           c->imm = i->imm;
           c->aux = i->aux;
-          for (u8 t : i->argTy)
-            c->argTy.push(t);
           // specialize recursive self-calls that forward the same function-pointer args
           if (i->op == Op::Call && (u32)i->imm == g->index) {
             bool same = true;

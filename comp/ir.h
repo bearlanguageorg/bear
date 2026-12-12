@@ -271,9 +271,8 @@ struct Inst {
   Vec<Inst*> args;
   Vec<Inst*> users;
   Block* bb = nullptr;
-  u32 aux = 0;    // after legalization: Arg word k + 1 (low first), Call 1 = result in words
-  Loc loc;        // source statement, for debug line tables
-  Vec<u8> argTy;  // after legalization: Call argument types before the split
+  u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
+  Loc loc;      // source statement, for debug line tables
   union {
     Block* tgt[2] = {nullptr, nullptr};
     Inst* fwd;  // replacement of a removed phi (never a terminator)

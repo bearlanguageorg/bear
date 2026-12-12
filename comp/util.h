@@ -222,6 +222,8 @@ void msortRec(T* a, T* tmp, u32 n, L& less) {
   u32 h = n / 2;
   msortRec(a, tmp, h, less);
   msortRec(a + h, tmp, n - h, less);
+  if (!less(a[h], a[h - 1]))
+    return;
   u32 i = 0, j = h, k = 0;
   while (i < h && j < n)
     tmp[k++] = less(a[j], a[i]) ? a[j++] : a[i++];
@@ -237,6 +239,10 @@ void msort(Vec<T>& v, L less) {
                 "msort requires trivially destructible relocatable T");
   if (v.n < 2)
     return;
+  if (v.n <= 16) {
+    msortRec(v.p, (T*)nullptr, v.n, less);
+    return;
+  }
   T* tmp = (T*)malloc(sizeof(T) * v.n);
   if (!tmp)
     fatal("out of memory");

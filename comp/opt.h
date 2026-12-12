@@ -744,11 +744,18 @@ struct Opt {
   void dfaClone(Block* P, DfaPath& d);
   Vec<u8> dfaMade;  // by block id: the copies this pass made
   bool dfaThread() {
+    Vec<Block*> switches;
+    for (Block* X : f->blocks) {
+      Inst* t = X->term();
+      if (t && t->op == Op::Switch && t->args[0]->op == Op::Phi)
+        switches.push(X);
+    }
+    if (!switches.n)
+      return false;
     u32 grown = 0, ops = 0;
     bool any = false;
     dfaMade.resize(f->blocks.n);
-    if (f->blocks.n)
-      dfaMade.fill(0);
+    dfaMade.fill(0);
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
@@ -770,14 +777,6 @@ struct Opt {
       d.stateGone = false;
       d.self = false;
     };
-    Vec<Block*> switches;
-    for (Block* X : f->blocks) {
-      Inst* t = X->term();
-      if (t && t->op == Op::Switch && t->args[0]->op == Op::Phi)
-        switches.push(X);
-    }
-    if (!switches.n)
-      return false;
     for (bool again = true; again && grown < budget;) {
       again = false;
       for (u32 k = 0; k < f->blocks.n; k++)

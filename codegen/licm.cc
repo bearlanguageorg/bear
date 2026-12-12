@@ -37,7 +37,7 @@ struct Licm {
   RegSet defd;
   Vec<VReg> v;
   Vec<u8> in;
-  Vec<u64> liveIn, live, inLoop;
+  Vec<u64> liveIn, live, inLoop, gen, kill;
   Vec<std::pair<u32, u32>> cand;
 
   Licm(MFunc& fn, Target& t) : f(fn), T(t), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64) {}
@@ -101,12 +101,6 @@ struct Licm {
       for (u32 c = 0; c < RC_COUNT; c++)
         most[c] = cnt[c] > most[c] ? cnt[c] : most[c];
     }
-  }
-
-  // the vregs live into each block (backward dataflow over precomputed gen/kill)
-  void liveness() {
-    vregLiveness(f, T, liveIn);
-    live.resize(W);
   }
 
   // in dominance order: a candidate whose operands are not invariant, or
@@ -423,7 +417,15 @@ struct Licm {
       preUse.resize(nv);
       preUse.fill(0);
     }
+    bool needLive = !single && (!liveIn.n || hoisted);
+    if (needLive) {
+      gen.resize(nb * W);
+      gen.fill(0);
+      kill.resize(nb * W);
+      kill.fill(0);
+    }
     for (u32 b = 0; b < nb; b++) {
+      u64 *g = needLive ? gen.p + b * W : nullptr, *ki = needLive ? kill.p + b * W : nullptr;
       Vec<MInst>& is = f.blocks[b].insts;
       for (u32 k = 0; k < is.n; k++) {
         if (is[k].flags & MF_DBG)
@@ -434,6 +436,8 @@ struct Licm {
         for (u32 u : us)
           if (isVreg(u)) {
             u32 x = u - VREG0;
+            if (needLive && !(ki[x >> 6] >> (x & 63) & 1))
+              g[x >> 6] |= 1ull << (x & 63);
             if (single && !nd[x])
               preUse[x] = 1;
             if (!self(u) && nd[x] && blk[x] == b)
@@ -445,6 +449,8 @@ struct Licm {
             continue;
           }
           u32 x = d - VREG0;
+          if (needLive)
+            ki[x >> 6] |= 1ull << (x & 63);
           if (!nd[x]++) {
             blk[x] = b;
             first[x] = k;
@@ -463,8 +469,8 @@ struct Licm {
     if (!single) {
       if (!idom.n)
         blockDominators(f, idom, &place);
-      if (!liveIn.n || hoisted)
-        liveness();
+      if (needLive)
+        solveLiveness(f, W, gen, kill, liveIn);
     }
     auto liveAt = [&](u32 b, u32 x) -> u64 { return single ? preUse[x] : (liveIn[b * W + (x >> 6)] >> (x & 63) & 1); };
     // one value wherever read: defined once, or a chain, before its reads
@@ -595,31 +601,44 @@ struct Licm {
 
   void run() {
     blockDominators(f, idom, &place);
-    blockDomTour(idom, domIn, domOut);
     blockPreds(f, preds);
     Vec<Vec<u32>> loops;
     naturalLoops(idom, preds, loops);
     hasLoops = loops.n != 0;
     if (!loops.n)
       return;
+    blockDomTour(idom, domIn, domOut);
     in.resize(nb);
     v.resize(nv);
     for (u32 x = 0; x < nv; x++)
       v[x].canon = x + VREG0;
-    for (MBlock& mb : f.blocks)
-      for (MInst& m : mb.insts) {
+    gen.resize(nb * W);
+    gen.fill(0);
+    kill.resize(nb * W);
+    kill.fill(0);
+    for (u32 b = 0; b < nb; b++) {
+      u64 *g = gen.p + b * W, *ki = kill.p + b * W;
+      for (MInst& m : f.blocks[b].insts) {
         if (m.flags & MF_DBG)
           continue;
         ops(m);
-        for (u32 d : ds)
-          if (isVreg(d))
-            v[d - VREG0].ndef++;
         for (u32 u : us)
-          if (isVreg(u))
-            v[u - VREG0].used = true;
+          if (isVreg(u)) {
+            u32 x = u - VREG0;
+            v[x].used = true;
+            if (!(ki[x >> 6] >> (x & 63) & 1))
+              g[x >> 6] |= 1ull << (x & 63);
+          }
+        for (u32 d : ds)
+          if (isVreg(d)) {
+            u32 x = d - VREG0;
+            v[x].ndef++;
+            ki[x >> 6] |= 1ull << (x & 63);
+          }
       }
-    if (!liveIn.n || hoisted)
-      liveness();
+    }
+    solveLiveness(f, W, gen, kill, liveIn);
+    live.resize(W);
     // innermost first: an inner loop's body is a part of the outer one's
     Vec<u32> order;
     for (u32 k = 0; k < loops.n; k++)

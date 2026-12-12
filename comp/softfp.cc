@@ -512,9 +512,6 @@ struct SoftFP {
     default:
       if (isFloatTy(i->ty))
         i->ty = wt;
-      for (u8& t : i->argTy)
-        if (isFloatTy(t))
-          t = intTy(t);
       return nullptr;
     }
   }

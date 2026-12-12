@@ -20,8 +20,6 @@ namespace {
 struct Unroller {
   IRModule& M;
   IRFunc* f;
-  Vec<Block*> rpo;
-  Vec<i32> order, idom;
   // header, latch, preheader, exit; the loop's blocks in reverse postorder
   Block *H = nullptr, *L = nullptr, *P = nullptr, *X = nullptr;
   Vec<Block*> body;
@@ -36,7 +34,7 @@ struct Unroller {
 
   Unroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
-  bool dom(Block* a, Block* b) { return irDominates(idom, a, b); }
+  bool dom(Block* a, Block* b) { return irDominates(f->domIdom, a, b); }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
   bool addrOnly(Inst* x, u32 d = 0) const {
     if (d > 4 || x->ty != IT_W || (x->op != Op::Shl && x->op != Op::Add))
@@ -60,11 +58,11 @@ struct Unroller {
   bool analyze(Block* h) {
     H = h;
     L = P = nullptr;
-    if (h->rem || order[h->id] < 0 || h == f->blocks[0])
+    if (h->rem || f->domOrder[h->id] < 0 || h == f->blocks[0])
       return false;
     for (u32 k = 0; k < H->preds.n; k++) {
       Block* p = H->preds[k];
-      if (order[p->id] >= 0 && dom(H, p)) {
+      if (f->domOrder[p->id] >= 0 && dom(H, p)) {
         if (L)
           return false;
         L = p;
@@ -79,13 +77,40 @@ struct Unroller {
     Inst* pt = P ? P->term() : nullptr;
     if (!L || !pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
       return false;
-    irLoopBody(f, H, L, in, &body, &rpo);
+    // the counter: i += s, continuing while i < n
+    Inst* t = L->term();
+    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+      return false;
+    cont = t->tgt[0] == H;
+    X = t->tgt[cont ? 1 : 0];
+    cmp = t->args[0];
+    if (cmp->imm || cmp->args.n != 2)
+      return false;
+    if (cont && (cmp->op == Op::LtS || cmp->op == Op::LtU)) {
+      inc = cmp->args[0];
+      n = cmp->args[1];
+      lt = cmp->op;
+    } else if (!cont && (cmp->op == Op::LeS || cmp->op == Op::LeU)) {
+      inc = cmp->args[1];
+      n = cmp->args[0];
+      lt = cmp->op == Op::LeS ? Op::LtS : Op::LtU;
+    } else
+      return false;
+    if (n->ty != IT_W || inc->op != Op::Add || inc->ty != IT_W || inc->args[1]->op != Op::Const)
+      return false;
+    iv = inc->args[0];
+    step = inc->args[1]->imm;
+    if (!(iv->op == Op::Phi && iv->bb == H && iv->args[lk] == inc && step > 0 && step <= 0xffff && !(step & (step - 1))))
+      return false;
+    irLoopBody(f, H, L, in, &body, &f->rpo);
+    if (inLoop(n))
+      return false;
     ops = 0;
     for (Block* b : body) {
       if (b->rem)
         return false;
       for (Block* s : b->succs)
-        if (in[s->id] ? (s == H ? b != L : order[s->id] <= order[b->id]) : b != L)
+        if (in[s->id] ? (s == H ? b != L : f->domOrder[s->id] <= f->domOrder[b->id]) : b != L)
           return false;
       for (Block* p : b->preds)
         if (b != H && !in[p->id])
@@ -116,30 +141,7 @@ struct Unroller {
                !((M.features & FT_INDEXED) && addrOnly(x));
       }
     }
-    // the counter: i += s, continuing while i < n
-    Inst* t = L->term();
-    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
-      return false;
-    cont = t->tgt[0] == H;
-    X = t->tgt[cont ? 1 : 0];
-    cmp = t->args[0];
-    if (cmp->imm || cmp->args.n != 2)
-      return false;
-    if (cont && (cmp->op == Op::LtS || cmp->op == Op::LtU)) {
-      inc = cmp->args[0];
-      n = cmp->args[1];
-      lt = cmp->op;
-    } else if (!cont && (cmp->op == Op::LeS || cmp->op == Op::LeU)) {
-      inc = cmp->args[1];
-      n = cmp->args[0];
-      lt = cmp->op == Op::LeS ? Op::LtS : Op::LtU;
-    } else
-      return false;
-    if (inLoop(n) || n->ty != IT_W || inc->op != Op::Add || inc->ty != IT_W || inc->args[1]->op != Op::Const)
-      return false;
-    iv = inc->args[0];
-    step = inc->args[1]->imm;
-    return iv->op == Op::Phi && iv->bb == H && iv->args[lk] == inc && step > 0 && step <= 0xffff && !(step & (step - 1));
+    return true;
   }
 
   // x depends on the counter within the loop
@@ -206,7 +208,7 @@ struct Unroller {
   // entered from its guard): the values tested before stay
   bool onlyFrom(Block* c, Block* d) {
     for (Block* p : c->preds)
-      if (p != d && !(order[p->id] >= 0 && dom(c, p)))
+      if (p != d && !(f->domOrder[p->id] >= 0 && dom(c, p)))
         return false;
     return true;
   }
@@ -238,7 +240,7 @@ struct Unroller {
   bool guarded(Inst* i0) {
     if (constTrips())
       return true;
-    for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)idom[d->id]]) {
+    for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)f->domIdom[d->id]]) {
       Inst* t = d->term();
       if (c != H && !onlyFrom(c, d))
         t = nullptr;
@@ -727,16 +729,23 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
   if (m.unroll < 2 || m.size || m.level < 2)
     return false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
-    heads.push(b);
+  for (u32 k = 1; k < f->blocks.n; k++) {
+    Block* b = f->blocks[k];
+    if (b->reachable && !b->rem && b->preds.n == 2)
+      heads.push(b);
+  }
+  if (!heads.n)
+    return false;
   bool any = false, stale = true;
   Unroller u(m, f);
   for (Block* h : heads) {
+    if (!h->reachable || h->rem || h->preds.n != 2)
+      continue;
     if (stale) {
-      dominatorTree(f, u.rpo, u.order, u.idom);
+      ensureDominators(f);
       stale = false;
     }
-    if (!h->reachable || !u.analyze(h))
+    if (!u.analyze(h))
       continue;
     u64 ctc = u.constTrips();
     bool exact = ctc >= 2 && u.ops <= UNROLL_CONST_BODY;
@@ -789,6 +798,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       u.transform(K);
     else
       continue;
+    f->cfgEpoch++;
     any = stale = true;
   }
   return any;

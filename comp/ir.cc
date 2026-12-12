@@ -170,8 +170,14 @@ const char* featureName(u64 bit) {
 // escaped already) may contain the address of a slot or global: a walk over
 // operands with a visited set (phis form cycles), within a budget
 static bool hasAddress(Inst* x) {
+  if (x->op == Op::Slot || x->op == Op::Global)
+    return true;
+  if (x->op == Op::Const || x->op == Op::Load || x->op == Op::Arg || isCall(x->op) || x->op == Op::Func)
+    return false;
   const u32 BUDGET = 256;
-  Vec<Inst*> work, seen;
+  static Vec<Inst*> work, seen;
+  work.clear();
+  seen.clear();
   work.push(x);
   while (work.n) {
     Inst* v = work.back();
@@ -195,7 +201,9 @@ static bool hasAddress(Inst* x) {
 }
 
 bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
-  Vec<Inst*> work, seen;
+  static Vec<Inst*> work, seen;
+  work.clear();
+  seen.clear();
   auto push = [&](Inst* v) {
     for (Inst* s : seen)
       if (s == v)
