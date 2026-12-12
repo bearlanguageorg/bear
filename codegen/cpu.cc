@@ -829,6 +829,34 @@ static const OpCost rvooo[OC_COUNT] = {
     {5, 1, 1, K3_VEC},
 };
 
+// Cortex-A53 (Arm DDI 0500), dual issue in order. Raspberry Pi 3 timings
+// (ocxtal/insn_bench_aarch64) and Pine A64+: FP load to fcvt 5, fcvt 4,
+// fmadd through the forwarded accumulator 4. One load/store per cycle.
+enum { A53_ALU = 3,
+       A53_M = 4,
+       A53_L = 8,
+       A53_FP = 48,
+       A53_V = 16 };
+static const OpCost a53[OC_COUNT] = {
+    {},
+    {1, 1, 1, A53_ALU},
+    {2, 1, 1, A53_ALU},
+    {3, 1, 1, A53_M},
+    {4, 2, 1, A53_M},
+    {3, 3, 1, A53_M},
+    {3, 3, 1, A53_M},
+    {3, 1, 1, A53_L},
+    {5, 1, 1, A53_L},
+    {1, 1, 1, A53_L},
+    {1, 1, 1, A53_ALU},
+    {4, 1, 1, A53_FP},
+    {4, 1, 1, A53_FP},
+    {22, 19, 1, A53_V},
+    {2, 1, 1, A53_V},
+    {4, 1, 1, A53_V},
+    {4, 1, 1, A53_V},
+};
+
 // AArch64 out of order, one table for the architecture levels: Arm's
 // Neoverse N1 Software Optimization Guide (PJDOC-466751330-9707 issue 4.0,
 // the Cortex-A76's core), section 3; the N2's (PJDOC-466751330-18256 issue
@@ -1053,6 +1081,7 @@ static const CpuModel models[] = {
     {"generic", "rv64 rv64-krnl", "", false, 2, 1, false, rvio, 8, 6, 0, false, false, 0},
     {"rva22", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicbop,zicclsm,zfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"rva23", "rv64 rv64-krnl", "c,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
+    {"cortex-a53", "arm64 arm64-krnl", "", false, 2, 0, false, a53, 0, 0, 0, false, false, 0},
     {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 2},
     {"pa8000", "hppa hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},

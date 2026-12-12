@@ -455,6 +455,10 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
     s.store = st;
     i8 b = (i8)((st ? 0 : 1) + (upd ? 1 : 0));
     s.bytes = upd ? 0 : bytes;
+    if (upd && !st) {
+      s.defCls.push(OC_NONE);
+      s.defCls.push(OC_ALU);
+    }
     if (b < m.nd + m.nu) {
       s.base = b;
       s.addr = (u8)(1 << b | (m.index ? 1 << m.index : 0));
@@ -680,7 +684,6 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ZAND:
   case ZORR:
   case ZEOR:
-  case MOVPRFX:
   case ZLSL:
   case ZLSR:
   case ZASR:
@@ -689,8 +692,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ZINDEX:
   case ZUNPK:
   case ZUZP1:
-  case ZSRI:
-  case ZXAR: s.cls = OC_VALU; break;
+  case ZSRI: s.cls = OC_VALU; break;
   case VMUL:
   case VMLA:
   case VMULL:
@@ -717,17 +719,20 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ZNOT:
   case ZNEG:
   case ZABS:
-  case ZSMIN:
-  case ZSMAX:
-  case ZUMIN:
-  case ZUMAX:
   case ZRED: pred(OC_VALU); break;
-  case ZMUL: pred(OC_VMUL); break;
   case ZFNEG:
   case ZFABS:
   case ZFMLA:
   case ZFADDV: pred(OC_VFP); break;
-  case ZFDIV: pred(OC_FDIV); break;
+  // Keep movprfx and the following destructive instruction adjacent.
+  case MOVPRFX:
+  case ZXAR:
+  case ZSMIN:
+  case ZSMAX:
+  case ZUMIN:
+  case ZUMAX:
+  case ZMUL:
+  case ZFDIV: break;
   case CNTP: pred(OC_ALU); break;
   case WHILELT:
     s.cls = OC_ALU;

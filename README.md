@@ -142,6 +142,11 @@ build/rivr --format -i prog.rv               # format source per STYLE.md
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
 ```
 
+On in-order AArch64 cores such as the Pine A64+'s Cortex-A53, use
+`--target arm64 --cpu cortex-a53` to schedule independent loads and
+arithmetic around pipeline delays. The model uses the baseline Armv8-A
+instruction set with NEON.
+
 ## Performance Snapshot
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):

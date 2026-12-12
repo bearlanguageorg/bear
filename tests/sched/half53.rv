@@ -1,0 +1,11 @@
+// sched: arm64 cortex-a53
+// Start both loads before the conversion consumes the first one.
+// plain: ldrhf fcvt ldrs fmadd
+// order: ldrhf ldrs fcvt fmadd
+// cycles: 14 -> 13
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+pub fn f32 k(*f16 a, *f32 b, f32 s) {
+    s + a[0] as f32 * b[0]
+}

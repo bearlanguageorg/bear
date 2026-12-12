@@ -207,7 +207,7 @@ cpu_models() {
 	mips|mipsel) echo "r4000/ r5000/ mips32/ mips32r2/ r10000/" ;;
 	mips64|mips64el) echo "r5000/ r10000/" ;;
 	rv64) echo "rva23/" ;;
-	arm64) echo "armv8.2/cortex-a76 armv9/neoverse-n2" ;;
+	arm64) echo "cortex-a53/cortex-a53 armv8.2/cortex-a76 armv9/neoverse-n2" ;;
 	arm) echo "armv7/cortex-a9" ;;
 	sparc) echo "ultrasparc/TI-UltraSparc-II,-vis2/qemu-sparc32plus ultrasparc3/Sun-UltraSparc-IIIi/qemu-sparc32plus" ;;
 	sparc64) echo "ultrasparc3/Sun-UltraSparc-IIIi" ;;
