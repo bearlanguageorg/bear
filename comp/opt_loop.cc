@@ -153,8 +153,8 @@ bool Opt::strengthReduce() {
   Vec<u8>& body = scrByte;
   Vec<Block*>&work = scrBlocks, &latches = scrBlocks2;
   Vec<SrUse> cand;
-  for (u32 hi = 0; hi < rpo.n; hi++) {
-    Block* H = rpo[hi];
+  for (u32 hi = 0; hi < loopHeaders.n; hi++) {
+    Block* H = loopHeaders[hi];
     latches.clear();
     for (Block* p : H->preds)
       if (order[p->id] >= 0 && dominates(H, p))
@@ -912,13 +912,15 @@ bool Opt::unrollLoops() {
   bool any = false;
   Vec<Block*> heads;
   for (u32 pass = 0; pass < 16; pass++) {
+    dominators();
     heads.clear();
-    for (Block* b : f->blocks)
+    for (Block* b : loopHeaders)
       if (b->preds.n >= 2)
         heads.push(b);
     if (!heads.n)
       break;
-    bool roundAny = false, domReady = false;
+    msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+    bool roundAny = false, domReady = true;
     stale = false;
     for (Block* h : heads) {
       if (!h->reachable || h->preds.n < 2)
@@ -1225,12 +1227,22 @@ bool Opt::rotateLoops() {
   dominators();
   if (!loopHeaders.n)
     return false;
-  static Vec<Block*> heads;
+  static Vec<Block*> heads, orig;
   heads.clear();
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     heads.push(b);
-  bool fresh = false, any = false;
-  for (Block* h : heads) {
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  bool fresh = true, any = false, haveOrig = false;
+  auto saveOrig = [&]() {
+    if (haveOrig)
+      return;
+    orig.resize(f->blocks.n);
+    for (u32 i = 0; i < f->blocks.n; i++)
+      orig[i] = f->blocks[i];
+    haveOrig = true;
+  };
+  for (u32 hi = 0; hi < heads.n; hi++) {
+    Block* h = heads[hi];
     if (h->preds.n < 2)
       continue;
     if (!fresh) {
@@ -1239,6 +1251,7 @@ bool Opt::rotateLoops() {
     }
     if (order[h->id] < 0)
       continue;
+    saveOrig();
     if (separateNested(h)) {
       dominators();
       any = true;
@@ -1246,6 +1259,34 @@ bool Opt::rotateLoops() {
     if (rotate(h)) {
       fresh = false;
       any = true;
+      Inst* t = h->term();
+      if (t && t->op == Op::CondBr)
+        for (Block* b : {t->tgt[0], t->tgt[1]})
+          if (b->id > h->id && b->preds.n >= 2) {
+            bool isOrig = false;
+            for (Block* o : orig)
+              if (o == b) {
+                isOrig = true;
+                break;
+              }
+            if (!isOrig)
+              continue;
+            bool seen = false;
+            for (u32 k = hi + 1; k < heads.n; k++)
+              if (heads[k] == b) {
+                seen = true;
+                break;
+              }
+            if (!seen) {
+              u32 pos = heads.n;
+              heads.push(b);
+              while (pos > hi + 1 && heads[pos - 1]->id > b->id) {
+                heads[pos] = heads[pos - 1];
+                pos--;
+              }
+              heads[pos] = b;
+            }
+          }
     }
   }
   return any;
@@ -2260,8 +2301,9 @@ bool Opt::reduceIVs() {
     return false;
   bool any = false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     heads.push(b);
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Loop L;
   Vec<Inst*> phis;
   Vec<Group> gs;
@@ -2666,8 +2708,9 @@ bool Opt::lftr() {
     return false;
   bool any = false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     heads.push(b);
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Loop L;
   for (Block* H : heads) {
     if (!loopAt(H, L))
@@ -3045,6 +3088,9 @@ void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P
 // 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
 // 128), the copies at most doubling the function (-O2).
 bool Opt::unswitchLoops() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   i32 budget = 0;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
@@ -3055,7 +3101,7 @@ bool Opt::unswitchLoops() {
   for (bool again = true; again;) {
     again = false;
     dominators();
-    for (Block* H : rpo) {
+    for (Block* H : loopHeaders) {
       if (!loopAt(H, L))
         continue;
       const Vec<Block*>& body = L.blocks;
@@ -3406,12 +3452,13 @@ bool Opt::promoteLoops() {
   if (!loopHeaders.n)
     return false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     if (b->preds.n >= 2)
       heads.push(b);
   if (!heads.n)
     return false;
-  bool any = false, fresh = false, escFresh = false;
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  bool any = false, fresh = true, escFresh = false;
   Loop L;
   for (Block* H : heads) {
     if (!fresh)
@@ -3441,12 +3488,13 @@ bool Opt::sinkLoopStores() {
   if (!loopHeaders.n)
     return false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     if (b->preds.n >= 2)
       heads.push(b);
   if (!heads.n)
     return false;
-  bool any = false, fresh = false, escFresh = false;
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  bool any = false, fresh = true, escFresh = false;
   Loop L;
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* H = heads[hi];
@@ -3859,9 +3907,10 @@ bool Opt::replaceArrayRefs() {
   if (!loopHeaders.n)
     return false;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     heads.push(b);
-  bool any = false, fresh = false, escDone = false;
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
+  bool any = false, fresh = true, escDone = false;
   Loop L;
   // the carried values per loop: at most a third of the registers of their class
   u32 budget[2] = {std::max(1u, M.addr.intRegs / 3u), std::max(1u, M.addr.fpRegs / 3u)};
@@ -3990,9 +4039,13 @@ bool Opt::placeSteps() {
     return false;
   bool any = false;
   Loop L;
+  Vec<Block*> heads;
+  for (Block* b : loopHeaders)
+    heads.push(b);
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   Vec<Inst*> ps, xs, rs, phis;
   bool preOnly = M.addr.pre && !M.addr.post;
-  for (Block* H : f->blocks) {
+  for (Block* H : heads) {
     if (!loopAt(H, L))
       continue;
     // the phis first: rebased accesses insert into the header's block
@@ -4261,8 +4314,9 @@ bool Opt::countedLoops() {
   bool any = false;
   Loop lp;
   Vec<Block*> heads;
-  for (Block* b : f->blocks)
+  for (Block* b : loopHeaders)
     heads.push(b);
+  msort(heads, [](Block* a, Block* b) { return a->id < b->id; });
   for (Block* H : heads) {
     if (any)
       dominators();

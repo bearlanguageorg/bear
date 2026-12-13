@@ -21,8 +21,28 @@ struct Sema {
   struct ScopeEnt {
     Sym name;
     Var* var;
+    i32 prev;
   };
   Vec<ScopeEnt> scope;
+  Vec<i32> localHead;  // by Sym: index in scope of innermost binding, -1 none
+  void pushScope(Sym nm, Var* v) {
+    if (nm >= localHead.n) {
+      u32 old = localHead.n;
+      localHead.resize(nm + 1);
+      for (u32 i = old; i < localHead.n; i++)
+        localHead[i] = -1;
+    }
+    i32 idx = (i32)scope.n;
+    scope.push(ScopeEnt{nm, v, localHead[nm]});
+    localHead[nm] = idx;
+  }
+  void popScope(u32 mark) {
+    while (scope.n > mark) {
+      const ScopeEnt& e = scope.back();
+      localHead[e.name] = e.prev;
+      scope.pop();
+    }
+  }
   int loops = 0, breaks = 0;  // enclosing loops, and loops and switches
   int deferDepth = 0;         // within deferred statements
   struct LoopState {
@@ -301,6 +321,8 @@ struct Sema {
     Vec<u8> moved;
     Vec<Stmt*> defers;
     explicit Outside(Sema& x) : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), deferDepth(x.deferDepth) {
+      for (u32 i = x.scope.n; i-- > 0;)
+        x.localHead[x.scope[i].name] = x.scope[i].prev;
       scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
       moved = static_cast<Vec<u8>&&>(x.moved);
       defers = static_cast<Vec<Stmt*>&&>(x.defers);
@@ -309,12 +331,15 @@ struct Sema {
       x.depth++;
     }
     ~Outside() {
+      s.popScope(0);
       s.fn = fn;
       s.curFile = file;
       s.scopeBase = base;
       s.depth = depth;
       s.deferDepth = deferDepth;
       s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
+      for (u32 i = 0; i < s.scope.n; i++)
+        s.localHead[s.scope[i].name] = (i32)i;
       s.moved = static_cast<Vec<u8>&&>(moved);
       s.defers = static_cast<Vec<Stmt*>&&>(defers);
     }

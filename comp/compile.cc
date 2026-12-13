@@ -663,7 +663,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     regalloc(mf, T);
     T.afterAlloc(mf);
     u64 est[2] = {0, 0};
-    if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, est) && opt.schedStats)
+    if (opt.cpu && opt.optLevel && schedule(mf, T, *opt.cpu, opt.schedStats ? est : nullptr) && opt.schedStats)
       fprintf(stderr, "%s: %llu -> %llu cycles\n", S(f->name), (unsigned long long)est[0], (unsigned long long)est[1]);
     shareTempSlots(mf);
     if (opt.debug)

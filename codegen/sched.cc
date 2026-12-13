@@ -65,7 +65,8 @@ struct SchedPool {
   Vec<Node> nodes;
   Vec<u32> first, regs, rlat;
   Vec<u8> flag, taken;
-  Vec<u64> liveOut, liveEnd;
+  Vec<u64> liveOut, liveEnd, lGen, lKill, lIn, lLive;
+  Vec<MInst> rOut;
   Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
   Vec<Ev> evs;
   Vec<Edge> edges, brks, carried, exposed, lhs;
@@ -90,7 +91,12 @@ struct Sched {
   Vec<u32>& rlat;    // per regs entry of a def: its latency
   Vec<u64>& liveOut;
   Vec<u64>& liveEnd;  // at a region's end
-  Vec<u8>& taken;     // by slot: an MF_FRAME operation that is no access makes its address
+  Vec<u64>& lGen;
+  Vec<u64>& lKill;
+  Vec<u64>& lIn;
+  Vec<u64>& lLive;
+  Vec<MInst>& rOut;
+  Vec<u8>& taken;  // by slot: an MF_FRAME operation that is no access makes its address
   // per resource, per region (stamped): the last live def, the uses since,
   // the dead defs since, the last def of any kind
   Vec<u32>& stamp;
@@ -139,7 +145,8 @@ struct Sched {
 
   Sched(MFunc& fn, Target& t, const CpuModel& c, SchedPool& p)
       : f(fn), T(t), C(c), nodes(p.nodes), first(p.first), regs(p.regs), flag(p.flag), rlat(p.rlat),
-        liveOut(p.liveOut), liveEnd(p.liveEnd), taken(p.taken), stamp(p.stamp), lastLive(p.lastLive),
+        liveOut(p.liveOut), liveEnd(p.liveEnd), lGen(p.lGen), lKill(p.lKill), lIn(p.lIn), lLive(p.lLive),
+        rOut(p.rOut), taken(p.taken), stamp(p.stamp), lastLive(p.lastLive),
         useHead(p.useHead), deadHead(p.deadHead), lastDef(p.lastDef), evs(p.evs), edges(p.edges),
         brks(p.brks), carried(p.carried), exposed(p.exposed), mem(p.mem), lhs(p.lhs), gid(p.gid),
         gpos(p.gpos), lhs0(p.lhs0), lhsFrom(p.lhsFrom), scSucc0(p.scSucc0), scNpred(p.scNpred),
@@ -327,7 +334,9 @@ struct Sched {
   // need not kill), then the defs nothing reads before the next one
   void liveness() {
     u32 nb = f.blocks.n;
-    Vec<u64> gen, kill, in;
+    Vec<u64>& gen = lGen;
+    Vec<u64>& kill = lKill;
+    Vec<u64>& in = lIn;
     gen.resize(nb * words);
     kill.resize(nb * words);
     in.resize(nb * words);
@@ -348,7 +357,7 @@ struct Sched {
       }
     }
     solveLiveness(f, words, gen, kill, in, &liveOut);
-    Vec<u64> live;
+    Vec<u64>& live = lLive;
     live.resize(words);
     for (u32 b = 0; b < nb; b++) {
       for (u32 w = 0; w < words; w++)
@@ -903,6 +912,8 @@ struct Sched {
 
   void run(u64* est) {
     collect();
+    if (C.ooo && !C.group && !est && !vector(0, nodes.n))
+      return;
     if (C.fuse)
       glue();
     liveness();
@@ -915,13 +926,14 @@ struct Sched {
     Vec<u32>& order = rOrder;
     Vec<u32>& seq = rSeq;
     Vec<u32>& at = rAt;
-    Vec<MInst> out;
+    Vec<MInst>& out = rOut;
     u32 region = 0;
     for (u32 b = 0; b < f.blocks.n; b++) {
       Vec<MInst>& in = f.blocks[b].insts;
       // the block's nodes in their new order
       seq.clear();
       gslot = 0;
+      bool mod = false;
       for (u32 s = first[b]; s < first[b + 1];) {
         if (nodes[s].barrier) {
           if (C.group)
@@ -940,16 +952,22 @@ struct Sched {
           build(s, e, region++);
           recurrences(b, e);
           listSchedule(s, e, order, before, after);
-          for (u32 k : order)
-            seq.push(s + k);
-          // an access now before its base's add takes the constant
-          at.resize(order.n);
-          for (u32 k = 0; k < order.n; k++)
-            at[order[k]] = k;
+          bool changed = false;
           for (u32 k = 0; k < order.n; k++) {
-            Node& x = nodes[s + k];
-            if (x.brk != NONE && at[k] < at[x.brk - s])
-              in[x.pos].imm += nodes[x.brk].incK;
+            seq.push(s + order[k]);
+            changed |= order[k] != k;
+          }
+          if (changed) {
+            mod = true;
+            // an access now before its base's add takes the constant
+            at.resize(order.n);
+            for (u32 k = 0; k < order.n; k++)
+              at[order[k]] = k;
+            for (u32 k = 0; k < order.n; k++) {
+              Node& x = nodes[s + k];
+              if (x.brk != NONE && at[k] < at[x.brk - s])
+                in[x.pos].imm += nodes[x.brk].incK;
+            }
           }
         } else {
           for (u32 k = s; k < e; k++) {
@@ -964,6 +982,8 @@ struct Sched {
         }
         s = e;
       }
+      if (!mod)
+        continue;
       // each node followed by the debug markers after it
       out.clear();
       out.reserve(in.n);
@@ -972,7 +992,9 @@ struct Sched {
       for (u32 k : seq)
         for (u32 p = nodes[k].pos; p < in.n && (p == nodes[k].pos || (in[p].flags & MF_DBG)); p++)
           out.push(in[p]);
-      in = std::move(out);
+      in.resize(out.n);
+      for (u32 p = 0; p < out.n; p++)
+        in[p] = out[p];
     }
   }
 };

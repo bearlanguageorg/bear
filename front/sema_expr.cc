@@ -42,7 +42,7 @@ void Sema::signature(Func* f) {
   for (Param& p : f->params)
     pts.push(p.var->ty->plain());
   f->ty = types.fn(f->ret->plain(), pts);
-  scope.resize(mark);
+  popScope(mark);
   scopeBase = base;
   f->sigState = 2;
   bool seenDef = false;
@@ -1270,7 +1270,7 @@ Var* Sema::newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
   v->mem = t->kind == Type::Array || t->kind == Type::Struct || t->vol;
   v->id = fn->vars.n;
   fn->vars.push(v);
-  scope.push(ScopeEnt{nm, v});
+  pushScope(nm, v);
   return v;
 }
 
@@ -1353,7 +1353,7 @@ Type* Sema::block(Stmt* s, bool val, Type* ex) {
   if (!dead && !deferDepth)
     runDeferMoves(dmark);
   defers.resize(dmark);
-  scope.resize(mark);
+  popScope(mark);
   if (val && !s->tail && !dead) {
     errorAt(s->end.line ? s->end : s->loc, "block has no value, its last statement ends with ';' or is not an expression");
     t = types.terr;

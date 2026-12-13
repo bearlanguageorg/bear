@@ -5332,25 +5332,32 @@ bool vectorize(IRModule& m, IRFunc* f) {
     return false;
   };
   for (Block* b : f->blocks)
-    if (b->preds.n >= 2)
+    if (hasBackEdge(b))
       heads.push(b);
   if (!heads.n)
     return false;
+  Vec<u32> vis;
+  Vec<Block*> stk;
+  u32 visGen = 0;
   auto isNested = [&](Block* h) {
     ensureDominators(f);
     if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
       return false;
+    if (vis.n < f->blocks.n) {
+      u32 old = vis.n;
+      vis.resize(f->blocks.n);
+      for (u32 i = old; i < vis.n; i++)
+        vis[i] = 0;
+    }
     for (Block* o : heads) {
       if (o == h || o->id >= f->domOrder.n || f->domOrder[o->id] < 0 || !irDominates(f->domIdom, o, h))
         continue;
-      Vec<u8> vis;
-      vis.resize(f->blocks.n);
-      vis.fill(0);
-      Vec<Block*> stk;
-      vis[o->id] = 1;
+      u32 gen = ++visGen;
+      stk.clear();
+      vis[o->id] = gen;
       for (Block* p : o->preds)
-        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, o, p) && !vis[p->id]) {
-          vis[p->id] = 1;
+        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, o, p) && vis[p->id] != gen) {
+          vis[p->id] = gen;
           stk.push(p);
         }
       while (stk.n) {
@@ -5359,8 +5366,8 @@ bool vectorize(IRModule& m, IRFunc* f) {
         if (x == h)
           return true;
         for (Block* p : x->preds)
-          if (p->id < vis.n && !vis[p->id]) {
-            vis[p->id] = 1;
+          if (p->id < vis.n && vis[p->id] != gen) {
+            vis[p->id] = gen;
             stk.push(p);
           }
       }
@@ -5369,7 +5376,7 @@ bool vectorize(IRModule& m, IRFunc* f) {
   };
   bool any = false;
   for (Block* h : heads) {
-    if (!hasBackEdge(h))
+    if (any && !hasBackEdge(h))
       continue;
     bool nest = isNested(h);
     Vectorizer v(m, f);
@@ -5397,17 +5404,20 @@ bool vectorize(IRModule& m, IRFunc* f) {
   for (u32 k = 0; k <= IT_V64 - IT_V8; k++)
     cmp |= (m.vec.caps[k] & VC_CMP) != 0;
   if (cmp) {
-    heads.clear();
-    for (Block* b : f->blocks)
-      if (b->preds.n >= 2)
-        heads.push(b);
+    if (any) {
+      heads.clear();
+      for (Block* b : f->blocks)
+        if (hasBackEdge(b))
+          heads.push(b);
+    }
+    bool earlyAny = false;
     for (Block* h : heads) {
-      if (!hasBackEdge(h))
+      if (earlyAny && !hasBackEdge(h))
         continue;
       EarlyExit e(m, f);
       if (e.analyze(h, f->domOrder, f->domIdom)) {
         e.transform();
-        any = true;
+        any = earlyAny = true;
       }
     }
   }

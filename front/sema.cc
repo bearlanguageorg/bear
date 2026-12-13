@@ -237,16 +237,17 @@ bool Sema::defined(Sym s) {
 }
 
 Var* Sema::lookupLocal(Sym s) {
-  for (u32 i = scope.n; i-- > scopeBase;)
-    if (scope[i].name == s)
-      return scope[i].var;
+  if (s < localHead.n) {
+    i32 idx = localHead[s];
+    if (idx >= (i32)scopeBase)
+      return scope[(u32)idx].var;
+  }
   return nullptr;
 }
 
 Var* Sema::lookup(Sym s) {
-  for (u32 i = scope.n; i-- > scopeBase;)
-    if (scope[i].name == s)
-      return scope[i].var;
+  if (Var* v = lookupLocal(s))
+    return v;
   Var* g = visible(globalBySym, s);
   if (g)
     global(g);
@@ -1558,12 +1559,12 @@ void Sema::run() {
     fn = f;
     depth = f->depth;
     u32 mark = errorCount();
-    scope.clear();
+    popScope(0);
     moved.clear();
     moveLocals.clear();
     defers.clear();
     for (Param& p : f->params) {
-      scope.push(ScopeEnt{p.name, p.var});
+      pushScope(p.name, p.var);
       if (p.var && noCopy(p.var->ty)) {
         p.var->read = true;
         StructDecl* d = p.var->ty->plain()->sd;

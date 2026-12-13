@@ -25,22 +25,66 @@ struct VReg {
 
 const u32 NO = UINT32_MAX;
 
-struct Licm {
-  MFunc& f;
-  Target& T;
-  u32 nb, nv, W;
+struct LicmScratch {
+  struct Scope {
+    u32 b, ents, keys;
+    bool exit;
+  };
+  struct Ent {
+    u64 h;
+    u32 vreg, off, nwords;
+    i32 next;
+  };
   Vec<i32> idom, place;
   Vec<u32> domIn, domOut;
   Vec<Vec<u32>> preds;
   Vec<u32> us, ds, touched;
-  bool clob = false, calls = false, hoisted = false, hasLoops = false;
-  RegSet defd;
   Vec<VReg> v;
   Vec<u8> in;
   Vec<u64> liveIn, live, inLoop, gen, kill;
   Vec<std::pair<u32, u32>> cand;
+  Vec<u32> order;
+  Vec<u32> nd, blk, first, last, cost, depth;
+  Vec<u8> bad, rd, drop, preUse;
+  Vec<i32> firstKid, nextSib, heads;
+  Vec<Ent> ents;
+  Vec<u64> keys, kx;
+  Vec<Scope> stack;
+};
 
-  Licm(MFunc& fn, Target& t) : f(fn), T(t), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64) {}
+struct Licm {
+  using Scope = LicmScratch::Scope;
+  using Ent = LicmScratch::Ent;
+  MFunc& f;
+  Target& T;
+  LicmScratch& sc;
+  u32 nb, nv, W;
+  Vec<i32>& idom;
+  Vec<i32>& place;
+  Vec<u32>& domIn;
+  Vec<u32>& domOut;
+  Vec<Vec<u32>>& preds;
+  Vec<u32>& us;
+  Vec<u32>& ds;
+  Vec<u32>& touched;
+  bool clob = false, calls = false, hoisted = false, hasLoops = false;
+  RegSet defd;
+  Vec<VReg>& v;
+  Vec<u8>& in;
+  Vec<u64>& liveIn;
+  Vec<u64>& live;
+  Vec<u64>& inLoop;
+  Vec<u64>& gen;
+  Vec<u64>& kill;
+  Vec<std::pair<u32, u32>>& cand;
+
+  Licm(MFunc& fn, Target& t, LicmScratch& s)
+      : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), idom(s.idom), place(s.place),
+        domIn(s.domIn), domOut(s.domOut), preds(s.preds), us(s.us), ds(s.ds), touched(s.touched), v(s.v), in(s.in),
+        liveIn(s.liveIn), live(s.live), inLoop(s.inLoop), gen(s.gen), kill(s.kill), cand(s.cand) {
+    idom.clear();
+    liveIn.clear();
+  }
 
   void ops(const MInst& m) {
     us.clear();
@@ -403,8 +447,15 @@ struct Licm {
       v[x].canon = x + VREG0;
     // per vreg: its definitions, in one block without a read between them
     // and all invariant (else bad), their cost
-    Vec<u32> nd, blk, first, last, cost;
-    Vec<u8> bad, rd, drop, preUse;
+    Vec<u32>& nd = sc.nd;
+    Vec<u32>& blk = sc.blk;
+    Vec<u32>& first = sc.first;
+    Vec<u32>& last = sc.last;
+    Vec<u32>& cost = sc.cost;
+    Vec<u8>& bad = sc.bad;
+    Vec<u8>& rd = sc.rd;
+    Vec<u8>& drop = sc.drop;
+    Vec<u8>& preUse = sc.preUse;
     for (Vec<u32>* a : {&nd, &blk, &first, &last, &cost}) {
       a->resize(nv);
       a->fill(0);
@@ -475,11 +526,12 @@ struct Licm {
     auto liveAt = [&](u32 b, u32 x) -> u64 { return single ? preUse[x] : (liveIn[b * W + (x >> 6)] >> (x & 63) & 1); };
     // one value wherever read: defined once, or a chain, before its reads
     auto once = [&](u32 x) { return nd[x] && (nd[x] == 1 || !bad[x]) && !liveAt(blk[x], x) && !liveAt(0, x); };
-    Vec<u32> depth;
+    Vec<u32>& depth = sc.depth;
     bool useDepth = !single && (hasLoops || (nb == 1 && f.blocks[0].succs.n));
     if (useDepth)
       loopDepth(f, depth);
-    Vec<i32> firstKid, nextSib;
+    Vec<i32>& firstKid = sc.firstKid;
+    Vec<i32>& nextSib = sc.nextSib;
     if (!single) {
       firstKid.resize(nb);
       firstKid.fill(-1);
@@ -493,25 +545,20 @@ struct Licm {
         }
     }
     // the scoped hash table: the chains (their vreg and keys) of the dominators
-    struct Scope {
-      u32 b, ents, keys;
-      bool exit;
-    };
-    struct Ent {
-      u64 h;
-      u32 vreg, off, nwords;
-      i32 next;
-    };
     u32 nbuk = 64;
     while (nbuk < nv * 2)
       nbuk *= 2;
     u32 mask = nbuk - 1;
-    Vec<i32> heads;
+    Vec<i32>& heads = sc.heads;
     heads.resize(nbuk);
     heads.fill(-1);
-    Vec<Ent> ents;
-    Vec<u64> keys, kx;
-    Vec<Scope> stack;
+    Vec<Ent>& ents = sc.ents;
+    Vec<u64>& keys = sc.keys;
+    Vec<u64>& kx = sc.kx;
+    Vec<Scope>& stack = sc.stack;
+    ents.clear();
+    keys.clear();
+    stack.clear();
     stack.push(Scope{0, 0, 0, false});
     bool any = false;
     while (stack.n) {
@@ -613,7 +660,9 @@ struct Licm {
       return;
     blockPreds(f, preds);
     in.resize(nb);
+    in.fill(0);
     v.resize(nv);
+    v.fill(VReg{});
     for (u32 x = 0; x < nv; x++)
       v[x].canon = x + VREG0;
     gen.resize(nb * W);
@@ -644,7 +693,8 @@ struct Licm {
     solveLiveness(f, W, gen, kill, liveIn);
     live.resize(W);
     // innermost first: an inner loop's body is a part of the outer one's
-    Vec<u32> order;
+    Vec<u32>& order = sc.order;
+    order.clear();
     for (u32 k = 0; k < loops.n; k++)
       order.push(k);
     msort(order, [&](u32 a, u32 b) { return loops[a].n < loops[b].n; });
@@ -661,7 +711,8 @@ struct Licm {
 }  // namespace
 
 void hoistInvariants(MFunc& f, Target& T) {
-  Licm licm(f, T);
+  static LicmScratch sc;
+  Licm licm(f, T, sc);
   if (f.blocks.n > 1)
     licm.run();
   licm.cse();

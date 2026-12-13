@@ -188,19 +188,38 @@ struct Ranges {
 
 namespace {
 
+// state of the iterated spill everywhere rewriting
+struct Split {
+  Vec<i32> home;    // by vreg: its stack slot once rewritten into temporaries
+  Vec<u8> temp;     // by vreg: a temporary of spill code
+  Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
+  Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
+  u8 noTemps[RC_COUNT] = {};
+};
+
+struct RegallocScratch {
+  Vec<u64> gen, kill;
+  Vec<u32> uses, us, ds;
+  Vec<MInst> out;
+  Vec<u8> over;
+  Split sp;
+};
+static RegallocScratch rsc;
+
 // removes instructions whose defs are all vregs no other instruction reads,
 // like address arithmetic that selection folded into its loads; stores,
 // calls, branches, volatile accesses and anything defining physical registers stay
 bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
-  Vec<u32> uses;
+  Vec<u32>& uses = rsc.uses;
   uses.resize(nv);
   uses.fill(0);
   gen.resize(nb * W);
   gen.fill(0);
   kill.resize(nb * W);
   kill.fill(0);
-  Vec<u32> us, ds;
+  Vec<u32>& us = rsc.us;
+  Vec<u32>& ds = rsc.ds;
   bool clob;
   for (u32 b = 0; b < nb; b++) {
     u64 *g = gen.p + b * W, *k = kill.p + b * W;
@@ -284,15 +303,6 @@ bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
   }
   return killed;
 }
-
-// state of the iterated spill everywhere rewriting
-struct Split {
-  Vec<i32> home;    // by vreg: its stack slot once rewritten into temporaries
-  Vec<u8> temp;     // by vreg: a temporary of spill code
-  Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
-  Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
-  u8 noTemps[RC_COUNT] = {};
-};
 
 // the natural loops of f, their nesting and dedicated preheaders
 struct Loops {
@@ -2204,10 +2214,14 @@ static i32 spillStoreReg(Target& T, const MInst& m) {
 struct Holds {
   const MFunc& f;
   Target& T;
-  Vec<i32> slot;
-  Vec<u32> uses, defs;
-  Holds(const MFunc& fn, Target& t) : f(fn), T(t) { slot.resize(NPHYS); }
-  void reset() { slot.fill(-1); }
+  i32 slot[NPHYS];
+  Vec<u32>& uses;
+  Vec<u32>& defs;
+  Holds(const MFunc& fn, Target& t) : f(fn), T(t), uses(rsc.us), defs(rsc.ds) {}
+  void reset() {
+    for (u32 r = 0; r < NPHYS; r++)
+      slot[r] = -1;
+  }
   void clobberCall() {
     for (u32 r = 0; r < NPHYS; r++)
       if (slot[r] >= 0 && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
@@ -2464,8 +2478,8 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
   bool hasSpills = f.slots.n > first;
   Holds h(f, T);
-  Vec<MInst> out;
-  Vec<u8> over;
+  Vec<MInst>& out = rsc.out;
+  Vec<u8>& over = rsc.over;
   if (hasSpills)
     over.resize(f.slots.n);
   i16 copy[NPHYS];
@@ -2704,7 +2718,8 @@ static void sinkPostCallCopies(MFunc& f, Target& T) {
         return true;
     return false;
   };
-  Vec<u32> uses, defs;
+  Vec<u32>& uses = rsc.us;
+  Vec<u32>& defs = rsc.ds;
   for (MBlock& mb : f.blocks) {
     Vec<MInst>& is = mb.insts;
     bool clob = false;
@@ -2906,13 +2921,18 @@ static void shrinkWrapSplit(MFunc& f, Target& T) {
 void regalloc(MFunc& f, Target& T) {
   sinkPostCallCopies(f, T);
   shrinkWrapSplit(f, T);
-  Vec<u64> gen, kill;
+  Vec<u64>& gen = rsc.gen;
+  Vec<u64>& kill = rsc.kill;
   bool haveGK = !deadDefs(f, T, gen, kill);
-  Split sp;
+  Split& sp = rsc.sp;
   sp.home.resize(f.nvregs - VREG0);
   sp.home.fill(-1);
   sp.temp.resize(f.nvregs - VREG0);
   sp.temp.fill(0);
+  sp.isHome.clear();
+  sp.within.clear();
+  for (u32 c = 0; c < RC_COUNT; c++)
+    sp.noTemps[c] = 0;
   // slots from here on are spill slots
   u32 first = f.slots.n;
   while (!allocate(f, T, sp, haveGK ? &gen : nullptr, haveGK ? &kill : nullptr))
