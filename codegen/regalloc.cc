@@ -194,8 +194,8 @@ struct Split {
   Vec<u8> temp;     // by vreg: a temporary of spill code
   Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
   Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
-  // vreg, minimum spill weight after freeing a register in its loop header
-  Vec<std::pair<u32, double>> retry;
+
+  Vec<std::pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
   u8 noTemps[RC_COUNT] = {};
 };
 
