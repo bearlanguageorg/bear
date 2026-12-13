@@ -205,49 +205,17 @@ struct Arena {
 };
 
 // stable merge sort for trivially copyable T
+void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const void*, void*), void* ctx);
 template <class T, class L>
-void msortRec(T* a, T* tmp, u32 n, L& less) {
-  if (n <= 16) {
-    for (u32 i = 1; i < n; i++) {
-      T v = a[i];
-      u32 j = i;
-      while (j > 0 && less(v, a[j - 1])) {
-        a[j] = a[j - 1];
-        j--;
-      }
-      a[j] = v;
-    }
-    return;
-  }
-  u32 h = n / 2;
-  msortRec(a, tmp, h, less);
-  msortRec(a + h, tmp, n - h, less);
-  if (!less(a[h], a[h - 1]))
-    return;
-  u32 i = 0, j = h, k = 0;
-  while (i < h && j < n)
-    tmp[k++] = less(a[j], a[i]) ? a[j++] : a[i++];
-  while (i < h)
-    tmp[k++] = a[i++];
-  while (j < n)
-    tmp[k++] = a[j++];
-  memcpy((void*)a, (void*)tmp, sizeof(T) * n);
-}
-template <class T, class L>
-void msort(Vec<T>& v, L less) {
+inline void msort(Vec<T>& v, L less) {
   static_assert(std::is_trivially_destructible<T>::value && IsRelocatable<T>::value,
                 "msort requires trivially destructible relocatable T");
   if (v.n < 2)
     return;
-  if (v.n <= 16) {
-    msortRec(v.p, (T*)nullptr, v.n, less);
-    return;
-  }
-  T* tmp = (T*)malloc(sizeof(T) * v.n);
-  if (!tmp)
-    fatal("out of memory");
-  msortRec(v.p, tmp, v.n, less);
-  free(tmp);
+  msortBytes(
+      v.p, v.n, (u32)sizeof(T),
+      [](const void* x, const void* y, void* ctx) -> bool { return (*(L*)ctx)(*(const T*)x, *(const T*)y); },
+      &less);
 }
 
 typedef u32 Sym;

@@ -45,6 +45,52 @@ void put16(Vec<u8>& b, u64 v) { putN(b, v, 2, false); }
 void put32(Vec<u8>& b, u64 v) { putN(b, v, 4, false); }
 void put64(Vec<u8>& b, u64 v) { putN(b, v, 8, false); }
 
+static void msortRecBytes(u8* a, u8* tmp, u32 n, u32 es, bool (*less)(const void*, const void*, void*), void* ctx) {
+  if (n <= 16) {
+    for (u32 i = 1; i < n; i++) {
+      u8* ai = a + (size_t)i * es;
+      if (!less(ai, ai - es, ctx))
+        continue;
+      memcpy(tmp, ai, es);
+      u32 j = i;
+      do {
+        memcpy(a + (size_t)j * es, a + (size_t)(j - 1) * es, es);
+        j--;
+      } while (j > 0 && less(tmp, a + (size_t)(j - 1) * es, ctx));
+      memcpy(a + (size_t)j * es, tmp, es);
+    }
+    return;
+  }
+  u32 h = n / 2;
+  msortRecBytes(a, tmp, h, es, less, ctx);
+  msortRecBytes(a + (size_t)h * es, tmp, n - h, es, less, ctx);
+  if (!less(a + (size_t)h * es, a + (size_t)(h - 1) * es, ctx))
+    return;
+  u32 i = 0, j = h, k = 0;
+  while (i < h && j < n) {
+    u8* src = less(a + (size_t)j * es, a + (size_t)i * es, ctx) ? a + (size_t)(j++) * es : a + (size_t)(i++) * es;
+    memcpy(tmp + (size_t)(k++) * es, src, es);
+  }
+  if (i < h) {
+    memcpy(tmp + (size_t)k * es, a + (size_t)i * es, (size_t)(h - i) * es);
+    k += h - i;
+  }
+  memcpy(a, tmp, (size_t)k * es);
+}
+
+void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const void*, void*), void* ctx) {
+  if (n < 2)
+    return;
+  alignas(std::max_align_t) u8 sbuf[512];
+  size_t need = n <= 16 ? (size_t)elemSize : (size_t)n * elemSize;
+  u8* tmp = need <= sizeof(sbuf) ? sbuf : (u8*)malloc(need);
+  if (!tmp)
+    fatal("out of memory");
+  msortRecBytes((u8*)a, tmp, n, elemSize, less, ctx);
+  if (tmp != sbuf)
+    free(tmp);
+}
+
 Arena::~Arena() { reset(); }
 
 void Arena::reset() {

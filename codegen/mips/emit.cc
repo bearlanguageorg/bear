@@ -448,14 +448,7 @@ void MIPS::finalize(MFunc& f) {
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word
     auto cfiPair = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
@@ -471,7 +464,7 @@ void MIPS::finalize(MFunc& f) {
                   : (fpr ? SDC1 : w64 ? SD
                                       : SW);
     };
-    Vec<MInst> pro;
+    Vec<MInst> pro, epi;
     pro.push(cfiDef(mI(ADDIU, SP, SP, -F), F));
     if (raOff >= 0)
       pro.push(cfiSave(mS(w64 ? SD : SW, SP, RA, raOff), RA, raOff - F));
@@ -483,16 +476,15 @@ void MIPS::finalize(MFunc& f) {
       if (pair)
         cfiPair(pro, s.first, s.second, true);
     }
-    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-      for (auto& s : saved) {
-        epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
-        if (!w64 && ri.cls[s.first] == RC_FP)
-          cfiPair(epi, s.first, s.second, false);
-      }
-      if (raOff >= 0)
-        epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
-      epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
-    });
+    for (auto& s : saved) {
+      epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
+      if (!w64 && ri.cls[s.first] == RC_FP)
+        cfiPair(epi, s.first, s.second, false);
+    }
+    if (raOff >= 0)
+      epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
+    epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
   }
 }
 

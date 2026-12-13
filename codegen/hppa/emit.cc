@@ -653,30 +653,22 @@ void HPPA::finalize(MFunc& f) {
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm -= F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-    }
+  patchFrame(f, -F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (!F)
     return;
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   // rp goes into the caller's frame marker
   if (f.hasCalls)
     pro.push(cfiSave(mS(st, SP, RP, rpAt), dwarfReg(RP), (i32)rpAt));
   pro.push(cfiDef(mI(LDO, SP, SP, F), -F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? (u16)FSTD : st, SP, s.first, s.second), dwarfReg(s.first), s.second + F));
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved)
-      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? (u16)FLDD : ld, s.first, SP, s.second), dwarfReg(s.first)));
-    if (f.hasCalls)
-      epi.push(cfiRestore(mI(ld, RP, SP, -F + rpAt), dwarfReg(RP)));
-    epi.push(cfiDef(mI(LDO, SP, SP, -F), 0));
-  });
+  for (auto& s : saved)
+    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? (u16)FLDD : ld, s.first, SP, s.second), dwarfReg(s.first)));
+  if (f.hasCalls)
+    epi.push(cfiRestore(mI(ld, RP, SP, -F + rpAt), dwarfReg(RP)));
+  epi.push(cfiDef(mI(LDO, SP, SP, -F), 0));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // one instruction word for a backward branch's target-copy delay slot

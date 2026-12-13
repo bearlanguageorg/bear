@@ -191,7 +191,7 @@ void AVR::finalize(MFunc& f) {
   for (u32 p : saved)
     regs.set(p);
   frameNeed(f, *this, regs, need);
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   for (u32 p : saved) {
     MInst a = mP(PUSH), b = mP(PUSH);
     a.imm = lo(p);
@@ -203,21 +203,18 @@ void AVR::finalize(MFunc& f) {
     MInst e = mP(ENTER);
     e.imm = F;
     pro.push(e);
+    MInst l = mP(LEAVE);
+    l.imm = F;
+    epi.push(l);
   }
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    if (fp) {
-      MInst l = mP(LEAVE);
-      l.imm = F;
-      epi.push(l);
-    }
-    for (u32 k = saved.n; k-- > 0;) {
-      MInst a = mP(POP), b = mP(POP);
-      a.imm = hi(saved[k]);
-      b.imm = lo(saved[k]);
-      epi.push(a);
-      epi.push(b);
-    }
-  });
+  for (u32 k = saved.n; k-- > 0;) {
+    MInst a = mP(POP), b = mP(POP);
+    a.imm = hi(saved[k]);
+    b.imm = lo(saved[k]);
+    epi.push(a);
+    epi.push(b);
+  }
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 namespace {

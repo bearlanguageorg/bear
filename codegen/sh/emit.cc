@@ -472,20 +472,13 @@ void SH4::finalize(MFunc& f) {
       regs.set(r);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_VOL;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_VOL);
   if (F) {
     auto cfi = [](u8 kind, u32 reg, i64 at) {
       MInst c = mP(P_CFI);
       return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
     };
-    Vec<MInst> pro;
+    Vec<MInst> pro, epi;
     i64 at = 0;
     for (u32 r : saved) {
       MInst m = mP(PUSH);
@@ -513,35 +506,34 @@ void SH4::finalize(MFunc& f) {
       a.imm = -L;
       pro.push(cfiDef(a, F));
     }
-    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-      i64 at = P;
-      if (L) {
-        MInst a = mP(SPADJ);
-        a.imm = L;
-        epi.push(cfiDef(a, at));
-      }
-      if (pr) {
-        at -= 4;
-        epi.push(cfiDef(mP(POPPR), at));
-        epi.push(cfi(CFI_RESTORE, DWARF_PR, 0));
-      }
-      for (u32 k = fsaved.n; k-- > 0;)
-        for (u32 h = 2; h-- > 0;) {
-          MInst m = mP(FPOP);
-          m.imm = frOf(fsaved[k]) + h;
-          at -= 4;
-          epi.push(cfiDef(m, at));
-          epi.push(cfi(CFI_RESTORE, DWARF_FR0 + (u32)m.imm, 0));
-        }
-      for (u32 k = saved.n; k-- > 0;) {
-        MInst m = mP(POP);
-        m.nd = 1;
-        m.r[0] = saved[k];
+    at = P;
+    if (L) {
+      MInst a = mP(SPADJ);
+      a.imm = L;
+      epi.push(cfiDef(a, at));
+    }
+    if (pr) {
+      at -= 4;
+      epi.push(cfiDef(mP(POPPR), at));
+      epi.push(cfi(CFI_RESTORE, DWARF_PR, 0));
+    }
+    for (u32 k = fsaved.n; k-- > 0;)
+      for (u32 h = 2; h-- > 0;) {
+        MInst m = mP(FPOP);
+        m.imm = frOf(fsaved[k]) + h;
         at -= 4;
         epi.push(cfiDef(m, at));
-        epi.push(cfi(CFI_RESTORE, dwarfReg(saved[k]), 0));
+        epi.push(cfi(CFI_RESTORE, DWARF_FR0 + (u32)m.imm, 0));
       }
-    });
+    for (u32 k = saved.n; k-- > 0;) {
+      MInst m = mP(POP);
+      m.nd = 1;
+      m.r[0] = saved[k];
+      at -= 4;
+      epi.push(cfiDef(m, at));
+      epi.push(cfi(CFI_RESTORE, dwarfReg(saved[k]), 0));
+    }
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
   }
   fpscrModes(f);
 }

@@ -1021,7 +1021,7 @@ void PPC::finalize(MFunc& f) {
   f.blocks[0].insts[0].imm = toc;
   if (!F)
     return;
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   if (f.hasCalls) {
     MInst mf = mP(MFLR);
     mf.nd = 1;
@@ -1033,18 +1033,17 @@ void PPC::finalize(MFunc& f) {
   pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
   for (auto& s : saved)
     saveReg(pro, s.first, s.second, F, false);
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved)
-      saveReg(epi, s.first, s.second, F, true);
-    epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
-    if (f.hasCalls) {
-      epi.push(mI(LD, R0, R1, 16));
-      MInst mt = mP(MTLR);
-      mt.nu = 1;
-      mt.r[0] = R0;
-      epi.push(cfiRestore(mt, LR_DWARF));
-    }
-  });
+  for (auto& s : saved)
+    saveReg(epi, s.first, s.second, F, true);
+  epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
+  if (f.hasCalls) {
+    epi.push(mI(LD, R0, R1, 16));
+    MInst mt = mP(MTLR);
+    mt.nu = 1;
+    mt.r[0] = R0;
+    epi.push(cfiRestore(mt, LR_DWARF));
+  }
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // a callee saved register at r1 + off of a frame of F bytes stored or
@@ -1108,17 +1107,10 @@ void PPC::finalize32(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG);
   if (!F)
     return;
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   if (f.hasCalls) {
     MInst mf = mP(MFLR);
     mf.nd = 1;
@@ -1129,18 +1121,17 @@ void PPC::finalize32(MFunc& f) {
   pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
   for (auto& s : saved)
     saveReg(pro, s.first, s.second, F, false);
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved)
-      saveReg(epi, s.first, s.second, F, true);
-    epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
-    if (f.hasCalls) {
-      epi.push(mI(LWZ, R0, R1, 4));
-      MInst mt = mP(MTLR);
-      mt.nu = 1;
-      mt.r[0] = R0;
-      epi.push(cfiRestore(mt, LR_DWARF));
-    }
-  });
+  for (auto& s : saved)
+    saveReg(epi, s.first, s.second, F, true);
+  epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
+  if (f.hasCalls) {
+    epi.push(mI(LWZ, R0, R1, 4));
+    MInst mt = mP(MTLR);
+    mt.nu = 1;
+    mt.r[0] = R0;
+    epi.push(cfiRestore(mt, LR_DWARF));
+  }
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }

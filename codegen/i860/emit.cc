@@ -359,21 +359,14 @@ void I860::finalize(MFunc& f) {
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (!F)
     return;
   auto cfiReg = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     MInst c = mP(P_CFI);
     out.push(save ? cfiSave(c, dwarfReg(r), at - F) : cfiRestore(c, dwarfReg(r)));
   };
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
   if (raOff >= 0)
     pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
@@ -391,25 +384,24 @@ void I860::finalize(MFunc& f) {
     if (fpr)
       cfiReg(pro, s.first + 1, s.second + 4, true);
   }
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    if (raOff >= 0)
-      epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
-    for (u32 k = 0; k < saved.n; k++) {
-      auto& s = saved[k];
-      if (fpQuad && s.first == F0 + 4) {
-        epi.push(cfiRestore(mI(FLDQ, s.first, SP, s.second), dwarfReg(s.first)));
-        for (u32 j = 1; j < 4; j++)
-          cfiReg(epi, s.first + j, s.second + 4 * (i64)j, false);
-        k++;
-        continue;
-      }
-      bool fpr = ri.cls[s.first] == RC_FP;
-      epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
-      if (fpr)
-        cfiReg(epi, s.first + 1, s.second + 4, false);
+  if (raOff >= 0)
+    epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
+  for (u32 k = 0; k < saved.n; k++) {
+    auto& s = saved[k];
+    if (fpQuad && s.first == F0 + 4) {
+      epi.push(cfiRestore(mI(FLDQ, s.first, SP, s.second), dwarfReg(s.first)));
+      for (u32 j = 1; j < 4; j++)
+        cfiReg(epi, s.first + j, s.second + 4 * (i64)j, false);
+      k++;
+      continue;
     }
-    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
-  });
+    bool fpr = ri.cls[s.first] == RC_FP;
+    epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
+    if (fpr)
+      cfiReg(epi, s.first + 1, s.second + 4, false);
+  }
+  epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // --- encoding: src2 in bits 25-21, dest 20-16, src1 15-11 ---

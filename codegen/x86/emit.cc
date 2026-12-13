@@ -1814,18 +1814,11 @@ void X86::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_PCREL;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_PCREL);
   if (!F)
     return;
   // the CFA is rsp + W at entry, above the return address
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   // Windows grows a stack through its guard page: a frame that could pass
   // it first writes to each of its pages downwards (as the system's __chkstk)
   auto probe = [&](i64 n) {
@@ -1854,21 +1847,20 @@ void X86::finalize(MFunc& f) {
       pro.push(p);
     }
     probe(local);
-    if (local)
+    if (local) {
       pro.push(cfiDef(m2i(SUBI, RSP, local), F + W));
-    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-      if (local)
-        epi.push(cfiDef(m2i(ADDI, RSP, local), W + (i64)saved.n * W));
-      for (u32 k = saved.n; k-- > 0;) {
-        MInst p = mP(POP);
-        p.nd = 1;
-        p.r[0] = saved[k].first;
-        p.cfi = CFI_RESTORE | CFI_DEF;
-        p.creg = dwarfReg(saved[k].first);
-        p.coff = W + (i64)k * W;
-        epi.push(p);
-      }
-    });
+      epi.push(cfiDef(m2i(ADDI, RSP, local), W + (i64)saved.n * W));
+    }
+    for (u32 k = saved.n; k-- > 0;) {
+      MInst p = mP(POP);
+      p.nd = 1;
+      p.r[0] = saved[k].first;
+      p.cfi = CFI_RESTORE | CFI_DEF;
+      p.creg = dwarfReg(saved[k].first);
+      p.coff = W + (i64)k * W;
+      epi.push(p);
+    }
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
     return;
   }
   probe(F);
@@ -1881,16 +1873,15 @@ void X86::finalize(MFunc& f) {
     m.aux = xaux;
     pro.push(cfiSave(m, dwarfReg(s.first), s.second - F - W));
   }
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : savedX) {
-      MInst m = mLd(MOVDQU_LD, s.first, RSP, s.second);
-      m.aux = xaux;
-      epi.push(cfiRestore(m, dwarfReg(s.first)));
-    }
-    for (auto& s : saved)
-      epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
-    epi.push(cfiDef(m2i(ADDI, RSP, F), W));
-  });
+  for (auto& s : savedX) {
+    MInst m = mLd(MOVDQU_LD, s.first, RSP, s.second);
+    m.aux = xaux;
+    epi.push(cfiRestore(m, dwarfReg(s.first)));
+  }
+  for (auto& s : saved)
+    epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
+  epi.push(cfiDef(m2i(ADDI, RSP, F), W));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // DWARF numbers rax rdx rcx rbx rsi rdi rbp rsp r8..r15, then rip 16, xmm0.. 17..

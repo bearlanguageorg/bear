@@ -319,16 +319,7 @@ void BFIN::finalize(MFunc& f) {
   f.cfaFromSP = frameSize;
 
   // Resolve MF_FRAME and MF_INARG offsets
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME) {
-        m.imm += f.slots[m.sym].offset;
-        m.flags &= ~MF_FRAME;
-      } else if (m.flags & MF_INARG) {
-        m.imm += frameSize;
-        m.flags &= ~MF_INARG;
-      }
-    }
+  patchFrame(f, frameSize, ~(u32)(MF_FRAME | MF_INARG));
 
   auto emitPrologue = [&](Vec<MInst>& out) {
     i64 cfa = 0;

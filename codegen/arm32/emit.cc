@@ -973,14 +973,7 @@ void ARM32::finalize(MFunc& f) {
       regs.set(r);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG);
   if (F) {
     // runs of consecutive d registers, one vpush or vpop each
     Vec<std::pair<u32, u32>> runs;
@@ -993,7 +986,7 @@ void ARM32::finalize(MFunc& f) {
       MInst c = mP(P_CFI);
       return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
     };
-    Vec<MInst> pro;
+    Vec<MInst> pro, epi;
     MInst pu = mP(PUSH);
     pu.imm = mask;
     pro.push(cfiDef(pu, P));
@@ -1011,25 +1004,24 @@ void ARM32::finalize(MFunc& f) {
     }
     if (L)
       pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
-    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-      if (L)
-        epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
-      i64 at = P + V;
-      for (u32 k = runs.n; k-- > 0;) {
-        MInst v = mP(VPOP);
-        v.imm = (runs[k].first - D0) | runs[k].second << 8;
-        at -= 8 * runs[k].second;
-        epi.push(cfiDef(v, at));
-        for (u32 j = 0; j < runs[k].second; j++)
-          epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
-      }
-      MInst po = mP(POP);
-      po.imm = mask;
-      epi.push(cfiDef(po, 0));
-      for (u32 r = 0; r < 16; r++)
-        if (mask >> r & 1)
-          epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
-    });
+    if (L)
+      epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
+    at = P + V;
+    for (u32 k = runs.n; k-- > 0;) {
+      MInst v = mP(VPOP);
+      v.imm = (runs[k].first - D0) | runs[k].second << 8;
+      at -= 8 * runs[k].second;
+      epi.push(cfiDef(v, at));
+      for (u32 j = 0; j < runs[k].second; j++)
+        epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
+    }
+    MInst po = mP(POP);
+    po.imm = mask;
+    epi.push(cfiDef(po, 0));
+    for (u32 r = 0; r < 16; r++)
+      if (mask >> r & 1)
+        epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
     // pop {..., lr}; bx lr is pop {..., pc}
     for (MBlock& b : f.blocks)
       for (u32 k = 0; k < b.insts.n; k++) {

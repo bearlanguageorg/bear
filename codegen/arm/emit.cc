@@ -1021,32 +1021,26 @@ void ARM::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  for (MBlock& b : f.blocks) {
-    if (!nVec) {
-      for (MInst& m : b.insts) {
+  if (!nVec) {
+    patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
+  } else {
+    for (MBlock& b : f.blocks) {
+      Vec<MInst> out;
+      out.reserve(b.insts.n);
+      for (MInst m : b.insts) {
         if (m.flags & MF_FRAME)
           m.imm += f.slots[m.sym].offset;
-        else if (m.flags & MF_INARG)
-          m.imm += F;
+        else if (m.flags & MF_INARG) {
+          out.push(mI(ADDI, X15, SP, F + m.imm));
+          out.push(mI(ADDVL, X15, X15, nVec));
+          m.r[isStore(m.op) ? 0 : 1] = X15;
+          m.imm = 0;
+        }
         m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
+        out.push(m);
       }
-      continue;
+      b.insts = std::move(out);
     }
-    Vec<MInst> out;
-    out.reserve(b.insts.n);
-    for (MInst m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG) {
-        out.push(mI(ADDI, X15, SP, F + m.imm));
-        out.push(mI(ADDVL, X15, X15, nVec));
-        m.r[isStore(m.op) ? 0 : 1] = X15;
-        m.imm = 0;
-      }
-      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-      out.push(m);
-    }
-    b.insts = std::move(out);
   }
   // pair adjacent scalar/vector loads and stores from the same base into ldp/stp
   auto pairInfo = [](u16 op, u16& pop, i64& sz, bool& st) -> bool {
@@ -1163,7 +1157,7 @@ void ARM::finalize(MFunc& f) {
   }
   if (!F && !nVec)
     return;
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   if (nVec)
     pro.push(mI(ADDVL, SP, SP, -nVec));
   if (F)
@@ -1172,16 +1166,15 @@ void ARM::finalize(MFunc& f) {
     pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved)
-      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
-    if (lrOff >= 0)
-      epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
-    if (F)
-      epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
-    if (nVec)
-      epi.push(mI(ADDVL, SP, SP, nVec));
-  });
+  for (auto& s : saved)
+    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
+  if (lrOff >= 0)
+    epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
+  if (F)
+    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  if (nVec)
+    epi.push(mI(ADDVL, SP, SP, nVec));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // x0..x30 and sp are 0..31, v0..v31 are 64..95

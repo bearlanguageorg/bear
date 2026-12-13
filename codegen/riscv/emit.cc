@@ -960,29 +960,21 @@ void RISCV::finalize(MFunc& f) {
     frameNeed(f, *this, regs, need);
   }
 
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
   if (!F)
     return;
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
   if (raOff >= 0)
     pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
   for (auto& s : saved)
     pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    for (auto& s : saved)
-      epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
-    if (raOff >= 0)
-      epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
-    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
-  });
+  for (auto& s : saved)
+    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
+  if (raOff >= 0)
+    epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
+  epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // x0..x31 are 0..31, f0..f31 are 32..63

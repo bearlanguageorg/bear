@@ -423,7 +423,7 @@ void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 
       u.function(f.off, f.size, f.cfi);
   if (o.startSize)
     u.function(o.startOff, o.startSize, o.startCfi);
-  std::sort(u.ranges.begin(), u.ranges.end(), [](const Unwind::Range& a, const Unwind::Range& b) { return a.begin < b.begin; });
+  msort(u.ranges, [](const Unwind::Range& a, const Unwind::Range& b) { return a.begin < b.begin; });
   for (u8 c : u.infos)
     put8(infos, c);
   for (u32 c : u.chains)
@@ -520,7 +520,7 @@ void buildExports(Vec<u8>& out, const Obj& o, const Layout& L, u64 base, u32 rva
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE)
       ex.push(Export{S(o.dataName[g]), (u32)(symAddr(o, L, RS_DATA, g) - base)});
-  std::sort(ex.begin(), ex.end(), [](const Export& a, const Export& b) { return a.name < b.name; });
+  msort(ex, [](const Export& a, const Export& b) { return a.name < b.name; });
   const u32 DIRECTORY = 40;
   u32 funcs = rva + DIRECTORY, names = funcs + 4 * ex.n, ords = names + 4 * ex.n, strs = ords + 2 * ex.n;
   for (u32 v : {0u, 0u, 0u, strs, 1u, ex.n, ex.n, funcs, names, ords})
@@ -545,7 +545,7 @@ void buildExports(Vec<u8>& out, const Obj& o, const Layout& L, u64 base, u32 rva
 // the data entries (address, size) and the resources' bytes
 void buildResources(Vec<u8>& out, Vec<Resource>& rs, u32 rva) {
   const u32 TABLE = 16, ENTRY = 8, DATA = 16, IS_TABLE = 0x80000000;
-  std::sort(rs.begin(), rs.end(), [](const Resource& a, const Resource& b) { return a.type != b.type ? a.type < b.type : a.id < b.id; });
+  msort(rs, [](const Resource& a, const Resource& b) { return a.type != b.type ? a.type < b.type : a.id < b.id; });
   auto same = [&](u32 k) {
     u32 n = 1;
     while (k + n < rs.n && rs[k + n].type == rs[k].type)
@@ -620,7 +620,7 @@ void iconResources(Vec<Resource>& rs, Vec<u8>& group, std::string_view ico) {
 // offset for each word, the block padded to four bytes by an entry of
 // type 0
 void buildBaseRelocs(Vec<u8>& out, Vec<u32>& sites, u32 type) {
-  std::sort(sites.begin(), sites.end());
+  msort(sites, [](u32 a, u32 b) { return a < b; });
   for (u32 k = 0; k < sites.n;) {
     u32 at = out.n, page = sites[k] & ~(BASED_PAGE - 1);
     put32(out, page);

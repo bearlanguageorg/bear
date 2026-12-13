@@ -6,7 +6,6 @@
 #include "codegen/arm/arm.h"
 #include "codegen/dwarf.h"
 #include "codegen/x86/x86.h"
-#include <algorithm>
 #include <sys/stat.h>
 #include <vector>
 
@@ -312,12 +311,12 @@ void putBuildVersion(Vec<u8>& b, u32 ver) {
 void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx) {
   if (!o.dataRelocs.n)
     return;
-  std::vector<u64> offs;
+  Vec<u64> offs;
   for (const DataReloc& r : o.dataRelocs) {
     u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
-    offs.push_back(secVA - L.relroVA + r.off);
+    offs.push(secVA - L.relroVA + r.off);
   }
-  std::sort(offs.begin(), offs.end());
+  msort(offs, [](u64 a, u64 b) { return a < b; });
   out.push((u8)0x11);  // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
   for (u64 off : offs) {
     out.push((u8)(0x20 | (dataSegIdx & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
@@ -443,26 +442,26 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
     u64 segOff;  // byte offset inside __DATA
     u64 target;  // target VA - base
   };
-  std::vector<Fix> fixes;
+  Vec<Fix> fixes;
   for (const DataReloc& r : o.dataRelocs) {
     u64 secVA = r.sect == Global::RELRO ? L.relroVA : L.dataVA;
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;
-    fixes.push_back(Fix{secVA - L.relroVA + r.off, S - base});
+    fixes.push(Fix{secVA - L.relroVA + r.off, S - base});
   }
-  std::sort(fixes.begin(), fixes.end(), [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
+  msort(fixes, [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
 
   const u32 page = 0x4000;
   std::vector<u16> pageStarts;
-  if (!fixes.empty()) {
+  if (fixes.n) {
     u32 maxPage = (u32)(fixes.back().segOff / page);
     pageStarts.assign(maxPage + 1, 0xffff);
-    for (size_t i = 0; i < fixes.size(); i++) {
+    for (u32 i = 0; i < fixes.n; i++) {
       u32 pg = (u32)(fixes[i].segOff / page);
       u32 inPg = (u32)(fixes[i].segOff % page);
       if (pageStarts[pg] == 0xffff)
         pageStarts[pg] = (u16)inPg;
       u32 nextDelta = 0;
-      if (i + 1 < fixes.size() && fixes[i + 1].segOff / page == pg) {
+      if (i + 1 < fixes.n && fixes[i + 1].segOff / page == pg) {
         u64 diff = fixes[i + 1].segOff - fixes[i].segOff;
         if (diff & 3)
           fatal("internal: unaligned Mach-O data relocation");
@@ -476,8 +475,8 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   // dyld_chained_fixups_header (28 bytes, padded to 32)
   u32 startsOff = 32;
   u32 segHeaderSz = (u32)alignUp(4 + segCount * 4, 4);
-  u32 segInfoOff = fixes.empty() ? 0 : segHeaderSz;
-  u32 segInfoSz = fixes.empty() ? 0 : (u32)alignUp(22 + pageStarts.size() * 2, 4);
+  u32 segInfoOff = !fixes.n ? 0 : segHeaderSz;
+  u32 segInfoSz = !fixes.n ? 0 : (u32)alignUp(22 + pageStarts.size() * 2, 4);
   u32 importsOff = (u32)alignUp(startsOff + segHeaderSz + segInfoSz, 4);
   u32 symbolsOff = importsOff;
 
@@ -495,7 +494,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   for (u32 i = 0; i < segCount; i++)
     put32le(out, i == dataSegIdx ? segInfoOff : 0);
 
-  if (!fixes.empty()) {
+  if (fixes.n) {
     // dyld_chained_starts_in_segment
     put32le(out, segInfoSz);
     put16le(out, (u16)page);

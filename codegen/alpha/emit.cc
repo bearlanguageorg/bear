@@ -522,29 +522,21 @@ void Alpha::finalize(MFunc& f) {
       regs.set(s.first);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
   if (F) {
     auto fp = [&](u32 r) { return ri.cls[r] == RC_FP; };
-    Vec<MInst> pro;
+    Vec<MInst> pro, epi;
     pro.push(cfiDef(mI(LDA, SP, SP, -F), F));
     if (raOff >= 0)
       pro.push(cfiSave(mS(STQ, SP, RA, raOff), RA, raOff - F));
     for (auto& s : saved)
       pro.push(cfiSave(mS(fp(s.first) ? STT : STQ, SP, s.first, s.second), s.first, s.second - F));
-    insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-      for (auto& s : saved)
-        epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
-      if (raOff >= 0)
-        epi.push(cfiRestore(mI(LDQ, RA, SP, raOff), RA));
-      epi.push(cfiDef(mI(LDA, SP, SP, F), 0));
-    });
+    for (auto& s : saved)
+      epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
+    if (raOff >= 0)
+      epi.push(cfiRestore(mI(LDQ, RA, SP, raOff), RA));
+    epi.push(cfiDef(mI(LDA, SP, SP, F), 0));
+    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
   }
   if (ieee)
     trapShadows(f);

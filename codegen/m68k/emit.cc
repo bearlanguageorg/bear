@@ -384,21 +384,14 @@ void M68K::finalize(MFunc& f) {
       regs.set(r);
     frameNeed(f, *this, regs, need);
   }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
-    }
+  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
   if (!F)
     return;
   // a save of several registers is one instruction with an event per register
   auto cfi = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     out.push(save ? cfiSave(mP(P_CFI), dwarfReg(r), at - F - 4) : cfiRestore(mP(P_CFI), dwarfReg(r)));
   };
-  Vec<MInst> pro;
+  Vec<MInst> pro, epi;
   pro.push(cfiDef(m2i(ADDI, SP, -F), F + 4));
   if (isaved.n == 1) {
     pro.push(cfiSave(mSt(ST32, SP, isaved[0], ioff), dwarfReg(isaved[0]), ioff - F - 4));
@@ -417,28 +410,25 @@ void M68K::finalize(MFunc& f) {
     pro.push(m);
     for (u32 k = 0; k < fsaved.n; k++)
       cfi(pro, fsaved[k], foff + 12 * k, true);
+    MInst l = mP(FMOVEM_LD);
+    l.aux = fmask;
+    l.imm = foff;
+    epi.push(l);
+    for (u32 r : fsaved)
+      cfi(epi, r, 0, false);
   }
-  insertFrame(f, pro, P_RET, P_TAIL, need, [&](Vec<MInst>& epi) {
-    if (fsaved.n) {
-      MInst m = mP(FMOVEM_LD);
-      m.aux = fmask;
-      m.imm = foff;
-      epi.push(m);
-      for (u32 r : fsaved)
-        cfi(epi, r, 0, false);
-    }
-    if (isaved.n == 1) {
-      epi.push(cfiRestore(mLd(LD32, isaved[0], SP, ioff), dwarfReg(isaved[0])));
-    } else if (isaved.n) {
-      MInst m = mP(MOVEM_LD);
-      m.aux = imask;
-      m.imm = ioff;
-      epi.push(m);
-      for (u32 r : isaved)
-        cfi(epi, r, 0, false);
-    }
-    epi.push(cfiDef(m2i(ADDI, SP, F), 4));
-  });
+  if (isaved.n == 1) {
+    epi.push(cfiRestore(mLd(LD32, isaved[0], SP, ioff), dwarfReg(isaved[0])));
+  } else if (isaved.n) {
+    MInst m = mP(MOVEM_LD);
+    m.aux = imask;
+    m.imm = ioff;
+    epi.push(m);
+    for (u32 r : isaved)
+      cfi(epi, r, 0, false);
+  }
+  epi.push(cfiDef(m2i(ADDI, SP, F), 4));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
 // d0-d7 0-7, a0-a7 8-15, fp0-fp7 16-23 (gcc's DWARF frame numbers and gdb's)
