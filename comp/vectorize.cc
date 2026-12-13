@@ -3782,7 +3782,7 @@ struct Vectorizer : VecBase {
   // per step (copies 0): cur tests the first step; afterwards cur is the
   // exit and i the index there. Scalable units: one whole vector (copies 1)
   // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
-  void loop(Block*& cur, Inst*& i, u32 copies, bool ordered = false) {
+  void loop(Block*& cur, Inst*& i, u32 copies, Inst* start) {
     u32 lanes = U.bytes / S;
     bool whole = copies && !U.bytes;
     u32 step = copies * lanes;
@@ -3799,10 +3799,15 @@ struct Vectorizer : VecBase {
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
     Block *b = block(), *exit = block(), *pre = streams.n || fixed ? block() : b;
-    condbr(cur, whole ? fitsV(cur, i, lv, ordered) : fits(cur, i, step, ordered), pre, exit);
+
+    // With no lookahead the rounded end holds even for zero trips. Round
+    // both full-vector loops from the same start so their bounds are invariant.
+    bool exactEnd = fixed && !tail && !counted;
+    Block* limit = exactEnd ? cur : pre;
+    Inst* base = exactEnd ? start : i;
     Inst *trips = nullptr, *zero = nullptr, *ki = nullptr, *ki1 = nullptr, *end = nullptr;
     if (fixed) {
-      Inst* rem = make(pre, Op::Sub, IT_W, use(n, pre), i);
+      Inst* rem = make(limit, Op::Sub, IT_W, use(n, limit), base);
       if (tail)
         rem = make(pre, Op::Sub, IT_W, rem, k(pre, tail));
       if (counted) {
@@ -3810,9 +3815,12 @@ struct Vectorizer : VecBase {
         zero = k(pre, 0);
         ki = make(b, Op::Phi, IT_W);
       } else {
-        end = make(pre, Op::Add, IT_W, i, make(pre, Op::And, IT_W, rem, k(pre, -(i64)step)));
+        end = make(limit, Op::Add, IT_W, base, make(limit, Op::And, IT_W, rem, k(limit, -(i64)step)));
       }
     }
+    Inst* run = exactEnd ? make(cur, Op::Ne, IT_W, i, end) : whole ? fitsV(cur, i, lv, true)
+                                                                   : fits(cur, i, step, true);
+    condbr(cur, run, pre, exit);
     Inst* vi = make(b, Op::Phi, IT_W);
     curCopies = copies;
     inVecLoop = true;
@@ -3982,9 +3990,7 @@ struct Vectorizer : VecBase {
       }
       br(lxit, exit);
     }
-    Inst* e = make(exit, Op::Phi, IT_W);
-    addArg(e, i);
-    addArg(e, vi1);
+    Inst* e = exactEnd ? end : make(exit, Op::Phi, IT_W, i, vi1);
     for (u32 j = 0; j < inds.n; j++) {
       addArg(dph[j], din[j]);
       addArg(dph[j], inds[j].cur);
@@ -4075,8 +4081,8 @@ struct Vectorizer : VecBase {
       fsum |= isFloat(r) && M.assoc;
     if (!U.bytes) {
       if (flushAt || fsum || dep)
-        loop(cur, i, 1, true);
-      loop(cur, i, 0, true);
+        loop(cur, i, 1, i);
+      loop(cur, i, 0, i);
     } else {
       bool knownTrips = false;
       u64 remTrips = 0;
@@ -4135,7 +4141,7 @@ struct Vectorizer : VecBase {
           }
           remTrips %= step;
         }
-        loop(cur, i, copies, true);
+        loop(cur, i, copies, useHalf() ? i : iStart);
       };
       auto once = [&](u32 step) {
         Block *t = block(), *exit = block();
@@ -4220,8 +4226,12 @@ struct Vectorizer : VecBase {
           Inst* ta = make(cur, Op::Mul, IT_W, total, reds[r.dep].wide);
           Inst* tp = make(cur, Op::Mul, IT_W, sp, k(cur, U.bytes / S));
           v = make(cur, Op::Add, IT_W, make(cur, Op::Add, IT_W, r.wide, ta), make(cur, Op::Add, IT_W, tp, sw));
+        } else if (flushAt) {
+          v = r.wide;
         } else {
-          v = flushAt ? r.wide : make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, dotOnly() ? r.acc : lanes(cur, r));
+          v = dotOnly() ? r.acc : lanes(cur, r);
+          if (!isFloat(r) || r.wide->op != Op::Const || r.wide->imm)
+            v = make(cur, comb(r), isFloat(r) ? r.phi->ty : (u8)IT_W, r.wide, v);
         }
       }
       if (r.ext) {

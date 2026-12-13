@@ -963,7 +963,8 @@ struct Sel : ISel {
       } else if (m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA)
         continue;
       u32 bits = rot ? (u32)m->imm : 64u;
-      if (!isC(m->args[1]) || !(m->args[1]->imm & (bits - 1)) || m->bb != s->bb || realUsers(m) != 1 ||
+      if (!isC(m->args[1]) || !(m->args[1]->imm & (bits - 1)) || m->bb != s->bb ||
+          (realUsers(m) != 1 && (m->op != ::Op::Shl || s->op != ::Op::Add || o == m || condUser(s))) ||
           (m->id < folded.n && folded[m->id]))
         continue;
       if (isC(o)) {
@@ -986,6 +987,13 @@ struct Sel : ISel {
     if (u && (m->op == ::Op::Shl || m->op == ::Op::ShrL) && m->bb == u->bb && realUsers(m) == 1 &&
         !(m->id < folded.n && folded[m->id]) && funnelShift(u, fhi, flo, fk))
       return true;
+    // A shared index needs no register if every use takes the shifted operand.
+    if (m->op == ::Op::Shl && realUsers(m) > 1) {
+      for (Inst* user : m->users)
+        if (user->op != ::Op::DbgValue && fusedShift(user) != m)
+          return false;
+      return true;
+    }
     return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA ||
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
            u && fusedShift(u) == m;

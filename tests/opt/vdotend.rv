@@ -1,0 +1,50 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// flags: -fassociative-math
+// modes: cpu
+// ir-target: arm64
+// ir-flags: -O3 --cpu armv8.2
+// ir-count: 2 :f32 = vred
+// ir-count: 1 :f32 = fadd
+// ir-count: 3 = sub
+// asm: ldpq
+// asm: addlsl
+// asm-not: ubfm
+// Fixed-width vector bounds relative to a nonzero start, even for empty
+// loops. Only a nonzero initial sum needs an add after the vector reduction.
+pub fn f32 dot(*f16 a, *f16 b, isize lo, isize n) {
+    f32 s = 0;
+    for (isize i = lo; i < n; i += 1)
+        s += a[i] as f32 * b[i] as f32;
+    s
+}
+
+pub fn f32 biased(*f16 a, *f16 b, isize n) {
+    f32 s = 3;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as f32 * b[i] as f32;
+    s
+}
+
+fn isize main() {
+    fn f32(*f16, *f16, isize, isize) sum = dot;
+    fn f32(*f16, *f16, isize) offset = biased;
+    [39]f16 a, b;
+    for (isize i = 0; i < countof(a); i += 1) {
+        a[i] = (i + 1) as f16;
+        b[i] = 2 as f16;
+    }
+    for (isize lo = 0; lo < 4; lo += 1) {
+        isize s = 0;
+        for (isize n = 0; n <= countof(a); n += 1) {
+            if (n > lo)
+                s += n + n;
+            if (sum(&a[0], &b[0], lo, n) != s as f32)
+                return 1;
+            if (lo == 0 && offset(&a[0], &b[0], n) != (s + 3) as f32)
+                return 2;
+        }
+    }
+    0
+}
