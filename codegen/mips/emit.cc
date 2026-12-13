@@ -119,7 +119,8 @@ static const char* names[] = {
 static_assert(countof(names) == OP_COUNT, "MIPS op names");
 
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
-  name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el") : (be ? "mips" : "mipsel");
+  name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el")
+                                    : (be ? "mips" : "mipsel");
   bigEndian = be;
   is64 = n64;
   dwarfSP = SP;
@@ -236,41 +237,19 @@ bool MIPS::enableExt(std::string_view n) {
 
 // implicit operands: P_ENTRY and P_CALL aux bits 0-7 for $4-$11, 8-15 for
 // f12-f19; P_RET's bits the result registers (v0, v1, a0..; f0, f2, ...)
-static u32 resInt(u32 k) { return k < 2 ? V0 + k : A0 + k - 2; }
 void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  switch (m.op) {
-  // pic: t9 holds the function's address at its entry
-  case P_ENTRY:
-    for (u32 k = 0; k < 2 * AUX_REGS; k++)
-      if (m.aux >> k & 1)
-        defs.push(k < AUX_REGS ? A0 + k : F12 + k - AUX_REGS);
-    if (pic)
+  static constexpr u8 regs[] = {A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5, A0 + 6, A0 + 7,
+                                F12, F12 + 1, F12 + 2, F12 + 3, F12 + 4, F12 + 5, F12 + 6, F12 + 7};
+  static constexpr u8 rets[] = {V0, V0 + 1, A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5,
+                                F0, F0 + 2, F0 + 4, F0 + 6, F0 + 8, F0 + 10, F0 + 12, F0 + 14};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu, countof(rets), rets};
+  if (stdOperands(m, co, uses, defs, clobber)) {
+    // pic: t9 holds the function's address at its entry
+    if (m.op == P_ENTRY && pic)
       defs.push(T9);
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < 2 * AUX_REGS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < AUX_REGS ? A0 + k : F12 + k - AUX_REGS);
-    if (m.op == P_TAIL)
-      break;
-    for (u32 k = 0; k < AUX_REGS; k++) {
-      defs.push(resInt(k));
-      defs.push(F0 + 2 * k);
-    }
-    clobber = true;
-    break;
-  case P_RET:
-    for (u32 k = 0; k < 2 * AUX_REGS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < AUX_REGS ? resInt(k) : F0 + 2 * (k - AUX_REGS));
-    break;
+    return;
+  }
+  switch (m.op) {
   case MUL:
     defs.push(HI);
     defs.push(LO);
@@ -1042,26 +1021,26 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
       put(itype(55, SP, A0, 0));  // ld a0, 0(sp)
     put(itype(25, SP, SP, -16));  // daddiu sp, sp, -16
     o.relocs.push(Reloc{o.text.n, REL_26, RS_FUNC, mainIdx, 0});
-    put(3u << 26);                // jal main
+    put(3u << 26);                               // jal main
     put(args ? itype(25, SP, A0 + 1, 24) : 0u);  // delay slot: daddiu a1, sp, 24 (old sp+8) or nop
     // Save exit code in s0 ($16)
     put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(V0, 0, 16, 0, 0x25));
     // Align sp to 64 bytes, allocate & zero 1344-byte abi::IoRing on sp, submit kExit
-    put(itype(25, 0, 12, -64));         // daddiu $12, zero, -64
-    put(rtype(SP, 12, SP, 0, 0x24));    // and sp, sp, $12
-    put(itype(25, SP, SP, -1344));      // daddiu sp, sp, -1344
-    put(rtype(SP, 0, 12, 0, 0x25));     // move $12, sp
-    put(itype(25, SP, 13, 1344));       // daddiu $13, sp, 1344
-    put(itype(63, 12, 0, 0));           // sd zero, 0($12)
-    put(itype(25, 12, 12, 8));          // daddiu $12, $12, 8
-    put(itype(5, 12, 13, -3));          // bne $12, $13, -3
-    put(0u);                            // nop
+    put(itype(25, 0, 12, -64));       // daddiu $12, zero, -64
+    put(rtype(SP, 12, SP, 0, 0x24));  // and sp, sp, $12
+    put(itype(25, SP, SP, -1344));    // daddiu sp, sp, -1344
+    put(rtype(SP, 0, 12, 0, 0x25));   // move $12, sp
+    put(itype(25, SP, 13, 1344));     // daddiu $13, sp, 1344
+    put(itype(63, 12, 0, 0));         // sd zero, 0($12)
+    put(itype(25, 12, 12, 8));        // daddiu $12, $12, 8
+    put(itype(5, 12, 13, -3));        // bne $12, $13, -3
+    put(0u);                          // nop
     put(itype(9, 0, 12, 1));
-    put(itype(43, SP, 12, 4));          // sw $12, 4(sp)  (sq_tail = 1)
+    put(itype(43, SP, 12, 4));  // sw $12, 4(sp)  (sq_tail = 1)
     put(itype(9, 0, 12, 16));
-    put(itype(43, SP, 12, 16));         // sw $12, 16(sp) (capacity = 16)
+    put(itype(43, SP, 12, 16));  // sw $12, 16(sp) (capacity = 16)
     put(itype(9, 0, 12, 15));
-    put(itype(43, SP, 12, 20));         // sw $12, 20(sp) (mask = 15)
+    put(itype(43, SP, 12, 20));  // sw $12, 20(sp) (mask = 15)
     put(itype(9, 0, 12, 5));
     put(itype(40, SP, 12, 64));         // sb $12, 64(sp) (sq[0].opcode = kExit)
     put(itype(43, SP, 16, 92));         // sw s0, 92(sp) (sq[0].op_flags = exit_code)

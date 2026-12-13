@@ -172,6 +172,8 @@ static bool splatFolded(Inst* s) {
   return true;
 }
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 e) : ISel(m, fn, out), exts(e) {
     vec = vecForms;
@@ -770,59 +772,21 @@ struct Sel : ISel {
     put(m);
   }
 
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    // an indirect call's target comes first
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        put(mS(fp(av[k]) ? FSD : SD, SP, av[k], al[k].off));
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k]));
-        c.aux |= argBit(argReg(al[k]));
-      }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), argReg(g.rets[0])));
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool inarg) override {
+    MInst s = mS(fp(val) ? FSD : SD, SP, val, l.off);
+    if (inarg)
+      s.flags = MF_INARG;
+    put(s);
   }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst* i) override { return true; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 0; k < av.n; k++)
-      if (g.locs[k].stack) {
-        MInst s = mS(fp(av[k]) ? FSD : SD, SP, av[k], g.locs[k].off);
-        s.flags = MF_INARG;
-        put(s);
-      }
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      if (g.locs[k].stack)
-        continue;
-      put(mov(argReg(g.locs[k]), av[k]));
-      c.aux |= argBit(argReg(g.locs[k]));
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   void syscall(Inst* i) {
     Vec<u32> av;
@@ -2098,13 +2062,7 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(argReg(l));
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
 
 // maximum simultaneously live RVV register groups across f, accounting for
@@ -2331,6 +2289,8 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
   }
   return best;
 }
+
+}  // namespace
 
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);

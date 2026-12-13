@@ -398,6 +398,20 @@ struct ISel {
   virtual void entry() = 0;                   // start of the entry block
   virtual void copyTo(u32 dst, Inst* a) = 0;  // dst = value of a
   virtual void inst(Inst* i) = 0;             // includes terminators
+  // standard ABI hooks for stdEntry/stdCall/stdTailCall (opt-in per backend)
+  virtual u32 abiArgBit(const ArgLoc&) { return 0; }
+  virtual u32 abiReg(Inst*) { fatal("internal: no abiReg"); }
+  virtual void abiStoreArg(const ArgLoc&, u32 val, u8 ty, bool inarg) {}
+  virtual void abiMoveArg(const ArgLoc&, u32 val, u8 ty, bool tail) {}
+  virtual void abiMoveRet(u32 dst, const ArgLoc&, u8 ty) {}
+  virtual void abiCallInd(MInst& c, u32 tgt) {
+    c.nu = 1;
+    c.r[0] = tgt;
+  }
+  virtual void abiCallDir(MInst& c, u32 sym) { c.sym = sym; }
+  void stdEntry(u16 opEntry);
+  void stdCall(Inst* i, u16 opCall, u16 opCallR);
+  void stdTailCall(Inst* i, u16 opTail);
   // a condition its branch computes itself (compares; targets add theirs)
   virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
   // a condition its select computes itself (targets with select instructions)

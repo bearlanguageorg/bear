@@ -422,6 +422,16 @@ enum GroupFlag : u8 { GF_CRACK = 1,
 // the size of the buffer Target::regName may write a name into
 constexpr u32 REG_NAME_SIZE = 16;
 
+// standard explicit + entry/call/tail/ret bitmask operand decoding (Target::stdOperands)
+struct CallOps {
+  u16 entry = 0xffff, call = 0xffff, callr = 0xffff, tail = 0xffff, ret = 0xffff;
+  u8 nbits = 0;                 // bits in m.aux for entry/call/tail (and ret if retRegs is null)
+  const u8* regs = nullptr;     // bit k -> physical register
+  u32 callDefs = 0;             // bitmask of call/callr defined regs (indexed in retRegs if set, else regs)
+  u8 nret = 0;                  // bits in m.aux for ret when retRegs is set
+  const u8* retRegs = nullptr;  // optional separate table for ret and call defs
+};
+
 struct Target : TargetCost {
   const char* name = "";
   u16 elfMachine = 0;
@@ -539,6 +549,7 @@ struct Target : TargetCost {
   virtual const char* helpers() { return nullptr; }
   virtual void isel(IRModule& m, IRFunc& f, MFunc& mf) = 0;
   virtual void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) = 0;
+  static bool stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit = true);
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
   // the implicit resource (RES0 + k in schedInfo) of the condition flags a

@@ -430,45 +430,23 @@ bool HPPA::enableExt(std::string_view name) {
 }
 
 void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  u32 n = maskInts(w64) + MASK_FPRS;
+  static constexpr u8 regs32[] = {26, 25, 24, 23, RET0, RET1, R22, R21,
+                                  FR4, FR4 + 1, FR4 + 2, FR4 + 3, FR4 + 4, FR4 + 5, FR4 + 6, FR4 + 7};
+  static constexpr u8 regs64[] = {26, 25, 24, 23, 22, 21, 20, 19, RET0, RET1,
+                                  FR4, FR4 + 1, FR4 + 2, FR4 + 3, FR4 + 4, FR4 + 5, FR4 + 6, FR4 + 7};
+  static constexpr CallOps co32 = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs32), regs32, (1u << countof(regs32)) - 1};
+  static constexpr CallOps co64 = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs64), regs64, (1u << countof(regs64)) - 1};
+  if (m.op == P_CALLR)
+    uses.push(w64 ? R31 : R22);
+  if (stdOperands(m, w64 ? co64 : co32, uses, defs, clobber))
+    return;
   switch (m.op) {
-  case P_ENTRY:
-    for (u32 k = 0; k < n; k++)
-      if (m.aux >> k & 1)
-        defs.push(maskReg(w64, k));
-    break;
-  case P_CALL:
-  case P_CALLR:
-    if (m.op == P_CALLR)
-      uses.push(w64 ? R31 : R22);
-    for (u32 k = 0; k < n; k++)
-      if (m.aux >> k & 1)
-        uses.push(maskReg(w64, k));
-    for (u32 k = 0; k < n; k++)
-      defs.push(maskReg(w64, k));
-    clobber = true;
-    break;
   case P_SC:
     uses.push(R20);
     for (u32 k = 0; k < m.aux; k++)
       uses.push(26 - k);
     defs.push(RET0);
     clobber = true;
-    break;
-  case P_TAIL:
-    for (u32 k = 0; k < n; k++)
-      if (m.aux >> k & 1)
-        uses.push(maskReg(w64, k));
-    break;
-  case P_RET:
-    for (u32 k = 0; k < n; k++)
-      if (m.aux >> k & 1)
-        uses.push(maskReg(w64, k));
     break;
   case DIVS:
   case DIVU:

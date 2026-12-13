@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "arm.h"
+#include "codegen/arm/neon.h"
 #include "codegen/isel.h"
 
 namespace arm {
@@ -91,6 +92,8 @@ static const VecForm sveForms[] = {
     {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
 };
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext)
       : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM) {
@@ -101,10 +104,7 @@ struct Sel : ISel {
   }
 
   bool sve, sve2, fhm;  // SVE instead of NEON, SVE2, FEAT_FHM
-  struct Shrn {
-    Inst* src = nullptr;
-    u8 shift = 0, round = 0, sat = 0;
-  };
+  using Shrn = NeonShrn;
   struct StoreGrp {
     Inst* first = nullptr;
     u32 regs[4] = {};
@@ -123,37 +123,14 @@ struct Sel : ISel {
   MBlock* xtlBlock = nullptr;
   Vec<XtlEntry> xtlCache;
 
-  // whether x (a narrow load, field, unpack, or constant splat) fits in narrow
-  // width N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
-  static bool narrowFit(Inst* x, u32 L, bool sgn) {
-    u32 N = 8u << (L - 1);
-    if (x->op == ::Op::VLoad || x->op == ::Op::VField || x->op == ::Op::VUnpack) {
-      u32 s = lg(x->size);
-      if (s >= L)
-        return false;
-      return s < L - 1 ? (sgn || !x->sign) : (bool)x->sign == sgn;
-    }
-    if (x->op == ::Op::VSplat && isC(x->args[0])) {
-      u64 mask = (1ull << (2 * N)) - 1, v = (u64)x->args[0]->imm & mask;
-      if (!sgn)
-        return v < (1ull << N);
-      i64 sv = (i64)(v << (64 - 2 * N)) >> (64 - 2 * N);
-      return sv >= -(1ll << (N - 1)) && sv < (1ll << (N - 1));
-    }
-    return false;
-  }
+  static bool narrowFit(Inst* x, u32 L, bool sgn) { return neonNarrowFit(x, L, sgn); }
   static bool isNarrowSrc(Inst* x) {
     return (x->op == ::Op::VLoad && x->imm < 2 && x->size < laneBytes(x->ty)) ||
            (x->op == ::Op::VField && x->size < laneBytes(x->ty)) ||
            (x->op == ::Op::VUnpack && x->size < laneBytes(x->ty));
   }
   static u32 narrowQ(Inst* x) { return x->op == ::Op::VUnpack ? (u32)x->imm & 1u : 0u; }
-  static bool isSplatConst(Inst* x, u32 bits, u64 want) {
-    if (x->op != ::Op::VSplat || !isC(x->args[0]))
-      return false;
-    u64 mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
-    return ((u64)x->args[0]->imm & mask) == (want & mask);
-  }
+  static bool isSplatConst(Inst* x, u32 bits, u64 want) { return neonSplatConst(x, bits, want); }
   void analyzeNeon() {
     vnarrow.resize(f.nextId);
     wmul.resize(f.nextId);
@@ -189,25 +166,7 @@ struct Sel : ISel {
               }
             continue;
           }
-          if ((val->op != ::Op::ShrL && val->op != ::Op::ShrA) || val->bb != b || realUsers(val) != 1 || !isC(val->args[1]))
-            continue;
-          i64 sh = val->args[1]->imm;
-          if (sh < 1 || sh > (i64)nb)
-            continue;
-          Inst* src = val->args[0];
-          u8 rnd = 0;
-          if (src->op == ::Op::Add && src->bb == b && realUsers(src) == 1) {
-            u64 half = 1ull << (sh - 1);
-            for (u32 j = 0; j < 2; j++)
-              if (isSplatConst(src->args[j], 2 * nb, half)) {
-                vshrnSkip[src->id] = 1;
-                src = src->args[1 - j];
-                rnd = 1;
-                break;
-              }
-          }
-          vshrnSkip[val->id] = 1;
-          vshrnInfo[val->id] = Shrn{src, (u8)sh, rnd, 0};
+          neonMatchShrn(val, b, nb, vshrnSkip, vshrnInfo[val->id]);
         }
       }
     // skip splats whose only real users were absorbed into rshrn / uqxtn
@@ -1354,59 +1313,21 @@ struct Sel : ISel {
     put(m);
   }
 
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    // an indirect call's target comes first
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        put(mS(fp(av[k]) ? STRD : STRX, SP, av[k], al[k].off));
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k]));
-        c.aux |= argBit(argReg(al[k]));
-      }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), argReg(g.rets[0])));
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool inarg) override {
+    MInst s = mS(fp(val) ? STRD : STRX, SP, val, l.off);
+    if (inarg)
+      s.flags = MF_INARG;
+    put(s);
   }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst* i) override { return true; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 0; k < av.n; k++)
-      if (g.locs[k].stack) {
-        MInst s = mS(fp(av[k]) ? STRD : STRX, SP, av[k], g.locs[k].off);
-        s.flags = MF_INARG;
-        put(s);
-      }
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      if (g.locs[k].stack)
-        continue;
-      put(mov(argReg(g.locs[k]), av[k]));
-      c.aux |= argBit(argReg(g.locs[k]));
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   void syscall(Inst* i) {
     Vec<u32> av;
@@ -2993,14 +2914,10 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(argReg(l));
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
+
+}  // namespace
 
 void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // vectors and floats share the v/z registers: vectors from v16/z16 up,

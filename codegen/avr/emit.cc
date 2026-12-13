@@ -113,29 +113,9 @@ AVR::AVR() {
 }
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  auto pairs = [&](Vec<u32>& out) {
-    for (u32 p = P0; p <= Z; p++)
-      if (m.aux >> p & 1)
-        out.push(p);
-  };
-  switch (m.op) {
-  case P_ENTRY: pairs(defs); break;
-  case P_CALL:
-  case P_CALLR:
-    pairs(uses);
-    for (u32 p = P9; p <= P12; p++)
-      defs.push(p);
-    clobber = true;
-    break;
-  case P_TAIL:
-  case P_RET: pairs(uses); break;
-  default: break;
-  }
+  static constexpr u8 regs[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x1e00u};
+  stdOperands(m, co, uses, defs, clobber);
 }
 
 MInst AVR::spillLoad(u32 reg, u32 slot, u8 cls) {

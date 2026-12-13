@@ -362,47 +362,24 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
   for (u32 j = 0; j < m.nd; j++)
     defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     if (m.r[j] != R0 || m.op != ISEL || j != 1)
       uses.push(m.r[j]);
-  switch (m.op) {
-  // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13
-  case P_ENTRY:
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        defs.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
-    if (m.op == P_TAIL)
-      break;
-    // results: r3-r10, f1-f8
-    for (u32 k = 0; k < RET_GPRS; k++)
-      defs.push(R3 + k);
-    for (u32 k = 0; k < RET_FPRS; k++)
-      defs.push(F1 + k);
-    clobber = true;
-    break;
-  case SC:
+  // aux: bits 0-7 for r3-r10, bits 8-20 for f1-f13; call results: r3-r10, f1-f8
+  static constexpr u8 regs[] = {R3, R3 + 1, R3 + 2, R3 + 3, R3 + 4, R3 + 5, R3 + 6, R3 + 7,
+                                F1, F1 + 1, F1 + 2, F1 + 3, F1 + 4, F1 + 5, F1 + 6, F1 + 7,
+                                F1 + 8, F1 + 9, F1 + 10, F1 + 11, F1 + 12};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu};
+  if (stdOperands(m, co, uses, defs, clobber, false))
+    return;
+  if (m.op == SC) {
     // the kernel may clobber all volatile registers
     for (u32 k = 0; k < m.aux; k++)
       uses.push(R3 + k);
     defs.push(R3);
     clobber = true;
-    break;
-  case P_RET:
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < ARG_GPRS ? R3 + k : F1 + k - ARG_GPRS);
-    break;
-  default: break;
   }
 }
 

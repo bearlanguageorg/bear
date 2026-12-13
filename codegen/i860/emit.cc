@@ -173,11 +173,12 @@ extern const char* i860Helpers;
 const char* I860::helpers() { return i860Helpers; }
 
 void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
+  // aux bits 0-11 r16-r27, 12-19 the words f8-f15
+  static constexpr u8 regs[] = {R16, R16 + 1, R16 + 2, R16 + 3, R16 + 4, R16 + 5,
+                                R16 + 6, R16 + 7, R16 + 8, R16 + 9, R16 + 10, R16 + 11,
+                                F8, F8, F8 + 2, F8 + 2, F8 + 4, F8 + 4, F8 + 6, F8 + 6};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x55fffu};
+  bool handled = stdOperands(m, co, uses, defs, clobber);
   // an odd single is the high word of a pair: written, the other half stays
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isFOdd(m.r[j])) {
@@ -185,25 +186,9 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
       if (j < m.nd)
         defs.push(m.r[j] - 1);
     }
-  // aux bits 0-11 r16-r27, 12-19 the words f8-f15
-  auto regs = [&](Vec<u32>& out) {
-    for (u32 k = 0; k < 20; k++)
-      if (m.aux >> k & 1)
-        out.push(k < 12 ? R16 + k : F8 + ((k - 12) & ~1u));
-  };
+  if (handled)
+    return;
   switch (m.op) {
-  case P_ENTRY: regs(defs); break;
-  case P_CALL:
-  case P_CALLR:
-    regs(uses);
-    for (u32 k = 0; k < 12; k++)
-      defs.push(R16 + k);
-    for (u32 k = 0; k < 8; k += 2)
-      defs.push(F8 + k);
-    clobber = true;
-    break;
-  case P_TAIL: regs(uses); break;
-  case P_RET: regs(uses); break;
   case FLDQ: defs.push(m.r[0] + 2); break;
   case FSTQ: uses.push(m.r[1] + 2); break;
   // the kernel keeps every register but r16 (and r28 for a restart)

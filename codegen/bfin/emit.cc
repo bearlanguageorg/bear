@@ -183,39 +183,15 @@ u32 BFIN::immCost(::Op op, i64 v) const {
 }
 
 void BFIN::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 k = 0; k < m.nd; k++)
-    defs.push(m.r[k]);
-  for (u32 k = 0; k < m.nu; k++)
-    uses.push(m.r[m.nd + k]);
-  switch (m.op) {
-  case CALL:
-  case CALLR:
-    for (u32 k = 0; k < 4; k++)
-      if (m.aux >> k & 1)
-        uses.push(argRegs[k]);
-    defs.push(R0);
-    defs.push(R1);
-    defs.push(R2);
-    clobber = true;
-    break;
-  case EXCPT:
+  static constexpr u8 regs[] = {R0, R1, R2, P0}, rets[] = {R0, R1, R2};
+  static constexpr CallOps co = {P_ENTRY, CALL, CALLR, 0xffff, P_RET, countof(regs), regs, 0x7u, countof(rets), rets};
+  if (stdOperands(m, co, uses, defs, clobber))
+    return;
+  if (m.op == EXCPT) {
     uses.push(P0);
     for (u32 k = 0; k < m.aux && k < 6; k++)
       uses.push(sysRegs[k]);
     defs.push(R0);
-    break;
-  case P_ENTRY:
-    for (u32 k = 0; k < 4; k++)
-      if (m.aux >> k & 1)
-        defs.push(argRegs[k]);
-    break;
-  case P_RET:
-    for (u32 k = 0; k < 3; k++)
-      if (m.aux >> k & 1)
-        uses.push(R0 + k);
-    break;
-  default: break;
   }
 }
 

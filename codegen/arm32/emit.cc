@@ -292,11 +292,12 @@ bool ARM32::enableExt(std::string_view name) {
 }
 
 void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
+  // aux: bits 0-3 r0-r3, 4-19 s0-s15
+  static constexpr u8 regs[] = {R0, R0 + 1, R0 + 2, R0 + 3,
+                                D0, D0, D0 + 1, D0 + 1, D0 + 2, D0 + 2, D0 + 3, D0 + 3,
+                                D0 + 4, D0 + 4, D0 + 5, D0 + 5, D0 + 6, D0 + 6, D0 + 7, D0 + 7};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x5555fu};
+  bool handled = stdOperands(m, co, uses, defs, clobber);
   // an odd single is half of a d register: written, the other half stays
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isSOdd(m.r[j])) {
@@ -304,33 +305,14 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       if (j < m.nd)
         defs.push(dOf(m.r[j]));
     }
-  auto args = [&](Vec<u32>& out) {
-    for (u32 k = 0; k < 20; k++)
-      if (m.aux >> k & 1)
-        out.push(k < 4 ? R0 + k : D0 + (k - 4) / 2);
-  };
-  switch (m.op) {
-  // aux: bits 0-3 r0-r3, 4-19 s0-s15
-  case P_ENTRY: args(defs); break;
-  case P_CALL:
-  case P_CALLR:
-    args(uses);
-    for (u32 k = 0; k < 4; k++)
-      defs.push(R0 + k);
-    for (u32 k = 0; k < 8; k++)
-      defs.push(D0 + k);
-    clobber = true;
-    break;
+  if (handled)
+    return;
   // the kernel keeps every register but r0
-  case SVC:
+  if (m.op == SVC) {
     for (u32 k = 0; k < m.aux; k++)
       uses.push(R0 + k);
     uses.push(R7);
     defs.push(R0);
-    break;
-  case P_TAIL:
-  case P_RET: args(uses); break;
-  default: break;
   }
 }
 

@@ -27,6 +27,8 @@ static const VecForm vecForms[] = {
 // result k of a class: r28, r29, then the argument registers downwards
 static const u32 retInt[] = {RET0, RET1, 26, 25, 24, 23, R22, R21};
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, HPPA& tgt) : ISel(m, fn, out), T(tgt), w64(tgt.w64), ext(tgt.ext), W(tgt.w64 ? 64 : 32) {
     vec = vecForms;
@@ -1129,6 +1131,8 @@ struct Sel : ISel {
     }
   }
 };
+
+}  // namespace
 
 void HPPA::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, *this);

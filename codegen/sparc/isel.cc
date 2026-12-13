@@ -39,6 +39,8 @@ enum : u32 { PC_LE = 0x020,
              PC_GT = 0x028,
              PC_EQ = 0x02a };
 
+namespace {
+
 struct Sel : ISel {
   SPARC& T;
   bool v9, isa9;
@@ -1735,6 +1737,8 @@ struct Sel : ISel {
     put(e);
   }
 };
+
+}  // namespace
 
 void SPARC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, *this);

@@ -398,35 +398,13 @@ u32 ARM::poolEntry(IRModule& M, u64 bits, u32 size) {
 }
 
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  switch (m.op) {
   // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
-  case P_ENTRY:
-    for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1)
-        defs.push(k == 16 ? X8 : k < 8 ? X0 + k
-                                       : V0 + k - 8);
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < 17; k++)
-      if (m.aux >> k & 1)
-        uses.push(k == 16 ? X8 : k < 8 ? X0 + k
-                                       : V0 + k - 8);
-    if (m.op == P_TAIL)
-      break;
-    // results: x0-x7, v0-v7
-    for (u32 k = 0; k < 8; k++)
-      defs.push(X0 + k);
-    for (u32 k = 0; k < 8; k++)
-      defs.push(V0 + k);
-    clobber = true;
-    break;
+  static constexpr u8 regs[] = {X0, X0 + 1, X0 + 2, X0 + 3, X0 + 4, X0 + 5, X0 + 6, X0 + 7,
+                                V0, V0 + 1, V0 + 2, V0 + 3, V0 + 4, V0 + 5, V0 + 6, V0 + 7, X8};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu};
+  if (stdOperands(m, co, uses, defs, clobber))
+    return;
+  switch (m.op) {
   // structures in v28..: loads define them (lane loads keep the other lanes), stores read them
   case VLDSEG:
   case ZLDSEG:
@@ -446,11 +424,6 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       uses.push(X0 + k);
     uses.push(macho ? X16 : X8);
     defs.push(X0);
-    break;
-  case P_RET:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < 8 ? X0 + k : V0 + k - 8);
     break;
   default: break;
   }

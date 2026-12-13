@@ -200,46 +200,18 @@ M68K::M68K() {
   ri.scratchFree[RC_INT] = ri.scratchFree[RC_ADDR] = ri.scratchFree[RC_FP] = 3;
 }
 
-static const u32 retRegs[] = {D0, D1, A0, FP0, FP1};
-
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  switch (m.op) {
-  case P_ENTRY:
-    if (m.aux & B_A1)
-      defs.push(A1);
-    break;
-  case P_CALL:
-  case P_CALLR:
-    if (m.aux & B_A1)
-      uses.push(A1);
-    for (u32 r : retRegs)
-      defs.push(r);
-    defs.push(A1);
-    clobber = true;
-    break;
-  case P_TAIL:
-    if (m.aux & B_A1)
-      uses.push(A1);
-    break;
-  case P_RET:
-    for (u32 k = 0; k < countof(retRegs); k++)
-      if (m.aux >> k & 1)
-        uses.push(retRegs[k]);
-    break;
+  static constexpr u8 regs[] = {D0, D1, A0, FP0, FP1, A1};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0x3fu};
+  if (stdOperands(m, co, uses, defs, clobber))
+    return;
   // the kernel preserves the registers but d0; clobbering is the safe choice
-  case TRAP:
+  if (m.op == TRAP) {
     uses.push(D0);
     for (u32 k = 0; k < m.aux; k++)
       uses.push(sysRegs[k]);
     defs.push(D0);
     clobber = true;
-    break;
-  default: break;
   }
 }
 

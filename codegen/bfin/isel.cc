@@ -9,6 +9,8 @@ namespace bfin {
 static bool fits7(i64 v) { return v >= -64 && v <= 63; }
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
@@ -673,6 +675,8 @@ struct Sel : ISel {
     ISel::run();
   }
 };
+
+}  // namespace
 
 void BFIN::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);

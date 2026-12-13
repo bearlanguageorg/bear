@@ -6,6 +6,8 @@
 
 namespace avr {
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {}
 
@@ -211,37 +213,12 @@ struct Sel : ISel {
   // --- calls: avr-gcc's registers from r25 down, the stack arguments at
   // Y + 1 (the outgoing area at the frame's bottom, SP + 1 at the call) ---
   static u32 bit(u32 p) { return 1u << p; }
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++) {
-      const ArgLoc& l = g.locs[k];
-      if (l.stack)
-        put(mSt(l.byte ? ST8 : ST16, Y, av[k], 1 + l.off));
-    }
-    for (u32 k = 0; k < av.n; k++) {
-      const ArgLoc& l = g.locs[k];
-      if (l.stack)
-        continue;
-      put(mMV(l.reg, av[k]));
-      c.aux |= bit(l.reg);
-    }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      put(mMV(v(i), g.rets[0].reg));
-  }
+  u32 abiArgBit(const ArgLoc& l) override { return bit(l.reg); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { put(mSt(l.byte ? ST8 : ST16, Y, val, 1 + l.off)); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mMV(l.reg, val)); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mMV(dst, l.reg)); }
+  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   // caller-saved argument pairs only (r18-r25): the epilogue pops r4-r17
   bool tailOk(Inst* i) override {
@@ -250,20 +227,7 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      const ArgLoc& l = g.locs[k];
-      put(mMV(l.reg, av[k]));
-      c.aux |= bit(l.reg);
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   void inst(Inst* i) override {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -385,14 +349,10 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= bit(l.reg);
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
+
+}  // namespace
 
 void AVR::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf);

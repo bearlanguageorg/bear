@@ -325,13 +325,20 @@ u32 SPARC::hazard(const MInst* a, const MInst* b) {
 }
 
 void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
   // aux bits 0-5 the integer argument or result registers, 6-21 the doubles
-  u32 base = m.imm & RET_LEAF ? O0 : I0;
+  static constexpr u8 regsO[] = {O0, O0 + 1, O0 + 2, O0 + 3, O0 + 4, O0 + 5,
+                                 F0, F0 + 1, F0 + 2, F0 + 3, F0 + 4, F0 + 5, F0 + 6, F0 + 7,
+                                 F0 + 8, F0 + 9, F0 + 10, F0 + 11, F0 + 12, F0 + 13, F0 + 14, F0 + 15};
+  static constexpr u8 regsI[] = {I0, I0 + 1, I0 + 2, I0 + 3, I0 + 4, I0 + 5,
+                                 F0, F0 + 1, F0 + 2, F0 + 3, F0 + 4, F0 + 5, F0 + 6, F0 + 7,
+                                 F0 + 8, F0 + 9, F0 + 10, F0 + 11, F0 + 12, F0 + 13, F0 + 14, F0 + 15};
+  static constexpr CallOps coO = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regsO), regsO, 0x3fffu};
+  static constexpr CallOps coI = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regsI), regsI, 0x3fffu};
+  const CallOps& co = (m.imm & RET_LEAF) || m.op == P_CALL || m.op == P_CALLR ? coO : coI;
+  if (m.op == P_RET && (m.imm & RET_MV))
+    uses.push(m.r[0]);
+  if (stdOperands(m, co, uses, defs, clobber))
+    return;
   switch (m.op) {
   case P_FMV:
     if (m.imm & FMV_MERGE)
@@ -341,22 +348,6 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     if (m.imm)
       uses.push(m.r[0]);
     break;
-  case P_ENTRY:
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        defs.push(k < ARG_GPRS ? base + k : F0 + k - ARG_GPRS);
-    break;
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < ARG_GPRS ? O0 + k : F0 + k - ARG_GPRS);
-    for (u32 k = 0; k < ARG_GPRS; k++)
-      defs.push(O0 + k);
-    for (u32 k = 0; k < RET_FPRS; k++)
-      defs.push(F0 + k);
-    clobber = true;
-    break;
   case TA:
     uses.push(G1);
     for (u32 k = 0; k < m.aux; k++)
@@ -365,14 +356,6 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     clobber = true;
     break;
   case FLUSHW: clobber = true; break;
-  case P_TAIL:
-  case P_RET:
-    if (m.op == P_RET && (m.imm & RET_MV))
-      uses.push(m.r[0]);
-    for (u32 k = 0; k < ARG_GPRS + ARG_FPRS; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < ARG_GPRS ? base + k : F0 + k - ARG_GPRS);
-    break;
   default: break;
   }
 }
@@ -1353,24 +1336,24 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put(f3i(2, G3, 0x02, G0, 0));
     put(f3i(2, G4, 0x02, G0, 1344));
     // loop: st %g0, [%o0 + %g3]; add %g3, 4, %g3; subcc %g3, %g4, %g0; bne %xcc, -12; nop
-    put(f3(3, G0, 0x04, O0, G3));        // st %g0, [%o0 + %g3]
-    put(f3i(2, G3, 0x00, G3, 4));        // add %g3, 4, %g3
-    put(f3(2, G0, 0x14, G3, G4));        // subcc %g3, %g4, %g0
+    put(f3(3, G0, 0x04, O0, G3));                 // st %g0, [%o0 + %g3]
+    put(f3i(2, G3, 0x00, G3, 4));                 // add %g3, 4, %g3
+    put(f3(2, G0, 0x14, G3, G4));                 // subcc %g3, %g4, %g0
     put(0x12600000u | (((u32)(-3)) & 0x7FFFFu));  // bne %xcc, -12 (3 words back)
     put(NOP);
     put(f3i(2, G3, 0x02, G0, 1));
-    put(f3i(3, G3, 0x04, O0, 4));        // st %g3, [%o0 + 4]   (sq_tail = 1)
+    put(f3i(3, G3, 0x04, O0, 4));  // st %g3, [%o0 + 4]   (sq_tail = 1)
     put(f3i(2, G3, 0x02, G0, 16));
-    put(f3i(3, G3, 0x04, O0, 16));       // st %g3, [%o0 + 16]  (capacity = 16)
+    put(f3i(3, G3, 0x04, O0, 16));  // st %g3, [%o0 + 16]  (capacity = 16)
     put(f3i(2, G3, 0x02, G0, 15));
-    put(f3i(3, G3, 0x04, O0, 20));       // st %g3, [%o0 + 20]  (mask = 15)
+    put(f3i(3, G3, 0x04, O0, 20));  // st %g3, [%o0 + 20]  (mask = 15)
     put(f3i(2, G3, 0x02, G0, 5));
-    put(f3i(3, G3, 0x05, O0, 64));       // stb %g3, [%o0 + 64] (sq[0].opcode = kExit)
-    put(f3i(3, G2, 0x04, O0, 92));       // st %g2, [%o0 + 92]  (sq[0].op_flags = exit_code)
-    put(f3i(2, O0 + 1, 0x02, G0, 0));    // mov 0, %o1 (flags)
-    put(f3i(2, G1, 0x02, G0, 1));        // mov 1, %g1 (kRingEnter)
-    put(0x91d0206du);                    // ta 0x6d
-    put(0x10800000u);                    // ba .
+    put(f3i(3, G3, 0x05, O0, 64));     // stb %g3, [%o0 + 64] (sq[0].opcode = kExit)
+    put(f3i(3, G2, 0x04, O0, 92));     // st %g2, [%o0 + 92]  (sq[0].op_flags = exit_code)
+    put(f3i(2, O0 + 1, 0x02, G0, 0));  // mov 0, %o1 (flags)
+    put(f3i(2, G1, 0x02, G0, 1));      // mov 1, %g1 (kRingEnter)
+    put(0x91d0206du);                  // ta 0x6d
+    put(0x10800000u);                  // ba .
     put(NOP);
     o.startSize = o.text.n - o.startOff;
     return;

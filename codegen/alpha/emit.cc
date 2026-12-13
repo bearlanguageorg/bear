@@ -263,37 +263,13 @@ Alpha::Alpha() {
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  switch (m.op) {
-  case P_ENTRY:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        defs.push(maskReg(k));
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        uses.push(maskReg(k));
-    if (m.op == P_TAIL)
-      break;
-    for (u32 k = 0; k < 16; k++)
-      if (k != 7)
-        defs.push(maskReg(k));
-    clobber = true;
-    break;
-  case P_RET:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        uses.push(maskReg(k));
-    break;
+  static constexpr u8 regs[] = {A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5, V0, 0,
+                                FA0, FA0 + 1, FA0 + 2, FA0 + 3, FA0 + 4, FA0 + 5, F0, F1};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xff7fu};
+  if (stdOperands(m, co, uses, defs, clobber))
+    return;
   // the kernel keeps the saved registers, gp and ra, not the temporaries
-  case P_SYS:
+  if (m.op == P_SYS) {
     uses.push(V0);
     for (u32 k = 0; k < m.aux; k++)
       uses.push(A0 + k);
@@ -302,8 +278,6 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     for (u32 r = A0; r <= 25; r++)
       defs.push(r);
     defs.push(PV);
-    break;
-  default: break;
   }
 }
 

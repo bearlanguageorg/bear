@@ -6,6 +6,8 @@
 
 namespace sh4 {
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, SH4& t) : ISel(m, fn, out) { tgt = &t; }
 
@@ -800,6 +802,8 @@ struct Sel : ISel {
     }
   }
 };
+
+}  // namespace
 
 void SH4::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // fr0 is fmac's fixed operand: functions with them allocate dr0 last

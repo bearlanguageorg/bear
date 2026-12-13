@@ -91,6 +91,8 @@ static const VecForm vecForms[] = {
 };
 const u32 N3DNOW = 13, NSSEF = 13, NVEC = countof(vecForms);
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
     rmw = rmwForms;
@@ -4836,6 +4838,8 @@ static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
       return;
     }
 }
+
+}  // namespace
 
 void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // vectors and floats share the xmm registers (ymm with AVX2, zmm with

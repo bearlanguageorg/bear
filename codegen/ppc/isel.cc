@@ -109,6 +109,8 @@ static constexpr u32 rowOf(u16 mop) {
 // the VSX part ends at the first integer row, AltiVec's floats follow the last
 constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - rowOf(VADDFP);
 
+namespace {
+
 struct Sel : ISel {
   bool w32, be, pic;
   u32 ext;
@@ -872,61 +874,23 @@ struct Sel : ISel {
   }
   // the locations are the callee's: a 32-bit pair's low word in r4 comes
   // first, CallRes takes the high word from r3
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    // an indirect call's target comes first
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        put(mS(stackOp(al[k], i->args[k + first]->ty, false), R1, av[k], al[k].off));
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k]));
-        c.aux |= argBit(argReg(al[k]));
-      }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), argReg(g.rets[0])));
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool inarg) override {
+    MInst s = mS(stackOp(l, ty, false), R1, val, l.off);
+    if (inarg)
+      s.flags = MF_INARG;
+    put(s);
   }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   // ELFv2: not to a function another module may provide (a call stub
   // saves r2 for the TOC restore after the call)
   bool tailOk(Inst* i) override { return w32 || !(T.object || T.pic) || !M.funcs[(u32)i->imm]->exported; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 0; k < av.n; k++)
-      if (g.locs[k].stack) {
-        MInst s = mS(stackOp(g.locs[k], i->args[k]->ty, false), R1, av[k], g.locs[k].off);
-        s.flags = MF_INARG;
-        put(s);
-      }
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      if (g.locs[k].stack)
-        continue;
-      put(mov(argReg(g.locs[k]), av[k]));
-      c.aux |= argBit(argReg(g.locs[k]));
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   void fop(Inst* i) {
     Inst* a = i->args[0];
@@ -2456,14 +2420,10 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(argReg(l));
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
+
+}  // namespace
 
 void PPC::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, *this, w32 && this->pic);

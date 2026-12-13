@@ -42,6 +42,8 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
   out.push(mI(ORI, rd, rd, v & 0xffff));
 }
 
+namespace {
+
 struct Sel : ISel {
   bool w64, be, r1, r2;
   bool pic;
@@ -583,78 +585,37 @@ struct Sel : ISel {
       return load ? LDC1 : SDC1;
     return w64 ? (load ? LD : SD) : (load ? LW : SW);
   }
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off));
-    for (u32 k = 0; k < av.n; k++) {
-      if (al[k].stack)
-        continue;
-      u32 r = argReg(al[k]);
-      // the helper calls of the expansion pass an o32 single for an
-      // integer register as it is: its bits
-      if (fp(av[k]) != fp(r)) {
-        if (i->args[k + first]->ty == IT_F64)
-          fatal("internal: a double for an integer register pair");
-        put(mI(fp(r) ? MTC1 : MFC1, r, av[k], 0));
-      } else {
-        put(mov(r, av[k], i->args[k + first]->ty == IT_F32));
-      }
-      c.aux |= argBit(r);
-    }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else {
-      c.sym = (u32)i->imm;
-      addBase(c);
-    }
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), resReg(g.rets[0]), i->ty == IT_F32));
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool inarg) override {
+    MInst s = mS(stackOp(ty, false), SP, val, l.off);
+    if (inarg)
+      s.flags = MF_INARG;
+    put(s);
   }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
+    u32 r = argReg(l);
+    // the helper calls of the expansion pass an o32 single for an
+    // integer register as it is: its bits
+    if (fp(val) != fp(r)) {
+      if (ty == IT_F64)
+        fatal("internal: a double for an integer register pair");
+      put(mI(fp(r) ? MTC1 : MFC1, r, val, 0));
+    } else {
+      put(mov(r, val, ty == IT_F32));
+    }
+  }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { put(mov(dst, resReg(l), ty == IT_F32)); }
+  void abiCallDir(MInst& c, u32 sym) override {
+    c.sym = sym;
+    addBase(c);
+  }
+  void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   // pic opts out: its calls go through t9 from the function's base
   bool tailOk(Inst* i) override { return !pic; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    const Vec<ArgLoc>& al = g.locs;
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) {
-        MInst s = mS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
-        s.flags = MF_INARG;
-        put(s);
-      }
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      if (al[k].stack)
-        continue;
-      u32 r = argReg(al[k]);
-      if (fp(av[k]) != fp(r) && i->args[k]->ty == IT_F64)
-        fatal("internal: a double for an integer register pair");
-      if (fp(av[k]) != fp(r))
-        put(mI(fp(r) ? MTC1 : MFC1, r, av[k], 0));
-      else
-        put(mov(r, av[k], i->args[k]->ty == IT_F32));
-      c.aux |= argBit(r);
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // o32 passes the fifth and sixth argument at 16(sp) and 20(sp); the
   // number goes into v0 last
@@ -1118,14 +1079,10 @@ struct Sel : ISel {
     return m.op == P_MV && !last;
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(argReg(l));
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
+
+}  // namespace
 
 void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // pic long jumps keep ra in t8

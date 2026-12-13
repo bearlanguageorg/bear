@@ -41,6 +41,40 @@ MInst mS(u16 op, u32 base, u32 val, i64 imm) {
   return m;
 }
 
+bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit) {
+  clobber = false;
+  if (pushExplicit) {
+    for (u32 j = 0; j < m.nd; j++)
+      defs.push(m.r[j]);
+    for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+      uses.push(m.r[j]);
+  }
+  auto pushMask = [](u32 mask, const u8* tbl, u8 n, Vec<u32>& out) {
+    for (u32 k = 0; k < n; k++)
+      if (mask >> k & 1)
+        out.push(tbl[k]);
+  };
+  if (m.op == c.entry) {
+    pushMask(m.aux, c.regs, c.nbits, defs);
+    return true;
+  }
+  if (m.op == c.call || m.op == c.callr) {
+    pushMask(m.aux, c.regs, c.nbits, uses);
+    pushMask(c.callDefs, c.retRegs ? c.retRegs : c.regs, c.retRegs ? c.nret : c.nbits, defs);
+    clobber = true;
+    return true;
+  }
+  if (m.op == c.tail) {
+    pushMask(m.aux, c.regs, c.nbits, uses);
+    return true;
+  }
+  if (m.op == c.ret) {
+    pushMask(m.aux, c.retRegs ? c.retRegs : c.regs, c.retRegs ? c.nret : c.nbits, uses);
+    return true;
+  }
+  return false;
+}
+
 void ISel::put(const MInst& m) {
   if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
     flagsCond = nullptr;
@@ -86,6 +120,61 @@ u32 ISel::v(Inst* i) {
   if (!vr[i->id])
     vr[i->id] = newV(cls(i));
   return vr[i->id];
+}
+
+void ISel::stdEntry(u16 opEntry) {
+  MInst e = mP(opEntry);
+  for (ArgLoc& l : f.abi.locs)
+    if (!l.stack)
+      e.aux |= abiArgBit(l);
+  put(e);
+}
+
+void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
+  const CallSig& g = callSig(i);
+  u32 first = i->op == Op::CallInd ? 1 : 0, tgt = first ? abiReg(i->args[0]) : 0;
+  Vec<u32> av;
+  for (u32 k = first; k < i->args.n; k++)
+    av.push(abiReg(i->args[k]));
+  const Vec<ArgLoc>& al = g.locs;
+  if (g.argStack > mf.outArgs)
+    mf.outArgs = g.argStack;
+  MInst c = mP(first ? opCallR : opCall);
+  for (u32 k = 0; k < av.n; k++)
+    if (al[k].stack)
+      abiStoreArg(al[k], av[k], i->args[k + first]->ty, false);
+  for (u32 k = 0; k < av.n; k++)
+    if (!al[k].stack) {
+      abiMoveArg(al[k], av[k], i->args[k + first]->ty, false);
+      c.aux |= abiArgBit(al[k]);
+    }
+  if (first)
+    abiCallInd(c, tgt);
+  else
+    abiCallDir(c, (u32)i->imm);
+  put(c);
+  mf.hasCalls = true;
+  if (i->ty != IT_VOID && hasRealUser(i))
+    abiMoveRet(v(i), g.rets[0], i->ty);
+}
+
+void ISel::stdTailCall(Inst* i, u16 opTail) {
+  const CallSig& g = callSig(i);
+  Vec<u32> av;
+  for (Inst* a : i->args)
+    av.push(abiReg(a));
+  const Vec<ArgLoc>& al = g.locs;
+  for (u32 k = 0; k < av.n; k++)
+    if (al[k].stack)
+      abiStoreArg(al[k], av[k], i->args[k]->ty, true);
+  MInst c = mP(opTail);
+  for (u32 k = 0; k < av.n; k++)
+    if (!al[k].stack) {
+      abiMoveArg(al[k], av[k], i->args[k]->ty, true);
+      c.aux |= abiArgBit(al[k]);
+    }
+  c.sym = (u32)i->imm;
+  put(c);
 }
 
 void ISel::selectAsm(Inst* i) {

@@ -8,6 +8,8 @@ namespace m68k {
 
 static bool fits32(i64 v) { return v >= INT32_MIN && v <= INT32_MAX; }
 
+namespace {
+
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool i, bool p) : ISel(m, fn, out), ieee(i), pic(p) {
     rmw = rmwForms;
@@ -1073,6 +1075,8 @@ struct Sel : ISel {
     put(e);
   }
 };
+
+}  // namespace
 
 void M68K::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ieee, this->pic);

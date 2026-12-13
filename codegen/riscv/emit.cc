@@ -545,46 +545,22 @@ RISCV::RISCV(bool krnl) {
 }
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
   for (u32 j = 0; j < m.nd; j++)
     if (m.r[j] != ZERO)
       defs.push(m.r[j]);
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
     uses.push(m.r[j]);
-  switch (m.op) {
   // aux: bits 0-7 for a0-a7, bits 8-15 for fa0-fa7
-  case P_ENTRY:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        defs.push(k < 8 ? A0 + k : FA0 + k - 8);
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < 8 ? A0 + k : FA0 + k - 8);
-    if (m.op == P_TAIL)
-      break;
-    // results: a0-a7, fa0-fa7
-    for (u32 k = 0; k < 8; k++)
-      defs.push(A0 + k);
-    for (u32 k = 0; k < 8; k++)
-      defs.push(FA0 + k);
-    clobber = true;
-    break;
-  case ECALL:
+  static constexpr u8 regs[] = {A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5, A0 + 6, A0 + 7,
+                                FA0, FA0 + 1, FA0 + 2, FA0 + 3, FA0 + 4, FA0 + 5, FA0 + 6, FA0 + 7};
+  static constexpr CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET, countof(regs), regs, 0xffffu};
+  if (stdOperands(m, co, uses, defs, clobber, false))
+    return;
+  if (m.op == ECALL) {
     for (u32 k = 0; k < m.aux; k++)
       uses.push(A0 + k);
     uses.push(A7);
     defs.push(A0);
-    break;
-  case P_RET:
-    for (u32 k = 0; k < 16; k++)
-      if (m.aux >> k & 1)
-        uses.push(k < 8 ? A0 + k : FA0 + k - 8);
-    break;
-  default: break;
   }
 }
 

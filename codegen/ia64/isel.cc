@@ -36,6 +36,8 @@ static const VecForm vecForms[] = {
     {::Op::FNeg, VL_F32, VS_UN, FPNEG},
 };
 
+namespace {
+
 struct Sel : ISel {
   bool saveGp;
   Sel(IRModule& m, IRFunc& fn, MFunc& out, bool gp) : ISel(m, fn, out), saveGp(gp) {
@@ -343,22 +345,13 @@ struct Sel : ISel {
       put(mov(v(i), retReg(g.rets[0])));
   }
 
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool tail) override { put(mov(argReg(l, !tail), val)); }
   // direct sibling branch: same gp (static image or local function),
   // arguments in in0..in7 (r32..), f8..f15, r8
   bool tailOk(Inst* i) override { return !saveGp || !M.funcs[(u32)i->imm]->exported; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      put(mov(argReg(g.locs[k], false), av[k]));
-      c.aux |= argBit(g.locs[k]);
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // the relation cond = not ^ (x rel y), x an imm8 or a register
   void cmp(Inst* c) {
@@ -1575,14 +1568,10 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(l);
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
+
+}  // namespace
 
 void IA64::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, pic || object);
