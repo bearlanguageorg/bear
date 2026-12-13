@@ -105,22 +105,31 @@ u32 Opt::inductionWidth(Inst* p) {
     return W;
   auto bound = [&](Inst* v) { return widthOf(v, [&](u32) { return W; }); };
   for (u32 k = 0; k < 2; k++) {
-    Inst *next = p->args[k], *add = next;
-    if (next->op == Op::ZExt || next->op == Op::SExt)
-      add = next->args[0];
+    u32 room = W;
+    auto peel = [&](Inst* v) {
+      if (v->op != Op::ZExt && v->op != Op::SExt)
+        return v;
+      room = std::min(room, (u32)v->imm - (v->op == Op::SExt));
+      return v->args[0];
+    };
+    Inst *next = p->args[k], *add = peel(next);
     if (add->op != Op::Add || add->args[0] != p || !isK(add->args[1], 1))
       continue;
     bool truth;
     Inst* c = edgeTest(p->bb, k, truth);
     if (!c || !truth || (c->op != Op::LtU && c->op != Op::LtS))
       continue;
-    Inst* v = c->args[0];
+    Inst* v = peel(c->args[0]);
     if (v != p && v != next && v != add)
       continue;
-    u32 bits = std::max(bound(p->args[1 - k]), bound(c->args[1]));
     u32 cmp = c->imm ? (u32)c->imm : W;
-    if (bits < cmp - (c->op == Op::LtS) &&
-        (next == add || bits < (u32)next->imm - (next->op == Op::SExt)))
+    Inst* limit = c->args[1];
+    // A negative offset can only lower a nonnegative signed bound. In
+    // an unsigned comparison the same subtraction can wrap above it.
+    if (c->op == Op::LtS && limit->op == Op::Add && isC(limit->args[1]) && canonW(limit->args[1]->imm, cmp) < 0)
+      limit = limit->args[0];
+    u32 bits = std::max(bound(p->args[1 - k]), bound(limit));
+    if (bits < room && bits < cmp - (c->op == Op::LtS))
       return bits;
   }
   return W;

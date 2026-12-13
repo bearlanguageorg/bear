@@ -1,0 +1,49 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir: shrl
+// ir-not: shra
+// A signed limit below zero skips the loop.
+
+pub fn i32 sum(u8 n, u8 stride) {
+    i32 total = 0;
+    for (i32 i = 0; i < n as i32 - 3; i += 1)
+        total += (i * stride as i32 + i) >> 3;
+    total
+}
+
+// An unsigned limit can wrap. A signed cast in the test can wrap too.
+pub fn usize wrapped(*u8 limits) {
+    usize i = 0, total = 0;
+    while i < limits[i] as usize - 1 {
+        total += i & 255;
+        i += 1;
+    }
+    total
+}
+
+pub fn i32 narrow(*u8 limits) {
+    i32 i = 0, total = 0;
+    while (i as i8) as i32 < limits[i] as i32 - 1 {
+        total += i & 255;
+        i += 1;
+    }
+    total
+}
+
+fn isize main() {
+    fn i32(u8, u8) s = sum;
+    if (s(0, 255) != 0 || s(3, 255) != 0 || s(5, 255) != 32 || s(255, 255) != 1012032)
+        return 1;
+
+    [264]u8 limits;
+    limits[countof(limits) - 1] = 1;
+    if (wrapped(&limits[0]) != 32661)
+        return 2;
+    for (isize i = 0; i < countof(limits) - 1; i += 1)
+        limits[i] = 129;
+    if (narrow(&limits[0]) != 32661)
+        return 3;
+    42
+}
