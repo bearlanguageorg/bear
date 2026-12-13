@@ -89,7 +89,7 @@ struct ISel {
   u32 v(Inst* i);
   Inst* physTmp = nullptr;
   u32 physReg = 0;
-  void selectAsm(Inst* i);
+  virtual void selectAsm(Inst* i);
   // the calling convention's location of a parameter word (comp/abi.cc)
   const ArgLoc& paramLoc(Inst* arg) { return f.abi.locs[f.abi.locFirst[(u32)arg->imm] + (arg->aux ? arg->aux - 1 : 0)]; }
   // the signature of a direct or indirect (target args[0]) call

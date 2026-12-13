@@ -3784,6 +3784,9 @@ struct IaEmitter : Emitter {
     }
     if (P < 0)
       return false;
+    for (const MInst& m : f.blocks[(u32)P].insts)
+      if (!(m.flags & MF_DBG) && m.op == P_JR)
+        return false;
     if (!isWhile) {
       bool hasLc = false;
       for (MInst& m : f.blocks[(u32)P].insts)
@@ -4386,6 +4389,45 @@ struct IaEmitter : Emitter {
       minIter = 100;
     bool byCount = !isWhile && minIter > 1 && f.level >= 2 && !f.size;
     if (ver || all) {
+      // Split P -> h when P has a conditional branch so setup and versioning
+      // checks run only on the edge entering h and cannot clobber P's branch.
+      bool pCond = false;
+      for (const MInst& m : f.blocks[(u32)P].insts)
+        if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == CLOOP || m.op == CTOP || m.op == WTOP))
+          pCond = true;
+      if (pCond) {
+        u32 NP = f.blocks.n;
+        MBlock& npb = f.blocks.add();
+        MInst jh = mP(P_J);
+        jh.sym = h;
+        npb.insts.push(jh);
+        npb.succs.push(h);
+        kernel.push(0);
+        MBlock& pb = f.blocks[(u32)P];
+        u32 pline = pb.insts.n ? pb.insts.back().line : 0;
+        u32 pfile = pb.insts.n ? pb.insts.back().file : 0;
+        f.blocks[NP].insts[0].line = pline;
+        f.blocks[NP].insts[0].file = pfile;
+        const MInst* last = nullptr;
+        for (MInst& m : pb.insts) {
+          if (m.flags & MF_DBG)
+            continue;
+          last = &m;
+          if ((m.op == P_J || m.op == BRC || m.op == CLOOP || m.op == CTOP || m.op == WTOP) && resolve(m.sym) == h)
+            m.sym = NP;
+        }
+        if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_JR && resolve((u32)P + 1) == h) {
+          MInst jnp = mP(P_J);
+          jnp.sym = NP;
+          jnp.line = pline;
+          jnp.file = pfile;
+          pb.insts.push(jnp);
+        }
+        for (u32& s : pb.succs)
+          if (resolve(s) == h)
+            s = NP;
+        P = (i32)NP;
+      }
       Vec<MInst>& pi = f.blocks[(u32)P].insts;
       u32 at = beforeBranches(pi);
       for (auto& sp : split)
@@ -4714,73 +4756,77 @@ struct IaEmitter : Emitter {
       ck.push(c);
       brFallback();
     }
-    for (auto& pq : pairs) {
-      const Range &p = rs[pq.first], &q = rs[pq.second];
-      if (p.vstep) {
-        i64 wp = p.hi - p.lo, wq = q.hi - q.lo, wmax = wp > wq ? wp : wq;
-        MInst wm = mP(MOVI);
-        wm.nd = 1;
-        wm.r[0] = R3;
-        wm.imm = wmax;
-        ck.push(wm);
-        MInst cs = mP(CMP);
-        cs.nu = 2;
-        cs.r[0] = p.vstep;
-        cs.r[1] = R3;
-        cs.aux = CMP_LT;
-        ck.push(cs);
-        brFallback();
-        if (pq.first == pq.second)
+    // Emit constant-step pairs before vstep pairs: vstep checks clobber R2 (ar.lc).
+    for (u32 pass = 0; pass < 2; pass++)
+      for (auto& pq : pairs) {
+        const Range &p = rs[pq.first], &q = rs[pq.second];
+        if ((p.vstep != 0) != (pass == 1))
           continue;
-        // check diff = |b0 - a0| satisfies w_this <= diff <= s - w_other
-        ck.push(mI(ADDS, R3, p.base, p.lo));
-        ck.push(mI(ADDS, R30, q.base, q.lo));
-        cmpLtu(R30, R3, 0);  // p6: b0 < a0, p7: b0 >= a0
-        MInst s1 = mR(SUB, R31, R30, R3);
-        s1.pred = 7;
-        ck.push(s1);
-        MInst s2 = mR(SUB, R31, R3, R30);
-        s2.pred = 6;
-        ck.push(s2);
-        MInst m1 = mP(MOVI);
-        m1.nd = 1;
-        m1.r[0] = R2;
-        m1.imm = wp;
-        m1.pred = 7;
-        ck.push(m1);
-        MInst m2 = mP(MOVI);
-        m2.nd = 1;
-        m2.r[0] = R2;
-        m2.imm = wq;
-        m2.pred = 6;
-        ck.push(m2);
-        MInst o1 = mP(MOVI);
-        o1.nd = 1;
-        o1.r[0] = R3;
-        o1.imm = wq;
-        o1.pred = 7;
-        ck.push(o1);
-        MInst o2 = mP(MOVI);
-        o2.nd = 1;
-        o2.r[0] = R3;
-        o2.imm = wp;
-        o2.pred = 6;
-        ck.push(o2);
-        cmpLtu(R31, R2, 0);  // diff < w_this -> overlap
+        if (p.vstep) {
+          i64 wp = p.hi - p.lo, wq = q.hi - q.lo, wmax = wp > wq ? wp : wq;
+          MInst wm = mP(MOVI);
+          wm.nd = 1;
+          wm.r[0] = R3;
+          wm.imm = wmax;
+          ck.push(wm);
+          MInst cs = mP(CMP);
+          cs.nu = 2;
+          cs.r[0] = p.vstep;
+          cs.r[1] = R3;
+          cs.aux = CMP_LT;
+          ck.push(cs);
+          brFallback();
+          if (pq.first == pq.second)
+            continue;
+          // check diff = |b0 - a0| satisfies w_this <= diff <= s - w_other
+          ck.push(mI(ADDS, R3, p.base, p.lo));
+          ck.push(mI(ADDS, R30, q.base, q.lo));
+          cmpLtu(R30, R3, 0);  // p6: b0 < a0, p7: b0 >= a0
+          MInst s1 = mR(SUB, R31, R30, R3);
+          s1.pred = 7;
+          ck.push(s1);
+          MInst s2 = mR(SUB, R31, R3, R30);
+          s2.pred = 6;
+          ck.push(s2);
+          MInst m1 = mP(MOVI);
+          m1.nd = 1;
+          m1.r[0] = R2;
+          m1.imm = wp;
+          m1.pred = 7;
+          ck.push(m1);
+          MInst m2 = mP(MOVI);
+          m2.nd = 1;
+          m2.r[0] = R2;
+          m2.imm = wq;
+          m2.pred = 6;
+          ck.push(m2);
+          MInst o1 = mP(MOVI);
+          o1.nd = 1;
+          o1.r[0] = R3;
+          o1.imm = wq;
+          o1.pred = 7;
+          ck.push(o1);
+          MInst o2 = mP(MOVI);
+          o2.nd = 1;
+          o2.r[0] = R3;
+          o2.imm = wp;
+          o2.pred = 6;
+          ck.push(o2);
+          cmpLtu(R31, R2, 0);  // diff < w_this -> overlap
+          brFallback();
+          ck.push(mR(SUB, R2, p.vstep, R3));
+          cmpLtu(R2, R31, 0);  // s - w_other < diff -> overlap
+          brFallback();
+          continue;
+        }
+        lo(R3, p);
+        hi(R30, p);
+        lo(R31, q);
+        cmpLtu(R31, R30, 0);  // q starts below p's end
+        hi(R31, q);
+        cmpLtu(R3, R31, 6);  // and p starts below q's end: overlap
         brFallback();
-        ck.push(mR(SUB, R2, p.vstep, R3));
-        cmpLtu(R2, R31, 0);  // s - w_other < diff -> overlap
-        brFallback();
-        continue;
       }
-      lo(R3, p);
-      hi(R30, p);
-      lo(R31, q);
-      cmpLtu(R31, R30, 0);  // q starts below p's end
-      hi(R31, q);
-      cmpLtu(R3, R31, 6);  // and p starts below q's end: overlap
-      brFallback();
-    }
     Vec<MInst>& pi = f.blocks[P].insts;
     u32 at = beforeBranches(pi);
     for (u32 k = 0; k < ck.n; k++) {

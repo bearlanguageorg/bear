@@ -5674,10 +5674,10 @@ struct SLP {
         }
         if (isShiftOp(op)) {
           Inst* sh = vs[0]->args[1];
-          bool ok = !(op == Op::Shl && curElemBytes == 4 && M.wordBits == 64 && (!isC(sh) || (u64)sh->imm >= 32));
+          bool ok = isC(sh) && (u64)sh->imm < curElemBytes * 8;
           for (u32 k = 1; k < w && ok; k++) {
             Inst* sk = vs[k]->args[1];
-            ok &= sk == sh || (isC(sk) && isC(sh) && sk->imm == sh->imm);
+            ok &= isC(sk) && sk->imm == sh->imm;
           }
           if (ok) {
             Inst* a[4];

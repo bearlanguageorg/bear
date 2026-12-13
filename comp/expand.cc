@@ -684,8 +684,9 @@ struct Expander {
   bool wordAligned(Inst* a) const {
     u32 wb = W / 8;
     if (a->op == Op::Slot)
-      return true;
-    return a->op == Op::Add && a->args[0]->op == Op::Slot && a->args[1]->op == Op::Const && ((u64)a->args[1]->imm % wb) == 0;
+      return f->slots[(u32)a->imm].align >= wb;
+    return a->op == Op::Add && a->args[0]->op == Op::Slot && f->slots[(u32)a->args[0]->imm].align >= wb &&
+           a->args[1]->op == Op::Const && ((u64)a->args[1]->imm % wb) == 0;
   }
 
   Block* splitForLoop(Block*& hdr, Block*& body) {

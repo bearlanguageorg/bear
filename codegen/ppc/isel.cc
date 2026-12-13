@@ -1875,15 +1875,9 @@ struct Sel : ISel {
         u32 r0 = laneReg(i->args[0]), r1 = laneReg(i->args[1]);
         u32 r2 = laneReg(i->args[2]), r3 = laneReg(i->args[3]);
         u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
-        if (firstHi) {
-          putR(VMRGHW, lo, r0, r1);
-          putR(VMRGHW, hi, r2, r3);
-          putR(XXPERMDI, v(i), lo, hi);
-        } else {
-          putR(VMRGHW, lo, r1, r0);
-          putR(VMRGHW, hi, r3, r2);
-          putR(XXPERMDI, v(i), hi, lo);
-        }
+        putR(VMRGHW, lo, be ? r0 : r1, be ? r1 : r0);
+        putR(VMRGHW, hi, be ? r2 : r3, be ? r3 : r2);
+        putR(XXPERMDI, v(i), firstHi ? lo : hi, firstHi ? hi : lo);
       } else {
         u32 ra = laneReg(a), rb = laneReg(b);
         putR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra);

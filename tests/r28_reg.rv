@@ -1,0 +1,129 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Regression tests for SLP non-constant shifts, 4-wide VPack lane order,
+// and recognizeMemLoops loop-local constants with aliasing pointers.
+// flags-x86-64: --cpu +erms
+// modes: cpu ext
+
+volatile isize sink;
+
+fn slp_shl64(*u64 out, *u64 a, u64 s) {
+    out[0] = a[0] << s;
+    out[1] = a[1] << s;
+}
+
+fn slp_shrl64(*u64 out, *u64 a, u64 s) {
+    out[0] = a[0] >> s;
+    out[1] = a[1] >> s;
+}
+
+fn slp_shra64(*i64 out, *i64 a, i64 s) {
+    out[0] = a[0] >> s;
+    out[1] = a[1] >> s;
+}
+
+fn slp_shl32(*u32 out, *u32 a, u32 s) {
+    out[0] = a[0] << s;
+    out[1] = a[1] << s;
+    out[2] = a[2] << s;
+    out[3] = a[3] << s;
+}
+
+fn pack4_u32(*u32 out, *u32 x, u32 a, u32 b, u32 c, u32 d) {
+    out[0] = (x[0] + a) * 3 + a;
+    out[1] = (x[1] + b) * 3 + b;
+    out[2] = (x[2] + c) * 3 + c;
+    out[3] = (x[3] + d) * 3 + d;
+}
+
+fn pack4_f32(*f32 out, *f32 x, f32 a, f32 b, f32 c, f32 d) {
+    out[0] = (x[0] + a) * 3.0 + a;
+    out[1] = (x[1] + b) * 3.0 + b;
+    out[2] = (x[2] + c) * 3.0 + c;
+    out[3] = (x[3] + d) * 3.0 + d;
+}
+
+fn copy_const2048(*u8 dst, *u8 src) {
+    for (isize i = 0; i < 2048; i += 1)
+        dst[i] = src[i];
+}
+
+pub fn isize main() {
+    [2]u64 uin, uout;
+    uin[0] = 0x123456789abcdef0;
+    uin[1] = 0xfedcba9876543210;
+    fn (*u64, *u64, u64) f_shl64 = slp_shl64;
+    fn (*u64, *u64, u64) f_shrl64 = slp_shrl64;
+    fn (*i64, *i64, i64) f_shra64 = slp_shra64;
+    fn (*u32, *u32, u32) f_shl32 = slp_shl32;
+    fn (*u32, *u32, u32, u32, u32, u32) f_pack4u = pack4_u32;
+    fn (*f32, *f32, f32, f32, f32, f32) f_pack4f = pack4_f32;
+    fn (*u8, *u8) f_copy = copy_const2048;
+    if (sink != 0)
+        return 99;
+
+    for (u64 s = 0; s < 64; s += 7) {
+        f_shl64(&uout[0], &uin[0], s);
+        if (uout[0] != (uin[0] << s) || uout[1] != (uin[1] << s))
+            return 1;
+        f_shrl64(&uout[0], &uin[0], s);
+        if (uout[0] != (uin[0] >> s) || uout[1] != (uin[1] >> s))
+            return 2;
+    }
+
+    [2]i64 iin, iout;
+    iin[0] = -0x123456789abcdef0;
+    iin[1] = 0x76543210fedcba98;
+    for (i64 s = 0; s < 64; s += 7) {
+        f_shra64(&iout[0], &iin[0], s);
+        if (iout[0] != (iin[0] >> s) || iout[1] != (iin[1] >> s))
+            return 3;
+    }
+
+    [4]u32 u32in, u32out;
+    u32in[0] = 0x11223344;
+    u32in[1] = 0x55667788;
+    u32in[2] = 0x99aabbcc;
+    u32in[3] = 0xddeeff01;
+    for (u32 s = 0; s < 32; s += 5) {
+        f_shl32(&u32out[0], &u32in[0], s);
+        for (isize k = 0; k < 4; k += 1)
+            if (u32out[k] != (u32in[k] << s))
+                return 4;
+    }
+
+    [4]u32 p4, px4;
+    px4[0] = 1;
+    px4[1] = 2;
+    px4[2] = 3;
+    px4[3] = 4;
+    f_pack4u(&p4[0], &px4[0], 10, 20, 30, 40);
+    if (p4[0] != 43 || p4[1] != 86 || p4[2] != 129 || p4[3] != 172)
+        return 5;
+
+    [4]f32 pf4, pfx4;
+    pfx4[0] = 1.0;
+    pfx4[1] = 2.0;
+    pfx4[2] = 3.0;
+    pfx4[3] = 4.0;
+    f_pack4f(&pf4[0], &pfx4[0], 10.0, 20.0, 30.0, 40.0);
+    if (pf4[0] != 43.0 || pf4[1] != 86.0 || pf4[2] != 129.0 || pf4[3] != 172.0)
+        return 6;
+
+    [4096]u8 buf;
+    for (isize i = 0; i < 4096; i += 1)
+        buf[i] = ((i * 13 + 7) & 0xff) as u8;
+    // Disjoint 2048-byte copy
+    f_copy(&buf[2048], &buf[0]);
+    for (isize i = 0; i < 2048; i += 1)
+        if (buf[2048 + i] != (((i * 13 + 7) & 0xff) as u8))
+            return 7;
+    // Overlapping 2048-byte copy (dst < src, forward loop semantics)
+    for (isize i = 0; i < 2052; i += 1)
+        buf[i] = ((i * 5 + 3) & 0xff) as u8;
+    f_copy(&buf[0], &buf[1]);
+    for (isize i = 0; i < 2048; i += 1)
+        if (buf[i] != ((((i + 1) * 5 + 3) & 0xff) as u8))
+            return 8;
+    0
+}

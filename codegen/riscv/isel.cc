@@ -890,6 +890,10 @@ struct Sel : ISel {
     slpSew = -1;
     slpVl = 0;
   }
+  void selectAsm(Inst* i) override {
+    resetSlp();
+    ISel::selectAsm(i);
+  }
   void setSlpVl(u32 L, u32 n) {
     if (cb != slpBlk) {
       slpBlk = cb;

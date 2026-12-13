@@ -5183,6 +5183,13 @@ bool Opt::recognizeMemLoops() {
     c->imm = canonW(v, M.wordBits);
     return c;
   };
+  auto mat = [&](Block* blk, u32& at, Inst* x, Loc loc) {
+    if (x->op != Op::Const)
+      return x;
+    Inst* c = insertAt(blk, at++, Op::Const, x->ty, loc);
+    c->imm = x->imm;
+    return c;
+  };
   auto isInv = [&](Inst* x, const Vec<u8>& in) {
     return x->op == Op::Const || !in[x->bb->id];
   };
@@ -5403,35 +5410,35 @@ bool Opt::recognizeMemLoops() {
         B->insts.push(bt);
         u32 at = 0;
         Inst* len = nullptr;
-        Inst* dstStart = dst0;
-        Inst* srcStart = src0;
+        Inst* bnd = mat(B, at, cl.bound, loc);
+        Inst* dstStart = mat(B, at, dst0, loc);
+        Inst* srcStart = isCopy ? mat(B, at, src0, loc) : nullptr;
         if (ptrBound) {
-          len = mkInst(B, at++, Op::Sub, IT_W, loc, cl.bound, dst0);
+          len = mkInst(B, at++, Op::Sub, IT_W, loc, bnd, dstStart);
         } else {
-          Inst* cnt = isK(cl.init, 0) ? cl.bound : mkInst(B, at++, Op::Sub, IT_W, loc, cl.bound, cl.init);
+          Inst* ini = isK(cl.init, 0) ? nullptr : mat(B, at, cl.init, loc);
+          Inst* cnt = ini ? mkInst(B, at++, Op::Sub, IT_W, loc, bnd, ini) : bnd;
           if (sz == 1) {
             len = cnt;
           } else {
             Inst* sh = mkConst(B, at++, __builtin_ctz(sz), loc);
             len = mkInst(B, at++, Op::Shl, IT_W, loc, cnt, sh);
           }
-          if (!isK(cl.init, 0)) {
-            Inst* off = cl.init;
+          if (ini) {
+            Inst* off = ini;
             if (sz != 1) {
               Inst* sh = mkConst(B, at++, __builtin_ctz(sz), loc);
-              off = mkInst(B, at++, Op::Shl, IT_W, loc, cl.init, sh);
+              off = mkInst(B, at++, Op::Shl, IT_W, loc, ini, sh);
             }
-            dstStart = mkInst(B, at++, Op::Add, IT_W, loc, dst0, off);
+            dstStart = mkInst(B, at++, Op::Add, IT_W, loc, dstStart, off);
             if (isCopy)
-              srcStart = mkInst(B, at++, Op::Add, IT_W, loc, src0, off);
+              srcStart = mkInst(B, at++, Op::Add, IT_W, loc, srcStart, off);
           }
         }
         if (isCopy)
           mkInst(B, at++, Op::MemCopy, IT_VOID, loc, dstStart, srcStart, len);
         else {
-          Inst* val = st->args[1];
-          if (val->op == Op::Const)
-            val = mkConst(B, at++, val->imm, loc);
+          Inst* val = mat(B, at, st->args[1], loc);
           mkInst(B, at++, Op::MemSet, IT_VOID, loc, dstStart, val, len);
         }
         // Redirect B -> X (adding phi args in X matching H -> X)
@@ -5462,27 +5469,28 @@ bool Opt::recognizeMemLoops() {
         f->blocks.push(Fast);
         // Reroute P -> H to P -> G
         moveEdge(f, P, H, G);
-        G->preds.push(P);
         // Build guard in G
         u32 at = 0;
-        Inst* dstStart = dst0;
-        Inst* srcStart = src0;
+        Inst* bnd = mat(G, at, cl.bound, loc);
+        Inst* ini = mat(G, at, cl.init, loc);
+        Inst* dstStart = mat(G, at, dst0, loc);
+        Inst* srcStart = mat(G, at, src0, loc);
         if (!isK(cl.init, 0)) {
-          Inst* off = cl.init;
+          Inst* off = ini;
           if (sz != 1) {
             Inst* sh = mkConst(G, at++, __builtin_ctz(sz), loc);
-            off = mkInst(G, at++, Op::Shl, IT_W, loc, cl.init, sh);
+            off = mkInst(G, at++, Op::Shl, IT_W, loc, ini, sh);
           }
-          dstStart = mkInst(G, at++, Op::Add, IT_W, loc, dst0, off);
-          srcStart = mkInst(G, at++, Op::Add, IT_W, loc, src0, off);
+          dstStart = mkInst(G, at++, Op::Add, IT_W, loc, dstStart, off);
+          srcStart = mkInst(G, at++, Op::Add, IT_W, loc, srcStart, off);
         }
-        Inst* cnt = isK(cl.init, 0) ? cl.bound : mkInst(G, at++, Op::Sub, IT_W, loc, cl.bound, cl.init);
+        Inst* cnt = isK(cl.init, 0) ? bnd : mkInst(G, at++, Op::Sub, IT_W, loc, bnd, ini);
         Inst* len = cnt;
         if (sz != 1) {
           Inst* sh = mkConst(G, at++, __builtin_ctz(sz), loc);
           len = mkInst(G, at++, Op::Shl, IT_W, loc, cnt, sh);
         }
-        Inst* pos = mkInst(G, at++, cl.lt, IT_W, loc, cl.init, cl.bound);
+        Inst* pos = mkInst(G, at++, cl.lt, IT_W, loc, ini, bnd);
         Inst* d1 = mkInst(G, at++, Op::Sub, IT_W, loc, dstStart, srcStart);
         Inst* d2 = mkInst(G, at++, Op::Sub, IT_W, loc, srcStart, dstStart);
         Inst* ok1 = mkInst(G, at++, Op::LeU, IT_W, loc, len, d1);
