@@ -6192,7 +6192,13 @@ bool Opt::factorAddShifts() {
 // scalar remainders), unrolling that grows, rotation, DFA path copies
 void Opt::run() {
   fixpoint();
+  i32 unswitchBudget = -1;
   if (!lean()) {
+    // Split invariant branches while the vectorizer still sees counted loop headers.
+    if ((M.features & FT_VEC) && M.vec.regs && unswitchLoops(unswitchBudget, true)) {
+      irCleanup(f);
+      fixpoint();
+    }
     if (factorAddShifts())
       irCleanup(f);
     changed = false;
@@ -6234,7 +6240,7 @@ void Opt::run() {
         irCleanup(f);
       tidy();
     }
-    if (unswitchLoops()) {
+    if (unswitchLoops(unswitchBudget, false)) {
       irCleanup(f);
       fixpoint(true);
     }

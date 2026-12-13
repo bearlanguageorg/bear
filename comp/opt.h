@@ -1243,7 +1243,7 @@ struct Opt {
   void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
-  bool unswitchLoops();
+  bool unswitchLoops(i32& budget, bool early);
 
   struct Promo {
     Inst* X;

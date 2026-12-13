@@ -3087,14 +3087,10 @@ void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P
 // Cocke, "A catalogue of optimizing transformations", 1971; Muchnick
 // 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
 // 128), the copies at most doubling the function (-O2).
-bool Opt::unswitchLoops() {
+bool Opt::unswitchLoops(i32& budget, bool early) {
   dominators();
   if (!loopHeaders.n)
     return false;
-  i32 budget = 0;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      budget += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
   u32 limit = M.level >= 3 ? 128 : 64;
   bool any = false;
   Loop L;
@@ -3102,26 +3098,42 @@ bool Opt::unswitchLoops() {
     again = false;
     dominators();
     for (Block* H : loopHeaders) {
+      if (early) {
+        Inst* t = H->term();
+        if (!t || t->op != Op::CondBr || (t->args[0]->op != Op::LtS && t->args[0]->op != Op::LtU))
+          continue;
+      }
       if (!loopAt(H, L))
         continue;
       const Vec<Block*>& body = L.blocks;
       Inst *c = nullptr, *cs = nullptr;
+      bool memory = false;
       i32 ops = 0;
       for (Block* b : body)
         for (Inst* i : b->insts) {
           if (i->dead || i->op == Op::Phi || i->op == Op::DbgValue || isC(i))
             continue;
           ops++;
+          memory |= i->op == Op::Load || i->op == Op::Store;
           if (!c && i->op == Op::CondBr && i->tgt[0] != i->tgt[1] && !isC(i->args[0]) &&
-              liftable(L, i->args[0]))
+              (!early || (L.in[i->tgt[0]->id] && L.in[i->tgt[1]->id])) && liftable(L, i->args[0]))
             c = i->args[0];
-          else if (!cs && i->op == Op::Select && i->args[0]->ty == IT_W && !isC(i->args[0]) &&
+          else if (!early && !cs && i->op == Op::Select && i->args[0]->ty == IT_W && !isC(i->args[0]) &&
                    liftable(L, i->args[0]) && (!liftable(L, i->args[1]) || !liftable(L, i->args[2])))
             cs = i->args[0];
         }
       if (!c)
         c = cs;
-      if (!c || ops > (i32)limit || ops > budget)
+      if (!c || ops > (i32)limit || (early && !memory))
+        continue;
+      // Both passes spend the same function-wide growth budget.
+      if (budget < 0) {
+        budget = 0;
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            budget += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+      }
+      if (ops > budget)
         continue;
       budget -= ops;
       if (L.P->succs.n != 1) {

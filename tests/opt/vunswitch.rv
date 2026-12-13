@@ -1,0 +1,37 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// The outer counter selects addition or subtraction for each row.
+// Both copies of the inner loop should vectorize.
+// ir: :vf32 = fadd
+// ir: :vf32 = fsub
+
+fn update(*f32 dst, *f32 src, isize n, isize rows) {
+    for (isize k = 0; k < rows; k += 1) {
+        for (isize j = 0; j < n; j += 1) {
+            f32 a = dst[j], b = src[j];
+            dst[j] = if ((k & 1) == 0) a + b else b - a;
+        }
+    }
+}
+
+fn isize main() {
+    [21]f32 dst, src;
+    fn (*f32, *f32, isize, isize) run = update;
+    for (isize n = 0; n <= countof(dst); n += 1) {
+        for (isize i = 0; i < countof(dst); i += 1) {
+            dst[i] = 7.0;
+            src[i] = i as f32;
+        }
+        run(&dst[0], &src[0], n, 2);
+        for (isize i = 0; i < countof(dst); i += 1)
+            if (dst[i] != if (i < n) -7.0 else 7.0)
+                return 1;
+    }
+    run(&src[1], &src[0], countof(src) - 1, 1);
+    for (isize i = 0; i < countof(src); i += 1)
+        if (src[i] != (i * (i + 1) / 2) as f32)
+            return 2;
+    0
+}
