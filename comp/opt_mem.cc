@@ -575,6 +575,8 @@ void Opt::slotEscapeAnalysis() {
             for (Inst* a : g->blocks[0]->insts)
               if (!a->dead && a->op == Op::Arg && a->imm == j)
                 nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+            if (!nc[j])
+              nc[j] = 2;
           }
           if (nc[j] != 1)
             return false;

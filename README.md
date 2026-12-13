@@ -34,6 +34,12 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
+Scalar passes also combine byte accesses in straight-line `inline` helpers
+before costing, lower single-bit products to masks, bound guarded unit-step
+induction variables (through casts and signed limit offsets), fold power-of-two
+and bounded remainder-zero tests, carry shifted/masked load expressions across
+read-only loops, and keep local buffers private across noncapturing private
+calls.
 Under register pressure, linear scan compares saving a value around calls with
 spilling or evicting other live values, reuses stack slots for saves around
 separate calls, and at `-O2`+ can rematerialize indexed addresses at less
