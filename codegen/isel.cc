@@ -997,7 +997,7 @@ void ISel::findLoops() {
   st[0] = 1;
   while (stk.n) {
     u32 u = stk.back();
-    Vec<Block*>& succs = f.blocks[u]->succs;
+    auto& succs = f.blocks[u]->succs;
     if (cur.back() < succs.n) {
       u32 v = succs[cur.back()++]->id;
       if (!st[v]) {

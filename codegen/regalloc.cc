@@ -879,7 +879,13 @@ struct AllocScratch {
   Vec<CallSite> callSites;
   Vec<u32> starts[RC_COUNT], ordS[RC_COUNT];
   Vec<u32> hintAt, hints, fill, order, restricted;
-  Vec<u32> active, inactive, inactHit, liveCur, liveEnd;
+  struct Inact {
+    u32 y, end, nextLo;
+    u8 reg, cls;
+  };
+  static_assert(NPHYS <= 256, "Inact::reg width");
+  Vec<u32> active, inactHit, liveCur, liveEnd;
+  Vec<Inact> inactive;
 };
 
 struct AddrCand {
@@ -1332,7 +1338,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
                                     u32* fixedCur, u32* fixedNoCallCur, u32& callsCur, double* cost) {
   Vec<Ranges>& live = sc.live;
   Vec<u32>& active = sc.active;
-  Vec<u32>& inactive = sc.inactive;
+  Vec<AllocScratch::Inact>& inactive = sc.inactive;
   Vec<u32>& inactHit = sc.inactHit;
   Vec<u32>& liveCur = sc.liveCur;
   Vec<i32>& assign = sc.assign;
@@ -1345,11 +1351,13 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   const Ranges& ix = live[x];
 
   inactHit.clear();
-  for (u32 y : inactive) {
-    if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
+  for (const AllocScratch::Inact& it : inactive) {
+    if (it.nextLo > end)
       continue;
-    if (ix.intersectFrom(live[y], liveCur[y]) != NONE)
-      inactHit.push(y);
+    if (it.cls != c && !ri.alias[it.reg].n && !inOrd[c].has(it.reg))
+      continue;
+    if (ix.intersectFrom(live[it.y], liveCur[it.y]) != NONE)
+      inactHit.push(it.y);
   }
   // Charge each register for all overlapping intervals it would evict.
   for (u32 r : ord(c))
@@ -1467,21 +1475,29 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
     spillTo(x);
     return -1;
   }
-  auto evict = [&](Vec<u32>& set, bool activeNow) {
-    for (u32 k = 0; k < set.n;) {
-      u32 y = set[k];
-      if (assign[y] == pick && (activeNow || ix.intersectFrom(live[y], liveCur[y]) != NONE)) {
-        assign[y] = -1;
-        callSplit[y] = 0;
-        spillTo(y);
-        set[k] = set.back();
-        set.pop();
-      } else
-        k++;
-    }
-  };
-  evict(active, true);
-  evict(inactive, false);
+  for (u32 k = 0; k < active.n;) {
+    u32 y = active[k];
+    if (assign[y] == pick) {
+      assign[y] = -1;
+      callSplit[y] = 0;
+      spillTo(y);
+      active[k] = active.back();
+      active.pop();
+    } else
+      k++;
+  }
+  for (u32 k = 0; k < inactive.n;) {
+    const AllocScratch::Inact& it = inactive[k];
+    if (it.reg == (u32)pick && it.nextLo <= end && ix.intersectFrom(live[it.y], liveCur[it.y]) != NONE) {
+      u32 y = it.y;
+      assign[y] = -1;
+      callSplit[y] = 0;
+      spillTo(y);
+      inactive[k] = inactive.back();
+      inactive.pop();
+    } else
+      k++;
+  }
   return pick;
 }
 
@@ -1628,7 +1644,7 @@ void Allocator::linearScan() {
       if (x < f.vsub.n && f.vsub[x])
         restricted.push(x);
   Vec<u32>& active = sc.active;
-  Vec<u32>& inactive = sc.inactive;
+  Vec<AllocScratch::Inact>& inactive = sc.inactive;
   Vec<u32>& liveCur = sc.liveCur;
   Vec<u32>& liveEnd = sc.liveEnd;
   Vec<u32>& hintAt = sc.hintAt;
@@ -1681,23 +1697,29 @@ void Allocator::linearScan() {
           active.pop();
         } else if (!live[y].coversFrom(pos, liveCur[y])) {
           leave(y, pos);
-          inactive.push(y);
+          inactive.push(AllocScratch::Inact{y, liveEnd[y], live[y][liveCur[y]].s, (u8)assign[y], f.vclass[y]});
           active[k] = active.back();
           active.pop();
         } else
           k++;
       }
       for (u32 k = 0; k < inactive.n;) {
-        u32 y = inactive[k];
-        if (liveEnd[y] < pos) {
-          if (assign[y] >= 0 && liveEnd[y] > lastUse[assign[y]])
-            lastUse[assign[y]] = liveEnd[y];
+        AllocScratch::Inact& it = inactive[k];
+        if (it.end < pos) {
+          if (it.end > lastUse[it.reg])
+            lastUse[it.reg] = it.end;
           inactive[k] = inactive.back();
           inactive.pop();
-        } else if (live[y].coversFrom(pos, liveCur[y])) {
-          active.push(y);
-          inactive[k] = inactive.back();
-          inactive.pop();
+        } else if (it.nextLo <= pos) {
+          u32 y = it.y;
+          if (live[y].coversFrom(pos, liveCur[y])) {
+            active.push(y);
+            inactive[k] = inactive.back();
+            inactive.pop();
+          } else {
+            it.nextLo = live[y][liveCur[y]].s;
+            k++;
+          }
         } else
           k++;
       }
@@ -1733,14 +1755,16 @@ void Allocator::linearScan() {
           fx = callHit < fx ? callHit : fx;
         freeUntil[r] = fx;
       }
-      for (u32 y : inactive) {
-        if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
+      for (const AllocScratch::Inact& it : inactive) {
+        if (it.nextLo > end)
           continue;
-        if (!ri.alias[assign[y]].n && freeUntil[assign[y]] <= end)
+        if (it.cls != c && !ri.alias[it.reg].n && !inOrd[c].has(it.reg))
           continue;
-        u32 p = ix.intersectFrom(live[y], liveCur[y]);
+        if (!ri.alias[it.reg].n && freeUntil[it.reg] <= end)
+          continue;
+        u32 p = ix.intersectFrom(live[it.y], liveCur[it.y]);
         if (p != NONE)
-          blocks(y, p);
+          blocks(it.y, p);
       }
       // a register free for the whole interval, the highest-frequency copy
       // partner's first; a physical partner only from the order of this pass
@@ -1802,9 +1826,9 @@ void Allocator::linearScan() {
         }
         RegSet inact;
         bool hasInact = false;
-        for (u32 y : inactive)
-          if (f.vclass[y] == c && hintAt[y] < hintAt[y + 1]) {
-            inact.set((u32)assign[y]);
+        for (const AllocScratch::Inact& it : inactive)
+          if (it.cls == c && hintAt[it.y] < hintAt[it.y + 1]) {
+            inact.set(it.reg);
             hasInact = true;
           }
         // classes of Target::spreadRegs: the least recently used of those that

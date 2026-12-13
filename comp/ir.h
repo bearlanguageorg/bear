@@ -212,6 +212,7 @@ enum class Op : u8 {
   // inline assembly (M.asms[imm]): raw machine bytes with explicit register
   // inputs (args), outputs (result + CallRes), and clobbers
   Asm,
+  COUNT,
 };
 
 // Ret imm: 1 a missing return (an error), RET_NEVER after a call that does
@@ -304,7 +305,7 @@ struct Block {
   u32 id = 0;
   u32 visit = 0;
   Vec<Inst*> insts;
-  Vec<Block*> preds, succs;
+  SmallVec<Block*, 2> preds, succs;
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
@@ -316,7 +317,7 @@ struct Block {
     return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ? insts.back() : nullptr;
   }
 };
-static_assert(sizeof(Block) <= 64, "Block size");
+static_assert(sizeof(Block) <= 96, "Block size");
 
 struct BlockWeight {
   Block* b;
@@ -414,7 +415,7 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_MS_X64 };
 
 struct FuncArena {
-  Slab<Inst, 16, 128> insts;
+  Slab<Inst, 16, 64> insts;
   Slab<Block, 8, 64> blocks;
   void reset() {
     insts.reset();
@@ -451,6 +452,7 @@ struct IRFunc {
   u64 cfgEpoch = 1, cleanCfgEpoch = 0;
   u64 cleanEpoch = 0;
   u32 cleanBlocks = 0, cleanNext = 0;
+  bool cleanCyclic = false;
   // cached reverse postorder, keyed by cfgEpoch and blocks.n
   Vec<Block*> rpo;
   u64 rpoEpoch = 0;
@@ -826,7 +828,24 @@ inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
     return constLen >= 2048;
   return false;
 }
-bool isPure(Op o);
+static_assert((u32)Op::COUNT <= 128, "Op::COUNT exceeds 128-bit mask");
+inline bool isPure(Op o) {
+  constexpr auto m = [](u32 hi) constexpr -> u64 {
+    auto b = [&](Op x) -> u64 {
+      u32 v = (u32)x;
+      return (v >> 6) == hi ? (1ull << (v & 63)) : 0ull;
+    };
+    return b(Op::Store) | b(Op::Call) | b(Op::CallInd) | b(Op::Syscall) |
+           b(Op::Br) | b(Op::CondBr) | b(Op::Ret) | b(Op::DbgValue) |
+           b(Op::Switch) | b(Op::JumpTable) | b(Op::CountSet) | b(Op::CountBr) |
+           b(Op::VLen) | b(Op::VStore) | b(Op::VLoaded) | b(Op::Prefetch) |
+           b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::MemCopy) |
+           b(Op::MemSet) | b(Op::Asm);
+  };
+  constexpr u64 IMPURE[2] = {m(0), m(1)};
+  u32 v = (u32)o;
+  return !(IMPURE[v >> 6] & (1ull << (v & 63)));
+}
 inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol && !((i->op == Op::Clz || i->op == Op::Ctz) && i->sign); }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
@@ -864,7 +883,7 @@ inline bool isMemOrAddrOp(Op o) {
   }
 }
 u32 markReachable(IRFunc* f);
-void irCleanup(IRFunc* f);
+void irCleanup(IRFunc* f, bool cyclicDce = true);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks
 void cutUnreachable(IRFunc* f);

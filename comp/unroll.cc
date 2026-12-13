@@ -314,7 +314,7 @@ struct Unroller {
     edge(a, t);
     edge(a, e);
   }
-  static void replace(Vec<Block*>& v, Block* from, Block* to) {
+  static void replace(SmallVec<Block*, 2>& v, Block* from, Block* to) {
     for (Block*& b : v)
       if (b == from) {
         b = to;

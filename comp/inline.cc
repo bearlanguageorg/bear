@@ -145,7 +145,7 @@ struct Inliner {
   Vec<Block*> ccWork;
   u32 ccGen = 0;
   Vec<Block*> inlBm;
-  Vec<Inst*> inlIm, inlPieces;
+  Vec<Inst*> inlIm, inlPieces, inlSpliced;
   Vec<std::pair<Block*, Inst*>> inlRets;
   bool hasBuildError = false;
   explicit Inliner(IRModule& m) : M(m) {}
@@ -238,24 +238,12 @@ struct Inliner {
 
   // replaces call in f by a copy of g's body; returns whether g can return
   bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
+    if (g->blocks[0]->preds.n)
+      fatal("internal: inlined entry block with predecessors");
     Block* b = call->bb;
     u32 at = 0;
     while (b->insts[at] != call)
       at++;
-    // the instructions after the call continue in a new block
-    Block* cont = block(f);
-    for (u32 k = at + 1; k < b->insts.n; k++) {
-      b->insts[k]->bb = cont;
-      cont->insts.push(b->insts[k]);
-    }
-    b->insts.resize(at);
-    for (Block* s : b->succs) {
-      cont->succs.push(s);
-      for (Block*& p : s->preds)
-        if (p == b)
-          p = cont;
-    }
-    b->succs.clear();
 
     // sites, slots and variables of the copy follow the caller's
     bool keepSites = M.debug || hasBuildError;
@@ -283,24 +271,144 @@ struct Inliner {
         f->dbgVars.push(v);
       }
 
-    Vec<Block*>& bm = inlBm;
-    bm.clear();
-    for (u32 k = 0; k < g->blocks.n; k++) {
-      g->blocks[k]->id = k;
-      bm.push(block(f));
-    }
     Vec<Inst*>& im = inlIm;
     if (im.n < g->nextId)
       im.resize(g->nextId);
     for (Inst* i : g->blocks[0]->insts)
       if (i->op == Op::Arg)
         im[i->id] = call->args[(u32)i->imm];
+
+    auto finishCall = [&](auto&& result, bool hasRet) {
+      Vec<Inst*>& pieces = inlPieces;
+      pieces.clear();
+      for (Inst* u : call->users)
+        if (u->op == Op::CallRes)
+          pieces.push(u);
+      for (Inst* u : pieces) {
+        if (hasRet)
+          replaceAllUses(u, result((u32)u->imm, u->ty));
+        removeUser(call, u);
+        u->args.clear();
+        u->dead = true;
+        irEpoch++;
+      }
+      Inst* val = hasRealUser(call) && hasRet ? result(0, call->ty) : nullptr;
+      for (Inst* a : call->args)
+        removeUser(a, call);
+      call->args.clear();
+      if (val)
+        replaceAllUses(call, val);
+      else {
+        for (Inst* u : call->users)
+          if (u->op == Op::DbgValue) {
+            for (Inst* a : u->args)
+              if (a != call)
+                removeUser(a, u);
+            u->args.reset();
+          }
+        call->users.reset();
+      }
+      call->dead = true;
+      irEpoch++;
+    };
+
+    // single-block fast path: splice directly into b at `at` (0 new blocks, 0 Br, no cfgEpoch++)
+    Inst* singleRet = nullptr;
+    if (g->blocks.n == 1) {
+      Block* g0 = g->blocks[0];
+      for (u32 k = g0->insts.n; k-- > 0;)
+        if (!g0->insts[k]->dead) {
+          if (g0->insts[k]->op == Op::Ret && g0->insts[k]->imm != RET_NEVER)
+            singleRet = g0->insts[k];
+          break;
+        }
+    }
+    if (singleRet) {
+      Block* g0 = g->blocks[0];
+      Vec<Inst*>& spliced = inlSpliced;
+      spliced.clear();
+      spliced.reserve(g0->insts.n + (f->slots.n - slotBase));
+      for (Inst* i : g0->insts) {
+        if (i->dead || i->op == Op::Arg)
+          continue;
+        Loc loc = i->loc;
+        loc.site = mapSite(loc.site);
+        if (i == singleRet) {
+          for (u32 s = slotBase; s < f->slots.n; s++) {
+            Inst* e = make(f, b, Op::SlotEnd, IT_VOID, loc);
+            e->imm = s;
+            spliced.push(e);
+          }
+          continue;
+        }
+        Inst* c = make(f, b, i->op, i->ty, loc);
+        c->size = i->size;
+        c->sign = i->sign;
+        c->vol = i->vol;
+        c->ptr = i->ptr;
+        c->tc = i->tc;
+        c->aux = i->aux;
+        c->imm = i->imm;
+        if (i->op == Op::Slot || i->op == Op::SlotEnd)
+          c->imm += slotBase;
+        if (i->op == Op::DbgValue)
+          c->imm += varBase;
+        im[i->id] = c;
+        spliced.push(c);
+      }
+      for (Inst* i : g0->insts) {
+        if (i->dead || i->op == Op::Arg || i->op == Op::Ret)
+          continue;
+        for (Inst* a : i->args)
+          addArg(im[i->id], im[a->id]);
+      }
+      u32 m = spliced.n, oldN = b->insts.n, tail = oldN - (at + 1);
+      if (m == 0) {
+        if (tail)
+          memmove(b->insts.p + at, b->insts.p + at + 1, (size_t)tail * sizeof(Inst*));
+        b->insts.n = oldN - 1;
+      } else if (m == 1) {
+        b->insts[at] = spliced[0];
+      } else {
+        b->insts.reserve(oldN - 1 + m);
+        if (tail)
+          memmove(b->insts.p + at + m, b->insts.p + at + 1, (size_t)tail * sizeof(Inst*));
+        memcpy(b->insts.p + at, spliced.p, (size_t)m * sizeof(Inst*));
+        b->insts.n = oldN - 1 + m;
+      }
+      finishCall([&](u32 k, u8) { return im[singleRet->args[k]->id]; }, true);
+      return true;
+    }
+
+    // the instructions after the call continue in a new block; g->blocks[0] merges into b
+    Block* cont = block(f);
+    for (u32 k = at + 1; k < b->insts.n; k++) {
+      b->insts[k]->bb = cont;
+      cont->insts.push(b->insts[k]);
+    }
+    b->insts.resize(at);
+    for (Block* s : b->succs) {
+      cont->succs.push(s);
+      for (Block*& p : s->preds)
+        if (p == b)
+          p = cont;
+    }
+    b->succs.clear();
+
+    Vec<Block*>& bm = inlBm;
+    bm.clear();
+    g->blocks[0]->id = 0;
+    bm.push(b);
+    for (u32 k = 1; k < g->blocks.n; k++) {
+      g->blocks[k]->id = k;
+      bm.push(block(f));
+    }
     Vec<std::pair<Block*, Inst*>>& rets = inlRets;
     rets.clear();
     for (Block* gb : g->blocks) {
       Block* nb = bm[gb->id];
       if (gb->insts.n)
-        nb->insts.reserve(gb->insts.n);
+        nb->insts.reserve(gb->id ? gb->insts.n : nb->insts.n + gb->insts.n);
       if (gb->preds.n)
         nb->preds.reserve(gb->preds.n);
       if (gb->succs.n)
@@ -373,50 +481,12 @@ struct Inliner {
       cont->insts.insert(nphi++, p);
       return p;
     };
-    Vec<Inst*>& pieces = inlPieces;
-    pieces.clear();
-    for (Inst* u : call->users)
-      if (u->op == Op::CallRes)
-        pieces.push(u);
-    for (Inst* u : pieces) {
-      if (rets.n)
-        replaceAllUses(u, result((u32)u->imm, u->ty));
-      removeUser(call, u);
-      u->args.clear();
-      u->dead = true;
-      irEpoch++;
-    }
-    Inst* val = hasRealUser(call) && rets.n ? result(0, call->ty) : nullptr;
-    for (Inst* a : call->args)
-      removeUser(a, call);
-    call->args.clear();
-    if (val)
-      replaceAllUses(call, val);
-    else {
-      for (Inst* u : call->users)
-        if (u->op == Op::DbgValue) {
-          for (Inst* a : u->args)
-            if (a != call)
-              removeUser(a, u);
-          u->args.reset();
-        }
-      call->users.reset();
-    }
-    call->dead = true;
-    irEpoch++;
-    Block* entry = bm[0];
-    if (entry->preds.n)
-      fatal("internal: inlined entry block with predecessors");
-    Inst* j = make(f, b, Op::Br, IT_VOID, call->loc);
-    j->tgt[0] = entry;
-    b->insts.push(j);
-    b->succs.push(entry);
-    entry->preds.push(b);
+    finishCall(result, rets.n != 0);
 
-    // append the copy and continuation directly to avoid O(K * nb) rebuilds
-    for (Block* c : bm) {
-      c->id = f->blocks.n;
-      f->blocks.push(c);
+    // append the remaining cloned blocks and continuation directly to avoid O(K * nb) rebuilds
+    for (u32 k = 1; k < bm.n; k++) {
+      bm[k]->id = f->blocks.n;
+      f->blocks.push(bm[k]);
     }
     cont->id = f->blocks.n;
     f->blocks.push(cont);
@@ -1189,6 +1259,13 @@ struct Inliner {
             opt.promote();
             opt.deadSlots();
             opt.simplify();
+            u64 c0 = g->cfgEpoch;
+            opt.foldBranches();
+            if (g->cfgEpoch != c0) {
+              irCleanup(g);
+              opt.changed = false;
+            }
+            opt.mergeBlocks();
             if (opt.changed)
               irCleanup(g);
           }

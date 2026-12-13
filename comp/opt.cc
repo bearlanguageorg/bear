@@ -5026,8 +5026,7 @@ void Opt::narrow(bool setZero) {
   dem.resize(f->nextId);
   if (dem.n)
     memset(dem.p, 0, dem.n);
-  // a worklist: an operand is evaluated again when a user's bits change,
-  // first all in reverse program order (popped from the back)
+  // push-based backward worklist: seeded from non-IT_W and side-effecting/trapping roots
   Vec<Inst*>& wl = scrInsts;
   wl.clear();
   Vec<u8>& queued = scrByte;
@@ -5039,52 +5038,53 @@ void Opt::narrow(bool setZero) {
   static Vec<Inst*> cands;
   cands.clear();
   auto skipLeaf = [](Op op) { return op == Op::Const || op == Op::Slot || op == Op::Global || op == Op::Func; };
+  auto pushArg = [&](Inst* a, u32 n) {
+    if (n <= demP[a->id] || a->dead || a->ty != IT_W)
+      return;
+    demP[a->id] = (u8)n;
+    if (!skipLeaf(a->op) && !queuedP[a->id]) {
+      queuedP[a->id] = 1;
+      wl.push(a);
+    }
+  };
+  auto pushUser = [&](Inst* u, u32 du) {
+    Inst** ap = u->args.p;
+    u32 na = u->args.n;
+    for (u32 k = 0; k < na; k++) {
+      Inst* a = ap[k];
+      if (a->ty == IT_W && demP[a->id] < W) {
+        u32 n = needs(u, k, du);
+        if (n > demP[a->id])
+          pushArg(a, n);
+      }
+    }
+  };
   bool hasSExt = false;
   for (Block* bb : f->blocks)
-    for (Inst* i : bb->insts)
-      if (!i->dead && i->ty == IT_W) {
-        Op op = i->op;
-        if (!skipLeaf(op)) {
-          wl.push(i);
-          queuedP[i->id] = 1;
-        }
-        if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
-          if (op == Op::SExt)
-            hasSExt = true;
-          cands.push(i);
-        }
+    for (Inst* i : bb->insts) {
+      if (i->dead)
+        continue;
+      Op op = i->op;
+      if (op == Op::DbgValue)
+        continue;
+      if (i->ty != IT_W) {
+        pushUser(i, W);
+        continue;
       }
+      if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
+        if (op == Op::SExt)
+          hasSExt = true;
+        cands.push(i);
+      }
+      if (!isPure(op) || i->vol || op == Op::Load || op == Op::VLoad || op == Op::DivS || op == Op::DivU ||
+          op == Op::RemS || op == Op::RemU)
+        pushUser(i, 0);
+    }
   auto propagate = [&]() {
     while (wl.n) {
-      Inst* i = wl.p[--wl.n];
-      queuedP[i->id] = 0;
-      u32 d = 0;
-      for (Inst* u : i->users) {
-        if (u->op == Op::DbgValue)
-          continue;
-        u32 du = u->ty == IT_W ? demP[u->id] : W;
-        Inst** ap = u->args.p;
-        u32 na = u->args.n;
-        for (u32 k = 0; k < na; k++)
-          if (ap[k] == i) {
-            u32 n = needs(u, k, du);
-            if (n > d) {
-              d = n;
-              if (d >= W)
-                break;
-            }
-          }
-        if (d >= W)
-          break;
-      }
-      if (d == demP[i->id])
-        continue;
-      demP[i->id] = (u8)d;
-      for (Inst* a : i->args)
-        if (!a->dead && a->ty == IT_W && !skipLeaf(a->op) && a->id < queued.n && !queuedP[a->id] && demP[a->id] < W) {
-          queuedP[a->id] = 1;
-          wl.push(a);
-        }
+      Inst* u = wl.p[--wl.n];
+      queuedP[u->id] = 0;
+      pushUser(u, demP[u->id]);
     }
   };
   propagate();
@@ -5149,10 +5149,7 @@ void Opt::narrow(bool setZero) {
           !btab[x->id].fitsS((u32)i->imm))
         continue;
       replace(i, x);
-      if (!skipLeaf(x->op) && !queuedP[x->id]) {
-        queuedP[x->id] = 1;
-        wl.push(x);
-      }
+      pushArg(x, demP[i->id]);
     }
     propagate();
   }
@@ -6257,12 +6254,14 @@ void Opt::tidy() {
       irCleanup(f);
     return;
   }
+  bool didAny = false;
   for (u32 round = 0; round < 4; round++) {
     bool any = false;
     auto clean = [&]() {
       if (changed) {
-        irCleanup(f);
+        irCleanup(f, false);
         any = true;
+        didAny = true;
         changed = false;
       }
     };
@@ -6276,6 +6275,8 @@ void Opt::tidy() {
     if (!changed)
       break;
   }
+  if (didAny && !f->cleanCyclic)
+    irCleanup(f, true);
 }
 
 namespace {
@@ -6766,12 +6767,14 @@ void Opt::fixpoint(bool late) {
     }
     return;
   }
+  bool didAny = false;
   for (u32 round = 0; round < 4; round++) {
     bool any = false;
-    auto clean = [&]() {
+    auto clean = [&](bool cyc = false) {
       if (changed) {
-        irCleanup(f);
+        irCleanup(f, cyc);
         any = true;
+        didAny = true;
         changed = false;
       }
     };
@@ -6783,13 +6786,13 @@ void Opt::fixpoint(bool late) {
       foldTableLookups(*this);
     foldBranches();
     if (f->cfgEpoch != c1) {
-      clean();
+      clean(true);
       c1 = f->cfgEpoch;
     }
     mergeBlocks();
     forward();
     if (f->cfgEpoch != c1)
-      clean();
+      clean(true);
     cse();
     hoistCommon();
     sinkCommon();
@@ -6806,7 +6809,7 @@ void Opt::fixpoint(bool late) {
     mergeConditions();
     ifConvert();
     if (f->cfgEpoch != c4)
-      clean();
+      clean(true);
     narrow(false);
     narrowLoads();
     clean();
@@ -6814,6 +6817,8 @@ void Opt::fixpoint(bool late) {
     if (!changed)
       break;
   }
+  if (didAny && !f->cleanCyclic)
+    irCleanup(f, true);
 }
 
 // Factors common constant left-shifts and groups unshifted terms in integer Add

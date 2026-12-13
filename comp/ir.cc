@@ -128,7 +128,7 @@ static const char* opNames[] = {
     "asm",
 };
 
-static_assert(countof(opNames) == (u32)Op::Asm + 1, "opNames out of sync with Op");
+static_assert(countof(opNames) == (u32)Op::COUNT, "opNames out of sync with Op");
 
 const char* opName(Op o) { return opNames[(int)o]; }
 
@@ -487,35 +487,6 @@ void clearDbg(Inst* u) {
   u->args.clear();
 }
 
-bool isPure(Op o) {
-  switch (o) {
-  case Op::Store:
-  case Op::Call:
-  case Op::CallInd:
-  case Op::Syscall:
-  case Op::Br:
-  case Op::CondBr:
-  case Op::Ret:
-  case Op::DbgValue:
-  case Op::Switch:
-  case Op::JumpTable:
-  case Op::CountSet:
-  case Op::CountBr:
-  case Op::VLen:
-  case Op::VStore:
-  case Op::VLoaded:
-  case Op::Prefetch:
-  case Op::BuildError:
-  case Op::SlotEnd:
-  case Op::Bsp:
-  case Op::MemCopy:
-  case Op::MemSet:
-  case Op::Asm:
-    return false;
-  default: return true;
-  }
-}
-
 static bool isPtrRoot(Inst* p) {
   return p->op == Op::Slot || p->op == Op::Global || p->op == Op::Arg;
 }
@@ -564,7 +535,6 @@ bool addrRange(Inst* a, u32 sz, Inst*& base, i64& lo, i64& hi) {
   }
   return false;
 }
-
 bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv)(Inst*, void*), void* ctx, u8 cs, u8 cl) {
   Inst *os = addrObject(s), *ol = addrObject(l);
   if (readOnlyObject(M, ol))
@@ -722,27 +692,29 @@ void cutUnreachable(IRFunc* f) {
         removeEdge(f, b, b->succs[0]);
 }
 
-void irCleanup(IRFunc* f) {
+void irCleanup(IRFunc* f, bool cyclicDce) {
   bool cfgSame = f->cleanCfgEpoch == f->cfgEpoch && f->cleanBlocks == f->blocks.n;
-  if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId)
+  if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId && (!cyclicDce || f->cleanCyclic))
     return;
   if (cfgSame) {
     bool hasPhi = false;
-    for (Block* b : f->blocks) {
-      Inst** ip = b->insts.p;
-      u32 ni = b->insts.n;
-      for (u32 idx = 0; idx < ni; idx++) {
-        Inst* i = ip[idx];
-        if (i->dead)
-          continue;
-        if (i->op == Op::Phi)
-          hasPhi = true;
-        break;
+    if (cyclicDce) {
+      for (Block* b : f->blocks) {
+        Inst** ip = b->insts.p;
+        u32 ni = b->insts.n;
+        for (u32 idx = 0; idx < ni; idx++) {
+          Inst* i = ip[idx];
+          if (i->dead)
+            continue;
+          if (i->op == Op::Phi)
+            hasPhi = true;
+          break;
+        }
+        if (hasPhi)
+          break;
       }
-      if (hasPhi)
-        break;
     }
-    if (!hasPhi) {
+    if (!hasPhi || !cyclicDce) {
       auto hasRealUser = [](Inst* i) {
         Inst** up = i->users.p;
         u32 nu = i->users.n;
@@ -867,6 +839,7 @@ void irCleanup(IRFunc* f) {
       f->cleanCfgEpoch = f->cfgEpoch;
       f->cleanBlocks = f->blocks.n;
       f->cleanNext = f->nextId;
+      f->cleanCyclic = cyclicDce;
       return;
     }
   }
@@ -876,7 +849,7 @@ void irCleanup(IRFunc* f) {
         f->blocks[0]->reachable = true;
         f->blocks[0]->id = 0;
       }
-      if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
+      if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId && (!cyclicDce || f->cleanCyclic)) {
         f->cleanCfgEpoch = f->cfgEpoch;
         return;
       }
@@ -1078,6 +1051,7 @@ void irCleanup(IRFunc* f) {
     f->cleanCfgEpoch = f->cfgEpoch;
     f->cleanBlocks = f->blocks.n;
     f->cleanNext = f->nextId;
+    f->cleanCyclic = true;
     trimVec(wl, 65536);
     if (live.cap > 65536) {
       live.reset();
@@ -1127,6 +1101,7 @@ void irCleanup(IRFunc* f) {
     f->cleanCfgEpoch = f->cfgEpoch;
     f->cleanBlocks = f->blocks.n;
     f->cleanNext = f->nextId;
+    f->cleanCyclic = true;
     trimVec(wl, 65536);
     if (live.cap > 65536) {
       live.reset();
@@ -1227,6 +1202,7 @@ void irCleanup(IRFunc* f) {
   f->cleanCfgEpoch = f->cfgEpoch;
   f->cleanBlocks = f->blocks.n;
   f->cleanNext = f->nextId;
+  f->cleanCyclic = true;
   trimVec(wl, 65536);
   if (live.cap > 65536) {
     live.reset();
