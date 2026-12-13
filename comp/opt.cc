@@ -453,7 +453,7 @@ bool Opt::foldMaskedCmp(Inst* i) {
 // Exact divisibility test x % c == 0 / != 0 via modular inverse
 // (Granlund and Montgomery, PLDI 1994, sec. 9)
 bool Opt::foldRemZero(Inst* i) {
-  if (expanded || !M.level || M.size >= 2 || !(M.features & FT_MUL))
+  if (expanded || !M.level)
     return false;
   Inst* rem = nullptr;
   if (i->op == Op::CondBr) {
@@ -474,22 +474,16 @@ bool Opt::foldRemZero(Inst* i) {
   if (i->op != Op::CondBr && i->imm && rem->imm != 32 && M.wordBits != 32)
     return false;
   u32 w = rem->imm == 32 ? 32u : M.wordBits;
-  u64 maskW = w >= 64 ? ~0ull : (1ull << w) - 1;
+  u64 maskW = lowMask(w);
   u64 c = (u64)rem->args[1]->imm & maskW;
-  if (!c)
-    return false;
   bool sign = rem->op == Op::RemS;
   bool negd = sign && (c >> (w - 1) & 1);
   u64 d = negd ? (0 - c) & maskW : c;
-  if (d <= 1 || !(d & (d - 1)))
+  if (d <= 1)
     return false;
-  u32 k = (u32)__builtin_ctzll(d);
-  u64 dodd = d >> k, inv = 1;
-  for (u32 s = 0; s < 6; s++)
-    inv *= 2 - dodd * inv;
-  inv &= maskW;
-  u64 q = sign ? ((1ull << (w - 1)) - 1) / d : maskW / d;
-  u64 bound = sign ? 2 * q : q;
+  bool power = !(d & (d - 1));
+  if (!power && (M.size >= 2 || !(M.features & FT_MUL)))
+    return false;
   u32 at = 0;
   while (i->bb->insts[at] != i)
     at++;
@@ -503,7 +497,26 @@ bool Opt::foldRemZero(Inst* i) {
     return r;
   };
   auto kc = [&](u64 v) { return ins(Op::Const, nullptr, nullptr, canonW((i64)v, M.wordBits)); };
-  Inst* val = ins(Op::Mul, rem->args[0], kc(inv));
+  // The low bits test divisibility even for a negative dividend.
+  if (power) {
+    setArg(i, i->args[0] == rem ? 0 : 1, ins(Op::And, rem->args[0], kc(d - 1)));
+    kill(rem);
+    return true;
+  }
+  Inst* x = rem->args[0];
+  if (w == 64 && (M.features & FT_CMP32) && d <= lowMask(32 - sign) &&
+      (sign ? signWidth(x) : width(x)) <= 32) {
+    w = 32;
+    maskW = lowMask(w);
+  }
+  u32 k = (u32)__builtin_ctzll(d);
+  u64 dodd = d >> k, inv = 1;
+  for (u32 s = 0; s < 6; s++)
+    inv *= 2 - dodd * inv;
+  inv &= maskW;
+  u64 q = sign ? ((1ull << (w - 1)) - 1) / d : maskW / d;
+  u64 bound = sign ? 2 * q : q;
+  Inst* val = ins(Op::Mul, x, kc(inv));
   if (sign)
     val = ins(Op::Add, val, kc((q << k) & maskW));
   if (k)

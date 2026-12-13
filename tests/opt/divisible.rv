@@ -1,0 +1,51 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// modes: soft
+// ir-target: x86-64
+// ir: = leu32
+// ir: = rotr32
+// ir: = rotr64
+// ir: = and
+// ir-not: = mulhu
+// ir-not: = shra
+// A remainder used only for a zero test, including negative multiples
+// and the endpoints of the signed and unsigned quotient intervals.
+
+pub fn bool three(i32 x) {
+    x % 3 == 0
+}
+
+pub fn bool leftover(i32 x) {
+    x % -12 != 0
+}
+
+pub fn bool eight(i64 x) {
+    x % -8 == 0
+}
+
+pub fn bool five(i64 x) {
+    x % 5 == 0
+}
+
+pub fn bool ten(u64 x) {
+    x % 10 == 0
+}
+
+fn isize main() {
+    fn bool(i32) a = three, b = leftover;
+    fn bool(i64) c = eight, d = five;
+    fn bool(u64) e = ten;
+
+    if (!a(-2147483646) || !a(2147483646) || a(-2147483647 - 1) || a(2147483647))
+        return 1;
+    if (b(-2147483640) || b(2147483640) || !b(-6) || !b(1))
+        return 2;
+    if (!c(-9223372036854775807 - 1) || c(-7) || !c(0) || c(1))
+        return 3;
+    if (!d(-9223372036854775805) || !d(9223372036854775805) || d(-1) || d(0x100000000))
+        return 4;
+    if (!e(18446744073709551610) || e(0xffffffffffffffff) || !e(0) || e(5))
+        return 5;
+    42
+}
