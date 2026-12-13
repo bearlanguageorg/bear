@@ -129,6 +129,7 @@ static const char* names[] = {
     "punpcklwd",
     "punpcklqdq",
     "punpckldq",
+    "punpckhbw",
     "pfadd",
     "pfsub",
     "pfmul",
@@ -825,6 +826,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PUNPCKLWD:
   case PUNPCKLQDQ:
   case PUNPCKLDQ:
+  case PUNPCKHBW:
   case PSLLW:
   case PSRLW:
   case PSRAW:
@@ -1040,8 +1042,7 @@ u32 X86::vecAux() const {
     return X_MMX;
   if (ext & EXT_AVX512)
     return X_EVEX | 3u << X_LANE;
-  return ext & EXT_AVX2 ? (u32)X_VEX : ext & EXT_AVX ? X_VEX | X_V128
-                                                     : 0u;
+  return ext & (EXT_AVX | EXT_AVX2) ? (u32)X_VEX : 0u;
 }
 
 static bool vecCommutOp(u16 op) {
@@ -1256,7 +1257,7 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
 }
 
 bool X86::fullCopy(const MInst& m) {
-  return !m.imm && m.op == MOVDQA && m.aux == vecAux();
+  return !m.imm && m.op == MOVDQA && (m.aux & ~(u32)X_FLT) == vecAux();
 }
 
 // vector units beyond the SSE2 baseline: SSSE3 (pshufb splats), SSE4.1
@@ -1344,6 +1345,7 @@ bool X86::enableExt64(std::string_view name) {
     }
     if (ext & EXT_SSE42)
       features |= FT_CRC32C;
+    vec.fpBytes = (ext & EXT_AVX) && !(ext & EXT_AVX2) ? 32 : 0;
     return true;
   }
   // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
@@ -1353,6 +1355,7 @@ bool X86::enableExt64(std::string_view name) {
     features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
     ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 64;
+    vec.fpBytes = 0;
     vec.partial = true;
     vec.slp = true;
     vec.regs = 32;
@@ -1370,6 +1373,7 @@ bool X86::enableExt64(std::string_view name) {
     features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 32;
+    vec.fpBytes = 0;
     vec.caps[1] &= ~VC_EXTRACT;
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
@@ -1385,6 +1389,7 @@ bool X86::enableExt64(std::string_view name) {
                                                                                          : EXT_3DNOW | EXT_3DNOWEXT);
     features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
     vec.bytes = 8;
+    vec.fpBytes = 0;
     vec.reverse = false;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
@@ -2816,10 +2821,17 @@ struct X64Emitter : Emitter {
     case PUNPCKLBW:
     case PUNPCKLWD:
     case PUNPCKLQDQ:
-    case PUNPCKLDQ: {
+    case PUNPCKLDQ:
+    case PUNPCKHBW: {
       static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xDA, 0xDE, 0xEA, 0xEE, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
-                              0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x60, 0x61, 0x6C, 0x62};
+                              0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x60, 0x61, 0x6C, 0x62, 0x68};
       u32 k = m.op - PADDB;
+      if ((m.aux & X_FLT) && (m.aux & X_VEX) && (m.op == PAND || m.op == POR || m.op == PXOR)) {
+        u8 fop = m.op == PAND ? 0x54 : m.op == POR ? 0x56
+                                                   : 0x57;
+        vx(m, 0, 1, fop, r0, r1, r2, m.aux & X_MEM, m.imm);
+        break;
+      }
       vx(m, m.op >= ADDPS && m.op <= MAXPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
       break;
     }
@@ -2897,12 +2909,20 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     case MOVQ_XG: vx(m, 0x66, 1, 0x6E, r0, 0, r1, false); break;
-    case VZERO: vx(m, 0x66, 1, 0xEF, r0, r0, r0, false); break;
+    case VZERO:
+      if ((m.aux & X_FLT) && (m.aux & X_VEX))
+        vx(m, 0, 1, 0x57, r0, r0, r0, false);
+      else
+        vx(m, 0x66, 1, 0xEF, r0, r0, r0, false);
+      break;
     // EVEX compares write masks: all ones by vpternlogd 0xff instead
     case VONES:
       if (m.aux & X_EVEX) {
         vx(m, 0x66, 3, 0x25, r0, r0, r0, false);
         b8(0xFF);
+      } else if ((m.aux & X_FLT) && (m.aux & X_VEX)) {
+        vx(m, 0, 1, 0xC2, r0, r0, r0, false);
+        b8(0x0B);
       } else
         vx(m, 0x66, 1, 0x76, r0, r0, r0, false);
       break;
@@ -2927,7 +2947,12 @@ struct X64Emitter : Emitter {
       break;
     case PCMPEQB:
     case PCMPEQW: vx(m, 0x66, 1, m.op == PCMPEQB ? 0x74 : 0x75, r0, r1, r2, false); break;
-    case PMOVMSKB: vx(m, 0x66, 1, 0xD7, r0, 0, r1, false); break;
+    case PMOVMSKB:
+      if ((m.aux & X_FLT) && (m.aux & X_VEX))
+        vx(m, (m.aux >> X_LANE & 3) == 3 ? 0x66 : 0, 1, 0x50, r0, 0, r1, false);
+      else
+        vx(m, 0x66, 1, 0xD7, r0, 0, r1, false);
+      break;
     case PSHUFB:
     case PCMPEQQ: vx(m, 0x66, 2, m.op == PSHUFB ? 0x00 : 0x29, r0, r1, r2, false); break;
     case PTEST: vx(m, 0x66, 2, 0x17, r0, 0, r1, false); break;
@@ -3017,13 +3042,13 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     case VPERM2I128:
-      vx(m, 0x66, 3, 0x46, r0, r1, r2, false);
+      vx(m, 0x66, 3, (m.aux & X_FLT) ? 0x06 : 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
       break;
     case VEXTRACTI128: {
       MInst e = m;
       e.aux &= ~(u32)X_W;
-      vx(e, 0x66, 3, 0x39, r1, 0, r0, false);
+      vx(e, 0x66, 3, (m.aux & X_FLT) ? 0x19 : 0x39, r1, 0, r0, false);
       b8(m.imm ? (u32)m.imm : 1u);
       break;
     }
@@ -3153,7 +3178,12 @@ struct X64Emitter : Emitter {
       vx(e, 0xF2, 1, 0x93, r0, 0, 2, false);
       break;
     }
-    case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
+    case PANDN:
+      if ((m.aux & X_FLT) && (m.aux & X_VEX))
+        vx(m, 0, 1, 0x55, r0, r1, r2, false);
+      else
+        vx(m, 0x66, 1, 0xDF, r0, r1, r2, false);
+      break;
     case VPTERNLOG:
       vx(m, 0x66, 3, 0x25, r0, r2, m.r[3], false);
       b8((u32)m.imm);
@@ -3298,9 +3328,13 @@ struct X64Emitter : Emitter {
       b32(0);
       break;
     case P_CALLR:
-      rex(false, 0, r0);
-      b8(0xFF);
-      modrr(2, r0);
+      if (m.msize)
+        rm(0, false, {0xFF}, 2, r0, m.imm);
+      else {
+        rex(false, 0, r0);
+        b8(0xFF);
+        modrr(2, r0);
+      }
       if (m32)
         callEnd(m);
       break;

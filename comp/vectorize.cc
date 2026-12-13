@@ -457,6 +457,7 @@ struct Vectorizer : VecBase {
   // the vector type of x's lanes: the loop's, integers of mixed loops in
   // integer lanes of its width
   u8 vty(Inst* x) const { return mixed && !isFloatTy(x->ty) ? laneType(S) : lane; }
+  u32 vbytes() const { return !mixed && isVecFloat(lane) && U.fpBytes ? (u32)U.fpBytes : U.bytes; }
   static bool anyCmp(Op o) { return isCmp(o) || isFCmp(o); }
   // float lanes of a unit with dot products only (VC_DOT): float sums of
   // lane products or lanes, each vector's VDot added to a scalar
@@ -1070,7 +1071,7 @@ struct Vectorizer : VecBase {
   static u8 laneType(u32 bytes) { return bytes == 1 ? (u8)IT_V8 : bytes == 2 ? (u8)IT_V16
                                                               : bytes == 4   ? (u8)IT_V32
                                                                              : (u8)IT_V64; }
-  bool lanesFit(u32 bytes) { return U.bytes == 0 || U.bytes >= 2 * bytes; }
+  bool lanesFit(u32 bytes) { return vbytes() == 0 || vbytes() >= 2 * bytes; }
   // the lane ops of the body under lane type lane
   bool opsFit() {
     if (!U.caps[lane - IT_V8])
@@ -1461,7 +1462,7 @@ struct Vectorizer : VecBase {
   // fields of sz bytes into lanes of S: floats as they are, integers extended
   // (signed ones placed at the lanes' top and shifted back) or truncated
   bool permFits(const Group& g) {
-    if (!U.perm || !U.bytes || S > U.perm || g.sz > S || mixed)
+    if (!U.perm || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
       return false;
     if (g.store && window(g) < U.perm && !U.permPart)
       return false;
@@ -2275,7 +2276,7 @@ struct Vectorizer : VecBase {
     return n;
   }
   bool profitable() {
-    u64 sc = 2, vc = 2, L = (U.bytes ? U.bytes : 16) / S, K = rolled;
+    u64 sc = 2, vc = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
       if (dbg(x) || x->op == Op::Const || x->op == Op::Br || (x->op == Op::Phi && x->bb == H) || x == inc || x == cmp ||
           x->op == Op::CondBr)
@@ -2397,7 +2398,7 @@ struct Vectorizer : VecBase {
   }
   // The last iteration of a descending vector touches its lowest address.
   Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off) {
-    return addr(b, m, idx, m.rev ? off + U.bytes / S - 1 : off);
+    return addr(b, m, idx, m.rev ? off + vbytes() / S - 1 : off);
   }
   const Mem* find(Inst* x) {
     for (const Mem& m : mem)
@@ -3213,7 +3214,7 @@ struct Vectorizer : VecBase {
 
   // VLoad and VStore aux 2: an access aligned by the checks (narrower elements
   // to their bytes, where the unit needs it)
-  u32 aligned(const Mem& m) { return U.align >= U.bytes && !unal && m.st == 1 && (m.sz == S || !U.alignOpt) ? 2 : 0; }
+  u32 aligned(const Mem& m) { return U.align >= vbytes() && !unal && m.st == 1 && (m.sz == S || !U.alignOpt) ? 2 : 0; }
   // the access of a load's vector: its own, a group's structures
   Mem streamOf(u32 j) {
     if (grp[j] == ~0u)
@@ -3298,7 +3299,7 @@ struct Vectorizer : VecBase {
     }
     if (s->at == a)
       return s->v;
-    Inst* hi = make(b, Op::VLoad, ty, make(b, Op::Add, IT_W, a, k(b, U.bytes - 1)), vl);
+    Inst* hi = make(b, Op::VLoad, ty, make(b, Op::Add, IT_W, a, k(b, vbytes() - 1)), vl);
     hi->size = (u8)laneBytes(ty);
     hi->aux = 3;
     hi->tc = tc;
@@ -3331,7 +3332,7 @@ struct Vectorizer : VecBase {
   // stored to a stack slot and loaded back one by one
   Inst* lanes(Block* b, const Red& r) {
     if (isFloat(r) && (caps() & VC_RED)) {
-      Inst* s = make(b, Op::VRed, r.phi->ty, r.acc, k(b, U.bytes / S));
+      Inst* s = make(b, Op::VRed, r.phi->ty, r.acc, k(b, vbytes() / S));
       s->imm = (i64)Op::FAdd;
       return s;
     }
@@ -3339,15 +3340,15 @@ struct Vectorizer : VecBase {
   }
   Inst* lanes(Block* b, Inst* acc, Op comb, bool exact = true) {
     if (!isVecFloat(lane) && comb == Op::Add && (caps() & VC_RED)) {
-      Inst* s = make(b, Op::VRed, IT_W, acc, k(b, U.bytes / S));
+      Inst* s = make(b, Op::VRed, IT_W, acc, k(b, vbytes() / S));
       s->imm = (i64)Op::Add;
       s->aux = exact ? 1 : 0;
       return s;
     }
-    u32 n = U.bytes / S;
+    u32 n = vbytes() / S;
     Inst* s = make(b, Op::Slot, IT_W);
     s->imm = f->slots.n;
-    f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
+    f->slots.push(Slot{vbytes(), U.align > 16 ? U.align : 16});
     Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
     st->size = (u8)S;
     Inst* v = nullptr;
@@ -3441,10 +3442,10 @@ struct Vectorizer : VecBase {
       u32 pos = (u32)((mem[mi].disp - g.start) / g.sz);
       u32 np = U.unpack && g.seg && g.sz < S && !isVecFloat(lane) && !loadAfterStore(mi) ? S / g.sz : 1;
       if (np > 1 && curCopies >= np && curCopies % np == 0) {
-        u32 part = (u32)(off / (U.bytes / S)) % np;
+        u32 part = (u32)(off / (vbytes() / S)) % np;
         if (!part) {
           if (x == g.first) {
-            g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, U.bytes / g.sz));
+            g.v = make(b, Op::VLoad, laneType(g.sz), saddr(b, g.base, g.st * g.sz, g.start, idx, off), k(b, vbytes() / g.sz));
             g.v->size = (u8)g.sz;
             g.v->imm = g.st;
             g.v->tc = groupTc(grp[mi]);
@@ -3575,10 +3576,10 @@ struct Vectorizer : VecBase {
   // weighted horizontal sum of fixed-width accumulator acc: sum_j w[j] * acc[j]
   // where w[j] = L - j (post-update) or L - 1 - j (pre-update)
   Inst* weightedLanes(Block* b, Inst* acc, bool pre) {
-    u32 n = U.bytes / S;
+    u32 n = vbytes() / S;
     if (caps() & VC_MUL) {
       Vec<u8> data;
-      data.reserve(U.bytes);
+      data.reserve(vbytes());
       for (u32 j = 0; j < n; j++) {
         u64 val = pre ? (u64)(n - 1 - j) : (u64)(n - j);
         for (u32 k = 0; k < S; k++)
@@ -3589,7 +3590,7 @@ struct Vectorizer : VecBase {
     }
     Inst* s = make(b, Op::Slot, IT_W);
     s->imm = f->slots.n;
-    f->slots.push(Slot{U.bytes, U.align > 16 ? U.align : 16});
+    f->slots.push(Slot{vbytes(), U.align > 16 ? U.align : 16});
     Inst* st = make(b, Op::VStore, IT_VOID, s, acc, k(b, n));
     st->size = (u8)S;
     Inst* v = nullptr;
@@ -3608,10 +3609,10 @@ struct Vectorizer : VecBase {
   // i0 + j: constants j (i0 + j for a constant i0) loaded from .rodata,
   // plus i0 (with peeling the counter a); their steps a * lanes
   void inductions(Inst* a) {
-    u32 L = U.bytes / S;
+    u32 L = vbytes() / S;
     i64 c = a->op == Op::Const ? a->imm : 0;
     Vec<u8> data;
-    data.reserve(U.bytes);
+    data.reserve(vbytes());
     for (u32 j = 0; j < L; j++) {
       u64 val = (u64)c + j;
       for (u32 b = 0; b < S; b++)
@@ -3714,9 +3715,9 @@ struct Vectorizer : VecBase {
           const Mem& m = mem[j];
           if (np > 1 && curCopies >= np && curCopies % np == 0) {
             // unpacked: a whole vector at the first of np vectors, a part each
-            u32 part = (u32)(off / (U.bytes / S)) % np;
+            u32 part = (u32)(off / (vbytes() / S)) % np;
             if (!part) {
-              Inst* w = vload(b, m, addr(b, m, idx, off), k(b, U.bytes / m.sz), laneType(m.sz));
+              Inst* w = vload(b, m, addr(b, m, idx, off), k(b, vbytes() / m.sz), laneType(m.sz));
               if (w->op == Op::VLoad) {
                 w->size = (u8)m.sz;
                 w->aux = aligned(m);
@@ -3845,7 +3846,7 @@ struct Vectorizer : VecBase {
   // exit and i the index there. Scalable units: one whole vector (copies 1)
   // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
   void loop(Block*& cur, Inst*& i, u32 copies, Inst* start) {
-    u32 lanes = U.bytes / S;
+    u32 lanes = vbytes() / S;
     bool whole = copies && !U.bytes;
     u32 step = copies * lanes;
     bool fixed = copies && U.bytes && !(step & (step - 1)) && step >= 2;
@@ -3892,7 +3893,7 @@ struct Vectorizer : VecBase {
       if (!s.live || !s.carry)
         continue;
       s.prev = s.phi = make(b, Op::Phi, s.ty);
-      s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, U.bytes / laneBytes(s.ty)));
+      s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, vbytes() / laneBytes(s.ty)));
       s.init->size = (u8)laneBytes(s.ty);
       s.init->aux = 3;
       if (s.m.op)
@@ -4130,13 +4131,13 @@ struct Vectorizer : VecBase {
   // masked 64-byte ZMM stores stall on short tails; keep masked partial tail
   // for read-only / scalable loops
   bool usePartial() const {
-    return !reverse && U.partial && (!U.bytes || (!reds.n && !(U.bytes >= 64 && hasStores() && S >= 4))) && !anyPerm();
+    return !reverse && U.partial && (!vbytes() || (!reds.n && !(vbytes() >= 64 && hasStores() && S >= 4))) && !anyPerm();
   }
   // single half-width (256-bit YMM) epilogue step for wide AVX-512 store loops
   bool useHalf() const {
-    if (!(U.bytes >= 64 && !reverse && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
+    if (!(vbytes() >= 64 && !reverse && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
       return false;
-    if (U.bytes / S < 4)
+    if (vbytes() / S < 4)
       return false;
     for (const Mem& m : mem) {
       Inst* v = m.op->op == Op::Store ? m.op->args[1] : m.op;
@@ -4190,7 +4191,7 @@ struct Vectorizer : VecBase {
           }
         }
       }
-      u32 lanes = U.bytes / S;
+      u32 lanes = vbytes() / S;
       bool peeled = false;
       auto emitStep = [&](u32 copies) {
         u32 step = copies * lanes;
@@ -4243,7 +4244,7 @@ struct Vectorizer : VecBase {
         i = e;
         cur = exit;
       };
-      u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      u32 unroll = vbytes() >= 64 && !reds.n && S >= 4 ? 2 : 4;
       if (useHalf() && !nested && !pl && !knownTrips) {
         u32 sm = ~0u;
         for (u32 j = 0; j < mem.n; j++)
@@ -4254,7 +4255,7 @@ struct Vectorizer : VecBase {
         if (sm != ~0u) {
           Block *t = block(), *exit = block();
           Inst* a = addr(cur, mem[sm], i);
-          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, U.bytes - 1)), k(cur, U.bytes / 2));
+          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, vbytes() - 1)), k(cur, vbytes() / 2));
           Inst* cond = make(cur, Op::And, IT_W, fits(cur, i, lanes / 2, true), half);
           condbr(cur, cond, t, exit);
           curCopies = 0;
@@ -4312,7 +4313,7 @@ struct Vectorizer : VecBase {
           Inst* sp = lanes(cur, r.acc, Op::Add, false);
           Inst* sw = weightedLanes(cur, reds[r.dep].acc, r.pre);
           Inst* ta = make(cur, Op::Mul, IT_W, total, reds[r.dep].wide);
-          Inst* tp = make(cur, Op::Mul, IT_W, sp, k(cur, U.bytes / S));
+          Inst* tp = make(cur, Op::Mul, IT_W, sp, k(cur, vbytes() / S));
           v = make(cur, Op::Add, IT_W, make(cur, Op::Add, IT_W, r.wide, ta), make(cur, Op::Add, IT_W, tp, sw));
         } else if (flushAt) {
           v = r.wide;
@@ -4360,7 +4361,7 @@ struct Vectorizer : VecBase {
     emask.resize(eoff.back());
     sval.resize(mem.n);
     // partial vectors (or exact-multiple half-width tails) leave directly to X
-    bool halfExact = !tail && useHalf() && rolled % (U.bytes / S / 2) == 0;
+    bool halfExact = !tail && useHalf() && rolled % (vbytes() / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
@@ -4500,7 +4501,7 @@ struct Vectorizer : VecBase {
       Inst* m = make(H, Op::And, IT_W, addr(H, mem[peel], iv), k(H, U.align - 1));
       condbr(H, make(H, Op::Eq, IT_W, m, want), D, H2);
       Block* Q = ra ? block() : G;
-      condbr(D, fits(D, iv, U.bytes / S), Q, H2);
+      condbr(D, fits(D, iv, vbytes() / S), Q, H2);
       if (ra)
         condbr(Q, soft, GU, G);
     } else if (!ordered) {

@@ -1239,8 +1239,31 @@ void ISel::memOperands(Block* b) {
     if (s->op != Op::Store || s->vol)
       continue;
     Inst* u = s->args[1];
-    if (u->bb != b || folded[u->id] || (bitIdx.n && bitIdx[u->id]) || realUsers(u) != 1 || takenApart(u) || condUser(u))
+    if (u->bb != b || folded[u->id] || (bitIdx.n && bitIdx[u->id]) || takenApart(u) || condUser(u))
       continue;
+    u32 ru = realUsers(u);
+    if (ru != 1) {
+      if (ru != 2 || !rmwFlags() || s->size != M.wordBits / 8)
+        continue;
+      Inst* t = b->term();
+      if (!t || t->op != Op::CondBr)
+        continue;
+      Inst* c = t->args[0];
+      if (c->bb != b || folded[c->id] != F_COND || (c->op != Op::Eq && c->op != Op::Ne) || c->imm ||
+          realUsers(c) != 1 || !((c->args[0] == u && isC(c->args[1]) && !c->args[1]->imm) || (c->args[1] == u && isC(c->args[0]) && !c->args[0]->imm)))
+        continue;
+      bool ok = true;
+      for (u32 k = at[s->id] + 1; k + 1 < b->insts.n; k++) {
+        Inst* w = b->insts[k];
+        if (!w->dead && w->op != Op::DbgValue && w->op != Op::Const && w != c)
+          ok = false;
+      }
+      for (Block* su : b->succs)
+        if (su->insts.n && su->insts[0]->op == Op::Phi)
+          ok = false;
+      if (!ok)
+        continue;
+    }
     for (Inst* l : u->args)
       if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
         folded[l->id] = folded[u->id] = F_RMW;

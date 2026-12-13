@@ -2837,7 +2837,7 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
   v0->tc = tc;
   v0->aux = aux;
   addArg(v0, A);
-  Inst* vl = isVecTy(ty) ? constBefore(v0, M.vec.bytes / sz, IT_W) : nullptr;
+  Inst* vl = isVecTy(ty) ? constBefore(v0, M.vec.width(ty) / sz, IT_W) : nullptr;
   if (vl)
     addArg(v0, vl);
   Repair r(*this, ty);
@@ -3309,7 +3309,7 @@ bool Opt::promoteLoop(Loop& L) {
     // A full private slot can carry a vector across either arm of an unswitched loop.
     // Writing its original value on paths without a store is unobservable.
     if (vectors) {
-      u32 bytes = M.vec.bytes;
+      u32 bytes = M.vec.width(p.ty);
       if (!bytes || X->op != Op::Slot || !privateObject(X) || f->slots[X->imm].size != bytes || p.sz != laneBytes(p.ty))
         continue;
       bool ok = true, reads = false;

@@ -303,6 +303,8 @@ struct ISel {
   // as LLVM's SelectionDAGISel::IsLegalToFold and X86DAGToDAGISel::
   // foldLoadStoreIntoMemOperand decide it. ---
   virtual bool hasMemOps() { return false; }
+  // whether RMW instructions set the zero flag for an immediately following branch
+  virtual bool rmwFlags() { return false; }
   // whether u's instruction reads its operand l from memory (target forms)
   virtual bool memSource(Inst* u, Inst* l) { return false; }
   // whether store s of u, an operation of l loaded from s's address, is one

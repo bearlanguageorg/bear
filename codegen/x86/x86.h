@@ -211,6 +211,7 @@ enum Op : u16 {
   PUNPCKLWD,
   PUNPCKLQDQ,
   PUNPCKLDQ,
+  PUNPCKHBW,
   PFADD,
   PFSUB,
   PFMUL,
@@ -555,15 +556,15 @@ struct X86 : Target {
   // x87 values spill as 80 bits: intermediates may lie outside the double
   // range; vectors whole, aligned as the ABI's stack (16 bytes) at most,
   // through unaligned moves
-  u32 spillSize(u8 cls) override { return cls == RC_VEC ? vec.bytes : m32 && cls == RC_INT ? 4
-                                                                  : m32 && cls == RC_X87   ? 16
-                                                                                           : 8; }
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? vec.maxBytes() : m32 && cls == RC_INT ? 4
+                                                                       : m32 && cls == RC_X87   ? 16
+                                                                                                : 8; }
   u32 spillAlign(u8 cls) override { return spillSize(cls) < 16 ? spillSize(cls) : 16; }
   bool vecSpills() override { return true; }
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
-  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
+  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKHBW) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
     if (m.nd == 1 && !m.nu &&

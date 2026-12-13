@@ -679,6 +679,7 @@ struct AddrModes {
 // a target's vector unit, for the loop vectorizer
 struct VecUnit {
   u32 bytes = 0;             // vector size, 0 for scalable (lanes known at run time)
+  u8 fpBytes = 0;            // float vector size when wider than bytes (AVX without AVX2), 0 = bytes
   bool partial = false;      // VLen: a last vector of fewer lanes, no scalar remainder
   bool ff = false;           // first-faulting loads (VLoad aux 1, VLoaded)
   bool exact = false;        // VLen is min(rem, lanes) exactly (a step of whole vectors is VLanes)
@@ -701,6 +702,8 @@ struct VecUnit {
   bool slp = false;          // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;      // VPerm reads a constant control from memory (no register)
   bool earlyUnroll = false;  // unroll fixed-width EarlyExit loops 4x
+  u32 width(u8 ty) const { return isVecFloat(ty) && fpBytes ? (u32)fpBytes : bytes; }
+  u32 maxBytes() const { return fpBytes > bytes ? (u32)fpBytes : bytes; }
 };
 
 // costs of a target's instructions that the generic passes weigh (codegen's
