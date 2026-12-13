@@ -278,6 +278,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
   (the rx2660: 2 sockets x 2 cores x 2 threads; pin a benchmark to a core
   whose sibling thread stays idle). Only single-core machines (the Atom
   Z550: one core, two threads) run one thing at a time.
+- Prefer fast online target hardware over slow QEMU TCG whenever a real
+  machine for that architecture is reachable (e.g. the rx2660 for `ia64`,
+  the SpacemiT K3 for `rv64`): run target test suites and verification on
+  the online hardware (`REMOTE=user@host`) rather than waiting on QEMU TCG
+  emulation, falling back to QEMU only when no hardware is online.
 - Commit each major step to the local git repository (never push unless
   asked) and update README.md in the same step. Commit messages end with
   the `Co-Authored-By:` trailer of the agent.
