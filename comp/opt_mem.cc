@@ -961,8 +961,13 @@ bool Opt::forwards(Inst* l, Inst* s) {
   if (l->op != Op::Load || s->op != Op::Store)
     return false;
   if (s->size == l->size && sameAddr(s->args[0], l->args[0])) {
-    if (isFloatTy(l->ty) || isFloatTy(v->ty))
-      return l->ty == v->ty;
+    if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
+      if (l->ty == v->ty)
+        return true;
+      u8 fty = isFloatTy(l->ty) ? l->ty : v->ty;
+      u8 ity = isFloatTy(l->ty) ? v->ty : l->ty;
+      return ity == IT_W && floatBits(fty) == s->size * 8u && s->size * 8u <= M.wordBits;
+    }
     return l->ty == IT_W && v->ty == IT_W;
   }
   if (l->ty != IT_W || v->ty != IT_W || s->size <= l->size || !l->size)
@@ -981,9 +986,32 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
     return true;
   }
   if (isFloatTy(l->ty) || isFloatTy(v->ty)) {
-    if (l->ty != v->ty)
-      return false;
-    replace(l, v);
+    if (l->ty == v->ty) {
+      replace(l, v);
+      return true;
+    }
+    if (l->ty == IT_W && l->size * 8u < M.wordBits) {
+      u32 at = 0;
+      while (at < l->bb->insts.n && l->bb->insts[at] != l)
+        at++;
+      Inst* bc = insertAt(l->bb, at, Op::Bitcast, IT_W, l->loc);
+      addArg(bc, v);
+      toExt(l, bc);
+      return true;
+    }
+    for (Inst* a : l->args)
+      removeUser(a, l);
+    l->args.clear();
+    l->op = Op::Bitcast;
+    l->imm = 0;
+    l->size = 0;
+    l->sign = false;
+    l->aux = 0;
+    l->tc = TC_ANY;
+    l->lowBits = 0;
+    l->ptr = false;
+    addArg(l, v);
+    changed = true;
     return true;
   }
   if (l->ty != IT_W || v->ty != IT_W)

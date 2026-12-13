@@ -357,6 +357,7 @@ struct Opt {
   static bool sameOp(Inst* x, Inst* y);
   static void moveToEnd(Inst* i, Block* B);
   void hoistCommon();
+  void sinkCommon();
 
   // --- SSA repair ---
 

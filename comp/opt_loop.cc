@@ -1671,8 +1671,35 @@ bool Opt::hoistInvariants() {
       break;
     }
   }
-  Vec<Inst*> xs;
-  Vec<Block*> rpoBlocks;
+  slotEscapeAnalysis();
+  Vec<Inst*> xs, clobbers;
+  Vec<Block*> rpoBlocks, exiting;
+  u32 loadCap = std::max(2u, std::min(8u, M.addr.intRegs / 2u));
+  auto deref = [&](Inst* ad, u32 sz) -> bool {
+    i64 off = 0;
+    Inst* base = addrBase(ad, off);
+    if (base->op == Op::Slot)
+      return off >= 0 && (u64)off + sz <= f->slots[(u32)base->imm].size;
+    if (base->op == Op::Global)
+      return off >= 0 && (u64)off + sz <= M.globals[(u32)base->imm].size;
+    return false;
+  };
+  auto mayTrap = [&](Inst* i) -> bool {
+    if (i->dead || i->op == Op::DbgValue)
+      return false;
+    Op o = i->op;
+    if (isCall(o) || o == Op::Syscall || o == Op::Asm || i->vol)
+      return true;
+    if (o >= Op::DivS && o <= Op::RemU) {
+      Inst* b = i->args[1];
+      u32 w = i->imm ? (u32)i->imm : M.wordBits;
+      u64 m = lowMask(w), bv = (u64)b->imm & m;
+      return !isC(b) || !bv || ((o == Op::DivS || o == Op::RemS) && bv == m);
+    }
+    if (o == Op::Load || o == Op::Store)
+      return !i->size || !deref(i->args[0], i->size);
+    return o == Op::VLoad || o == Op::VStore;
+  };
   for (u32 r = rpo.n; r-- > 0;) {
     if (!loopAt(rpo[r], L) || L.P->succs.n != 1)
       continue;
@@ -1681,15 +1708,110 @@ bool Opt::hoistInvariants() {
       if (order[b->id] >= 0)
         rpoBlocks.push(b);
     msort(rpoBlocks, [&](Block* a, Block* b) { return order[a->id] < order[b->id]; });
+    clobbers.clear();
+    exiting.clear();
+    bool hasLoad = false;
     for (Block* b : rpoBlocks) {
+      bool ex = b->succs.n == 0;
+      for (Block* s : b->succs)
+        if (!L.in[s->id])
+          ex = true;
+      if (ex)
+        exiting.push(b);
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op == Op::DbgValue)
+          continue;
+        if (i->op == Op::Load && !i->vol && i->size && !isVecTy(i->ty))
+          hasLoad = true;
+        if (i->op == Op::Store || i->op == Op::VStore || isCall(i->op) || i->op == Op::Syscall ||
+            i->op == Op::Asm || i->vol || i->op == Op::SlotEnd)
+          clobbers.push(i);
+      }
+    }
+    u32 hoistedLoads = 0;
+    auto invAddr = [&](Inst* a) -> bool {
+      if (!L.in[a->bb->id] || isC(a))
+        return true;
+      return a->op == Op::Add && a->args.n == 2 && isC(a->args[1]) &&
+             (!L.in[a->args[0]->bb->id] || isC(a->args[0]));
+    };
+    auto canHoistLoad = [&](Inst* ld, bool uncond) -> bool {
+      if (ld->vol || !ld->size || isVecTy(ld->ty) || hoistedLoads >= loadCap)
+        return false;
+      Inst* ad = ld->args[0];
+      if (!invAddr(ad))
+        return false;
+      if (!deref(ad, ld->size) && !uncond)
+        return false;
+      Inst* obj = addrObj(ad);
+      for (Inst* cl : clobbers) {
+        if (cl->op == Op::SlotEnd) {
+          if (obj && obj->op == Op::Slot && cl->imm == obj->imm)
+            return false;
+          continue;
+        }
+        if (isCall(cl->op) || cl->op == Op::Syscall || cl->op == Op::Asm || cl->vol) {
+          if (!readOnlyObject(M, obj) && !(obj && obj->op == Op::Slot && slotPrivateAt((u32)obj->imm, cl->bb)))
+            return false;
+          continue;
+        }
+        if (mayAlias(cl->args[0], accessBytes(cl), ad, ld->size, cl->bb, cl->tc, ld->tc))
+          return false;
+      }
+      return true;
+    };
+    for (Block* b : rpoBlocks) {
+      bool uncondBlock = false;
+      if (hasLoad && hoistedLoads < loadCap) {
+        bool domAll = true;
+        for (Block* lt : L.latches)
+          if (!dominates(b, lt)) {
+            domAll = false;
+            break;
+          }
+        for (Block* ex : exiting)
+          if (domAll && !dominates(b, ex)) {
+            domAll = false;
+            break;
+          }
+        if (domAll) {
+          uncondBlock = true;
+          for (Block* y : rpoBlocks) {
+            if (dominates(b, y))
+              continue;
+            for (Block* s : y->succs)
+              if (L.in[s->id] && order[s->id] <= order[y->id]) {
+                uncondBlock = false;
+                break;
+              }
+            for (Inst* i : y->insts)
+              if (uncondBlock && mayTrap(i)) {
+                uncondBlock = false;
+                break;
+              }
+            if (!uncondBlock)
+              break;
+          }
+        }
+      }
       xs.clear();
       for (Inst* x : b->insts)
         xs.push(x);
-      for (Inst* x : xs)
-        if (!x->dead && invariantOp(L, x)) {
+      bool trapped = false;
+      for (Inst* x : xs) {
+        if (x->dead)
+          continue;
+        if (invariantOp(L, x)) {
           hoistExpr(L, x, L.P);
           any = true;
+        } else if (x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
+          hoistExpr(L, x, L.P);
+          hoistedLoads++;
+          any = true;
+        } else if (uncondBlock && !trapped) {
+          trapped |= mayTrap(x);
         }
+      }
     }
   }
   return any;

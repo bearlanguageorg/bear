@@ -3,7 +3,7 @@
 // flushes before the call and on loop exits, removing the skip-path store;
 // a call whose write is not overwritten afterwards keeps its effect.
 // ir-count: 2 = callind
-// ir-count: 46 store64
+// ir-count: 40 store64
 struct Node {
     *Node next;
     i64 val, kind;

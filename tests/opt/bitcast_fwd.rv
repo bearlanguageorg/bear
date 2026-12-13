@@ -1,0 +1,57 @@
+// exit: 0
+// cross-domain store-to-load forwarding through unions via bitcast
+// ir: bitcast
+union U32 {
+    f32 f;
+    u32 u;
+    i32 s;
+}
+
+union U64 {
+    f64 d;
+    u64 u;
+}
+
+pub fn u32 f2u(f32 x) {
+    U32 b;
+    b.f = x;
+    b.u
+}
+
+pub fn i64 f2s(f32 x) {
+    U32 b;
+    b.f = x;
+    b.s as i64
+}
+
+pub fn f32 u2f(u32 x) {
+    U32 b;
+    b.u = x;
+    b.f
+}
+
+pub fn u64 d2u(f64 x) {
+    U64 b;
+    b.d = x;
+    b.u
+}
+
+pub fn f64 u2d(u64 x) {
+    U64 b;
+    b.u = x;
+    b.d
+}
+
+fn isize main() {
+    if (f2u(1.5 as f32) != 0x3fc00000)
+        return 1;
+    if (f2s(-2.0 as f32) != -1073741824)
+        return 2;
+    if (u2f(0x40200000) != 2.5 as f32)
+        return 3;
+    if (d2u(1.5) != 0x3ff8000000000000)
+        return 4;
+    if (u2d(0x4045000000000000) != 42.0)
+        return 5;
+    0
+}

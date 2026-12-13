@@ -67,10 +67,18 @@ static const char* names[] = {
     "strd",
     "ldrq",
     "strq",
-    "ldpq",
-    "stpq",
     "ldrhf",
     "strhf",
+    "ldpw",
+    "ldpx",
+    "ldps",
+    "ldpd",
+    "ldpq",
+    "stpw",
+    "stpx",
+    "stps",
+    "stpd",
+    "stpq",
     "fadd",
     "fsub",
     "fmul",
@@ -279,15 +287,15 @@ static const struct {
     {0xFD000000, 8},
     {0x3DC00000, 16},
     {0x3D800000, 16},
-    {0xAD400000, 32},
-    {0xAD000000, 32},
     {0x7D400000, 2},
     {0x7D000000, 2},
 };
 
 // 5-bit register field: XZR and SP are 31, v0..v31 live at 64..95
 static u32 E(u32 r) { return r == XZR ? 31 : r & 31; }
-static bool isStore(u16 op) { return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || op == STPQ || op == STRHF; }
+static bool isStore(u16 op) {
+  return (op >= STRB && op <= STRX) || op == STRS || op == STRD || op == STRQ || (op >= STPW && op <= STPQ) || op == STRHF;
+}
 
 ARM::ARM(bool macos, bool krnl) {
   this->krnl = krnl;
@@ -557,13 +565,19 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case LDRS: mem(OC_FLOAD, false, 4, m.aux & 3); break;
   case LDRD: mem(OC_FLOAD, false, 8, m.aux & 3); break;
   case LDRQ: mem(OC_FLOAD, false, 16, m.aux & 3); break;
-  case LDPQ:
-    s.cls = OC_FLOAD;
+  case LDPW:
+  case LDPX:
+  case LDPS:
+  case LDPD:
+  case LDPQ: {
+    static const u8 bytes[] = {8, 16, 8, 16, 32};
+    s.cls = m.op <= LDPX ? OC_LOAD : OC_FLOAD;
     s.load = true;
-    s.bytes = 32;
+    s.bytes = bytes[m.op - LDPW];
     s.base = 2;
     s.addr = 1 << 2;
     break;
+  }
   case ZLDR: mem(OC_FLOAD, false, 0); break;
   case STRB: mem(OC_STORE, true, 1, m.aux & 3); break;
   case STRH:
@@ -573,13 +587,19 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case STRX:
   case STRD: mem(OC_STORE, true, 8, m.aux & 3); break;
   case STRQ: mem(OC_STORE, true, 16, m.aux & 3); break;
-  case STPQ:
+  case STPW:
+  case STPX:
+  case STPS:
+  case STPD:
+  case STPQ: {
+    static const u8 bytes[] = {8, 16, 8, 16, 32};
     s.cls = OC_STORE;
     s.store = true;
-    s.bytes = 32;
+    s.bytes = bytes[m.op - STPW];
     s.base = 0;
     s.addr = 1;
     break;
+  }
   case ZSTR: mem(OC_STORE, true, 0); break;
   case VLDN: mem(OC_FLOAD, false, (u8)m.aux); break;
   case VSTN: mem(OC_STORE, true, (u8)m.aux); break;
@@ -1027,7 +1047,7 @@ void ARM::finalize(MFunc& f) {
           m.imm += f.slots[m.sym].offset;
         else if (m.flags & MF_INARG)
           m.imm += F;
-        m.flags &= MF_HERE | MF_DBG | MF_DATA;
+        m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
       }
       continue;
     }
@@ -1042,32 +1062,90 @@ void ARM::finalize(MFunc& f) {
         m.r[isStore(m.op) ? 0 : 1] = X15;
         m.imm = 0;
       }
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
       out.push(m);
     }
     b.insts = std::move(out);
   }
-  // pair adjacent 16-byte NEON loads/stores from the same base into ldp/stp q
+  // pair adjacent scalar/vector loads and stores from the same base into ldp/stp
+  auto pairInfo = [](u16 op, u16& pop, i64& sz, bool& st) -> bool {
+    switch (op) {
+    case LDRW:
+      pop = LDPW;
+      sz = 4;
+      st = false;
+      return true;
+    case LDRX:
+      pop = LDPX;
+      sz = 8;
+      st = false;
+      return true;
+    case LDRS:
+      pop = LDPS;
+      sz = 4;
+      st = false;
+      return true;
+    case LDRD:
+      pop = LDPD;
+      sz = 8;
+      st = false;
+      return true;
+    case LDRQ:
+      pop = LDPQ;
+      sz = 16;
+      st = false;
+      return true;
+    case STRW:
+      pop = STPW;
+      sz = 4;
+      st = true;
+      return true;
+    case STRX:
+      pop = STPX;
+      sz = 8;
+      st = true;
+      return true;
+    case STRS:
+      pop = STPS;
+      sz = 4;
+      st = true;
+      return true;
+    case STRD:
+      pop = STPD;
+      sz = 8;
+      st = true;
+      return true;
+    case STRQ:
+      pop = STPQ;
+      sz = 16;
+      st = true;
+      return true;
+    default: return false;
+    }
+  };
   for (MBlock& b : f.blocks) {
     Vec<MInst> out;
     out.reserve(b.insts.n);
     for (u32 j = 0; j < b.insts.n; j++) {
       const MInst& a = b.insts[j];
-      if (a.op == LDRQ || a.op == STRQ) {
+      u16 pop;
+      i64 sz;
+      bool st;
+      if (pairInfo(a.op, pop, sz, st)) {
         u32 k = j + 1;
         while (k < b.insts.n && (b.insts[k].flags & MF_DBG))
           k++;
         if (k < b.insts.n && b.insts[k].op == a.op) {
           const MInst& c = b.insts[k];
-          bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !((a.flags | c.flags) & MF_DATA);
-          bool st = a.op == STRQ;
+          bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !a.cfi && !c.cfi &&
+                    !((a.flags | c.flags) & (MF_DATA | MF_VOL));
           u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
           u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
           i64 lo = a.imm < c.imm ? a.imm : c.imm;
-          if (ok && ba == bc && (a.imm - c.imm == 16 || c.imm - a.imm == 16) && !(lo & 15) && lo >= -1024 && lo <= 1008 &&
-              (st || E(ra) != E(rc))) {
+          if (ok && ba == bc && (a.imm - c.imm == sz || c.imm - a.imm == sz) && !(lo & (sz - 1)) &&
+              lo >= -64 * sz && lo <= 63 * sz && (st || (E(ra) != E(rc) && ra != ba))) {
             u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
-            MInst p = mP(st ? STPQ : LDPQ);
+            MInst p = mP(pop);
             if (st) {
               p.nu = 3;
               p.r[0] = ba;
@@ -1366,12 +1444,28 @@ struct A64Emitter : Emitter {
     case STRHF:
       ldst(m);
       break;
-    case LDPQ:
-      b32(0xAD400000u | (((u32)(m.imm >> 4)) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
+    case LDPW:
+    case LDPX:
+    case LDPS:
+    case LDPD:
+    case LDPQ: {
+      static const u32 base[] = {0x29400000u, 0xA9400000u, 0x2D400000u, 0x6D400000u, 0xAD400000u};
+      static const u8 sh[] = {2, 3, 2, 3, 4};
+      u32 k = m.op - LDPW;
+      b32(base[k] | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
-    case STPQ:
-      b32(0xAD000000u | (((u32)(m.imm >> 4)) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
+    }
+    case STPW:
+    case STPX:
+    case STPS:
+    case STPD:
+    case STPQ: {
+      static const u32 base[] = {0x29000000u, 0xA9000000u, 0x2D000000u, 0x6D000000u, 0xAD000000u};
+      static const u8 sh[] = {2, 3, 2, 3, 4};
+      u32 k = m.op - STPW;
+      b32(base[k] | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
       break;
+    }
     // NEON, Q = 1
     case VADD:
     case VSUB:

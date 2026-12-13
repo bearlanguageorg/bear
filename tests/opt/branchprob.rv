@@ -12,8 +12,8 @@
 // ir-count: 1 p115
 // ir-count: 1 p120
 // ir-count: 1 p944
-i64 ga = 0;
-i64 gb = 0;
+volatile i64 ga = 0;
+volatile i64 gb = 0;
 
 // an integer equal to a constant fails (opcode, 84%)
 pub fn eqc(i64 x, i64 y) {

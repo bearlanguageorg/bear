@@ -3128,6 +3128,182 @@ void Opt::hoistCommon() {
   }
 }
 
+void Opt::sinkCommon() {
+  Vec<u32> idx;
+  Vec<Inst*> cand;
+  for (Block* J : f->blocks) {
+    u32 np = J->preds.n;
+    if (np < 2)
+      continue;
+    bool allBr = true;
+    for (Block* P : J->preds) {
+      Inst* t = P->term();
+      if (P == J || !t || t->op != Op::Br || t->tgt[0] != J) {
+        allBr = false;
+        break;
+      }
+    }
+    if (!allBr)
+      continue;
+    idx.resize(np);
+    cand.resize(np);
+    for (u32 k = 0; k < np; k++)
+      idx[k] = J->preds[k]->insts.n - 1;
+    u32 addedPhis = 0;
+    const u32 maxPhis = 4;
+    for (;;) {
+      bool ok = true;
+      for (u32 k = 0; k < np; k++) {
+        Inst* x = nullptr;
+        while (idx[k] > 0) {
+          Inst* y = J->preds[k]->insts[--idx[k]];
+          if (!y->dead && y->op != Op::DbgValue) {
+            x = y;
+            break;
+          }
+        }
+        if (!x) {
+          ok = false;
+          break;
+        }
+        cand[k] = x;
+      }
+      if (!ok)
+        break;
+      Inst* ref = cand[0];
+      bool isSt = ref->op == Op::Store && !ref->vol;
+      bool isPureOp = !isSt && numberable(ref) && ref->args.n > 0 && !isVecTy(ref->ty) && !ref->vol &&
+                      !(ref->op >= Op::DivS && ref->op <= Op::RemU);
+      if (!isSt && !isPureOp)
+        break;
+      u32 na = ref->args.n;
+      for (u32 k = 1; k < np && ok; k++) {
+        Inst* x = cand[k];
+        if (x->op != ref->op || x->ty != ref->ty || x->size != ref->size || x->sign != ref->sign ||
+            x->imm != ref->imm || x->aux != ref->aux || x->vol != ref->vol || x->args.n != na) {
+          ok = false;
+          break;
+        }
+        for (u32 a = 0; a < na; a++)
+          if (x->args[a]->ty != ref->args[a]->ty) {
+            ok = false;
+            break;
+          }
+      }
+      if (!ok)
+        break;
+      Inst* phi = nullptr;
+      if (isPureOp) {
+        for (u32 k = 0; k < np; k++) {
+          Inst* u = nullptr;
+          for (Inst* usr : cand[k]->users) {
+            if (usr->dead || usr->op == Op::DbgValue)
+              continue;
+            if (u) {
+              u = nullptr;
+              break;
+            }
+            u = usr;
+          }
+          if (!u || u->op != Op::Phi || u->bb != J || u->args[k] != cand[k]) {
+            phi = nullptr;
+            break;
+          }
+          u32 cnt = 0;
+          for (Inst* pa : u->args)
+            if (pa == cand[k])
+              cnt++;
+          if (cnt != 1) {
+            phi = nullptr;
+            break;
+          }
+          if (k == 0)
+            phi = u;
+          else if (u != phi) {
+            phi = nullptr;
+            break;
+          }
+        }
+        if (!phi)
+          break;
+      }
+      u8 argKind[4] = {};  // 0: same, 1: equal const, 2: needs phi
+      u32 needPhis = 0;
+      if (na > countof(argKind))
+        break;
+      for (u32 a = 0; a < na; a++) {
+        bool allSame = true, allConst = ref->args[a]->op == Op::Const;
+        for (u32 k = 1; k < np; k++) {
+          Inst* v = cand[k]->args[a];
+          if (v != ref->args[a])
+            allSame = false;
+          if (v->op != Op::Const || v->imm != ref->args[a]->imm || v->ty != ref->args[a]->ty)
+            allConst = false;
+        }
+        if (allSame)
+          argKind[a] = 0;
+        else if (allConst)
+          argKind[a] = 1;
+        else {
+          argKind[a] = 2;
+          needPhis++;
+        }
+      }
+      if ((isPureOp && needPhis > 1) || addedPhis + needPhis > maxPhis)
+        break;
+      u32 at = 0;
+      while (at < J->insts.n && J->insts[at]->op == Op::Phi)
+        at++;
+      Inst* opArgs[4] = {};
+      for (u32 a = 0; a < na; a++) {
+        if (argKind[a] == 0) {
+          opArgs[a] = ref->args[a];
+        } else if (argKind[a] == 2) {
+          Inst* p = insertAt(J, at++, Op::Phi, ref->args[a]->ty, ref->loc);
+          for (u32 k = 0; k < np; k++)
+            addArg(p, cand[k]->args[a]);
+          opArgs[a] = p;
+          addedPhis++;
+        }
+      }
+      Inst* sunk = insertAt(J, at, ref->op, ref->ty, ref->loc);
+      sunk->size = ref->size;
+      sunk->sign = ref->sign;
+      sunk->imm = ref->imm;
+      sunk->aux = ref->aux;
+      sunk->vol = ref->vol;
+      sunk->tc = ref->tc;
+      sunk->lowBits = ref->lowBits;
+      sunk->ptr = ref->ptr;
+      for (u32 k = 1; k < np; k++) {
+        if (cand[k]->tc != sunk->tc)
+          sunk->tc = TC_ANY;
+        if (cand[k]->lowBits != sunk->lowBits)
+          sunk->lowBits = 0;
+        sunk->ptr &= cand[k]->ptr;
+      }
+      for (u32 a = 0; a < na; a++) {
+        if (argKind[a] == 1)
+          opArgs[a] = constBefore(sunk, ref->args[a]->imm, ref->args[a]->ty);
+        addArg(sunk, opArgs[a]);
+      }
+      if (isPureOp)
+        replace(phi, sunk);
+      for (u32 k = 0; k < np; k++) {
+        for (u32 m = cand[k]->users.n; m-- > 0;)
+          if (cand[k]->users[m]->op == Op::DbgValue) {
+            Inst* d = cand[k]->users[m];
+            for (Inst* da : d->args)
+              removeUser(da, d);
+            d->args.clear();
+          }
+        kill(cand[k]);
+      }
+      changed = true;
+    }
+  }
+}
+
 // every operand v of u becomes r
 void Opt::swapArg(Inst* u, Inst* v, Inst* r) {
   for (u32 k = 0; k < u->args.n; k++)
@@ -5801,6 +5977,7 @@ void Opt::fixpoint(bool late) {
     clean();
     cse();
     hoistCommon();
+    sinkCommon();
     loads();
     if (!late) {
       sroa();
