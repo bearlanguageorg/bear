@@ -171,6 +171,7 @@ enum class Op : u8 {
   // structures of imm (2 or 4) bytes into i16 lanes; aux 0: v unsigned, coeff
   // signed; aux 1: coeff unsigned, v signed (biased by 0x80)
   VDotB,
+  VReverse,  // reverse all lanes of a full fixed-width vector
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -667,6 +668,7 @@ struct VecUnit {
   u8 cmpCost = 2;            // vector cost of a lane compare
   u8 cvtBits = 0;            // VC_CVT: IToF rounds correctly only integers of these signed bits (0 all)
   u8 perm = 0;               // byte permutes within blocks of perm bytes (VPerm, VLoad and VStore aux 4)
+  bool reverse = false;      // VReverse of full fixed-width vectors
   bool permPart = false;     // VStore aux 4 of fewer bytes than a block
   bool slp = false;          // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
   bool permMem = false;      // VPerm reads a constant control from memory (no register)

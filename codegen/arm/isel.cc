@@ -2173,8 +2173,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VPack: put(vm(VZIP1, v(i), reg(a), reg(b), sz)); break;
+    case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);
+      if (sz < 3) {
+        u32 t = newV(RC_VEC);
+        put(vu(VREV64, t, ra, sz));
+        ra = t;
+      }
       put(vm(VEXT, v(i), ra, ra, 8));
       break;
     }

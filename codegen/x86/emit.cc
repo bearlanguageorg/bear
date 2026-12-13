@@ -397,6 +397,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   // SSE2, baseline x86-64: no byte shifts, no 64-bit multiplication, less
   // than or arithmetic right shift; 32-bit products and 64-bit equality as sequences
   vec.bytes = 16;
+  vec.reverse = true;
   // the register file: its spill scratch pair is allocated where nothing spills
   vec.regs = 16;
   vec.splatLocal = true;
@@ -1349,6 +1350,7 @@ bool X86::enableExt64(std::string_view name) {
                                                                                          : EXT_3DNOW | EXT_3DNOWEXT);
     features &= ~(FT_FROUND | FT_CRC32C);
     vec.bytes = 8;
+    vec.reverse = false;
     vec.regs = 8;
     vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT;
     vec.caps[1] = VC_INT | VC_MUL | VC_USAT;

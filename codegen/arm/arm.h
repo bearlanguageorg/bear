@@ -160,6 +160,7 @@ enum Op : u16 {
   VDUPR,
   VDUPE,  // d from a general register / element 0 of n
   VZIP1,  // d, n, m: zip1 vd.<T>, vn.<T>, vm.<T> (imm = log2 lane bytes)
+  VREV64,
   VEXT,   // d, n, m: ext vd.16b, vn.16b, vm.16b, #imm
   VCMEQ,  // d, n, m: lane masks of equality
   VUMINV,

@@ -103,6 +103,7 @@ static const char* opNames[] = {
     "vperm",
     "vnarrow",
     "vdotb",
+    "vreverse",
     "vpack",
     "vswap",
     "prefetch",

@@ -135,8 +135,10 @@ struct Vectorizer : VecBase {
     u32 sz;
     Inst* ix;
     u32 st = 1;
+    bool rev = false;  // base + (ix - iv) * sz + disp
   };
   Vec<Mem> mem;  // loads and stores in body order
+  bool reverse = false;
   // by id: 1 lane value, 2 address, 3 increment, 4 reduction, 5 its chain
   Vec<u8> role;
   Vec<Inst*> vmap, splats, inG;  // by original id
@@ -293,65 +295,74 @@ struct Vectorizer : VecBase {
 
   // --- recognition ---
 
-  // an index: sums of the loop over iv once, constants (into c) and at most
+  // an index: sums and differences with +/-iv once, constants (into c) and at most
   // one invariant term ix, in any association
-  bool terms(Inst* t, bool& seen, i64& c, Inst*& ix, u32 depth) {
+  bool terms(Inst* t, i32 sign, i32& dir, i64& c, Inst*& ix, u32 depth) {
     if (t == iv) {
-      bool ok = !seen;
-      seen = true;
+      bool ok = !dir;
+      dir = sign;
       return ok;
     }
     if (t->op == Op::Const) {
-      c = (i64)((u64)c + (u64)t->imm);
+      c = (i64)((u64)c + (u64)sign * (u64)t->imm);
       return true;
     }
     if (invariant(t)) {
-      bool ok = !ix;
+      bool ok = !ix && sign > 0;
       ix = t;
       return ok;
     }
-    if (t->op != Op::Add || !depth || !terms(t->args[0], seen, c, ix, depth - 1) || !terms(t->args[1], seen, c, ix, depth - 1))
+    if (!depth || (t->op != Op::Add && t->op != Op::Sub && t->op != Op::Neg) ||
+        !terms(t->args[0], t->op == Op::Neg ? -sign : sign, dir, c, ix, depth - 1) ||
+        (t->op != Op::Neg && !terms(t->args[1], t->op == Op::Sub ? -sign : sign, dir, c, ix, depth - 1)))
       return false;
     if (role[t->id] != 3)
       role[t->id] = 2;
     return true;
   }
-  // the index term of an address: (iv + c + ix) << log2 sz, c constants
+  // the index term of an address: (+/-iv + c + ix) << log2 sz, c constants
   // that add c * sz to disp
-  bool index(Inst* t, u32 sz, i64& disp, Inst*& ix) {
+  bool index(Inst* t, i32 sign, Mem& m) {
     Inst* s = nullptr;
-    if (sz > 1) {
-      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (u64)t->args[1]->imm >= 64 || (1ull << t->args[1]->imm) != sz)
+    if (m.sz > 1) {
+      if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (u64)t->args[1]->imm >= 64 || (1ull << t->args[1]->imm) != m.sz)
         return false;
       s = t;
       t = t->args[0];
     }
     i64 c = 0;
-    bool seen = false;
-    ix = nullptr;
-    if (!terms(t, seen, c, ix, 4) || !seen)
+    i32 dir = 0;
+    m.ix = nullptr;
+    if (!terms(t, sign, dir, c, m.ix, 4) || !dir)
       return false;
     if (s)
       role[s->id] = 2;
-    disp = (i64)((u64)disp + (u64)c * (u64)sz);
+    m.rev = dir < 0;
+    m.disp = (i64)((u64)m.disp + (u64)c * m.sz);
     return true;
   }
-  // address = base + ((iv + ix) << log2 sz) + disp, with an invariant base
-  bool address(Inst* a, u32 sz, Inst*& base, Inst*& ix, i64& disp) {
-    disp = 0;
+  // address = base + ((ix +/- iv) << log2 sz) + disp, with an invariant base
+  bool address(Inst* a, Mem& m) {
     while (a->op == Op::Add && a->args[1]->op == Op::Const && inLoop(a)) {
-      disp = (i64)((u64)disp + (u64)a->args[1]->imm);
+      m.disp = (i64)((u64)m.disp + (u64)a->args[1]->imm);
       role[a->id] = 2;
       a = a->args[0];
     }
-    if (a->op != Op::Add || !inLoop(a))
+    if ((a->op != Op::Add && a->op != Op::Sub) || !inLoop(a))
       return false;
-    for (u32 k = 0; k < 2; k++) {
+    for (u32 k = a->op == Op::Sub; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
-      if (!invariant(b) || !index(t, sz, disp, ix))
+      // A row of a multidimensional array can add its offset before the index.
+      bool row = !invariant(b) && b->op == Op::Add && b->args[1]->op == Op::Const && invariant(b->args[0]);
+      if ((!row && !invariant(b)) || !index(t, a->op == Op::Sub ? -1 : 1, m))
         continue;
+      if (row) {
+        m.disp = (i64)((u64)m.disp + (u64)b->args[1]->imm);
+        role[b->id] = 2;
+        b = b->args[0];
+      }
       role[a->id] = 2;
-      base = b;
+      m.base = b;
       return true;
     }
     return false;
@@ -416,7 +427,8 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  static bool same(const Mem& a, const Mem& b) { return a.base == b.base && a.ix == b.ix; }
+  static bool sameBase(const Mem& a, const Mem& b) { return a.base == b.base && a.ix == b.ix; }
+  static bool same(const Mem& a, const Mem& b) { return sameBase(a, b) && a.rev == b.rev; }
 
   // --- value ranges ---
   // lanes of L bits compute words modulo 2^L: sums, products, logic and
@@ -934,10 +946,15 @@ struct Vectorizer : VecBase {
     if (m->size > M.wordBits / 8 && !isFloatTy(ty))
       return false;
     Mem a{m, nullptr, 0, m->size, nullptr};
-    if (!address(m->args[0], m->size, a.base, a.ix, a.disp)) {
+    if (!address(m->args[0], a)) {
       a.ix = nullptr;
       if (ty == IT_F16 || !strided(m->args[0], m->size, a.base, a.disp, a.st))
         return false;
+    }
+    if (a.rev) {
+      if (!U.bytes || !U.reverse || (U.align && !U.alignOpt))
+        return false;
+      reverse = true;
     }
     mem.push(a);
     return true;
@@ -956,6 +973,8 @@ struct Vectorizer : VecBase {
     if (ivLane && (isVecFloat(lane) || !(caps() & VC_ADD) || (!U.bytes && !(caps() & VC_IOTA))))
       return false;
     for (u32 j = 0; j < mem.n; j++) {
+      if (mem[j].rev && mem[j].sz != S)
+        return false;
       if (mem[j].sz != S && !isVecFloat(lane) && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
         return false;
       if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
@@ -2106,6 +2125,7 @@ struct Vectorizer : VecBase {
     if (g != ~0u && packedNarrow(groups[g]))
       return narrowCost(groups[g], x);
     if (x->op == Op::Load || x->op == Op::Store) {
+      c += find(x)->rev;
       u32 sz = x->size;
       for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
         c += U.widenCost;
@@ -2246,7 +2266,7 @@ struct Vectorizer : VecBase {
     if (!m.ix)
       return use(m.base, b);
     for (const Mem& d : derived)
-      if (same(d, m) && d.sz == m.sz)
+      if (sameBase(d, m) && d.sz == m.sz)
         return d.op;
     Inst* a = make(G, Op::Add, IT_W, use(m.base, G), scaled(G, use(m.ix, G), m.sz));
     derived.push(Mem{a, m.base, 0, m.sz, m.ix});
@@ -2256,7 +2276,7 @@ struct Vectorizer : VecBase {
   Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
     if (m.st > 1 && idx)
       return saddr(b, m.base, m.st * m.sz, m.disp, idx, off);
-    i64 disp = m.disp + off * (i64)m.sz;
+    i64 disp = (i64)((u64)m.disp + (u64)(m.rev ? -off : off) * m.sz);
     if (!idx) {
       Inst* a = arr(b, m);
       return disp ? make(b, Op::Add, IT_W, a, k(b, disp)) : a;
@@ -2274,11 +2294,15 @@ struct Vectorizer : VecBase {
     Inst*& sc = bodyScaled[lg(m.sz)];
     if (!sc)
       sc = scaled(b, idx, m.sz);
-    Inst* a = make(b, Op::Add, IT_W, arr(b, m), sc);
+    Inst* a = make(b, m.rev ? Op::Sub : Op::Add, IT_W, arr(b, m), sc);
     if (disp)
       a = make(b, Op::Add, IT_W, a, k(b, disp));
-    bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix});
+    bodyAddr.push(Mem{a, m.base, disp, m.sz, m.ix, 1, m.rev});
     return a;
+  }
+  // The last iteration of a descending vector touches its lowest address.
+  Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off) {
+    return addr(b, m, idx, m.rev ? off + U.bytes / S - 1 : off);
   }
   const Mem* find(Inst* x) {
     for (const Mem& m : mem)
@@ -2311,16 +2335,19 @@ struct Vectorizer : VecBase {
   bool sameArray(u32 s, u32 o) {
     const Mem &q = mem[s], &p = mem[o];
     i64 B = (i64)(q.st * q.sz);
-    if (B != (i64)(p.st * p.sz))
+    if (B != (i64)(p.st * p.sz) || ((q.rev || p.rev) && q.st != p.st))
       return false;
     // Same-base rows cannot overlap if even the nearest displacement in
     // the target address space spans the entire range of iterations.
-    if (q.st == 1 && p.st == 1 && q.disp != p.disp) {
+    if (q.st == 1 && p.st == 1 && (q.disp != p.disp || q.rev != p.rev)) {
       Range r = range(iv);
-      i64 d = canonW((i64)((u64)q.disp - (u64)p.disp), M.wordBits);
+      auto low = [&](const Mem& m) { return (u64)m.disp + (m.rev ? -(u64)r.hi : (u64)r.lo) * m.sz; };
+      i64 d = canonW((i64)(low(q) - low(p)), M.wordBits);
       u64 gap = d < 0 ? -(u64)d : (u64)d;
       if (r.ok && (u64)r.hi - (u64)r.lo < gap / q.sz)
         return true;
+      if (q.rev || p.rev)
+        return false;
     }
     i64 lo = floorDiv(q.disp - p.disp - (i64)p.sz, B) + 1, hi = -floorDiv(p.disp - q.disp - (i64)q.sz, B) - 1;
     if (lo > hi)
@@ -2353,7 +2380,7 @@ struct Vectorizer : VecBase {
         if (o == s || (st && o < s))
           continue;
         // a store reaching another iteration's access of the same array
-        if (same(q, p)) {
+        if (sameBase(q, p)) {
           if (!sameArray(s, o))
             return false;
           continue;
@@ -2407,6 +2434,13 @@ struct Vectorizer : VecBase {
             return false;
           if (a->op == Op::Arg)
             return true;
+          // The enclosing loop can advance a caller's pointer by a constant.
+          if (a->op == Op::Phi && a->args.n == 2)
+            for (u32 k = 0; k < 2; k++) {
+              Inst* step = a->args[k];
+              if (step->op == Op::Add && step->args[0] == a && step->args[1]->op == Op::Const)
+                return self(self, a->args[1 - k], d + 1);
+            }
           if (a->op == Op::Sub)
             return noSlot(a->args[1]) && self(self, a->args[0], d + 1);
           if (a->op == Op::Add && a->args[0] != a->args[1])
@@ -2415,6 +2449,8 @@ struct Vectorizer : VecBase {
           return false;
         };
         Inst *oq = addrObject(q.base), *op = addrObject(p.base);
+        if (!st && readOnlyObject(M, op))
+          continue;
         if (oq && op && (oq->op != op->op || oq->imm != op->imm))
           continue;
         if ((oq && oq->op == Op::Slot && fromArg(fromArg, p.base, 0)) ||
@@ -2436,7 +2472,7 @@ struct Vectorizer : VecBase {
             }
         }
         i64 pExtra = pHi - pLo;
-        if (q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && (st || cls(o)))) {
+        if (q.rev || p.rev || q.sz != p.sz || q.st > 1 || p.st > 1 || cls(o) == 2 || (pExtra && (st || cls(o)))) {
           // elements of other sizes or strides (groups from their start), an
           // order of the path: the bytes from i0 on do not overlap, qa < pa +
           // ep and pa < qa + eq, as qa - pa + eq - 1 <u eq + ep - 1
@@ -2449,7 +2485,8 @@ struct Vectorizer : VecBase {
             gp.disp = groups[grp[o]].start;
           else
             gp.disp = pLo;
-          Inst *qa = addr(G, gq, use(i0, G)), *pa = addr(G, gp, use(i0, G));
+          auto low = [&](const Mem& m) { return m.rev ? addr(G, m, use(n, G), -1) : addr(G, m, use(i0, G)); };
+          Inst *qa = low(gq), *pa = low(gp);
           Inst *eq = extent(G, cnt, q), *ep = extent(G, cnt, p);
           if (pExtra)
             ep = make(G, Op::Add, IT_W, ep, k(G, pExtra));
@@ -2482,7 +2519,9 @@ struct Vectorizer : VecBase {
       for (u32 k = 0; k < j; k++)
         if (checked(j) && checked(k) && same(mem[j], mem[k]) && mem[j].st == mem[k].st && (mem[j].disp - mem[k].disp) % (i64)U.align)
           return false;
-    if (!emit || !U.align)
+    if (reverse && U.alignOpt)
+      unal = true;
+    if (!emit || !U.align || reverse)
       return true;
     Vec<u32> al;
     bool even = true;
@@ -3687,7 +3726,7 @@ struct Vectorizer : VecBase {
             continue;
           }
           Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl)
-                           : vload(b, m, addr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
+                           : vload(b, m, vectorAddr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
             v->sign = x->sign;
@@ -3697,7 +3736,7 @@ struct Vectorizer : VecBase {
             if (inVecLoop && curCopies >= 2 && noAliasPair)
               v->ptr = true;
           }
-          vmap[x->id] = v;
+          vmap[x->id] = m.rev ? make(b, Op::VReverse, v->ty, v) : v;
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
           Inst* v;
@@ -3711,7 +3750,9 @@ struct Vectorizer : VecBase {
           } else {
             v = vec(x->args[1]);
           }
-          Inst* st = make(b, Op::VStore, IT_VOID, addr(b, mem[j], idx, off), v, vl);
+          if (mem[j].rev)
+            v = make(b, Op::VReverse, v->ty, v);
+          Inst* st = make(b, Op::VStore, IT_VOID, vectorAddr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
           u8 stc = x->tc;
@@ -4054,11 +4095,11 @@ struct Vectorizer : VecBase {
   // masked 64-byte ZMM stores stall on short tails; keep masked partial tail
   // for read-only / scalable loops
   bool usePartial() const {
-    return U.partial && (!U.bytes || (!reds.n && !(U.bytes >= 64 && hasStores() && S >= 4))) && !anyPerm();
+    return !reverse && U.partial && (!U.bytes || (!reds.n && !(U.bytes >= 64 && hasStores() && S >= 4))) && !anyPerm();
   }
   // single half-width (256-bit YMM) epilogue step for wide AVX-512 store loops
   bool useHalf() const {
-    if (!(U.bytes >= 64 && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
+    if (!(U.bytes >= 64 && !reverse && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
       return false;
     if (U.bytes / S < 4)
       return false;

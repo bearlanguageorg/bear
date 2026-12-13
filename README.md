@@ -38,6 +38,8 @@ Loop promotion keeps full-width vector accumulators in registers across
 branches when they occupy a private stack slot.
 For accesses to adjacent array rows, the vectorizer uses the loop bounds
 to prove that the rows do not overlap.
+On x86-64 and AArch64 NEON, descending unit-stride accesses reverse
+the lanes of full vectors and leave the tail to the scalar loop.
 
 ## Targets
 

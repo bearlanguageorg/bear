@@ -135,6 +135,7 @@ static const char* names[] = {
     "dup.v",
     "dup.ve",
     "zip1.v",
+    "rev64.v",
     "ext.v",
     "cmeq.v",
     "uminv.v",
@@ -322,6 +323,7 @@ ARM::ARM(bool macos, bool krnl) {
   addr.updHi = 255;
   // NEON, 128 bits: no 64-bit multiplication; rotates as shl and sri
   vec.bytes = 16;
+  vec.reverse = true;
   // the register file, as x86's (spill scratch, ld4/st4's v28-v31 outside them)
   vec.regs = 32;
   vec.seg = 4;  // ld2-ld4, st2-st4 into v28-v31
@@ -688,6 +690,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VDUPR:
   case VDUPE:
   case VZIP1:
+  case VREV64:
   case VEXT:
   case VCMEQ:
   case VCMGT:
@@ -1521,6 +1524,7 @@ struct A64Emitter : Emitter {
           E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case VZIP1: b32(0x4E003800u | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VREV64: b32(0x4E200800u | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VEXT: b32(0x6E000000u | E(m.r[2]) << 16 | ((u32)m.imm & 15) << 11 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VCMEQ: b32(0x6E208C00 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMINV: b32(0x6E31A800 | E(m.r[1]) << 5 | E(m.r[0])); break;

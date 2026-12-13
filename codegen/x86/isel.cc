@@ -3004,6 +3004,30 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::VReverse: {
+      // Reverse subword lanes inside each dword first.
+      u32 src = reg(a);
+      for (u32 l = lane; l < 2; l++) {
+        u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+        vshift(l ? PSLLD : PSLLW, lo, src, 8 << l);
+        vshift(l ? PSRLD : PSRLW, hi, src, 8 << l);
+        src = newV(RC_VEC);
+        vbin(POR, src, lo, hi);
+      }
+      // PSHUFD works within 128-bit blocks. Reverse the blocks as well.
+      u32 d = blocks() == 1 ? v(i) : newV(RC_VEC);
+      MInst p = mRRi(PSHUFD, d, src, lane == 3 ? 0x4e : 0x1b);
+      p.aux = evex() ? (u32)X_EVEX : vaux();
+      put(p);
+      if (blocks() > 1) {
+        MInst m = mRRi(evex() ? VSHUFI32X4 : VPERM2I128, v(i), d, evex() ? 0x1b : 0x01);
+        m.nu = 2;
+        m.r[2] = d;
+        m.aux = evex() ? (u32)X_EVEX : (u32)X_VEX;
+        put(m);
+      }
+      break;
+    }
     case ::Op::VSwap: {
       MInst m = mRRi(PSHUFD, v(i), reg(a), 0x4e);
       m.aux = x128();
