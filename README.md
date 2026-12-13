@@ -97,6 +97,10 @@ make test-tools                              # test the 128 Unix tool ports agai
 make bench                                   # SHA-256, Dhrystone, and kernel suites vs gcc
 ```
 
+Reduced fuzz cases run with `make test`. The PA-RISC regression in
+`tests/opt/fuzz_hppa.rv` checks that delay-slot filling preserves the
+carry across both halves of a 64-bit addition.
+
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that
 amount of work three times. Quick and default use the fastest sample

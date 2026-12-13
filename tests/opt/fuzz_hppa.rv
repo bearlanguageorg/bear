@@ -1,0 +1,18 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Seed 7042. Moving the high add into the division call's delay slot
+// must not take the carry from the shift count calculation.
+u64 a = 3;
+u32 b = 3, d = 2, q;
+
+fn u64 sum() {
+    u64 s = a + (b % d) as u64;
+    q = ((a as u32) << ((s as u32) & 31)) / ((s as u32) | 1);
+    s
+}
+
+fn isize main() {
+    if (sum() != 4 || q != 9)
+        return 1;
+    0
+}

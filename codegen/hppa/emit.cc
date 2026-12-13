@@ -814,7 +814,9 @@ struct HppaEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
+    // Word shifts form 31 - count with subi, left rotates negate with sub.
     if (m.op == ADDI || m.op == ADDC || m.op == SUB || m.op == SUBI || m.op == SUBB || (m.op == ADD && (m.flags & MF_VOL)) ||
+        ((m.op == SHLV || m.op == SHRAV) && !m.aux) || m.op == ROTLV ||
         m.op == SETC || m.op == SETCI || m.op == SEL || m.op == ABS || m.op == DIVS || m.op == DIVU || m.op == REMS || m.op == REMU)
       d.defs.push(CARRY);
     if (m.op == ADDC || m.op == SUBB)
