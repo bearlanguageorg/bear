@@ -1,0 +1,36 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-not: call mem_move
+// ir: loadu64
+// ir: store64
+// Constant lengths inline both the short path and the directional loops.
+import std.string;
+
+fn bool check(isize off, bool small) {
+    const isize N = 24, K = 15;
+    [3 * N]u8 a;
+    for (isize i = 0; i < countof(a); i += 1)
+        a[i] = i as u8;
+    isize d = N + off;
+    if (small)
+        mem_move(&a[d], &a[N], K);
+    else
+        mem_move(&a[d], &a[N], N);
+
+    isize n = if (small) K else N;
+    for (isize i = 0; i < countof(a); i += 1) {
+        isize expected = if (i >= d && i < d + n) i - off else i;
+        if (a[i] != expected as u8)
+            return false;
+    }
+    true
+}
+
+fn isize main() {
+    for (isize off = -12; off <= 12; off += 1)
+        if (!check(off, true) || !check(off, false))
+            return 1;
+    0
+}

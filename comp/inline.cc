@@ -9,8 +9,7 @@
 // copy keeps its source positions under a new inline site and its
 // variables, so debug information describes inlined frames.
 #include "abi.h"
-#include "fold.h"
-#include "ir.h"
+#include "opt.h"
 
 namespace {
 
@@ -1043,8 +1042,18 @@ struct Inliner {
           if (!i->dead && i->op == Op::Call)
             sites[(u32)i->imm]++;
     Vec<u32> costs;
-    for (IRFunc* f : M.funcs)
+    for (IRFunc* f : M.funcs) {
+      // Count a byte pack or unpack in a straight-line inline helper as
+      // the wide access it becomes, before its callers inherit the cost.
+      if (M.level >= 2 && f->inlineHint && f->blocks.n == 1) {
+        Opt opt(M, f);
+        opt.combineLoads(f->blocks[0]);
+        opt.combineStores(f->blocks[0]);
+        if (opt.changed)
+          irCleanup(f);
+      }
       costs.push(cost(M, f));
+    }
     // functions that read their register stack frame (Op::Bsp) keep it
     Vec<u8> own;
     for (IRFunc* f : M.funcs) {

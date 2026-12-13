@@ -2070,6 +2070,9 @@ void Opt::combineStores(Block* b) {
       continue;
     auto source = [](Inst* st, u32& t) {
       Inst* v = st->args[1];
+      // Before narrowing, a byte store may still have an explicit cast.
+      if ((v->op == Op::ZExt || v->op == Op::SExt) && v->imm >= 8 && v->args[0]->ty == IT_W)
+        v = v->args[0];
       t = 0;
       if ((v->op == Op::ShrL || v->op == Op::ShrA) && isC(v->args[1]) && v->args[1]->imm >= 0 && v->args[1]->imm < 64) {
         t = (u32)v->args[1]->imm;
