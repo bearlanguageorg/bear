@@ -80,6 +80,7 @@ static const char* names[] = {
     "fmax",
     "fsqrt",
     "rounds",
+    "cmps",
     "vfmadd",
     "ucomi",
     "cvtsi2f",
@@ -89,6 +90,7 @@ static const char* names[] = {
     "movq.xf",
     "ldf",
     "stf",
+    "movq.st",
     "syscall",
     "wincall",
     "winprobe",
@@ -170,6 +172,9 @@ static const char* names[] = {
     "pmovmskb",
     "pandn",
     "vpternlog",
+    "blendvps",
+    "blendvpd",
+    "pblendvb",
     "bsf",
     "bsr",
     "vpbroadcast.g",
@@ -391,7 +396,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS | FT_MULHS | FT_FSELECT;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS | FT_MULHS;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -522,6 +527,12 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case SAR:
   case ROL:
   case ROR: uses.push(RCX); break;
+  case BLENDVPS:
+  case BLENDVPD:
+  case PBLENDVB:
+    if (!(m.aux & X_VEX))
+      uses.push(XMM0);
+    break;
   case CQO:
     uses.push(RAX);
     defs.push(RDX);
@@ -713,6 +724,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case LDF: mem(OC_FLOAD, true, false, 1, m.aux & 1 ? 8 : 4); break;
   case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
   case STF: mem(OC_STORE, false, true, 0, m.aux & 1 ? 8 : 4); break;
+  case MOVQ_ST: mem(OC_STORE, false, true, 0, 8); break;
   case FADD:
   case FSUB:
   case FMIN:
@@ -721,7 +733,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case CVTTF2SI:
   case CVTTPS2DQ:
   case CVTF2F:
-  case ROUNDS: s.cls = OC_FADD; break;
+  case ROUNDS:
+  case CMPS: s.cls = OC_FADD; break;
   case FMUL: s.cls = OC_FMUL; break;
   case VFMADD:
     if (m.aux & X_MEM)
@@ -865,6 +878,13 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMAXUD:
     if (!(m.aux & X_MASK))
       s.cls = OC_VALU;
+    break;
+  case BLENDVPS:
+  case BLENDVPD:
+  case PBLENDVB:
+    s.cls = OC_VALU;
+    if (!(m.aux & X_VEX))
+      s.uses.push(XMM0);
     break;
   case PTEST:
     s.cls = OC_VALU;
@@ -1312,7 +1332,7 @@ bool X86::enableExt64(std::string_view name) {
       vec.caps[k] |= VC_ABS;
     vec.caps[1] |= VC_DOTB;
     if (ext & EXT_SSE41) {
-      features |= FT_FROUND;  // roundsd, roundss
+      features |= FT_FROUND | FT_FSELECT;  // roundsd, roundss, cmpss/d + blendvp*
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
@@ -1325,7 +1345,7 @@ bool X86::enableExt64(std::string_view name) {
   // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
   // shift, lane compares into k2
   if (name == "all" || name == "avx512") {
-    features |= FT_FMA | FT_FROUND | FT_CRC32C;
+    features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
     ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 64;
     vec.partial = true;
@@ -1342,7 +1362,7 @@ bool X86::enableExt64(std::string_view name) {
   }
   if (name == "avx2") {
     // FMA3 came with AVX2 (Haswell, Excavator)
-    features |= FT_FMA | FT_FROUND | FT_CRC32C;
+    features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 32;
     vec.caps[1] &= ~VC_EXTRACT;
@@ -1358,7 +1378,7 @@ bool X86::enableExt64(std::string_view name) {
   if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
     ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
                                                                                          : EXT_3DNOW | EXT_3DNOWEXT);
-    features &= ~(FT_FROUND | FT_CRC32C);
+    features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
     vec.bytes = 8;
     vec.reverse = false;
     vec.regs = 8;
@@ -2403,13 +2423,15 @@ struct X64Emitter : Emitter {
     dataSym = m.sym;
     tail = 0;
     // a store to a global keeps its value in r[0]
-    if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF)) {
+    if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF || m.op == MOVQ_ST)) {
       r1 = r0;
       r0 = 0;
     }
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
-         ((m.op >= FADD && m.op <= FMAX && m.op != FZERO) && !vexAll) ||
-         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
+         (((m.op >= FADD && m.op <= FMAX && m.op != FZERO) || m.op == CMPS) && !vexAll) ||
+         (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
+           (m.op >= BLENDVPS && m.op <= PBLENDVB)) &&
+          !(m.aux & (X_VEX | X_EVEX))) ||
          m.op == CMOVCC || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
@@ -2706,6 +2728,10 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     }
+    case CMPS:
+      sx(m, sse(m), 0xC2, r0, r1, r2, false);
+      b8((u32)m.imm);
+      break;
     // VEX.LIG.66.0F38 B9 (vfmsub231 BB, vfnmadd231 BD, vfnmsub231 BF; 213: A9..AF),
     // W1 for doubles; packed B8..BE / A8..AE in a vector unit's VEX.256 or EVEX.512
     case VFMADD: {
@@ -2747,6 +2773,7 @@ struct X64Emitter : Emitter {
         sx(m, sse(m), 0x10, r0, 0, r1, false, true, m.imm);
       break;
     case STF: sx(m, sse(m), 0x11, r1, 0, r0, false, true, m.imm); break;
+    case MOVQ_ST: sx(m, 0x66, 0xD6, r1, 0, r0, false, true, m.imm); break;
     case P_FMV: sx(m, 0, 0x28, r0, 0, r1, false); break;  // movaps
     case PADDB:
     case PADDW:
@@ -3124,6 +3151,19 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 3, 0x25, r0, r2, m.r[3], false);
       b8((u32)m.imm);
       break;
+    case BLENDVPS:
+    case BLENDVPD:
+    case PBLENDVB: {
+      u8 k = (u8)(m.op - BLENDVPS);
+      if (m.aux & X_VEX) {
+        vx(m, 0x66, 3, (u8)(0x4A + k), r0, r1, r2, false);
+        b8((zi(m.r[3]) & 15) << 4);
+      } else {
+        static const u8 sop[] = {0x14, 0x15, 0x10};
+        vx(m, 0x66, 2, sop[k], r0, 0, r2, false);
+      }
+      break;
+    }
     case BSF: rr(0, !m.aux, {0x0F, 0xBC}, r0, r1); break;
     case BSR: rr(0, !m.aux, {0x0F, 0xBD}, r0, r1); break;
     case VPBROADCASTG: {

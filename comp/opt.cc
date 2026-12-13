@@ -2296,7 +2296,7 @@ void Opt::ifConvert() {
       Inst* c = t->args[0];
       bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
                    ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
-      bool isFSel = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FSELECT);
+      bool isFSel = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FSELECT) && (postVec || lean());
       if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm || isFSel)) {
         if (h0)
           hoist(s0, B);
@@ -5487,7 +5487,7 @@ double Opt::branchProb(Block* b) {
         if (isC(v))
           return false;
         for (Inst* u : v->users)
-          if (u->bb == x && u->op != Op::Phi && u->op != Op::DbgValue)
+          if (u->bb == x && u->op != Op::Phi && u->op != Op::DbgValue && !isCmp(u->op) && !isFCmp(u->op))
             return true;
         return false;
       };

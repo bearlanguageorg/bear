@@ -3108,6 +3108,41 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   }
 }
 
+// Erase spill stores to spill slots (>= first) that no instruction in the function reads.
+static void deadSpillStores(MFunc& f, Target& T, u32 first) {
+  if (first >= f.slots.n)
+    return;
+  u32 ns = f.slots.n - first;
+  Vec<u8> read;
+  read.resize(ns);
+  read.fill(0);
+  for (const MBlock& mb : f.blocks)
+    for (const MInst& m : mb.insts) {
+      i32 s = slotOf(f, m, first);
+      if (s >= 0 && spillStoreReg(T, m) < 0)
+        read[(u32)s - first] = 1;
+    }
+  bool anyUnread = false;
+  for (u32 k = 0; k < ns; k++)
+    if (!read[k]) {
+      anyUnread = true;
+      break;
+    }
+  if (!anyUnread)
+    return;
+  for (MBlock& mb : f.blocks) {
+    u32 w = 0;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      const MInst& m = mb.insts[k];
+      i32 s = slotOf(f, m, first);
+      if (s >= 0 && !read[(u32)s - first] && spillStoreReg(T, m) >= 0)
+        continue;
+      mb.insts[w++] = m;
+    }
+    mb.insts.n = w;
+  }
+}
+
 // Sink v_res <- RET_REG past immediately following ARG_REG <- v_arg copies so
 // dead arguments do not interfere with the call result across a subsequent call.
 static void sinkPostCallCopies(MFunc& f, Target& T) {
@@ -3342,4 +3377,5 @@ void regalloc(MFunc& f, Target& T) {
     haveGK = false;
   coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
+  deadSpillStores(f, T, first);
 }

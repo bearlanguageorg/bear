@@ -120,11 +120,15 @@ struct Sel : ISel {
     u32 regs[4] = {};
     u32 tmp[4] = {};
   };
+  struct Bsl {
+    Inst *tv = nullptr, *ev = nullptr, *m = nullptr;
+  };
   Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip, vfhm;
   Vec<Inst*> vmlaMul, vqPair;
   Vec<u32> vstoreGid;
   Vec<StoreGrp> vstoreGrps;
   Vec<Shrn> vshrnInfo;
+  Vec<Bsl> vbsl;
 
   struct XtlEntry {
     u32 src, dst;
@@ -155,6 +159,7 @@ struct Sel : ISel {
     vfhm.resize(f.nextId);
     vqPair.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
+    vbsl.resize(f.nextId);
     // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
     for (Block* b : f.blocks)
       for (Inst* st : b->insts) {
@@ -521,6 +526,62 @@ struct Sel : ISel {
         }
       }
     }
+    // 6. NEON bsl: Xor(ev, And(Xor(tv, ev), m)) or Or/Xor(And(tv, m), And(ev, Not(m)))
+    for (Block* b : f.blocks)
+      for (u32 k = b->insts.n; k-- > 0;) {
+        Inst* i = b->insts[k];
+        if (i->dead || !isVecTy(i->ty) || vshrnSkip[i->id] || (i->op != ::Op::Xor && i->op != ::Op::Or))
+          continue;
+        Inst *a = i->args[0], *c = i->args[1];
+        if (i->op == ::Op::Xor) {
+          bool hit = false;
+          for (u32 side = 0; side < 2 && !hit; side++) {
+            Inst *an = side ? c : a, *ev = side ? a : c;
+            if (an->op != ::Op::And || an->bb != b || realUsers(an) != 1 || vshrnSkip[an->id])
+              continue;
+            for (u32 j = 0; j < 2; j++) {
+              Inst *xr = an->args[j], *mk = an->args[1 - j];
+              if (xr->op != ::Op::Xor || xr->bb != b || realUsers(xr) != 1 || vshrnSkip[xr->id])
+                continue;
+              if (xr->args[0] == ev || xr->args[1] == ev) {
+                Inst* tv = xr->args[0] == ev ? xr->args[1] : xr->args[0];
+                vbsl[i->id] = Bsl{tv, ev, mk};
+                vshrnSkip[an->id] = 1;
+                vshrnSkip[xr->id] = 1;
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit)
+            continue;
+        }
+        if (a->op == ::Op::And && c->op == ::Op::And && a->bb == b && c->bb == b &&
+            realUsers(a) == 1 && realUsers(c) == 1 && !vshrnSkip[a->id] && !vshrnSkip[c->id]) {
+          for (u32 side = 0; side < 2; side++) {
+            Inst *na = side ? c : a, *pa = side ? a : c;
+            bool hit = false;
+            for (u32 j = 0; j < 2; j++) {
+              Inst* n = na->args[j];
+              if (n->op != ::Op::Not || n->bb != b || realUsers(n) != 1 || vshrnSkip[n->id])
+                continue;
+              Inst* mk = n->args[0];
+              if (pa->args[0] == mk || pa->args[1] == mk) {
+                Inst* tv = pa->args[0] == mk ? pa->args[1] : pa->args[0];
+                Inst* ev = na->args[1 - j];
+                vbsl[i->id] = Bsl{tv, ev, mk};
+                vshrnSkip[a->id] = 1;
+                vshrnSkip[c->id] = 1;
+                vshrnSkip[n->id] = 1;
+                hit = true;
+                break;
+              }
+            }
+            if (hit)
+              break;
+          }
+        }
+      }
   }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
@@ -1889,6 +1950,16 @@ struct Sel : ISel {
     }
     if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
       return;
+    if (!sve && vbsl.n && vbsl[i->id].m) {
+      const Bsl& bs = vbsl[i->id];
+      u32 rm = reg(bs.m), rtv = reg(bs.tv), rev = reg(bs.ev);
+      vmove(v(i), rm);
+      MInst x = vm(VBSL, v(i), v(i), rtv, 0);
+      x.nu = 3;
+      x.r[3] = rev;
+      put(x);
+      return;
+    }
     if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
       u32 sz = lg(laneBytes(i->ty)), uns = (wmul[i->id] & 3) == 1 ? 1u : 0u, q = wmul[i->id] >> 2 & 1;
       put(vm(VMULL, v(i), reg(a), reg(b), (sz - 1) | uns << 2 | q << 3));

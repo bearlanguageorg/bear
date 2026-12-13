@@ -301,6 +301,9 @@ struct Vectorizer : VecBase {
   // float loops with integer accesses of the float lanes' width (VC_CVT):
   // integer values in integer lanes beside them, no masks
   bool mixed = false, ints = false;
+  u32 regNeed = 0;
+  bool deferStores = false;
+  Vec<Inst*> deferredStores;
   // sz: element bytes; ix: an invariant index term, element base + ix + iv;
   // st: elements per step (strided addresses, which have no ix)
   struct Mem {
@@ -1086,12 +1089,14 @@ struct Vectorizer : VecBase {
         const Mem& m = mem[j];
         bool narrow = m.op->op == Op::Store && m.op->args[1]->ty == IT_W && m.sz < S &&
                       (caps() & VC_FTOI) && (U.caps[laneType(S) - IT_V8] & VC_WIDEN);
-        if (m.st != 1 || (m.sz != S && !narrow))
+        bool widen = m.op->op == Op::Load && m.op->ty == IT_W && m.sz < S &&
+                     (caps() & VC_CVT) && (U.caps[laneType(S) - IT_V8] & VC_WIDEN);
+        if (m.st != 1 || (m.sz != S && !narrow && !widen))
           return false;
       } else if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
         return false;
     }
-    // Mixed loops use full-width loads and may truncate integer stores.
+    // Mixed loops use full-width or widening integer loads and may truncate integer stores.
     if (mixed && (!(caps() & (VC_CVT | VC_FTOI)) || masked || ivLane || groups.n || U.realign))
       return false;
     // lane masks: the logic of the lanes
@@ -2866,8 +2871,10 @@ struct Vectorizer : VecBase {
     for (inter = U.bytes && !hasDep() ? 4 : 1; inter > 1; inter /= 2)
       if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs)
         break;
-    if (need <= U.regs)
+    if (need <= U.regs) {
+      regNeed = need;
       return true;
+    }
     // vector values do not spill: splats of the invariants used least are
     // made again at each use (rematerialized), a register only there
     if (!U.splatLocal || !invs.n)
@@ -2896,8 +2903,10 @@ struct Vectorizer : VecBase {
       remat[y->id] = 1;
       peak = newPeak;
       base--;
-      if (base + peak <= U.regs)
+      if (base + peak <= U.regs) {
+        regNeed = base + peak;
         return true;
+      }
     }
     return false;
   }
@@ -3716,14 +3725,14 @@ struct Vectorizer : VecBase {
               }
               whole[j] = w;
             }
-            Inst* u = make(b, Op::VUnpack, lane, whole[j]);
+            Inst* u = make(b, Op::VUnpack, vty(x), whole[j]);
             u->imm = part;
             u->size = (u8)m.sz;
             u->sign = x->sign;
             vmap[x->id] = u;
             continue;
           }
-          Inst* v = np > 1 ? make(b, Op::VLoad, lane, addr(b, m, idx, off), vl)
+          Inst* v = np > 1 ? make(b, Op::VLoad, vty(x), addr(b, m, idx, off), vl)
                            : vload(b, m, vectorAddr(b, m, idx, off), vl, vty(x), TC_ANY, loadAfterStore(j));
           if (v->op == Op::VLoad) {
             v->size = (u8)m.sz;
@@ -3771,6 +3780,10 @@ struct Vectorizer : VecBase {
               ufit = fits(range(x->args[1]), 8 * mem[j].sz, false);
             }
             st->sign = ufit;
+          }
+          if (deferStores) {
+            b->insts.pop();
+            deferredStores.push(st);
           }
         } else if (x->op == Op::Br || (x->op == Op::CondBr && x->tgt[0] == x->tgt[1])) {
           for (u32 k = 0; k < R[r]->succs.n; k++)
@@ -3923,6 +3936,24 @@ struct Vectorizer : VecBase {
     }
     if (copies) {
       vl = whole ? vlen(b) : k(b, lanes);
+      u32 nstores = 0;
+      bool canDefer = copies > 1 && !hasDep() && !groups.n && !ralOk;
+      if (canDefer) {
+        for (u32 j = 0; j < mem.n && canDefer; j++) {
+          if (mem[j].op->op == Op::Store) {
+            if (slast[j] == ~0u || slast[j] == j)
+              nstores++;
+            for (u32 q = 0; q < mem.n && canDefer; q++)
+              if (mem[q].op->op == Op::Load && same(mem[j], mem[q]) && mem[j].disp != mem[q].disp)
+                canDefer = false;
+          } else if (loadAfterStore(j)) {
+            canDefer = false;
+          }
+        }
+        canDefer = canDefer && nstores >= 1 && regNeed + nstores * copies + 2 <= U.regs;
+      }
+      deferStores = canDefer;
+      deferredStores.clear();
       for (u32 j = 0; j < copies; j++) {
         for (u32 q = 0; q < inds.n; q++) {
           Inst* v = !j ? dph[q] : j < c ? make(b, Op::Add, lane, dph[q], mul[q * (c + 1) + j])
@@ -3935,6 +3966,12 @@ struct Vectorizer : VecBase {
         body(b, vi, (i64)j * lanes, vl);
         for (u32 q = 0; q < reds.n; q++)
           acc[q * c + j % c] = reds[q].acc;
+      }
+      if (deferStores) {
+        for (Inst* st : deferredStores)
+          b->insts.push(st);
+        deferStores = false;
+        deferredStores.clear();
       }
       for (u32 q = 0; q < inds.n; q++)
         inds[q].cur = make(b, Op::Add, lane, val[(copies - c) * inds.n + q], mul[q * (c + 1) + c]);

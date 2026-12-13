@@ -161,6 +161,7 @@ enum Op : u16 {
   FMAX,    // d, d, b: d < b ? d : b, d > b ? d : b (minsd, maxsd)
   FSQRT,   // d, s
   ROUNDS,  // SSE4.1 roundsd/roundss d, s; imm = the rounding control byte
+  CMPS,    // scalar cmpss/cmpsd d, [d,] b, imm8; aux = precision (0 single F3, 1 double F2)
   VFMADD,  // FMA3 d, d, a, b: d = a * b + d (vfmadd231)
   UCOMI,   // a, b
   CVTSI2F,
@@ -169,7 +170,8 @@ enum Op : u16 {
   MOVQ_FX,
   MOVQ_XF,  // bit moves between register files
   LDF,
-  STF,  // movss/movsd load and store
+  STF,      // movss/movsd load and store
+  MOVQ_ST,  // movq m64, xmm (integer-domain 8-byte store)
   SYSCALL,
   WINCALL,   // call of the imported function sym (Windows), aux as P_CALL's
   WINPROBE,  // Windows stack probe loop for frames > 4 pages; imm = frame bytes
@@ -248,10 +250,13 @@ enum Op : u16 {
   PFRCPIT2,  // 3DNow!: d, d, s
   VPROLI,    // AVX-512 rotate left: d, a, imm
   PCMPEQB,
-  PCMPEQW,       // like PCMPEQD
-  PMOVMSKB,      // general d from the byte sign bits of s
-  PANDN,         // d, d, s: ~d & s
-  VPTERNLOG,     // AVX-512: d, d, b, c; imm = truth table (d=0xF0, b=0xCC, c=0xAA)
+  PCMPEQW,    // like PCMPEQD
+  PMOVMSKB,   // general d from the byte sign bits of s
+  PANDN,      // d, d, s: ~d & s
+  VPTERNLOG,  // AVX-512: d, d, b, c; imm = truth table (d=0xF0, b=0xCC, c=0xAA)
+  BLENDVPS,   // SSE4.1 (d, d, s, <xmm0>) / VEX (d, a, b, m)
+  BLENDVPD,
+  PBLENDVB,
   BSF,           // d, s: index of the lowest set bit of 64 (s nonzero)
   BSR,           // d, s: index of the highest set bit (s nonzero), aux = 1 for 32 bits
   VPBROADCASTG,  // AVX-512: d from general s

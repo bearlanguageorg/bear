@@ -44,38 +44,32 @@ void Opt::sroa() {
   auto access = [&](Inst* u, Inst* a) {
     return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
   };
+  auto walk = [&](auto& self, u32 s, Inst* p, i64 off, u32 depth) -> void {
+    for (Inst* u : p->users) {
+      if (u->op == Op::DbgValue)
+        continue;
+      if (access(u, p)) {
+        acc[s].push(Acc{u, off});
+        continue;
+      }
+      if (depth >= 8 || u->op != Op::Add || u->args[0] != p || !isC(u->args[1]) || u->args[1]->imm < 0 ||
+          (u64)off + (u64)u->args[1]->imm > (u64)INT64_MAX) {
+        bad[s] = 1;
+        return;
+      }
+      offset[s] = 1;
+      self(self, s, u, off + u->args[1]->imm, depth + 1);
+      if (bad[s])
+        return;
+    }
+  };
   for (Block* b : f->blocks)
     for (Inst* i : b->insts) {
       if (i->dead || i->op != Op::Slot)
         continue;
       u32 s = (u32)i->imm;
-      if (bad[s])
-        continue;
-      for (Inst* u : i->users) {
-        if (u->op == Op::DbgValue)
-          continue;
-        if (access(u, i)) {
-          acc[s].push(Acc{u, 0});
-          continue;
-        }
-        if (u->op != Op::Add || u->args[0] != i || !isC(u->args[1]) || u->args[1]->imm < 0) {
-          bad[s] = 1;
-          break;
-        }
-        offset[s] = 1;
-        for (Inst* w : u->users) {
-          if (w->op == Op::DbgValue)
-            continue;
-          if (access(w, u))
-            acc[s].push(Acc{w, u->args[1]->imm});
-          else {
-            bad[s] = 1;
-            break;
-          }
-        }
-        if (bad[s])
-          break;
-      }
+      if (!bad[s])
+        walk(walk, s, i, 0, 0);
     }
   auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
   for (u32 s = 0; s < ns; s++) {
@@ -2387,7 +2381,9 @@ void Opt::combineConstStores(Block* b) {
     if (s && s->dead)
       continue;
     i64 o;
-    bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) && s->args[1]->ty == IT_W && s->size <= wb;
+    bool cst = s && s->op == Op::Store && !s->vol && isC(s->args[1]) &&
+               ((s->args[1]->ty == IT_W && s->size <= wb) ||
+                (isFloatTy(s->args[1]->ty) && s->size == floatBits(s->args[1]->ty) / 8));
     Inst* base = cst ? addrBase(s->args[0], o) : nullptr;
     i64 o0;
     if (cst && run.n && base == addrBase(run[0]->args[0], o0)) {
@@ -2432,11 +2428,22 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
   u32 balign = base->op == Op::Slot ? f->slots[(u32)base->imm].align : base->op == Op::Global ? M.globals[(u32)base->imm].align
                                                                                               : 1;
   bool mis = M.features & FT_MISALIGNED;
+  bool vec16 = (M.features & FT_VEC) && M.vec.bytes >= 16 && M.vec.regs >= 16 && !M.vec.realign && M.vec.caps[0];
   Vec<std::pair<i64, u32>> plan;
   for (u32 k = 0; k < bytes.n;) {
     if (bytes[k] < 0) {
       k++;
       continue;
+    }
+    if (vec16 && k + 16 <= bytes.n && ((!M.vec.align && mis) || (balign >= 16 && (lo + k) % 16 == 0))) {
+      bool unif = true;
+      for (u32 q = 1; unif && q < 16; q++)
+        unif = bytes[k + q] == bytes[k];
+      if (unif) {
+        plan.push(std::make_pair((i64)k, 16u));
+        k += 16;
+        continue;
+      }
     }
     u32 n = wb;
     for (; n > 1; n /= 2) {
@@ -2458,12 +2465,9 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
     at++;
   at++;
   u32 at0 = at;
+  i16 lastB = -1;
+  Inst *lastSp = nullptr, *lastVl = nullptr;
   for (auto& p : plan) {
-    u64 v = 0;
-    for (u32 q = 0; q < p.second; q++) {
-      u32 k = M.bigEndian ? q : p.second - 1 - q;
-      v = v << 8 | (u64)bytes[(u32)p.first + k];
-    }
     i64 off = lo + p.first;
     Inst* a = base;
     if (off) {
@@ -2472,6 +2476,32 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
       a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc);
       addArg(a, base);
       addArg(a, c);
+    }
+    if (p.second == 16) {
+      i16 bv = bytes[(u32)p.first];
+      if (!lastSp || bv != lastB) {
+        Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+        c->imm = bv;
+        lastSp = insertAt(b, at++, Op::VSplat, IT_V8, run.back()->loc);
+        addArg(lastSp, c);
+        lastB = bv;
+      }
+      if (!lastVl) {
+        lastVl = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
+        lastVl->imm = 16;
+      }
+      Inst* w = insertAt(b, at++, Op::VStore, IT_VOID, run.back()->loc);
+      w->size = 1;
+      w->aux = balign >= 16 && off % 16 == 0 ? 2 : 0;
+      addArg(w, a);
+      addArg(w, lastSp);
+      addArg(w, lastVl);
+      continue;
+    }
+    u64 v = 0;
+    for (u32 q = 0; q < p.second; q++) {
+      u32 k = M.bigEndian ? q : p.second - 1 - q;
+      v = v << 8 | (u64)bytes[(u32)p.first + k];
     }
     Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
     c->imm = canonW(extConst((i64)v, p.second * 8, false), M.wordBits);

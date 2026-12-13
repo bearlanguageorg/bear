@@ -126,6 +126,12 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
   case SAR:
   case ROL:
   case ROR: uses.push(RCX); break;
+  case BLENDVPS:
+  case BLENDVPD:
+  case PBLENDVB:
+    if (!(m.aux & X_VEX))
+      uses.push(XMM0);
+    break;
   case CQO:
     uses.push(RAX);
     defs.push(RDX);

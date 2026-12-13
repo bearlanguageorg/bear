@@ -155,6 +155,7 @@ static const char* names[] = {
     "addp.d",
     "umov",
     "pmull",
+    "bsl.v",
     "whilelt",
     "ptrue",
     "cntp",
@@ -660,6 +661,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VORR:
   case VEOR:
   case VNOT:
+  case VBSL:
   case VNEG:
   case VSHL:
   case VUSHR:
@@ -1394,6 +1396,7 @@ struct A64Emitter : Emitter {
     case VADDP: b32(0x5EF1B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUMOV: b32((m.aux ? 0x4E003C00u : 0x0E003C00u) | (u32)(m.imm & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VPMULL: b32(0x0EE0E000u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VBSL: b32(0x6E601C00u | E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case EXTR: {
       u32 n = E(m.r[1]), rm = m.nu > 1 ? E(m.r[2]) : n;
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | rm << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));

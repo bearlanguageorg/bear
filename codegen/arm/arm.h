@@ -180,6 +180,7 @@ enum Op : u16 {
   VADDP,    // d, n: addp dd, vn.2d (scalar pairwise)
   VUMOV,    // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
   VPMULL,   // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
+  VBSL,     // d, d, n, m: bsl vd.16b, vn.16b, vm.16b (d = (n & d) | (m & ~d))
   // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
   WHILELT,  // rem: p0 = lanes below rem
   PTRUE,    // p0 = all lanes

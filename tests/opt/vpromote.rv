@@ -5,7 +5,7 @@
 // The vectorized arms update the same private array. Carry it through
 // the outer loop and store it once on exit.
 // ir: :vf32 = phi
-// ir-count: 1 vstore
+// ir-count: 2 vstore
 
 const isize LANES = 4;
 

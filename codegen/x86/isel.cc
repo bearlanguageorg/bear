@@ -833,7 +833,8 @@ struct Sel : ISel {
           (!half && (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.bytes) ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
-          (u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u))
+          (u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u) ||
+          (muxFold.n && muxFold[u->id]))
         return false;
       if (u->op == ::Op::FMA) {
         if (!(M.features & FT_FMA) || (!vex() && !evex()) || (u->ty != IT_VF32 && u->ty != IT_VF64))
@@ -2201,7 +2202,8 @@ struct Sel : ISel {
       Inst *a = u->args[0], *b = u->args[1];
       if (memLoad(a) || memLoad(b))
         return false;
-      if ((u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u))
+      if ((u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u) ||
+          (muxFold.n && muxFold[u->id]))
         return false;
       if (u->op == ::Op::Mul && u->ty == IT_V32 && !evex() && !mmx() && (!sse41() || mul16(u, a, b))) {
         if (!mul16(u, a, b))
@@ -2487,7 +2489,7 @@ struct Sel : ISel {
       return d;
     }
     put(mRR(MOVDQA, d, a));
-    MInst m = m2(op, d, b);
+    MInst m = m2(op, d, b == a ? d : b);
     m.imm = imm;
     put(m);
     return d;
@@ -2646,9 +2648,13 @@ struct Sel : ISel {
       m.aux = x128();
       addrMode(a, m, 0, 16);
       put(m);
+    } else if (bytes == 8) {
+      MInst m = mSt(MOVQ_ST, 0, lo, 0);
+      addrMode(a, m, 0, 8);
+      put(m);
     } else if (bytes >= 4) {
       MInst m = mSt(STF, 0, lo, 0);
-      m.aux = bytes == 8;
+      m.aux = 0;
       addrMode(a, m, 0, bytes);
       put(m);
     } else {
@@ -3172,6 +3178,30 @@ struct Sel : ISel {
       emitTernlog(i, tc);
       return;
     }
+    {
+      Inst *tv, *ev, *mk, *s0, *s1, *s2;
+      if (matchVecBitMux(i, tv, ev, mk, s0, s1, s2)) {
+        u16 bop = t == IT_VF32 ? BLENDVPS : t == IT_VF64 ? BLENDVPD
+                                                         : PBLENDVB;
+        u32 rev = reg(ev), rtv = reg(tv), rmk = reg(mk);
+        if (vex()) {
+          MInst bm = mP(bop);
+          bm.nd = 1;
+          bm.nu = 3;
+          bm.r[0] = v(i);
+          bm.r[1] = rev;
+          bm.r[2] = rtv;
+          bm.r[3] = rmk;
+          bm.aux = vaux();
+          put(bm);
+        } else {
+          vcopy(v(i), rev);
+          vcopy(XMM0, rmk);
+          put(m2(bop, v(i), rtv));
+        }
+        return;
+      }
+    }
     if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i))
       return;
     switch (i->op) {
@@ -3443,26 +3473,101 @@ struct Sel : ISel {
     }
     return false;
   }
+  static bool isLaneMask(Inst* x, u32 depth = 0) {
+    if (depth > 4)
+      return false;
+    if (isCmp(x->op) || isFCmp(x->op))
+      return true;
+    if (x->op == ::Op::Not)
+      return isLaneMask(x->args[0], depth + 1);
+    if (x->op == ::Op::And || x->op == ::Op::Or || x->op == ::Op::Xor)
+      return isLaneMask(x->args[0], depth + 1) && isLaneMask(x->args[1], depth + 1);
+    if (x->op == ::Op::VSplat && isC(x->args[0])) {
+      u64 mask = laneBytes(x->ty) >= 8 ? ~0ull : (1ull << (8 * laneBytes(x->ty))) - 1;
+      u64 val = (u64)x->args[0]->imm & mask;
+      return val == 0 || val == mask;
+    }
+    return false;
+  }
+  bool matchVecBitMux(Inst* i, Inst*& tv, Inst*& ev, Inst*& m, Inst*& s0, Inst*& s1, Inst*& s2) const {
+    if (evex() || !sse41() || !isVecTy(i->ty) || (i->op != ::Op::Xor && i->op != ::Op::Or))
+      return false;
+    Inst *a = i->args[0], *b = i->args[1];
+    s0 = s1 = s2 = nullptr;
+    if (i->op == ::Op::Xor) {
+      for (u32 side = 0; side < 2; side++) {
+        Inst *an = side ? b : a, *e = side ? a : b;
+        if (an->op != ::Op::And || an->bb != i->bb || !oneRealUse(an, i))
+          continue;
+        for (u32 j = 0; j < 2; j++) {
+          Inst *xr = an->args[j], *mk = an->args[1 - j];
+          if (xr->op != ::Op::Xor || xr->bb != i->bb || !oneRealUse(xr, an))
+            continue;
+          if ((xr->args[0] == e || xr->args[1] == e) && isLaneMask(mk)) {
+            ev = e;
+            tv = xr->args[0] == e ? xr->args[1] : xr->args[0];
+            s0 = an;
+            s1 = xr;
+            if (mk->op == ::Op::Not && mk->bb == i->bb && oneRealUse(mk, an)) {
+              s2 = mk;
+              mk = mk->args[0];
+              std::swap(tv, ev);
+            }
+            m = mk;
+            return true;
+          }
+        }
+      }
+    }
+    if (a->op == ::Op::And && b->op == ::Op::And && a->bb == i->bb && b->bb == i->bb &&
+        oneRealUse(a, i) && oneRealUse(b, i)) {
+      for (u32 side = 0; side < 2; side++) {
+        Inst *na = side ? b : a, *pa = side ? a : b;
+        for (u32 j = 0; j < 2; j++) {
+          Inst* n = na->args[j];
+          if (n->op != ::Op::Not || n->bb != i->bb || !oneRealUse(n, na))
+            continue;
+          Inst* mk = n->args[0];
+          if ((pa->args[0] == mk || pa->args[1] == mk) && isLaneMask(mk)) {
+            m = mk;
+            tv = pa->args[0] == mk ? pa->args[1] : pa->args[0];
+            ev = na->args[1 - j];
+            s0 = a;
+            s1 = b;
+            s2 = n;
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
   void initMuxFold() {
     muxFold.resize(f.nextId);
     muxFold.fill(0);
-    if (bmi())
-      return;
     for (Block* b : f.blocks)
-      for (Inst* i : b->insts) {
-        if (i->dead)
+      for (u32 k = b->insts.n; k-- > 0;) {
+        Inst* i = b->insts[k];
+        if (i->dead || muxFold[i->id])
           continue;
-        Inst *e, *f, *g, *n;
-        if (matchBitMux(i, e, f, g, n)) {
+        Inst *e, *f_, *g, *n, *s0, *s1, *s2;
+        if (matchBitMux(i, e, f_, g, n)) {
+          muxFold[i->id] = 2;
           muxFold[i->args[0]->id] = 1;
           muxFold[i->args[1]->id] = 1;
           muxFold[n->id] = 1;
+        } else if (matchVecBitMux(i, e, f_, g, s0, s1, s2)) {
+          muxFold[i->id] = 2;
+          muxFold[s0->id] = 1;
+          muxFold[s1->id] = 1;
+          if (s2)
+            muxFold[s2->id] = 1;
         }
       }
   }
 
   void inst(Inst* i) override {
-    if (muxFold.n && muxFold[i->id])
+    if (muxFold.n && muxFold[i->id] == 1)
       return;
     if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed) {
@@ -3933,7 +4038,39 @@ struct Sel : ISel {
     // constant's move is between the flags and the cmov
     case ::Op::Select: {
       if (isFloatTy(i->ty)) {
-        u32 rx = reg(b), ry = reg(i->args[2]), c;
+        u32 rx = reg(b), ry = reg(i->args[2]), p = fprec(i->ty);
+        u16 bop = p ? BLENDVPD : BLENDVPS;
+        if (folded[a->id] && isFCmp(a->op) && a->args[0]->ty == i->ty && (sse41() || evex())) {
+          u8 pred = a->op == ::Op::FEq ? 0 : a->op == ::Op::FLt ? 1
+                                         : a->op == ::Op::FLe   ? 2
+                                                                : 4;
+          u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
+          if (vexScalar()) {
+            u32 mask = newV(RC_FP);
+            MInst cm = sse(CMPS, mask, rb, p);
+            cm.r[1] = ra;
+            cm.imm = pred;
+            put(cm);
+            MInst bl = mP(bop);
+            bl.nd = 1;
+            bl.nu = 3;
+            bl.r[0] = v(i);
+            bl.r[1] = ry;
+            bl.r[2] = rx;
+            bl.r[3] = mask;
+            bl.aux = X_VEX | X_V128;
+            put(bl);
+          } else {
+            put(mov(v(i), ry));
+            put(mov(XMM0, ra));
+            MInst cm = sse(CMPS, XMM0, rb, p);
+            cm.imm = pred;
+            put(cm);
+            put(m2(bop, v(i), rx));
+          }
+          break;
+        }
+        u32 c;
         if (folded[a->id] && isFCmp(a->op)) {
           u8 cc = fcmp(a);
           bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
@@ -3964,19 +4101,25 @@ struct Sel : ISel {
           c = flag(cc);
           put(mRR(NEG, c, c));
         }
-        u32 mask = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP);
-        put(mRR(MOVQ_FX, mask, c));
         if (vexScalar()) {
-          MInst m1 = mR(PAND, t1, mask, rx);
-          m1.aux = X_VEX | X_V128;
-          put(m1);
-          MInst m2_ = mR(PANDN, t2, mask, ry);
-          m2_.aux = X_VEX | X_V128;
-          put(m2_);
-          MInst m3 = mR(POR, v(i), t1, t2);
-          m3.aux = X_VEX | X_V128;
-          put(m3);
+          u32 mask = newV(RC_FP);
+          put(mRR(MOVQ_FX, mask, c));
+          MInst bl = mP(bop);
+          bl.nd = 1;
+          bl.nu = 3;
+          bl.r[0] = v(i);
+          bl.r[1] = ry;
+          bl.r[2] = rx;
+          bl.r[3] = mask;
+          bl.aux = X_VEX | X_V128;
+          put(bl);
+        } else if (sse41()) {
+          put(mov(v(i), ry));
+          put(mRR(MOVQ_FX, XMM0, c));
+          put(m2(bop, v(i), rx));
         } else {
+          u32 mask = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP);
+          put(mRR(MOVQ_FX, mask, c));
           put(mRR(P_FMV, t1, mask));
           put(m2(PAND, t1, rx));
           put(mRR(P_FMV, t2, mask));
