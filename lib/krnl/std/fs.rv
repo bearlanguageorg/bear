@@ -374,7 +374,70 @@ pub struct StatFs {
     u64 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
 }
 
-pub fn i64 statfs(*u8 path, *StatFs out) return -38;
+// Both services report used/total pairs of unsigned 32-bit counters.
+fn bool statfs_field(*u8 text, *isize pos, *u8 prefix, *u64 value) {
+    isize i = *pos;
+    for (isize j = 0; prefix[j] != 0; j += 1) {
+        if (text[i] != prefix[j])
+            return false;
+        i += 1;
+    }
+    if (text[i] < '0' || text[i] > '9')
+        return false;
+    u64 v = 0;
+    while text[i] >= '0' && text[i] <= '9' {
+        v = v * 10 + (text[i] - '0') as u64;
+        if (v > 0xffffffff)
+            return false;
+        i += 1;
+    }
+    *pos = i;
+    *value = v;
+    true
+}
+
+pub fn i64 statfs(*u8 path, *StatFs out) {
+    bool ext = has_prefix(path, "/ext2", 5) && (path[5] == 0 || path[5] == '/');
+    bool kpfs = has_prefix(path, "/fs", 3) && (path[3] == 0 || path[3] == '/');
+    // Match the shell's default df on the virtual root.
+    if (!ext && !kpfs && !(path[0] == '/' && path[1] == 0))
+        return -38;
+    isize mount_len = if (ext) 5 else 3;
+    if (ext || kpfs) && path[mount_len] == '/' && path[mount_len + 1] != 0 {
+        Stat st;
+        i64 r = stat(path, &st);
+        if (r < 0)
+            return r;
+    }
+
+    [96]u8 text;
+    i64 n = readfile(if (ext) "/ext2/.statfs" else "/fs/statfs", &text[0], sizeof(text) - 1);
+    if (n < 0)
+        return n;
+    text[n as isize] = 0;
+    isize p = 0;
+    u64 used, blocks, iused, files, size = 512;
+    if (!statfs_field(&text[0], &p, if (ext) "blocks=" else "sectors=", &used) ||
+            !statfs_field(&text[0], &p, "/", &blocks) ||
+            !statfs_field(&text[0], &p, " inodes=", &iused) ||
+            !statfs_field(&text[0], &p, "/", &files) || (ext &&
+            !statfs_field(&text[0], &p, " blksize=", &size)) || size == 0 || used > blocks ||
+            iused > files)
+        return -5;
+    if (text[p] == '\n')
+        p += 1;
+    if (p != n as isize)
+        return -5;
+
+    out.f_type = if (ext) 0xef53 else 0;
+    out.f_bsize = size;
+    out.f_blocks = blocks;
+    out.f_bfree = blocks - used;
+    out.f_bavail = out.f_bfree;
+    out.f_files = files;
+    out.f_ffree = files - iused;
+    0
+}
 
 // std.termios probes the generic Linux requests first. Only an unbound
 // standard descriptor uses /dev/cons. Pipes must never switch console mode.

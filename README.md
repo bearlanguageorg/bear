@@ -87,6 +87,11 @@ real and monotonic time. It requires krnl support for `kSqeFlagWaitReply`,
 exclusive creation, creation modes, no-follow stat and packed `kSpawnArgv`
 arguments. Child processes inherit the kernel environment.
 
+On krnl, `statfs` reads block and inode counts from `/ext2/.statfs` for
+ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
+shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
+for ext2 block or inode usage.
+
 In raw mode, the krnl console obtains the terminal dimensions from an ANSI
 cursor position report. `vi` clears the display on entry and uses 24 rows
 and 80 columns if the terminal does not answer.
