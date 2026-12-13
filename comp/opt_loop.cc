@@ -2500,7 +2500,7 @@ bool Opt::reduceIVs() {
             continue;
           }
           u32 bits = M.wordBits - g.s;
-          if (exitBound) {
+          if (exitBound && (c == 1 || c == -1)) {
             if (fitsBits(i0, bits, false) && fitsBits(n, bits, false))
               rwMode[k] = 1;
             else if (cmp->op == Op::LtS && fitsBits(i0, bits, true) && fitsBits(n, bits, true))
@@ -2876,7 +2876,23 @@ bool Opt::lftr() {
       };
       if (!sr && cmp->op != Op::Ne && !diffMult(down ? i0 : n, down ? n : i0, astep))
         continue;
+      auto ptrAccess = [&](auto& self, Inst* p) -> bool {
+        for (Inst* u : p->users) {
+          bool mem = (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == p;
+          if (mem) {
+            bool all = true;
+            for (Block* l : L.latches)
+              all &= dominates(u->bb, l);
+            if (all)
+              return true;
+          } else if (L.in[u->bb->id] && u->op == Op::Add && isC(u->args[1]) && self(self, u)) {
+            return true;
+          }
+        }
+        return false;
+      };
       Inst *q = nullptr, *y = nullptr;
+      bool qUnsigned = false;
       u32 k = 64;
       for (Inst* p : H->insts) {
         if (p->op != Op::Phi)
@@ -2885,6 +2901,7 @@ bool Opt::lftr() {
         if (!s || !dominates(s->bb, T))
           continue;
         u32 e = 64;
+        bool pUnsigned = false;
         if (sr) {
           if (isC(s->args[1]))
             continue;
@@ -2897,6 +2914,14 @@ bool Opt::lftr() {
             e = log2of(st->args[1]->imm);
           if (e >= 63 || e >= k || (!everyIteration(L, p) && !everyIteration(L, s)))
             continue;
+          Inst* p0 = p->args[L.pk];
+          bool isPtr = ptrAccess(ptrAccess, p) || ptrAccess(ptrAccess, s) || p0->ptr || p0->op == Op::Slot || p0->op == Op::Global;
+          bool nonNeg = (isC(p0) && p0->imm >= 0) ||
+                        (cmp->op == Op::LtU && ((p0 == i0 && !e) || (e && p0->op == Op::Shl && p0->args[0] == i0 &&
+                                                                     isC(p0->args[1]) && p0->args[1]->imm == (i64)e)));
+          if (cmp->op == Op::LtU && !isPtr && !nonNeg)
+            continue;
+          pUnsigned = cmp->op == Op::LtU || isPtr || nonNeg;
         } else {
           i64 st = s->args[1]->imm;
           u64 a = st < 0 ? 0 - (u64)st : (u64)st;
@@ -2914,6 +2939,7 @@ bool Opt::lftr() {
         }
         q = p;
         y = s;
+        qUnsigned = pUnsigned;
         k = e;
       }
       if (!q)
@@ -2940,7 +2966,7 @@ bool Opt::lftr() {
       }
       Inst* t = T->term();
       u32 jt = T->insts.n - 1;
-      Inst* ne = op2(sr ? Op::LtU : Op::Ne, y, end, T, jt, loc);
+      Inst* ne = op2(sr ? (qUnsigned ? Op::LtU : cmp->op) : Op::Ne, y, end, T, jt, loc);
       setArg(t, 0, ne);
       any = true;
       break;

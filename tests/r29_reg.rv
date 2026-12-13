@@ -1,0 +1,147 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Regression tests for register-stepped LFTR signed comparisons and
+// reduceIVs exitBound exit-value rewriting with |step| > 1.
+
+volatile isize sink;
+
+fn usize step4_exit_u(*u32 p, usize off, usize start, usize end, *u32 out) {
+    usize mask = ((1 as usize) << (sizeof(usize) * 8 - 2)) - 1;
+    usize i = start & mask;
+    usize lim = end & mask;
+    u32 acc = 0;
+    while i < lim {
+        u32 v = p[i + off];
+        if (v == 999999)
+            break;
+        acc += v;
+        i += 4;
+    }
+    *out = acc;
+    i
+}
+
+fn isize step4_exit_s(*u32 p, isize off, isize start, isize end, *u32 out) {
+    isize mask = (((1 as usize) << (sizeof(usize) * 8 - 3)) - 1) as isize;
+    isize i = start & mask;
+    isize lim = end & mask;
+    u32 acc = 0;
+    while i < lim {
+        u32 v = p[i + off];
+        if (v == 999999)
+            break;
+        acc += v;
+        i += 4;
+    }
+    *out = acc;
+    i
+}
+
+fn u32 vlen_neg_sum8(*u8 src, isize lo, isize hi) {
+    u32 s = 0;
+    for (isize i = lo; i < hi; i += 1)
+        s += src[i] as u32;
+    s
+}
+
+fn i32 vlen_neg_sum16(*i16 src, isize lo, isize hi) {
+    i32 s = 0;
+    for (isize i = lo; i < hi; i += 1)
+        s += src[i] as i32;
+    s
+}
+
+fn i32 vlen_neg_sum(*i32 src, isize lo, isize hi) {
+    i32 s = 0;
+    for (isize i = lo; i < hi; i += 1)
+        s += src[i];
+    s
+}
+
+fn vlen_neg_cross(*i32 dst, *i32 src, isize lo, isize hi) {
+    for (isize i = lo; i < hi; i += 1)
+        dst[i] = src[i] + 3;
+}
+
+fn vlen_neg_offset(*i32 dst, *i32 src, isize n) {
+    isize j = -32;
+    for (isize i = 0; i < n; i += 1) {
+        dst[j + 32] = src[j + 32] + 5;
+        j += 1;
+    }
+}
+
+pub fn isize main() {
+    fn usize(*u32, usize, usize, usize, *u32) f_u = step4_exit_u;
+    fn isize(*u32, isize, isize, isize, *u32) f_s = step4_exit_s;
+    fn (*i32, *i32, isize, isize) f_neg = vlen_neg_cross;
+    fn (*i32, *i32, isize) f_off = vlen_neg_offset;
+    fn i32(*i32, isize, isize) f_sum = vlen_neg_sum;
+    fn u32(*u8, isize, isize) f_sum8 = vlen_neg_sum8;
+    fn i32(*i16, isize, isize) f_sum16 = vlen_neg_sum16;
+    if (sink != 0)
+        return 99;
+
+    [8]u32 arr;
+    for (isize k = 0; k < 8; k += 1)
+        arr[k] = (k + 1) as u32;
+
+    usize ulim = ((1 as usize) << (sizeof(usize) * 8 - 2)) - 1;
+    usize ubase = ulim - 7;
+    u32 sum = 0;
+    *u32 up = ((&arr[0] as usize) - ubase * 4) as *u32;
+    usize ures = f_u(up, 0, ubase, ulim, &sum);
+    if (ures != ubase + 8 || sum != 6)
+        return 1;
+
+    isize slim = (((1 as usize) << (sizeof(usize) * 8 - 3)) - 1) as isize;
+    isize sbase = slim - 7;
+    sum = 0;
+    *u32 sp = ((&arr[0] as usize) - (sbase as usize) * 4) as *u32;
+    isize sres = f_s(sp, 0, sbase, slim, &sum);
+    if (sres != sbase + 8 || sum != 6)
+        return 2;
+
+    [64]i32 src, dst;
+    for (isize k = 0; k < 64; k += 1) {
+        src[k] = (k * 7 - 100) as i32;
+        dst[k] = 0;
+    }
+    f_neg(&dst[32], &src[32], -32, 32);
+    for (isize k = 0; k < 64; k += 1)
+        if (dst[k] != src[k] + 3)
+            return 3;
+
+    for (isize k = 0; k < 64; k += 1)
+        dst[k] = 0;
+    f_off(&dst[0], &src[0], 64);
+    for (isize k = 0; k < 64; k += 1)
+        if (dst[k] != src[k] + 5)
+            return 4;
+
+    i32 expect = 0;
+    for (isize k = 0; k < 64; k += 1)
+        expect += src[k];
+    if (f_sum(&src[32], -32, 32) != expect)
+        return 5;
+
+    [64]u8 b8;
+    u32 exp8 = 0;
+    for (isize k = 0; k < 64; k += 1) {
+        b8[k] = (k * 3 + 1) as u8;
+        exp8 += b8[k] as u32;
+    }
+    if (f_sum8(&b8[32], -32, 32) != exp8)
+        return 6;
+
+    [64]i16 b16;
+    i32 exp16 = 0;
+    for (isize k = 0; k < 64; k += 1) {
+        b16[k] = (k * 5 - 120) as i16;
+        exp16 += b16[k] as i32;
+    }
+    if (f_sum16(&b16[32], -32, 32) != exp16)
+        return 7;
+
+    0
+}
