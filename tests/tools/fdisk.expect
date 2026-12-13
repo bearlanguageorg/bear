@@ -1,0 +1,260 @@
+== g.img new gpt id=01234567-89AB-CDEF-0123-456789ABCDEF add 10M efi name=esp uuid=11111111-2222-3333-4444-555555555555 add 20M add 8M swap number=5 add rest name=root show
+-- exit 0
+new gpt partition table, sectors 34-131038 usable
+added partition 1: sectors 2048-22527 (10M), EFI System
+added partition 2: sectors 22528-63487 (20M), Linux filesystem
+added partition 5: sectors 63488-79871 (8M), Linux swap
+added partition 3: sectors 79872-131038 (25M), Linux filesystem
+g.img: 64M, 131072 sectors of 512 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 34-131038 usable, not written
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1         2048       22527       20480     10M  EFI System            esp
+  2        22528       63487       40960     20M  Linux filesystem
+  3        79872      131038       51167     25M  Linux filesystem      root
+  5        63488       79871       16384      8M  Linux swap
+wrote the gpt partition table to g.img
+primary:  45 46 49 20 50 41 52 54
+backup:  45 46 49 20 50 41 52 54
+pmbr:  00 00 02 00 ee 28 20 08 01 00 00 00 ff ff 01 00
+== g.img delete 2 set 5 size=4M type=raid set 1 boot=on name=boot info 1 free
+-- exit 0
+deleted partition 2: sectors 22528-63487 (20M), Linux filesystem
+changed partition 5: sectors 63488-71679 (4M), Linux RAID
+changed partition 1: sectors 2048-22527 (10M), EFI System
+partition  1
+start      2048
+end        22527
+sectors    20480 (10M)
+type       EFI System (C12A7328-F81F-11D2-BA4B-00A0C93EC93B)
+uuid       11111111-2222-3333-4444-555555555555
+attributes 0x4
+name       boot
+      Start         End     Sectors    Size
+         34        2047        2014   1007K
+      22528       63487       40960     20M
+      71680       79871        8192      4M
+wrote the gpt partition table to g.img
+== g.img set 5 size=rest show
+-- exit 0
+changed partition 5: sectors 63488-79871 (8M), Linux RAID
+g.img: 64M, 131072 sectors of 512 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 34-131038 usable, not written
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1*        2048       22527       20480     10M  EFI System            boot
+  3        79872      131038       51167     25M  Linux filesystem      root
+  5        63488       79871       16384      8M  Linux RAID
+wrote the gpt partition table to g.img
+== -l g.img
+-- exit 0
+g.img: 64M, 131072 sectors of 512 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 34-131038 usable
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1*        2048       22527       20480     10M  EFI System            boot
+  3        79872      131038       51167     25M  Linux filesystem      root
+  5        63488       79871       16384      8M  Linux RAID
+== m.img new mbr id=0x12345678 add 8M boot add 8M swap add extended add 4M logical add 4M lvm logical add rest fat32
+-- exit 0
+new mbr partition table, sectors 2048-131071 usable
+added partition 1: sectors 2048-18431 (8M), Linux
+added partition 2: sectors 18432-34815 (8M), Linux swap
+added partition 3: sectors 34816-131071 (47M), Extended
+added partition 5: sectors 36864-45055 (4M), Linux
+added partition 6: sectors 47104-55295 (4M), Linux LVM
+added partition 7: sectors 57344-131071 (36M), FAT32 (LBA)
+wrote the mbr partition table to m.img
+mbr:  78 56 34 12 00 00 80 20 21 00 83 25 24 01 00 08
+ 00 00 00 40 00 00 00 25 25 01 82 2a 28 02 00 48
+ 00 00 00 40 00 00 00 2a 29 02 05 28 20 08 00 88
+ 00 00 00 78 01 00 00 00 00 00 00 00 00 00 00 00
+ 00 00 00 00 00 00 55 aa
+ebr 5:  00 4b 0a 02 83 cd 0b 02 00 08 00 00 00 20 00 00
+ 00 cd 0c 02 05 70 2d 03 00 28 00 00 00 28 00 00
+== m.img delete 6 add 2M logical type=0x07 delete 3
+-- exit 1
+deleted partition 6: sectors 47104-55295 (4M), Linux LVM
+added partition 6: sectors 47104-51199 (2M), NTFS/exFAT
+E: fdisk: the extended partition holds partitions 5-7; delete them first
+== m.img set 7 size=3M set 2 boot=on show info 5
+-- exit 0
+changed partition 7: sectors 57344-63487 (3M), FAT32 (LBA)
+changed partition 2: sectors 18432-34815 (8M), Linux swap
+m.img: 64M, 131072 sectors of 512 bytes
+mbr, id 0x12345678, sectors 2048-131071 usable, not written
+
+  #        Start         End     Sectors    Size  Type
+  1         2048       18431       16384      8M  Linux
+  2*       18432       34815       16384      8M  Linux swap
+  3        34816      131071       96256     47M  Extended
+  5        36864       45055        8192      4M  Linux
+  6        47104       55295        8192      4M  Linux LVM
+  7        57344       63487        6144      3M  FAT32 (LBA)
+partition  5 (logical)
+start      36864
+end        45055
+sectors    8192 (4M)
+type       Linux (0x83)
+active     no
+ebr        34816
+wrote the mbr partition table to m.img
+== a.img new apm add 1M bootstrap name=boot add 20M hfs name=MacOS add rest name=linux
+-- exit 0
+new apm partition table, sectors 64-131071 usable
+added partition 3: sectors 2048-4095 (1M), NewWorld bootstrap
+added partition 4: sectors 4096-45055 (20M), Apple HFS
+added partition 5: sectors 45056-131071 (42M), Linux / Unix
+wrote the apm partition table to a.img
+ddr:  45 52 02 00 00 02 00 00
+map:  50 4d 00 00 00 00 00 05 00 00 00 01 00 00 00 3f
+== a.img delete 1
+-- exit 1
+E: fdisk: partition 1 is the partition map itself
+== a.img delete 3 info 3 show
+-- exit 0
+deleted partition 3: sectors 2048-4095 (1M), NewWorld bootstrap
+partition  3
+start      4096
+end        45055
+sectors    40960 (20M)
+type       Apple HFS (Apple_HFS)
+name       MacOS
+status     0x33
+a.img: 64M, 131072 sectors of 512 bytes
+apm, map of 63 blocks, sectors 64-131071 usable, not written
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1            1          63          63   31.5K  Partition map         Apple
+  3         4096       45055       40960     20M  Apple HFS             MacOS
+  4        45056      131071       86016     42M  Linux / Unix          linux
+wrote the apm partition table to a.img
+== s.img new sun add 10M add 5M swap add rest type=sunos-swap show
+-- exit 0
+new sun partition table, sectors 2048-126975 usable
+added partition 1: sectors 2048-22527 (10M), Linux
+added partition 2: sectors 22528-32767 (5M), Linux swap
+added partition 4: sectors 32768-126975 (46M), SunOS swap
+s.img: 64M, 131072 sectors of 512 bytes
+sun, 62 cylinders of 64 heads x 32 sectors, sectors 2048-126975 usable, not written
+
+  #        Start         End     Sectors    Size  Type
+  1         2048       22527       20480     10M  Linux
+  2        22528       32767       10240      5M  Linux swap
+  3            0      126975      126976     62M  Whole disk
+  4        32768      126975       94208     46M  SunOS swap
+wrote the sun partition table to s.img
+sun:  da be 89 43
+== s.img add 1M start=1000
+-- exit 1
+E: fdisk: sector 1000 is not free
+== s.img set 1 size=1500K info 1
+-- exit 0
+changed partition 1: sectors 2048-6143 (2M), Linux
+partition  1
+start      2048
+end        6143
+sectors    4096 (2M)
+type       Linux (0x83)
+flags      0x0
+wrote the sun partition table to s.img
+== s.img types
+-- exit 0
+linux        0x83  Linux
+swap         0x82  Linux swap
+lvm          0x8e  Linux LVM
+raid         0xfd  Linux RAID
+whole        0x05  Whole disk
+boot         0x01  SunOS boot
+root         0x02  SunOS root
+sunos-swap   0x03  SunOS swap
+usr          0x04  SunOS usr
+stand        0x06  SunOS stand
+var          0x07  SunOS var
+home         0x08  SunOS home
+== i.img new sgi add 10M xfs add rest show
+-- exit 0
+new sgi partition table, sectors 0-131071 usable
+added partition 1: sectors 4096-24575 (10M), SGI XFS
+added partition 2: sectors 24576-131071 (52M), Linux
+i.img: 64M, 131072 sectors of 512 bytes
+sgi, sectors 0-131071 usable, not written
+
+  #        Start         End     Sectors    Size  Type
+  1         4096       24575       20480     10M  SGI XFS
+  2        24576      131071      106496     52M  Linux
+  9            0        4095        4096      2M  SGI volume header
+ 11            0      131071      131072     64M  SGI volume
+wrote the sgi partition table to i.img
+sgi:  0b e5 a9 41 00 00 00 01
+== -b 4096 k.img new gpt id=01234567-89AB-CDEF-0123-456789ABCDEF add 25% add start=8192 size=1M swap
+-- exit 0
+new gpt partition table, sectors 6-16378 usable
+added partition 1: sectors 256-4351 (16M), Linux filesystem
+added partition 2: sectors 8192-8447 (1M), Linux swap
+wrote the gpt partition table to k.img
+== k.img
+-- exit 0
+k.img: 64M, 16384 sectors of 4096 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 6-16378 usable
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1          256        4351        4096     16M  Linux filesystem
+  2         8192        8447         256      1M  Linux swap
+== script
+-- exit 1
+g.img: 64M, 131072 sectors of 512 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 34-131038 usable
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1*        2048       22527       20480     10M  EFI System            boot
+  3        79872      131038       51167     25M  Linux filesystem      root
+  5        63488       79871       16384      8M  Linux RAID
+added partition 2: sectors 22528-26623 (2M), EFI System
+changed partition 1: sectors 2048-22527 (10M), Linux LVM
+E: fdisk: line 4: unknown command 'bogus' ('help' lists them)
+== g.img
+-- exit 0
+g.img: 64M, 131072 sectors of 512 bytes
+gpt, id 01234567-89AB-CDEF-0123-456789ABCDEF, 128 entries, sectors 34-131038 usable
+
+  #        Start         End     Sectors    Size  Type                  Name
+  1*        2048       22527       20480     10M  EFI System            boot
+  3        79872      131038       51167     25M  Linux filesystem      root
+  5        63488       79871       16384      8M  Linux RAID
+== -n g.img new mbr add 1M
+-- exit 0
+new mbr partition table, sectors 2048-131071 usable
+added partition 1: sectors 2048-4095 (1M), Linux
+dry run: nothing written
+== g.img new mbr add 1M
+-- exit 0
+new mbr partition table, sectors 2048-131071 usable
+added partition 1: sectors 2048-4095 (1M), Linux
+wrote the mbr partition table to g.img
+old backup:  00 00 00 00 00 00 00 00
+== g.img add 1G
+-- exit 1
+E: fdisk: no free range is large enough ('free' shows them)
+== g.img add 1M type=nothing
+-- exit 1
+E: fdisk: unknown mbr type 'nothing' ('types' lists them)
+== g.img set 1 name=x
+-- exit 1
+E: fdisk: mbr partitions have no names
+== g.img new hfs
+-- exit 1
+E: fdisk: unknown label 'hfs': mbr, gpt, apm, sun or sgi
+== g.img info 9
+-- exit 1
+E: fdisk: no partition '9'
+== g.img frob
+-- exit 1
+E: fdisk: unknown command 'frob' ('help' lists them)
+== missing.img
+-- exit 1
+E: fdisk: missing.img: No such file or directory
+== 
+-- exit 1
+E: fdisk: missing DEVICE
+E: Try 'fdisk --help' for more information.

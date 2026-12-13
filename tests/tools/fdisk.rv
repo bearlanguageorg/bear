@@ -1,0 +1,2097 @@
+// driver: tests/tools/fdisk.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// fdisk: MBR, GPT, Apple, Sun and SGI partition tables, edited with word
+// commands from the command line, a script on stdin or a terminal prompt
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std;
+import std.string;
+import std.vector;
+import std.bufio;
+import std.fs;
+import std.errno;
+import std.args;
+import std.crypto;
+import std.deflate;
+import std.termios;
+
+struct Opts {
+    bool dry, list;
+    i64 ssize;
+}
+
+Opts o;
+
+const []Opt OPTS = [
+    { 'b', "sector-size", "BYTES", Kind.Int, { .int = &o.ssize },
+    "logical sector size (default: the device's, else 512)" },
+    { 'l', "list", null, Kind.Flag, { .flag = &o.list }, "show the tables of all DEVICEs" },
+    { 'n', "dry-run", null, Kind.Flag, { .flag = &o.dry }, "write no change to the disk" },
+];
+
+enum Label { None, Mbr, Gpt, Apm, Sun, Sgi }
+
+const isize GPT_NAME_UNITS = 36;
+const isize GPT_ENTRY = 128;
+const isize GPT_MIN_ARRAY = 16384;  // bytes, UEFI 2.10 5.3.2
+const isize NAME_CAP = GPT_NAME_UNITS * 3 + 1;  // UTF-8 of 36 UTF-16 units
+const isize APM_STR = 32;
+const isize APM_TAIL = 56;  // pmLgDataStart .. pmProcessor, kept as read
+const isize APM_TAIL_OFF = 80;
+const u64 MIB = 1024 * 1024;
+const u64 U32_MAX = 0xffffffff;
+const u64 U64_MAX = ~(0 as u64);
+const u64 CHS_HEADS = 255;  // the BIOS's LBA-assist translation
+const u64 CHS_SECTORS = 63;
+const u64 S_IFBLK = 0x6000;
+const u64 BLKRRPART = 0x125f;
+const u64 BLKSSZGET = 0x1268;
+const u64 MAX_SS = 65536;  // the largest sector size probed for a GPT
+
+struct Part {
+    u64 start, size, ebr, attrs;  // sectors; ebr: a logical's EBR; attrs: GPT, APM status
+    u32 code;                     // MBR type, Sun tag, SGI type
+    u16 flags;                    // Sun flags
+    bool boot, logical, fixed, keep;
+    [16]u8 tguid, uguid;
+    [APM_STR + 1]u8 tstr;
+    [NAME_CAP]u8 name;
+    [APM_TAIL]u8 tail;
+}
+
+struct Disk {
+    *u8 path, raw;  // raw: sector 0 as read, the base of the label written
+    i64 fd;
+    u64 bytes, ss, devss, oldss, n, align, first, last;
+    Label label, ondisk;
+    Vec<Part> parts;  // slots; MBR: 4 primaries, then the logicals by position
+    u32 mbrid;
+    [16]u8 dguid;
+    u64 gptents, apmmap, heads, spt, spc, cyls, nacyl;
+    bool dirty, fresh, blockdev, ro;
+}
+
+*Disk d;
+isize lineno;
+i64 ioerr;
+
+struct Range {
+    u64 lo, hi;
+}
+
+// type names: code for MBR, Sun and SGI, str for GPT GUIDs and APM types
+struct TypeDef {
+    *u8 name;
+    u32 code;
+    *u8 str, desc;
+}
+
+const []TypeDef MBR_TYPES = [
+    { "linux", 0x83, null, "Linux" },
+    { "swap", 0x82, null, "Linux swap" },
+    { "lvm", 0x8e, null, "Linux LVM" },
+    { "raid", 0xfd, null, "Linux RAID" },
+    { "efi", 0xef, null, "EFI System" },
+    { "fat32", 0x0c, null, "FAT32 (LBA)" },
+    { "fat16", 0x0e, null, "FAT16 (LBA)" },
+    { "ntfs", 0x07, null, "NTFS/exFAT" },
+    { "prep", 0x41, null, "PPC PReP boot" },
+    { "gpt", 0xee, null, "GPT protective" },
+    { "extended", 0x05, null, "Extended" },
+    { "extended-lba", 0x0f, null, "Extended (LBA)" },
+    { "linux-extended", 0x85, null, "Linux extended" },
+];
+
+// UEFI 2.10 5.3.3 (EFI System), the Discoverable Partitions Specification
+// (Linux), the vendors' published GUIDs (BIOS boot, Microsoft, Apple, IBM)
+const []TypeDef GPT_TYPES = [
+    { "linux", 0, "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "Linux filesystem" },
+    { "swap", 0, "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F", "Linux swap" },
+    { "efi", 0, "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "EFI System" },
+    { "bios", 0, "21686148-6449-6E6F-744E-656564454649", "BIOS boot" },
+    { "lvm", 0, "E6D6D379-F507-44C2-A23C-238F2A3DF928", "Linux LVM" },
+    { "raid", 0, "A19D880F-05FC-4D3B-A006-743F0F84911E", "Linux RAID" },
+    { "home", 0, "933AC7E1-2EB4-4F13-B844-0E14E2AEF915", "Linux home" },
+    { "root-x86-64", 0, "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709", "Linux root (x86-64)" },
+    { "root-arm64", 0, "B921B045-1DF0-41C3-AF44-4C6F280D3FAE", "Linux root (ARM64)" },
+    { "msdata", 0, "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "Microsoft basic data" },
+    { "msr", 0, "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "Microsoft reserved" },
+    { "hfs", 0, "48465300-0000-11AA-AA11-00306543ECAC", "Apple HFS+" },
+    { "apfs", 0, "7C3457EF-0000-11AA-AA11-00306543ECAC", "Apple APFS" },
+    { "prep", 0, "9E1A2D38-C612-4316-AA26-8B49521E5A8B", "PowerPC PReP boot" },
+];
+
+// Inside Macintosh: Devices, 3-25 (pmParType); Linux_RAID as Linux reads it
+const []TypeDef APM_TYPES = [
+    { "linux", 0, "Apple_UNIX_SVR2", "Linux / Unix" },
+    { "hfs", 0, "Apple_HFS", "Apple HFS" },
+    { "bootstrap", 0, "Apple_Bootstrap", "NewWorld bootstrap" },
+    { "raid", 0, "Linux_RAID", "Linux RAID" },
+    { "driver", 0, "Apple_Driver43", "Apple driver" },
+    { "map", 0, "Apple_partition_map", "Partition map" },
+];
+
+// the Solaris VTOC tags (prtvtoc), Linux's codes for its own partitions
+const []TypeDef SUN_TYPES = [
+    { "linux", 0x83, null, "Linux" },
+    { "swap", 0x82, null, "Linux swap" },
+    { "lvm", 0x8e, null, "Linux LVM" },
+    { "raid", 0xfd, null, "Linux RAID" },
+    { "whole", 5, null, "Whole disk" },
+    { "boot", 1, null, "SunOS boot" },
+    { "root", 2, null, "SunOS root" },
+    { "sunos-swap", 3, null, "SunOS swap" },
+    { "usr", 4, null, "SunOS usr" },
+    { "stand", 6, null, "SunOS stand" },
+    { "var", 7, null, "SunOS var" },
+    { "home", 8, null, "SunOS home" },
+];
+
+// IRIX sys/dvh.h (PTYPE_*), Linux's codes for its own partitions
+const []TypeDef SGI_TYPES = [
+    { "linux", 0x83, null, "Linux" },
+    { "swap", 0x82, null, "Linux swap" },
+    { "lvm", 0x8e, null, "Linux LVM" },
+    { "raid", 0xfd, null, "Linux RAID" },
+    { "volhdr", 0, null, "SGI volume header" },
+    { "raw", 3, null, "SGI raw data / swap" },
+    { "volume", 6, null, "SGI volume" },
+    { "efs", 7, null, "SGI EFS" },
+    { "lvol", 8, null, "SGI lvol" },
+    { "rlvol", 9, null, "SGI rlvol" },
+    { "xfs", 10, null, "SGI XFS" },
+    { "xfslog", 11, null, "SGI XFS log" },
+    { "xlv", 12, null, "SGI XLV" },
+];
+
+const u32 MBR_EXT = 0x05;
+const u32 SUN_WHOLE = 5;
+const u32 SUN_SANITY = 0x600DDEEE;
+const u32 SGI_MAGIC = 0x0be5a941;
+const u32 SGI_VOLUME = 6;
+const u64 SGI_VOLHDR_BLOCKS = 4096;  // PTYPE_VOLHDR_DFLTSZ
+const u64 APM_STATUS = 0x33;         // valid, allocated, readable, writable
+const u64 APM_BOOTABLE = 0x08;
+const u64 APM_MAP_BLOCKS = 63;
+const u64 GPT_LEGACY_BOOT = 4;  // attribute bit 2
+
+struct LabelDef {
+    *u8 name, alias, alias2;
+    Label label;
+}
+
+const []LabelDef LABELS = [
+    { "mbr", "dos", "msdos", Label.Mbr },
+    { "gpt", "guid", "efi", Label.Gpt },
+    { "apm", "apple", "mac", Label.Apm },
+    { "sun", "sparc", "vtoc", Label.Sun },
+    { "sgi", "irix", "dvh", Label.Sgi },
+];
+
+fn *u8 label_name(Label l) {
+    for (isize i = 0; i < countof(LABELS); i += 1)
+        if (LABELS[i].label == l)
+            return LABELS[i].name;
+    "none"
+}
+
+fn Label find_label(Str s) {
+    for (isize i = 0; i < countof(LABELS); i += 1) {
+        *LabelDef l = &LABELS[i];
+        if (s.eq_c(l.name) || s.eq_c(l.alias) || s.eq_c(l.alias2))
+            return l.label;
+    }
+    Label.None
+}
+
+fn *TypeDef, isize types_of(Label l) {
+    switch l {
+    case Label.Mbr:
+        return &MBR_TYPES[0], countof(MBR_TYPES);
+    case Label.Gpt:
+        return &GPT_TYPES[0], countof(GPT_TYPES);
+    case Label.Apm:
+        return &APM_TYPES[0], countof(APM_TYPES);
+    case Label.Sun:
+        return &SUN_TYPES[0], countof(SUN_TYPES);
+    case Label.Sgi:
+        return &SGI_TYPES[0], countof(SGI_TYPES);
+    default:
+        return null, 0;
+    }
+}
+
+fn bool err<>(*u8 f, ...args) {
+    if (lineno > 0)
+        fprintf(stderr, "fdisk: line %d: ", lineno);
+    else
+        fprintf(stderr, "fdisk: ");
+    fprintf(stderr, f, ...args);
+    fprintf(stderr, "\n");
+    false
+}
+
+fn warn<>(*u8 f, ...args) {
+    fprintf(stderr, "fdisk: warning: ");
+    fprintf(stderr, f, ...args);
+    fprintf(stderr, "\n");
+}
+
+fn u64 be(*u8 p, isize k) {
+    u64 v = 0;
+    for (isize i = 0; i < k; i += 1)
+        v = (v << 8) | p[i] as u64;
+    v
+}
+
+fn u64 le(*u8 p, isize k) {
+    u64 v = 0;
+    for (isize i = k - 1; i >= 0; i -= 1)
+        v = (v << 8) | p[i] as u64;
+    v
+}
+
+fn put_be(*u8 p, isize k, u64 v) {
+    for (isize i = k - 1; i >= 0; i -= 1) {
+        p[i] = v as u8;
+        v >>= 8;
+    }
+}
+
+fn put_le(*u8 p, isize k, u64 v) {
+    for (isize i = 0; i < k; i += 1) {
+        p[i] = v as u8;
+        v >>= 8;
+    }
+}
+
+fn u64 min64(u64 a, u64 b) return if (a < b) a else b;
+
+fn u64 align_up(u64 v, u64 a) return (v + a - 1) / a * a;
+
+// sectors of the disk
+
+fn *u8 zbuf(u64 sectors) {
+    isize len = (sectors * d.ss) as isize;
+    *u8 b = alloc(len as i64);
+    if (b == null)
+        fail("out of memory");
+    mem_set(b, 0, len);
+    b
+}
+
+fn bool io_at(bool wr, u64 off, *u8 buf, u64 len) {
+    i64 r = lseek(d.fd, off as i64, SEEK_SET);
+    if r < 0 {
+        ioerr = r;
+        return false;
+    }
+    u64 done = 0;
+    while done < len {
+        *u8 p = &buf[done as isize];
+        i64 k = (len - done) as i64;
+        r = if (wr) write(d.fd, p, k) else read(d.fd, p, k);
+        if r <= 0 {
+            ioerr = if (r < 0) r else -EIO;
+            return false;
+        }
+        done += r as u64;
+    }
+    true
+}
+
+fn bool rd(u64 lba, *u8 buf, u64 count) return io_at(false, lba * d.ss, buf, count * d.ss);
+
+fn bool wr(u64 lba, *u8 buf, u64 count) return io_at(true, lba * d.ss, buf, count * d.ss);
+
+// the sector size of the label: sector 0 read again in it
+fn set_ss(u64 ss) {
+    d.ss = ss;
+    d.n = d.bytes / ss;
+    free(d.raw);
+    d.raw = zbuf(1);
+    if (d.n > 0)
+        rd(0, d.raw, 1);
+}
+
+// GUIDs: the first three fields little endian (UEFI 2.10 appendix A)
+
+const []u8 GUID_ORDER = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+const isize GUID_TEXT = 36;
+
+fn i32 hexval(u8 c) {
+    if (c >= '0' && c <= '9')
+        return (c - '0') as i32;
+    if (c >= 'a' && c <= 'f')
+        return (c - 'a' + 10) as i32;
+    if (c >= 'A' && c <= 'F')
+        return (c - 'A' + 10) as i32;
+    -1
+}
+
+fn bool is_dash_pos(isize i) return i == 8 || i == 13 || i == 18 || i == 23;
+
+fn bool parse_guid(Str s, *u8 out) {
+    if (s.n != GUID_TEXT)
+        return false;
+    [16]u8 t;
+    isize k = 0, i = 0;
+    while i < s.n {
+        if is_dash_pos(i) {
+            if (s.p[i] != '-')
+                return false;
+            i += 1;
+            continue;
+        }
+        i32 hi = hexval(s.p[i]), lo = hexval(s.at(i + 1));
+        if (hi < 0 || lo < 0 || is_dash_pos(i + 1))
+            return false;
+        t[k] = (hi * 16 + lo) as u8;
+        k += 1;
+        i += 2;
+    }
+    for (isize j = 0; j < countof(t); j += 1)
+        out[j] = t[GUID_ORDER[j] as isize];
+    true
+}
+
+fn fmt_guid(*u8 g, *u8 out) {
+    *u8 hex = "0123456789ABCDEF";
+    isize at = 0;
+    for (isize j = 0; j < countof(GUID_ORDER); j += 1) {
+        if is_dash_pos(at) {
+            out[at] = '-';
+            at += 1;
+        }
+        u8 b = g[GUID_ORDER[j] as isize];
+        out[at] = hex[(b >> 4) as isize];
+        out[at + 1] = hex[(b & 15) as isize];
+        at += 2;
+    }
+    out[at] = 0;
+}
+
+fn bool is_zero(*u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        if (p[i] != 0)
+            return false;
+    true
+}
+
+fn random(*u8 p, isize n) {
+    if (!rand_bytes(p, n))
+        fail("no random numbers from the system");
+}
+
+// a random GUID: RFC 9562 version 4, the version in the little-endian field
+fn new_guid(*u8 g) {
+    random(g, 16);
+    g[7] = (g[7] & 0x0f) | 0x40;
+    g[8] = (g[8] & 0x3f) | 0x80;
+}
+
+// GPT names: UTF-16LE on the disk, UTF-8 here; -1 if beyond units
+fn isize utf8_to_utf16(Str s, *u8 out, isize units) {
+    isize i = 0, u = 0;
+    while i < s.n {
+        u32 c = s.p[i] as u32;
+        isize k = if (c < 0x80) 1 else if (c >= 0xf0) 4 else if (c >= 0xe0) 3 else 2;
+        if (k > 1)
+            c &= (0x7f >> k) as u32;
+        for (isize j = 1; j < k; j += 1)
+            c = (c << 6) | (s.at(i + j) & 0x3f) as u32;
+        i += k;
+        isize need = if (c >= 0x10000) 2 else 1;
+        if (u + need > units)
+            return -1;
+        if need == 2 {
+            c -= 0x10000;
+            put_le(&out[u * 2], 2, (0xd800 + (c >> 10)) as u64);
+            put_le(&out[u * 2 + 2], 2, (0xdc00 + (c & 0x3ff)) as u64);
+        } else {
+            put_le(&out[u * 2], 2, c as u64);
+        }
+        u += need;
+    }
+    u
+}
+
+fn utf16_to_utf8(*u8 in, isize units, *u8 out) {
+    isize at = 0;
+    for (isize u = 0; u < units; u += 1) {
+        u32 c = le(&in[u * 2], 2) as u32;
+        if (c == 0)
+            break;
+        if c >= 0xd800 && c < 0xdc00 && u + 1 < units {
+            u32 lo = le(&in[u * 2 + 2], 2) as u32;
+            c = 0x10000 + ((c - 0xd800) << 10) + (lo - 0xdc00);
+            u += 1;
+        }
+        isize k = if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4;
+        if k == 1 {
+            out[at] = c as u8;
+        } else {
+            out[at] = ((0xf00 >> k) as u32 | (c >> (6 * (k - 1)) as u32)) as u8;
+            for (isize j = 1; j < k; j += 1)
+                out[at + j] = (0x80 | ((c >> (6 * (k - 1 - j))) & 0x3f)) as u8;
+        }
+        at += k;
+    }
+    out[at] = 0;
+}
+
+// a field of n bytes, 0-padded on the disk, as a C string
+fn copy_field(*u8 dst, *u8 src, isize n) {
+    isize k = 0;
+    while (k < n && src[k] != 0)
+        k += 1;
+    mem_copy(dst, src, k);
+    dst[k] = 0;
+}
+
+fn set_cstr(*u8 dst, isize cap, Str s) {
+    isize k = if (s.n < cap - 1) s.n else cap - 1;
+    mem_copy(dst, s.p, k);
+    dst[k] = 0;
+}
+
+// amounts: sectors (a plain number or s), K M G T (binary, also KiB ...),
+// KB MB GB TB (decimal), or % of the disk; a fraction for the units
+fn u64, bool parse_amount(Str s) {
+    isize i = 0;
+    u64 v = 0, frac = 0, div = 1;
+    while i < s.n && is_digit(s.p[i]) {
+        u64 dg = (s.p[i] - '0') as u64;
+        if (v > (U64_MAX - dg) / 10)
+            return 0, false;
+        v = v * 10 + dg;
+        i += 1;
+    }
+    if (i == 0)
+        return 0, false;
+    if i < s.n && s.p[i] == '.' {
+        i += 1;
+        for (; i < s.n && is_digit(s.p[i]); i += 1) {
+            if div < MIB {
+                frac = frac * 10 + (s.p[i] - '0') as u64;
+                div *= 10;
+            }
+        }
+    }
+    Str u = s.from(i);
+    if (u.n == 0 || u.eq_c("s"))
+        return v, div == 1;
+    if (u.eq_c("%"))
+        return (d.n * v + d.n * frac / div) / 100, v < 100 || (v == 100 && frac == 0);
+    *u8 units = "KMGT";
+    for (isize k = 0; units[k] != 0; k += 1) {
+        if (u.at(0) != units[k] && u.at(0) != units[k] + 32)
+            continue;
+        Str rest = u.from(1);
+        u64 base = if (rest.n == 0 || rest.eq_c("iB")) 1024 else if (rest.eq_c("B")) 1000 else 0;
+        if (base == 0)
+            return 0, false;
+        u64 mul = base;
+        for (isize j = 0; j < k; j += 1)
+            mul *= base;
+        if (v > U64_MAX / mul)
+            return 0, false;
+        return (v * mul + frac * mul / div) / d.ss, true;
+    }
+    return 0, false;
+}
+
+// a size in binary units, one rounded decimal below 100
+fn fmt_size(u64 sectors, *u8 out, isize cap) {
+    u64 b = sectors * d.ss, div = 1;
+    *u8 units = "BKMGTPE";
+    isize k = 0;
+    while (units[k + 1] != 0 && b / div >= 1024) {
+        div *= 1024;
+        k += 1;
+    }
+    u64 whole_ = b / div, tenth = if (k == 0) 0 else (b % div + div / 20) / (div / 10);
+    if tenth >= 10 {
+        whole_ += 1;
+        tenth = 0;
+    }
+    if (tenth == 0 || whole_ >= 100)
+        snprintf(out, cap, "%u%c", whole_, units[k]);
+    else
+        snprintf(out, cap, "%u.%u%c", whole_, tenth, units[k]);
+}
+
+// partitions
+
+fn bool used(*Part p) return p.size != 0;
+
+fn u64 end_of(*Part p) return p.start + p.size - 1;
+
+fn bool is_ext(*Part p) {
+    d.label == Label.Mbr && !p.logical && (p.code == 0x05 || p.code == 0x0f || p.code == 0x85)
+}
+
+// entries that describe the whole disk rather than take part of it
+fn bool whole(*Part p) {
+    (d.label == Label.Sun && p.code == SUN_WHOLE) || (d.label == Label.Sgi && p.code == SGI_VOLUME)
+}
+
+fn isize ext_index() {
+    if (d.label != Label.Mbr)
+        return -1;
+    for (isize i = 0; i < 4; i += 1)
+        if (used(d.parts.at(i)) && is_ext(d.parts.at(i)))
+            return i;
+    -1
+}
+
+fn add_slots(isize k) {
+    for (isize i = 0; i < k; i += 1) {
+        Part p = {};
+        d.parts.push(p);
+    }
+}
+
+fn bool by_start(*Part a, *Part b) return a.start < b.start;
+
+fn bool by_lo(*Range a, *Range b) return a.lo < b.lo;
+
+// APM entries in disk order: the partitions and Apple_Free for the gaps
+struct ApmEnt {
+    isize slot;  // -1: free
+    u64 start, size;
+}
+
+fn apm_entries(*Vec<ApmEnt> out) {
+    u64 pos = 1, end = min64(d.n, U32_MAX + 1);
+    for (isize i = 0; i < d.parts.len(); i += 1) {
+        *Part p = d.parts.at(i);
+        if p.start > pos {
+            ApmEnt f = { .slot = -1, .start = pos, .size = p.start - pos };
+            out.push(f);
+        }
+        ApmEnt e = { .slot = i, .start = p.start, .size = p.size };
+        out.push(e);
+        if (end_of(p) + 1 > pos)
+            pos = end_of(p) + 1;
+    }
+    if pos < end {
+        ApmEnt f = { .slot = -1, .start = pos, .size = end - pos };
+        out.push(f);
+    }
+}
+
+// the number of slot i as Linux names it
+fn isize number_of(isize i) {
+    if (d.label != Label.Apm)
+        return i + 1;
+    Vec<ApmEnt> es;
+    apm_entries(&es);
+    for (isize k = 0; k < es.len(); k += 1)
+        if (es.at(k).slot == i)
+            return k + 1;
+    -1
+}
+
+fn isize slot_of(isize num) {
+    if d.label == Label.Apm {
+        Vec<ApmEnt> es;
+        apm_entries(&es);
+        return if (num >= 1 && num <= es.len()) es.at(num - 1).slot else -1;
+    }
+    if (num >= 1 && num <= d.parts.len() && used(d.parts.at(num - 1)))
+        return num - 1;
+    -1
+}
+
+fn isize part_arg(Str s) {
+    i64 v, bool ok = s.to_i64();
+    isize i = if (ok) slot_of(v as isize) else -1;
+    if (i < 0)
+        err("no partition '%.*s'", s.n as i32, s.p);
+    i
+}
+
+// the free ranges at the top level (ext < 0) or in the extended partition
+// ext, slot skip left out
+fn gaps(isize ext, isize skip, *Vec<Range> out) {
+    Vec<Range> occ;
+    u64 lo = d.first, hi = d.last;
+    if ext >= 0 {
+        lo = d.parts.at(ext).start;
+        hi = end_of(d.parts.at(ext));
+    }
+    for (isize i = 0; i < d.parts.len(); i += 1) {
+        *Part p = d.parts.at(i);
+        if (i == skip || !used(p) || whole(p) || p.logical != (ext >= 0))
+            continue;
+        Range r = { .lo = if (p.logical) p.ebr else p.start, .hi = end_of(p) };
+        occ.push(r);
+    }
+    sort(occ.data(), occ.len(), by_lo);
+    u64 cur = lo;
+    for (isize i = 0; i < occ.len(); i += 1) {
+        *Range r = occ.at(i);
+        if r.lo > cur && cur <= hi {
+            Range g = { .lo = cur, .hi = min64(r.lo - 1, hi) };
+            out.push(g);
+        }
+        if (r.hi + 1 > cur)
+            cur = r.hi + 1;
+    }
+    if cur <= hi {
+        Range g = { .lo = cur, .hi = hi };
+        out.push(g);
+    }
+}
+
+// types
+
+fn bool type_is(*TypeDef t, *Part p) {
+    if d.label == Label.Gpt {
+        [16]u8 g;
+        parse_guid(Str(t.str), &g[0]);
+        return mem_eq(&g[0], &p.tguid[0], countof(g));
+    }
+    if (d.label == Label.Apm)
+        return Str(t.str).eq_c(&p.tstr[0]);
+    t.code == p.code
+}
+
+fn *u8 type_desc(*Part p, *u8 buf, isize cap) {
+    *TypeDef t, isize n = types_of(d.label);
+    for (isize i = 0; i < n; i += 1)
+        if (type_is(&t[i], p))
+            return t[i].desc;
+    if (d.label == Label.Gpt)
+        fmt_guid(&p.tguid[0], buf);
+    else if (d.label == Label.Apm)
+        snprintf(buf, cap, "%s", &p.tstr[0]);
+    else
+        snprintf(buf, cap, "0x%02x", p.code);
+    buf
+}
+
+fn bool parse_number(Str s, u64 lim, *u64 out) {
+    u64 v = 0;
+    if s.starts_with(Str("0x")) && s.n > 2 {
+        for (isize i = 2; i < s.n; i += 1) {
+            i32 h = hexval(s.p[i]);
+            if (h < 0 || v > (lim >> 4))
+                return false;
+            v = v * 16 + h as u64;
+        }
+    } else {
+        i64 x, bool ok = s.to_i64();
+        if (!ok || x < 0)
+            return false;
+        v = x as u64;
+    }
+    *out = v;
+    v <= lim
+}
+
+fn bool parse_type(Str s, *Part p) {
+    *TypeDef t, isize n = types_of(d.label);
+    for (isize i = 0; i < n; i += 1) {
+        if !Str(t[i].name).eq(s) {
+            continue;
+        } else if (d.label == Label.Gpt) {
+            parse_guid(Str(t[i].str), &p.tguid[0]);
+        } else if (d.label == Label.Apm) {
+            set_cstr(&p.tstr[0], countof(p.tstr), Str(t[i].str));
+        } else {
+            p.code = t[i].code;
+        }
+        return true;
+    }
+    u64 v = 0;
+    switch d.label {
+    case Label.Gpt:
+        if (parse_guid(s, &p.tguid[0]) && !is_zero(&p.tguid[0], countof(p.tguid)))
+            return true;
+    case Label.Apm:
+        if s.n > 0 && s.n <= APM_STR && !s.eq_c("Apple_Free") {
+            set_cstr(&p.tstr[0], countof(p.tstr), s);
+            return true;
+        }
+    default:
+        u64 lim = if (d.label == Label.Mbr) 0xff else if (d.label == Label.Sun) 0xffff else U32_MAX;
+        if parse_number(s, lim, &v) && (v != 0 || d.label == Label.Sgi) {
+            p.code = v as u32;
+            return true;
+        }
+    }
+    err("unknown %s type '%.*s' ('types' lists them)", label_name(d.label), s.n as i32, s.p)
+}
+
+// the usable range and alignment of the label
+
+fn setup_range() {
+    d.align = MIB / d.ss;
+    if (d.align == 0 || d.n < 8 * d.align)
+        d.align = 1;
+    u64 top = min64(d.n - 1, U32_MAX);
+    switch d.label {
+    case Label.Mbr:
+        d.first = d.align;
+        d.last = top;
+    case Label.Gpt:
+        u64 arr = (d.gptents * GPT_ENTRY as u64 + d.ss - 1) / d.ss;
+        if (d.first < 2 + arr)
+            d.first = 2 + arr;
+        d.last = d.n - 2 - arr;
+    case Label.Apm:
+        d.first = 1 + d.apmmap;
+        d.last = top;
+    case Label.Sun:
+        d.align = d.spc;
+        d.first = d.spc;
+        d.last = d.cyls * d.spc - 1;
+    case Label.Sgi:
+        d.first = 0;
+        d.last = top;
+    default:
+        d.first = 1;
+        d.last = 0;
+    }
+}
+
+// reading the labels
+
+fn bool read_mbr() {
+    *u8 r = d.raw;
+    if (r[510] != 0x55 || r[511] != 0xaa)
+        return false;
+    for (isize i = 0; i < 4; i += 1)
+        if (r[446 + 16 * i] & 0x7f != 0)
+            return false;
+    d.label = Label.Mbr;
+    d.mbrid = le(&r[440], 4) as u32;
+    add_slots(4);
+    for (isize i = 0; i < 4; i += 1) {
+        *u8 e = &r[446 + 16 * i];
+        *Part p = d.parts.at(i);
+        p.size = if (e[4] == 0) 0 else le(&e[12], 4);
+        p.start = le(&e[8], 4);
+        p.code = e[4] as u32;
+        p.boot = e[0] == 0x80;
+    }
+    setup_range();
+    isize x = ext_index();
+    if (x < 0)
+        return true;
+
+    // the EBR chain: entry 0 a logical relative to its EBR, the next EBR
+    // relative to the extended partition; each EBR after the one before
+    u64 base = d.parts.at(x).start, end = end_of(d.parts.at(x)), cur = base;
+    *u8 b = zbuf(1);
+    defer free(b);
+    while cur <= end && rd(cur, b, 1) && b[510] == 0x55 && b[511] == 0xaa {
+        u64 next = 0;
+        for (isize i = 0; i < 4; i += 1) {
+            *u8 e = &b[446 + 16 * i];
+            u64 st = le(&e[8], 4), sz = le(&e[12], 4);
+            if (e[4] == 0 || sz == 0)
+                continue;
+            if e[4] == 0x05 || e[4] == 0x0f || e[4] == 0x85 {
+                if (next == 0)
+                    next = base + st;
+            } else {
+                Part p = { .start = cur + st, .size = sz, .ebr = cur, .code = e[4] as u32,
+                    .boot = e[0] == 0x80, .logical = true };
+                d.parts.push(p);
+            }
+        }
+        if (next <= cur)
+            break;
+        cur = next;
+    }
+    true
+}
+
+fn bool gpt_header(u64 lba, *u8 h) {
+    if (lba >= d.n || !rd(lba, h, 1) || !mem_eq(h, "EFI PART", 8))
+        return false;
+    u64 hs = le(&h[12], 4), want = le(&h[16], 4);
+    if (hs < 92 || hs > d.ss || le(&h[24], 8) != lba)
+        return false;
+    put_le(&h[16], 4, 0);
+    bool ok = crc32(h, hs as isize) as u64 == want;
+    put_le(&h[16], 4, want);
+    ok
+}
+
+fn bool gpt_load(u64 lba) {
+    *u8 h = zbuf(1);
+    defer free(h);
+    if (!gpt_header(lba, h))
+        return false;
+    u64 cnt = le(&h[80], 4), esz = le(&h[84], 4), elba = le(&h[72], 8);
+    if (esz < GPT_ENTRY as u64 || esz % 8 != 0 || cnt == 0)
+        return false;
+    u64 secs = (cnt * esz + d.ss - 1) / d.ss;
+    if (secs >= d.n || elba >= d.n - secs)
+        return false;
+    *u8 e = zbuf(secs);
+    defer free(e);
+    if (!rd(elba, e, secs) || crc32(e, (cnt * esz) as isize) as u64 != le(&h[88], 4))
+        return false;
+
+    d.label = Label.Gpt;
+    d.gptents = cnt;
+    d.first = le(&h[40], 8);
+    mem_copy(&d.dguid[0], &h[56], countof(d.dguid));
+    add_slots(cnt as isize);
+    for (isize i = 0; i < cnt as isize; i += 1) {
+        *u8 q = &e[i * esz as isize];
+        u64 st = le(&q[32], 8), en = le(&q[40], 8);
+        if (is_zero(q, 16) || en < st)
+            continue;
+        *Part p = d.parts.at(i);
+        mem_copy(&p.tguid[0], q, 16);
+        mem_copy(&p.uguid[0], &q[16], 16);
+        p.start = st;
+        p.size = en - st + 1;
+        p.attrs = le(&q[48], 8);
+        p.boot = (p.attrs & GPT_LEGACY_BOOT) != 0;
+        utf16_to_utf8(&q[56], GPT_NAME_UNITS, &p.name[0]);
+    }
+    setup_range();
+    u64 hlast = le(&h[48], 8);
+    if (lba != 1)
+        warn("the primary GPT is damaged, the backup is used (write repairs it)");
+    if (hlast != d.last)
+        warn("the GPT ends at sector %u, the disk's last usable is %u (write moves it)", hlast, d.last);
+    true
+}
+
+fn bool read_gpt() return gpt_load(1) || gpt_load(d.n - 1);
+
+// an image's GPT of another sector size than the default: the header is
+// at LBA 1, its byte offset the sector size
+fn bool probe_gpt() {
+    if (o.ssize > 0 || d.blockdev)
+        return false;
+    for (u64 ss = 512; ss <= MAX_SS; ss *= 2) {
+        if (ss == d.devss || d.bytes < 2 * ss)
+            continue;
+        set_ss(ss);
+        if (read_gpt())
+            return true;
+    }
+    set_ss(d.devss);
+    false
+}
+
+fn bool read_apm() {
+    u64 bs = be(&d.raw[2], 2), cnt = 0;
+    if (be(d.raw, 2) != 0x4552 || bs < 512 || (bs & (bs - 1)) != 0)
+        return false;
+    if (bs != d.ss)
+        set_ss(bs);
+    *u8 b = zbuf(1);
+    defer free(b);
+    if (d.n >= 2 && rd(1, b, 1) && be(b, 2) == 0x504d)
+        cnt = be(&b[4], 4);
+    if cnt == 0 || cnt >= d.n {
+        set_ss(d.devss);
+        return false;
+    }
+    d.label = Label.Apm;
+    d.apmmap = cnt;
+    for (u64 i = 1; i <= cnt && rd(i, b, 1) && be(b, 2) == 0x504d; i += 1) {
+        Part p = { .start = be(&b[8], 4), .size = be(&b[12], 4), .attrs = be(&b[88], 4), .keep = true };
+        copy_field(&p.name[0], &b[16], APM_STR);
+        copy_field(&p.tstr[0], &b[48], APM_STR);
+        mem_copy(&p.tail[0], &b[APM_TAIL_OFF], APM_TAIL);
+        p.boot = (p.attrs & APM_BOOTABLE) != 0;
+        if (p.size == 0 || Str(&p.tstr[0]).eq_c("Apple_Free"))
+            continue;
+        if Str(&p.tstr[0]).eq_c("Apple_partition_map") {
+            p.fixed = true;
+            d.apmmap = p.size;
+        }
+        d.parts.push(p);
+    }
+    sort(d.parts.data(), d.parts.len(), by_start);
+    setup_range();
+    true
+}
+
+fn bool read_sun() {
+    *u8 r = d.raw;
+    if (d.ss != 512 || be(&r[508], 2) != 0xdabe)
+        return false;
+    u64 x = 0;
+    for (isize i = 0; i < 512; i += 2)
+        x ^= be(&r[i], 2);
+    d.heads = be(&r[436], 2);
+    d.spt = be(&r[438], 2);
+    d.spc = d.heads * d.spt;
+    if (x != 0 || d.spc == 0)
+        return false;
+    d.label = Label.Sun;
+    d.cyls = be(&r[432], 2);
+    d.nacyl = be(&r[434], 2);
+    bool vtoc = be(&r[188], 4) == SUN_SANITY as u64 && be(&r[128], 4) == 1 && be(&r[140], 2) <= 8;
+    add_slots(8);
+    for (isize i = 0; i < 8; i += 1) {
+        *Part p = d.parts.at(i);
+        p.start = be(&r[444 + 8 * i], 4) * d.spc;
+        p.size = be(&r[448 + 8 * i], 4);
+        if vtoc {
+            p.code = be(&r[142 + 4 * i], 2) as u32;
+            p.flags = be(&r[144 + 4 * i], 2) as u16;
+        }
+    }
+    setup_range();
+    true
+}
+
+fn bool read_sgi() {
+    *u8 r = d.raw;
+    if (d.ss != 512 || be(r, 4) != SGI_MAGIC as u64)
+        return false;
+    u32 sum = 0;
+    for (isize i = 0; i < 512; i += 4)
+        sum += be(&r[i], 4) as u32;
+    if (sum != 0)
+        return false;
+    d.label = Label.Sgi;
+    add_slots(16);
+    for (isize i = 0; i < 16; i += 1) {
+        *Part p = d.parts.at(i);
+        p.size = be(&r[312 + 12 * i], 4);
+        p.start = be(&r[316 + 12 * i], 4);
+        p.code = be(&r[320 + 12 * i], 4) as u32;
+    }
+    setup_range();
+    true
+}
+
+fn detect() {
+    d.label = Label.None;
+    d.parts.clear();
+    if (d.n >= 2 && !read_gpt() && !probe_gpt() && !read_apm() && !read_sgi() && !read_sun())
+        read_mbr();
+    d.ondisk = d.label;
+    d.oldss = d.ss;
+}
+
+// writing the labels
+
+// the CHS address of lba, 1023/254/63 beyond the first 1024 cylinders
+fn chs(*u8 e, u64 lba) {
+    u64 c = lba / (CHS_HEADS * CHS_SECTORS);
+    if c > 1023 {
+        e[0] = 0xfe;
+        e[1] = 0xff;
+        e[2] = 0xff;
+        return;
+    }
+    e[0] = ((lba / CHS_SECTORS) % CHS_HEADS) as u8;
+    e[1] = ((lba % CHS_SECTORS + 1) | ((c >> 2) & 0xc0)) as u8;
+    e[2] = c as u8;
+}
+
+fn mbr_entry(*u8 e, bool boot, u32 code, u64 rel, u64 size, u64 abs) {
+    mem_set(e, 0, 16);
+    if (size == 0)
+        return;
+    e[0] = if (boot) 0x80 else 0;
+    chs(&e[1], abs);
+    e[4] = code as u8;
+    chs(&e[5], abs + size - 1);
+    put_le(&e[8], 4, rel);
+    put_le(&e[12], 4, size);
+}
+
+fn ebr_link(*u8 b, *Part ext, *Part q) {
+    mbr_entry(&b[462], false, MBR_EXT, q.ebr - ext.start, end_of(q) - q.ebr + 1, q.ebr);
+}
+
+fn bool write_mbr() {
+    *u8 r = d.raw;
+    put_le(&r[440], 4, d.mbrid as u64);
+    mem_set(&r[444], 0, 2);
+    for (isize i = 0; i < 4; i += 1) {
+        *Part p = d.parts.at(i);
+        mbr_entry(&r[446 + 16 * i], p.boot, p.code, p.start, p.size, p.start);
+    }
+    r[510] = 0x55;
+    r[511] = 0xaa;
+    if (!wr(0, r, 1))
+        return false;
+    isize x = ext_index();
+    if (x < 0)
+        return true;
+
+    // the first EBR at the extended partition's start, empty if no logical is there
+    *Part ext = d.parts.at(x);
+    *u8 b = zbuf(1);
+    defer free(b);
+    isize nl = d.parts.len() - 4;
+    if nl == 0 || d.parts.at(4).ebr != ext.start {
+        if (nl > 0)
+            ebr_link(b, ext, d.parts.at(4));
+        b[510] = 0x55;
+        b[511] = 0xaa;
+        if (!wr(ext.start, b, 1))
+            return false;
+    }
+    for (isize k = 0; k < nl; k += 1) {
+        *Part p = d.parts.at(4 + k);
+        mem_set(b, 0, d.ss as isize);
+        mbr_entry(&b[446], p.boot, p.code, p.start - p.ebr, p.size, p.start);
+        if (k + 1 < nl)
+            ebr_link(b, ext, d.parts.at(5 + k));
+        b[510] = 0x55;
+        b[511] = 0xaa;
+        if (!wr(p.ebr, b, 1))
+            return false;
+    }
+    true
+}
+
+fn gpt_fill_header(*u8 h, u64 my, u64 alt, u64 elba, u32 ecrc) {
+    mem_set(h, 0, d.ss as isize);
+    mem_copy(h, "EFI PART", 8);
+    put_le(&h[8], 4, 0x00010000);
+    put_le(&h[12], 4, 92);
+    put_le(&h[24], 8, my);
+    put_le(&h[32], 8, alt);
+    put_le(&h[40], 8, d.first);
+    put_le(&h[48], 8, d.last);
+    mem_copy(&h[56], &d.dguid[0], countof(d.dguid));
+    put_le(&h[72], 8, elba);
+    put_le(&h[80], 4, d.gptents);
+    put_le(&h[84], 4, GPT_ENTRY as u64);
+    put_le(&h[88], 4, ecrc as u64);
+    put_le(&h[16], 4, crc32(h, 92) as u64);
+}
+
+fn bool write_gpt() {
+    u64 arr = (d.gptents * GPT_ENTRY as u64 + d.ss - 1) / d.ss;
+    *u8 e = zbuf(arr), h = zbuf(1);
+    defer free(e);
+    defer free(h);
+    for (isize i = 0; i < d.parts.len(); i += 1) {
+        *Part p = d.parts.at(i);
+        if (!used(p))
+            continue;
+        *u8 q = &e[i * GPT_ENTRY];
+        mem_copy(q, &p.tguid[0], 16);
+        mem_copy(&q[16], &p.uguid[0], 16);
+        put_le(&q[32], 8, p.start);
+        put_le(&q[40], 8, end_of(p));
+        put_le(&q[48], 8, p.attrs);
+        utf8_to_utf16(Str(&p.name[0]), &q[56], GPT_NAME_UNITS);
+    }
+    u32 ecrc = crc32(e, (d.gptents * GPT_ENTRY as u64) as isize);
+
+    // the backup first (UEFI 2.10 5.3.2), then the primary and the protective MBR
+    gpt_fill_header(h, d.n - 1, 1, d.n - 1 - arr, ecrc);
+    if (!wr(d.n - 1 - arr, e, arr) || !wr(d.n - 1, h, 1))
+        return false;
+    gpt_fill_header(h, 1, d.n - 1, 2, ecrc);
+    if (!wr(2, e, arr) || !wr(1, h, 1))
+        return false;
+    *u8 r = d.raw;
+    mem_set(&r[440], 0, 70);
+    mbr_entry(&r[446], false, 0xee, 1, min64(d.n - 1, U32_MAX), 1);
+    r[510] = 0x55;
+    r[511] = 0xaa;
+    wr(0, r, 1)
+}
+
+fn apm_entry(*u8 b, u64 count, u64 start, u64 size, *u8 name, *u8 type, u64 status, *Part p) {
+    mem_set(b, 0, d.ss as isize);
+    put_be(b, 2, 0x504d);
+    put_be(&b[4], 4, count);
+    put_be(&b[8], 4, start);
+    put_be(&b[12], 4, size);
+    set_cstr(&b[16], APM_STR + 1, Str(name));
+    set_cstr(&b[48], APM_STR + 1, Str(type));
+    if (p != null && p.keep)
+        mem_copy(&b[APM_TAIL_OFF], &p.tail[0], APM_TAIL);
+    else
+        put_be(&b[84], 4, size);
+    put_be(&b[88], 4, status);
+}
+
+fn bool write_apm() {
+    Vec<ApmEnt> es;
+    apm_entries(&es);
+    if (es.len() as u64 > d.apmmap)
+        return err("the partition map has room for %u entries, the layout needs %d", d.apmmap, es.len());
+    *u8 r = d.raw, b = zbuf(1);
+    defer free(b);
+    mem_set(r, 0, d.ss as isize);
+    put_be(r, 2, 0x4552);
+    put_be(&r[2], 2, d.ss);
+    put_be(&r[4], 4, min64(d.n, U32_MAX));
+    if (!wr(0, r, 1))
+        return false;
+    u64 cnt = es.len() as u64;
+    for (isize k = 0; k < es.len(); k += 1) {
+        *ApmEnt a = es.at(k);
+        if a.slot < 0 {
+            apm_entry(b, cnt, a.start, a.size, "Extra", "Apple_Free", 0, null);
+        } else {
+            *Part p = d.parts.at(a.slot);
+            apm_entry(b, cnt, p.start, p.size, &p.name[0], &p.tstr[0], p.attrs, p);
+        }
+        if (!wr(1 + k as u64, b, 1))
+            return false;
+    }
+    mem_set(b, 0, d.ss as isize);
+    for (u64 k = cnt + 1; k <= d.apmmap; k += 1)
+        if (!wr(k, b, 1))
+            return false;
+    true
+}
+
+fn bool write_sun() {
+    *u8 r = d.raw;
+    if d.fresh {
+        mem_set(r, 0, d.ss as isize);
+        snprintf(r, 128, "rivr fdisk cyl %u alt %u hd %u sec %u", d.cyls, d.nacyl, d.heads, d.spt);
+        put_be(&r[420], 2, 5400);
+        put_be(&r[422], 2, d.cyls + d.nacyl);
+        put_be(&r[430], 2, 1);
+        put_be(&r[432], 2, d.cyls);
+        put_be(&r[434], 2, d.nacyl);
+        put_be(&r[436], 2, d.heads);
+        put_be(&r[438], 2, d.spt);
+    }
+    put_be(&r[128], 4, 1);
+    put_be(&r[140], 2, 8);
+    put_be(&r[188], 4, SUN_SANITY as u64);
+    for (isize i = 0; i < 8; i += 1) {
+        *Part p = d.parts.at(i);
+        bool u = used(p);
+        put_be(&r[142 + 4 * i], 2, if (u) p.code as u64 else 0);
+        put_be(&r[144 + 4 * i], 2, if (u) p.flags as u64 else 0);
+        put_be(&r[444 + 8 * i], 4, if (u) p.start / d.spc else 0);
+        put_be(&r[448 + 8 * i], 4, p.size);
+    }
+    put_be(&r[508], 2, 0xdabe);
+    u64 x = 0;
+    for (isize i = 0; i < 510; i += 2)
+        x ^= be(&r[i], 2);
+    put_be(&r[510], 2, x);
+    wr(0, r, 1)
+}
+
+fn bool write_sgi() {
+    *u8 r = d.raw;
+    if d.fresh {
+        mem_set(r, 0, d.ss as isize);
+        put_be(r, 4, SGI_MAGIC as u64);
+        put_be(&r[6], 2, 1);
+        put_be(&r[40], 2, d.ss);
+    }
+    put_be(&r[68], 4, min64(d.n, U32_MAX));
+    for (isize i = 0; i < 16; i += 1) {
+        *Part p = d.parts.at(i);
+        bool u = used(p);
+        put_be(&r[312 + 12 * i], 4, p.size);
+        put_be(&r[316 + 12 * i], 4, if (u) p.start else 0);
+        put_be(&r[320 + 12 * i], 4, if (u) p.code as u64 else 0);
+    }
+    put_be(&r[504], 4, 0);
+    u32 sum = 0;
+    for (isize i = 0; i < 512; i += 4)
+        sum += be(&r[i], 4) as u32;
+    put_be(&r[504], 4, (0 - sum) as u64);
+    wr(0, r, 1)
+}
+
+// the old label's structures outside sector 0, which every label rewrites
+fn bool wipe_old() {
+    if (d.ondisk != Label.Gpt && d.ondisk != Label.Apm)
+        return true;
+    *u8 z = alloc(d.oldss as i64);
+    if (z == null)
+        fail("out of memory");
+    defer free(z);
+    mem_set(z, 0, d.oldss as isize);
+    if (!io_at(true, d.oldss, z, d.oldss))
+        return false;
+    d.ondisk != Label.Gpt || io_at(true, d.bytes / d.oldss * d.oldss - d.oldss, z, d.oldss)
+}
+
+fn bool write_disk() {
+    if (d.label == Label.None)
+        return err("no partition table to write ('new' makes one)");
+    if (d.ro)
+        return err("%s is opened read-only", d.path);
+    if d.label == Label.Gpt {
+        for (isize i = 0; i < d.parts.len(); i += 1) {
+            *Part p = d.parts.at(i);
+            if (used(p) && (p.start < d.first || end_of(p) > d.last))
+                return err("partition %d lies outside sectors %u-%u", i + 1, d.first, d.last);
+        }
+    }
+    bool ok = d.ondisk == d.label || wipe_old();
+    if ok {
+        switch d.label {
+        case Label.Mbr:
+            ok = write_mbr();
+        case Label.Gpt:
+            ok = write_gpt();
+        case Label.Apm:
+            ok = write_apm();
+        case Label.Sun:
+            ok = write_sun();
+        default:
+            ok = write_sgi();
+        }
+    }
+    if (!ok)
+        return if (ioerr != 0) err("writing %s: %s", d.path, strerror(ioerr)) else false;
+    if d.blockdev {
+        sync();
+        if (ioctl(d.fd, BLKRRPART, null) < 0)
+            warn("the kernel keeps the old partitions of %s until they are unused", d.path);
+    }
+    d.dirty = false;
+    d.fresh = false;
+    d.ondisk = d.label;
+    d.oldss = d.ss;
+    printf("wrote the %s partition table to %s\n", label_name(d.label), d.path);
+    true
+}
+
+// commands
+
+fn bool kv(Str w, *Str k, *Str v) {
+    isize i = w.find_byte('=', 0);
+    if (i < 0)
+        return false;
+    *k = w.slice(0, i);
+    *v = w.from(i + 1);
+    true
+}
+
+fn bool parse_bool(Str v, *bool out) {
+    if v.eq_c("on") || v.eq_c("yes") || v.eq_c("1") {
+        *out = true;
+        return true;
+    }
+    if v.eq_c("off") || v.eq_c("no") || v.eq_c("0") {
+        *out = false;
+        return true;
+    }
+    err("'%.*s' is neither on nor off", v.n as i32, v.p)
+}
+
+fn bool set_name(*Part p, Str v) {
+    if d.label == Label.Gpt {
+        [GPT_NAME_UNITS * 2]u8 u;
+        if (utf8_to_utf16(v, &u[0], GPT_NAME_UNITS) < 0)
+            return err("a GPT name has at most %d UTF-16 units", GPT_NAME_UNITS);
+    } else if (d.label == Label.Apm) {
+        if (v.n > APM_STR)
+            return err("an Apple partition name has at most %d bytes", APM_STR);
+    } else {
+        return err("%s partitions have no names", label_name(d.label));
+    }
+    set_cstr(&p.name[0], NAME_CAP, v);
+    true
+}
+
+fn bool set_boot(isize i, bool on) {
+    *Part p = d.parts.at(i);
+    switch d.label {
+    case Label.Mbr:
+        if (p.logical && on)
+            return err("only a primary partition is active");
+        for (isize k = 0; on && k < 4; k += 1)
+            d.parts.at(k).boot = false;
+    case Label.Gpt:
+        p.attrs = if (on) p.attrs | GPT_LEGACY_BOOT else p.attrs & ~GPT_LEGACY_BOOT;
+    case Label.Apm:
+        p.attrs = if (on) p.attrs | APM_BOOTABLE else p.attrs & ~APM_BOOTABLE;
+    default:
+        return err("%s partitions have no boot flag", label_name(d.label));
+    }
+    p.boot = on;
+    true
+}
+
+fn bool create(Label l, *Str a, isize na) {
+    u64 entries = GPT_MIN_ARRAY as u64 / GPT_ENTRY as u64;
+    Str id;
+    for (isize i = 0; i < na; i += 1) {
+        Str k, v;
+        if (!kv(a[i], &k, &v))
+            return err("'%.*s' is no KEY=VALUE", a[i].n as i32, a[i].p);
+        if (k.eq_c("id"))
+            id = v;
+        else if (!k.eq_c("entries") || l != Label.Gpt || !parse_number(v, U32_MAX / GPT_ENTRY as u64, &entries))
+            return err("'new %s' takes no '%.*s'", label_name(l), a[i].n as i32, a[i].p);
+    }
+    if ((l == Label.Sun || l == Label.Sgi) && d.devss != 512)
+        return err("%s labels need 512-byte sectors", label_name(l));
+    if (l == Label.Gpt && entries * (GPT_ENTRY as u64) < GPT_MIN_ARRAY as u64)
+        return err("a GPT has at least %d entries (UEFI 2.10 5.3.2)", GPT_MIN_ARRAY / GPT_ENTRY);
+    u64 mbrid = 0;
+    [16]u8 dguid;
+    if (l == Label.Mbr && id.n > 0 && !parse_number(id, U32_MAX, &mbrid))
+        return err("an MBR id is a 32-bit number");
+    if (l == Label.Gpt && id.n > 0 && !parse_guid(id, &dguid[0]))
+        return err("'%.*s' is no GUID", id.n as i32, id.p);
+    if (id.n > 0 && l != Label.Mbr && l != Label.Gpt)
+        return err("%s labels have no id", label_name(l));
+
+    // MBR boot code before the table stays
+    bool bootcode = (l == Label.Mbr || l == Label.Gpt) &&
+        (d.ondisk == Label.Mbr || d.ondisk == Label.Gpt || d.ondisk == Label.None);
+    set_ss(d.devss);
+    if (!bootcode)
+        mem_set(d.raw, 0, d.ss as isize);
+    d.parts.clear();
+    d.label = l;
+    d.fresh = true;
+    switch l {
+    case Label.Mbr:
+        if (id.n == 0)
+            random(&mbrid as *u8, 4);
+        d.mbrid = mbrid as u32;
+        add_slots(4);
+    case Label.Gpt:
+        if (id.n == 0)
+            new_guid(&dguid[0]);
+        mem_copy(&d.dguid[0], &dguid[0], countof(dguid));
+        d.gptents = entries;
+        d.first = 0;
+        add_slots(entries as isize);
+    case Label.Apm:
+        d.apmmap = APM_MAP_BLOCKS;
+        Part m = { .start = 1, .size = APM_MAP_BLOCKS, .attrs = APM_STATUS, .fixed = true };
+        set_cstr(&m.tstr[0], countof(m.tstr), Str("Apple_partition_map"));
+        set_cstr(&m.name[0], countof(m.name), Str("Apple"));
+        d.parts.push(m);
+    case Label.Sun:
+        // cylinders of 1 MiB (64 heads of 32 sectors), the heads doubled
+        // until the cylinders fit 16 bits; 2 alternate cylinders
+        d.spt = 32;
+        d.heads = 64;
+        while (d.n / (d.heads * d.spt) > 0xffff && d.heads < 0x8000)
+            d.heads *= 2;
+        d.spc = d.heads * d.spt;
+        u64 all = d.n / d.spc;
+        d.nacyl = if (all > 4) 2 else 0;
+        d.cyls = min64(all - d.nacyl, 0xffff);
+        add_slots(8);
+        Part w = { .start = 0, .size = d.cyls * d.spc, .code = SUN_WHOLE };
+        *d.parts.at(2) = w;
+    default:
+        add_slots(16);
+        Part vh = { .start = 0, .size = SGI_VOLHDR_BLOCKS, .code = 0 };
+        Part vol = { .start = 0, .size = min64(d.n, U32_MAX), .code = SGI_VOLUME };
+        *d.parts.at(8) = vh;
+        *d.parts.at(10) = vol;
+    }
+    setup_range();
+    if d.n < 2 || d.first > d.last || (l == Label.Sgi && d.n <= SGI_VOLHDR_BLOCKS) {
+        d.label = Label.None;
+        d.parts.clear();
+        return err("%s is too small for a %s label", d.path, label_name(l));
+    }
+    d.dirty = true;
+    true
+}
+
+fn bool cmd_new(*Str a, isize na) {
+    if (na == 0)
+        return err("'new' needs the label: mbr, gpt, apm, sun or sgi");
+    Label l = find_label(a[0]);
+    if (l == Label.None)
+        return err("unknown label '%.*s': mbr, gpt, apm, sun or sgi", a[0].n as i32, a[0].p);
+    if (!create(l, &a[1], na - 1))
+        return false;
+    printf("new %s partition table, sectors %u-%u usable\n", label_name(l), d.first, d.last);
+    true
+}
+
+fn bool need_label() {
+    if (d.label != Label.None)
+        return true;
+    err("%s has no partition table ('new' makes one)", d.path)
+}
+
+fn print_part_line(*u8 verb, isize i) {
+    *Part p = d.parts.at(i);
+    [16]u8 sz;
+    [GUID_TEXT + 1]u8 tb;
+    fmt_size(p.size, &sz[0], countof(sz));
+    printf("%s partition %d: sectors %u-%u (%s), %s\n", verb, number_of(i), p.start, end_of(p), &sz[0],
+        type_desc(p, &tb[0], countof(tb)));
+}
+
+// the slot of a new partition (MBR primaries); -1 and false on errors
+fn isize, bool pick_slot(u64 num, *Part np, *bool logical) {
+    isize ext = ext_index(), n = if (d.label == Label.Mbr) 4 else d.parts.len();
+    if (*logical || d.label == Label.Apm) {
+        if (num > 0)
+            return -1, err("these partitions are numbered by their position");
+        return -1, true;
+    }
+    if (is_ext(np) && ext >= 0)
+        return -1, err("partition %d is the extended partition", ext + 1);
+    if num > 0 {
+        if (num > n as u64 || used(d.parts.at(num as isize - 1)))
+            return -1, err("partition %u is in use or beyond the %d slots", num, n);
+        return num as isize - 1, true;
+    }
+    for (isize i = 0; i < n; i += 1)
+        if (!used(d.parts.at(i)))
+            return i, true;
+    if d.label == Label.Mbr && ext >= 0 && !is_ext(np) {
+        *logical = true;
+        return -1, true;
+    }
+    if (d.label == Label.Mbr)
+        return -1, err("the 4 primary slots are used (an extended partition holds more)");
+    return -1, err("all %d partition slots are used", n);
+}
+
+// the place of a new partition in the first free range of scope that holds
+// it, a logical's EBR before its start: 1 found, 0 none, -1 error reported
+fn i32 place(isize scope, bool logical, bool has_start, u64 start, bool has_size, u64 size, *u64 s, *u64 eb,
+    *u64 want) {
+    Vec<Range> g;
+    gaps(scope, -1, &g);
+    for (isize k = 0; k < g.len(); k += 1) {
+        *Range r = g.at(k);
+        if has_start {
+            *eb = if (logical) start - 1 else start;
+            *s = start;
+            if (start == 0 || *eb < r.lo || *eb > r.hi)
+                continue;
+        } else {
+            *eb = r.lo;
+            *s = align_up(if (logical) r.lo + 1 else r.lo, d.align);
+        }
+        if (*s > r.hi)
+            continue;
+        u64 avail = r.hi - *s + 1;
+        *want = if (has_size) size else avail;
+        if (d.label == Label.Sun)
+            *want = min64(align_up(*want, d.spc), avail);
+        if (*want <= avail)
+            return 1;
+        if has_start {
+            [16]u8 sz;
+            fmt_size(avail, &sz[0], countof(sz));
+            err("only %u sectors (%s) are free from sector %u", avail, &sz[0], start);
+            return -1;
+        }
+    }
+    0
+}
+
+fn bool cmd_add(*Str a, isize na) {
+    if (!need_label())
+        return false;
+    Part np = {};
+    parse_type(Str("linux"), &np);
+    if (d.label == Label.Apm)
+        set_cstr(&np.name[0], NAME_CAP, Str("untitled"));
+    u64 size = 0, start = 0, num = 0;
+    bool has_size = false, has_start = false, logical = false, has_uuid = false;
+    for (isize i = 0; i < na; i += 1) {
+        Str k, v, w = a[i];
+        bool ok = true;
+        if !kv(w, &k, &v) {
+            k = Str("");
+            v = w;
+        }
+        bool word = k.n == 0;
+        if (k.eq_c("size") || (word && is_digit(w.at(0)))) {
+            has_size = true;
+            size, ok = parse_amount(v);
+        } else if (k.eq_c("start")) {
+            has_start = true;
+            start, ok = parse_amount(v);
+        } else if (word && v.eq_c("rest")) {
+            has_size = false;
+        } else if (word && v.eq_c("boot")) {
+            np.boot = true;
+        } else if (word && v.eq_c("logical") && d.label == Label.Mbr) {
+            logical = true;
+        } else if (k.eq_c("type") || word) {
+            ok = parse_type(v, &np);
+            if (!ok)
+                return false;
+        } else if (k.eq_c("name")) {
+            ok = set_name(&np, v);
+            if (!ok)
+                return false;
+        } else if (k.eq_c("number")) {
+            ok = parse_number(v, U32_MAX, &num) && num > 0;
+        } else if (k.eq_c("uuid") && d.label == Label.Gpt) {
+            ok = parse_guid(v, &np.uguid[0]);
+            has_uuid = true;
+        } else {
+            return err("'add' takes no '%.*s' here ('help' lists its words)", w.n as i32, w.p);
+        }
+        if (!ok)
+            return err("bad value in '%.*s'", w.n as i32, w.p);
+    }
+    if (has_size && size == 0)
+        return err("the size is 0");
+    isize slot, bool ok = pick_slot(num, &np, &logical);
+    if (!ok)
+        return false;
+    isize ext = ext_index();
+    if logical {
+        if (ext < 0)
+            return err("a logical partition needs an extended partition");
+        if (is_ext(&np))
+            return err("an extended partition is primary");
+        np.logical = true;
+    }
+
+    u64 s = 0, eb = 0, want = 0;
+    i32 r = place(if (logical) ext else -1, logical, has_start, start, has_size, size, &s, &eb, &want);
+    if r == 0 && !logical && slot >= 0 && num == 0 && ext >= 0 && !is_ext(&np) {
+        r = place(ext, true, has_start, start, has_size, size, &s, &eb, &want);
+        logical = r == 1;
+        np.logical = logical;
+        if (logical)
+            slot = -1;
+    }
+    if (r < 0)
+        return false;
+    if (r == 0 && has_start)
+        return err("sector %u is not free", start);
+    if (r == 0)
+        return err("no free range is large enough ('free' shows them)");
+    if (d.label == Label.Sun && s % d.spc != 0)
+        return err("Sun partitions start on cylinders (%u sectors)", d.spc);
+    if (d.label != Label.Gpt && s + want - 1 > U32_MAX)
+        return err("%s partitions end below 2^32 sectors", label_name(d.label));
+    np.start = s;
+    np.size = want;
+    np.ebr = eb;
+    if (d.label == Label.Gpt && !has_uuid)
+        new_guid(&np.uguid[0]);
+    if (d.label == Label.Apm)
+        np.attrs = APM_STATUS;
+
+    if slot < 0 {
+        d.parts.push(np);
+        slot = d.parts.len() - 1;
+        isize low = if (logical) 4 else 0;
+        while slot > low && d.parts.at(slot - 1).start > d.parts.at(slot).start {
+            Part t = *d.parts.at(slot);
+            *d.parts.at(slot) = *d.parts.at(slot - 1);
+            *d.parts.at(slot - 1) = t;
+            slot -= 1;
+        }
+    } else {
+        *d.parts.at(slot) = np;
+    }
+    if (np.boot && !set_boot(slot, true))
+        return false;
+    d.dirty = true;
+    print_part_line("added", slot);
+    true
+}
+
+fn bool cmd_delete(*Str a, isize na) {
+    if (!need_label())
+        return false;
+    if (na != 1)
+        return err("'delete' takes one partition number");
+    isize i = part_arg(a[0]);
+    if (i < 0)
+        return false;
+    *Part p = d.parts.at(i);
+    if (p.fixed)
+        return err("partition %d is the partition map itself", number_of(i));
+    if (is_ext(p) && d.parts.len() > 4)
+        return err("the extended partition holds partitions 5-%d; delete them first", d.parts.len());
+    print_part_line("deleted", i);
+    if p.logical || d.label == Label.Apm {
+        for (isize k = i; k + 1 < d.parts.len(); k += 1)
+            *d.parts.at(k) = *d.parts.at(k + 1);
+        d.parts.truncate(d.parts.len() - 1);
+    } else {
+        Part z = {};
+        *p = z;
+    }
+    d.dirty = true;
+    true
+}
+
+fn bool resize(isize i, Str v) {
+    *Part p = d.parts.at(i);
+    if (p.fixed)
+        return err("the partition map keeps its size");
+    Vec<Range> g;
+    gaps(if (p.logical) ext_index() else -1, i, &g);
+    u64 lim = if (whole(p)) min64(d.n - 1, U32_MAX) else 0, at = if (p.logical) p.ebr else p.start;
+    for (isize k = 0; k < g.len(); k += 1)
+        if (at >= g.at(k).lo && at <= g.at(k).hi)
+            lim = g.at(k).hi;
+    if (lim < p.start)
+        return err("partition %d lies outside the free space", number_of(i));
+    u64 ns = lim - p.start + 1;
+    bool ok = true;
+    if (!v.eq_c("rest"))
+        ns, ok = parse_amount(v);
+    if (!ok || ns == 0)
+        return err("bad size '%.*s'", v.n as i32, v.p);
+    if (d.label == Label.Sun)
+        ns = align_up(ns, d.spc);
+    if p.start + ns - 1 > lim {
+        [16]u8 sz;
+        fmt_size(lim - p.start + 1, &sz[0], countof(sz));
+        return err("partition %d can grow to %u sectors (%s)", number_of(i), lim - p.start + 1, &sz[0]);
+    }
+    for (isize k = 4; is_ext(p) && k < d.parts.len(); k += 1)
+        if (end_of(d.parts.at(k)) >= p.start + ns)
+            return err("logical partition %d ends at sector %u", k + 1, end_of(d.parts.at(k)));
+    p.size = ns;
+    if (p.keep)
+        put_be(&p.tail[4], 4, ns - be(&p.tail[0], 4));
+    true
+}
+
+fn bool cmd_set(*Str a, isize na) {
+    if (!need_label())
+        return false;
+    if (na < 2)
+        return err("'set' takes a partition number and KEY=VALUE pairs");
+    isize i = part_arg(a[0]);
+    if (i < 0)
+        return false;
+    *Part p = d.parts.at(i);
+    for (isize j = 1; j < na; j += 1) {
+        Str k, v;
+        if (!kv(a[j], &k, &v))
+            return err("'%.*s' is no KEY=VALUE", a[j].n as i32, a[j].p);
+        bool on = false, ok = true;
+        if k.eq_c("type") {
+            Part t = *p;
+            if (!parse_type(v, &t))
+                return false;
+            if (p.fixed)
+                return err("the partition map keeps its type");
+            if (is_ext(&t) && !is_ext(p) && (p.logical || ext_index() >= 0))
+                return err("one primary partition can be the extended partition");
+            if (is_ext(p) && !is_ext(&t) && d.parts.len() > 4)
+                return err("the extended partition holds logical partitions");
+            *p = t;
+        } else if (k.eq_c("name")) {
+            ok = set_name(p, v);
+        } else if (k.eq_c("boot")) {
+            ok = parse_bool(v, &on) && set_boot(i, on);
+        } else if (k.eq_c("size")) {
+            ok = resize(i, v);
+        } else if (k.eq_c("uuid") && d.label == Label.Gpt) {
+            ok = parse_guid(v, &p.uguid[0]) || err("'%.*s' is no GUID", v.n as i32, v.p);
+        } else if (k.eq_c("attrs") && d.label == Label.Gpt) {
+            ok = parse_number(v, U64_MAX, &p.attrs) || err("bad attributes '%.*s'", v.n as i32, v.p);
+            p.boot = (p.attrs & GPT_LEGACY_BOOT) != 0;
+        } else {
+            return err("'set' takes no '%.*s' for %s partitions", k.n as i32, k.p, label_name(d.label));
+        }
+        if (!ok)
+            return false;
+        d.dirty = true;
+    }
+    print_part_line("changed", i);
+    true
+}
+
+fn bool cmd_show(*Str a, isize na) {
+    [16]u8 sz;
+    [GUID_TEXT + 1]u8 tb;
+    fmt_size(d.n, &sz[0], countof(sz));
+    printf("%s: %s, %u sectors of %u bytes\n", d.path, &sz[0], d.n, d.ss);
+    switch d.label {
+    case Label.None:
+        printf("no partition table ('new mbr|gpt|apm|sun|sgi' makes one)\n");
+        return true;
+    case Label.Mbr:
+        printf("mbr, id 0x%08x", d.mbrid);
+    case Label.Gpt:
+        fmt_guid(&d.dguid[0], &tb[0]);
+        printf("gpt, id %s, %u entries", &tb[0], d.gptents);
+    case Label.Apm:
+        printf("apm, map of %u blocks", d.apmmap);
+    case Label.Sun:
+        printf("sun, %u cylinders of %u heads x %u sectors", d.cyls, d.heads, d.spt);
+    default:
+        printf("sgi");
+    }
+    printf(", sectors %u-%u usable%s\n", d.first, d.last, if (d.dirty) ", not written" else "");
+    bool names = d.label == Label.Gpt || d.label == Label.Apm, any = false;
+    for (isize i = 0; i < d.parts.len(); i += 1) {
+        *Part p = d.parts.at(i);
+        if (!used(p))
+            continue;
+        if !any {
+            printf("\n  #        Start         End     Sectors    Size  Type%s\n",
+                if (names) "                  Name" else "");
+            any = true;
+        }
+        fmt_size(p.size, &sz[0], countof(sz));
+        *u8 t = type_desc(p, &tb[0], countof(tb));
+        printf("%3d%c %11u %11u %11u %7s  ", number_of(i), if (p.boot) '*' else ' ', p.start, end_of(p),
+            p.size, &sz[0]);
+        if (names && p.name[0] != 0)
+            printf("%-20s  %s\n", t, &p.name[0]);
+        else
+            printf("%s\n", t);
+    }
+    if (!any)
+        printf("no partitions\n");
+    true
+}
+
+fn bool cmd_info(*Str a, isize na) {
+    if (!need_label())
+        return false;
+    if (na != 1)
+        return err("'info' takes one partition number");
+    isize i = part_arg(a[0]);
+    if (i < 0)
+        return false;
+    *Part p = d.parts.at(i);
+    [16]u8 sz;
+    [GUID_TEXT + 1]u8 tb;
+    fmt_size(p.size, &sz[0], countof(sz));
+    printf("partition  %d%s\n", number_of(i), if (p.logical) " (logical)" else "");
+    printf("start      %u\nend        %u\nsectors    %u (%s)\n", p.start, end_of(p), p.size, &sz[0]);
+    printf("type       %s", type_desc(p, &tb[0], countof(tb)));
+    if d.label == Label.Gpt {
+        fmt_guid(&p.tguid[0], &tb[0]);
+        printf(" (%s)\n", &tb[0]);
+        fmt_guid(&p.uguid[0], &tb[0]);
+        printf("uuid       %s\nattributes 0x%x\nname       %s\n", &tb[0], p.attrs, &p.name[0]);
+    } else if (d.label == Label.Apm) {
+        printf(" (%s)\nname       %s\nstatus     0x%x\n", &p.tstr[0], &p.name[0], p.attrs);
+    } else {
+        printf(" (0x%x)\n", p.code);
+    }
+    if (d.label == Label.Mbr)
+        printf("active     %s\n", if (p.boot) "yes" else "no");
+    if (p.logical)
+        printf("ebr        %u\n", p.ebr);
+    if (d.label == Label.Sun)
+        printf("flags      0x%x\n", p.flags);
+    true
+}
+
+fn print_gaps(isize ext, *u8 where_) {
+    Vec<Range> g;
+    gaps(ext, -1, &g);
+    [16]u8 sz;
+    for (isize k = 0; k < g.len(); k += 1) {
+        *Range r = g.at(k);
+        fmt_size(r.hi - r.lo + 1, &sz[0], countof(sz));
+        printf("%11u %11u %11u %7s%s\n", r.lo, r.hi, r.hi - r.lo + 1, &sz[0], where_);
+    }
+}
+
+fn bool cmd_free(*Str a, isize na) {
+    if (!need_label())
+        return false;
+    printf("      Start         End     Sectors    Size\n");
+    print_gaps(-1, "");
+    isize x = ext_index();
+    if (x >= 0)
+        print_gaps(x, "  in the extended partition");
+    true
+}
+
+fn bool cmd_types(*Str a, isize na) {
+    Label l = if (na > 0) find_label(a[0]) else d.label;
+    if (l == Label.None)
+        return err("'types' needs a label: mbr, gpt, apm, sun or sgi");
+    *TypeDef t, isize n = types_of(l);
+    for (isize i = 0; i < n; i += 1) {
+        if (t[i].str != null)
+            printf("%-12s %-36s  %s\n", t[i].name, t[i].str, t[i].desc);
+        else
+            printf("%-12s 0x%02x  %s\n", t[i].name, t[i].code, t[i].desc);
+    }
+    true
+}
+
+fn bool cmd_write(*Str a, isize na) {
+    if (!o.dry)
+        return write_disk();
+    printf("dry run: nothing written\n");
+    true
+}
+
+enum CmdId { Show, Info, Free, New, Add, Delete, Set, Types, Write, Quit, Help }
+
+struct CmdDef {
+    *u8 name, alias, args, help;
+    CmdId id;
+}
+
+const []CmdDef CMDS = [
+    { "show", "print", "", "the disk and its partitions", CmdId.Show },
+    { "info", null, "N", "every field of partition N", CmdId.Info },
+    { "free", null, "", "the free ranges", CmdId.Free },
+    { "new", null, "mbr|gpt|apm|sun|sgi [id=ID] [entries=N]", "a new, empty partition table", CmdId.New },
+    { "add", null, "[SIZE|rest] [TYPE] [start=POS] [name=NAME] [number=N] [uuid=GUID] [boot] [logical]",
+    "a partition in the first free range that holds it", CmdId.Add },
+    { "delete", "del", "N", "remove partition N", CmdId.Delete },
+    { "set", null, "N [type=T] [name=S] [size=SIZE|rest] [boot=on|off] [uuid=GUID] [attrs=X]",
+    "change partition N", CmdId.Set },
+    { "types", null, "[LABEL]", "the type names of the table or of LABEL", CmdId.Types },
+    { "write", null, "", "write the changes now", CmdId.Write },
+    { "quit", "exit", "", "end (at the prompt the changes are kept by 'write' only)", CmdId.Quit },
+    { "help", "?", "", "this list", CmdId.Help },
+];
+
+fn bool cmd_help() {
+    for (isize i = 0; i < countof(CMDS); i += 1) {
+        *CmdDef c = &CMDS[i];
+        printf("  %s%s%s\n      %s\n", c.name, if (c.args[0] != 0) " " else "", c.args, c.help);
+    }
+    printf("sizes: sectors (2048 or 2048s), K M G T (binary), KB MB GB TB (decimal), %% of the disk\n");
+    true
+}
+
+fn isize find_cmd(Str w) {
+    for (isize i = 0; i < countof(CMDS); i += 1)
+        if (w.eq_c(CMDS[i].name) || (CMDS[i].alias != null && w.eq_c(CMDS[i].alias)))
+            return i;
+    -1
+}
+
+fn bool is_quit(Str w) {
+    isize c = find_cmd(w);
+    c >= 0 && CMDS[c].id == CmdId.Quit
+}
+
+// runs w[0] with the rest as its arguments
+fn bool exec(*Str w, isize n) {
+    isize c = find_cmd(w[0]);
+    if (c < 0)
+        return err("unknown command '%.*s' ('help' lists them)", w[0].n as i32, w[0].p);
+    *Str a = &w[1];
+    isize na = n - 1;
+    switch CMDS[c].id {
+    case CmdId.Show:
+        return cmd_show(a, na);
+    case CmdId.Info:
+        return cmd_info(a, na);
+    case CmdId.Free:
+        return cmd_free(a, na);
+    case CmdId.New:
+        return cmd_new(a, na);
+    case CmdId.Add:
+        return cmd_add(a, na);
+    case CmdId.Delete:
+        return cmd_delete(a, na);
+    case CmdId.Set:
+        return cmd_set(a, na);
+    case CmdId.Types:
+        return cmd_types(a, na);
+    case CmdId.Write:
+        return cmd_write(a, na);
+    case CmdId.Help:
+        return cmd_help();
+    default:
+        return true;
+    }
+}
+
+// the words of a line: blanks separate, "..." quotes, # starts a comment;
+// the words point into buf, reserved first so it does not move
+fn bool split_line(Str line, *String buf, *Vec<Str> out) {
+    buf.clear();
+    buf.reserve(line.n + 1);
+    out.clear();
+    isize i = 0;
+    while true {
+        while (i < line.n && is_space(line.p[i]))
+            i += 1;
+        if (i >= line.n || line.p[i] == '#')
+            return true;
+        isize st = buf.len();
+        while i < line.n && !is_space(line.p[i]) {
+            if line.p[i] != '"' {
+                buf.push(line.p[i]);
+                i += 1;
+                continue;
+            }
+            for (i += 1; i < line.n && line.p[i] != '"'; i += 1)
+                buf.push(line.p[i]);
+            if (i >= line.n)
+                return err("a quote is not closed");
+            i += 1;
+        }
+        Str w(&buf.c()[st], buf.len() - st);
+        out.push(w);
+    }
+}
+
+// the changes of a command line or script, written at the end
+fn isize finish() {
+    if (!d.dirty)
+        return 0;
+    if (cmd_write(null, 0))
+        return 0;
+    1
+}
+
+fn isize run_script() {
+    Reader in(stdin);
+    String buf;
+    Vec<Str> w;
+    Str line;
+    while in.line('\n', &line) {
+        lineno += 1;
+        if (!split_line(line.strip_suffix('\n'), &buf, &w))
+            return 1;
+        if (w.len() == 0)
+            continue;
+        if (is_quit(*w.at(0)))
+            break;
+        if (!exec(w.data(), w.len()))
+            return 1;
+    }
+    lineno = 0;
+    finish()
+}
+
+fn isize run_args(**u8 words, isize n) {
+    Vec<Str> w;
+    for (isize i = 0; i < n; i += 1) {
+        Str s(words[i]);
+        if w.len() > 0 && find_cmd(s) >= 0 {
+            if (!exec(w.data(), w.len()))
+                return 1;
+            w.clear();
+        }
+        if (is_quit(s))
+            return finish();
+        w.push(s);
+    }
+    if (w.len() > 0 && !exec(w.data(), w.len()))
+        return 1;
+    finish()
+}
+
+fn isize run_prompt() {
+    cmd_show(null, 0);
+    printf("\n'help' lists the commands, 'write' saves the changes\n");
+    Reader in(stdin);
+    String buf;
+    Vec<Str> w;
+    Str line;
+    bool warned = false;
+    while true {
+        printf("%s> ", if (d.dirty) "fdisk*" else "fdisk");
+        if !in.line('\n', &line) {
+            printf("\n");
+            if (d.dirty)
+                warn("the changes were not written");
+            return 0;
+        }
+        if (!split_line(line.strip_suffix('\n'), &buf, &w) || w.len() == 0)
+            continue;
+        if is_quit(*w.at(0)) {
+            if (!d.dirty || warned)
+                return 0;
+            err("the changes are not written: 'write' saves them, 'quit' again drops them");
+            warned = true;
+            continue;
+        }
+        warned = false;
+        exec(w.data(), w.len());
+    }
+    0
+}
+
+fn bool open_disk(*u8 path, bool ro) {
+    d.path = path;
+    d.ro = ro;
+    Stat st;
+    i64 r = stat(path, &st);
+    if (r < 0)
+        return err("%s: %s", path, strerror(r));
+    d.blockdev = (st.mode as u64 & S_IFMT as u64) == S_IFBLK;
+    d.fd = if (ro) -1 else open(path, O_RDWR);
+    if d.fd < 0 {
+        d.fd = open(path, O_RDONLY);
+        d.ro = true;
+    }
+    if (d.fd < 0)
+        return err("%s: %s", path, strerror(d.fd));
+    i64 sz = lseek(d.fd, 0, SEEK_END);
+    if (sz < 0)
+        return err("%s: %s", path, strerror(sz));
+    d.bytes = sz as u64;
+    i32 bs = 512;
+    if (o.ssize > 0)
+        bs = o.ssize as i32;
+    else if (d.blockdev && ioctl(d.fd, BLKSSZGET, &bs as *u8) < 0)
+        bs = 512;
+    d.devss = bs as u64;
+    if (d.devss < 512 || (d.devss & (d.devss - 1)) != 0)
+        return err("the sector size %u is no power of 2 from 512 on", d.devss);
+    set_ss(d.devss);
+    detect();
+    true
+}
+
+fn close_disk() {
+    close(d.fd);
+    free(d.raw);
+    d.raw = null;
+    d.parts.clear();
+}
+
+fn isize main(isize argc, **u8 argv) {
+    Args a("fdisk", "[OPTION]... DEVICE [COMMAND [WORD]...]...",
+        "Show and edit the partition table (mbr, gpt, apm, sun, sgi) of DEVICE: the COMMANDs run in order, their changes are written at the end; '-' reads them from stdin, one per line. Without COMMANDs a terminal gets a prompt, else the table is shown. The command 'help' lists the commands.",
+        &OPTS[0], countof(OPTS));
+    a.parse(argc, argv);
+    if (a.operands == 0)
+        usage_error("missing DEVICE");
+    Disk disk;
+    mem_set(&disk as *u8, 0, sizeof(Disk));
+    d = &disk;
+
+    if o.list {
+        isize status = 0;
+        for (isize i = 0; i < a.operands; i += 1) {
+            if (i > 0)
+                printf("\n");
+            if !open_disk(a.operand(i), true) {
+                status = 1;
+                continue;
+            }
+            cmd_show(null, 0);
+            close_disk();
+        }
+        return status;
+    }
+
+    if (!open_disk(a.operand(0), o.dry))
+        return 1;
+    if (a.operands == 2 && is_dash(a.operand(1)))
+        return run_script();
+    if (a.operands > 1)
+        return run_args(&argv[2], a.operands - 1);
+    if (isatty(stdin))
+        return run_prompt();
+    cmd_show(null, 0);
+    0
+}
