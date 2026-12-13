@@ -1,0 +1,55 @@
+// exit: 42
+// splitPhis must not unwrap a web-internal SExt when another instruction in
+// the same phi web inside the loop needs more than b bits (e.g. SMax or ShrA).
+fn i64 clamp_loop(*u64 a, *u8 c, *u8 out, isize n) {
+    i32 acc = 0;
+    isize i = 0;
+    while true {
+        out[0] = acc as u8;
+        if (i >= n)
+            break;
+        i32 v = (a[i] + (acc as u64 & 1)) as i32;
+        u8 flag = c[i];
+        isize idx = i;
+        i += 1;
+        if flag != 0 {
+            out[idx] = 1;
+            acc = v;
+            continue;
+        }
+        acc = if (v > 0) v else 0;
+    }
+    acc as i64
+}
+
+fn i64 shift_loop(*u64 a, *u8 c, *u8 out, isize n) {
+    i32 acc = 0;
+    isize i = 0;
+    while true {
+        out[0] = acc as u8;
+        if (i >= n)
+            break;
+        i32 v = (a[i] + (acc as u64 & 1)) as i32;
+        u8 flag = c[i];
+        isize idx = i;
+        i += 1;
+        if flag != 0 {
+            out[idx] = 1;
+            acc = v;
+            continue;
+        }
+        acc = v >> 1;
+    }
+    acc as i64
+}
+
+[2]u64 vals = [0x80000000, 0x80000000];
+[2]u8 flags = [1, 0];
+[2]u8 sink = [0, 0];
+isize n = countof(vals);
+
+fn isize main() {
+    i64 r1 = clamp_loop(&vals[0], &flags[0], &sink[0], n);
+    i64 r2 = shift_loop(&vals[0], &flags[0], &sink[0], n);
+    if (r1 == 0 && r2 == -1073741824) 42 else 1
+}

@@ -4100,13 +4100,14 @@ void Opt::splitPhis(const Vec<u8>& dem) {
         if (u->op != Op::DbgValue)
           for (u32 k = 0; k < u->args.n; k++)
             if (u->args[k] == w) {
-              u32 n = needs(u, k, u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
+              u32 du = isWeb(u) ? b : (u->ty == IT_W && u->id < dem.n ? dem[u->id] : M.wordBits);
+              u32 n = needs(u, k, du);
               if (n <= b) {
                 low = true;
                 continue;
               }
               high = true;
-              inside |= body[u->bb->id] && !isWeb(u);
+              inside |= body[u->bb->id];
             }
     if (!low || !high || inside)
       continue;
