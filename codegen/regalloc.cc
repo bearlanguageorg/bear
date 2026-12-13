@@ -190,11 +190,12 @@ namespace {
 
 // state of the iterated spill everywhere rewriting
 struct Split {
-  Vec<i32> home;                      // by vreg: its stack slot once rewritten into temporaries
-  Vec<u8> temp;                       // by vreg: a temporary of spill code
-  Vec<u8> isHome;                     // by slot: a home slot, accessed by placeholder spill code
-  Vec<i32> within;                    // by vreg: the header of the loop a loop temporary holds it in, -1 none
-  Vec<std::pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
+  Vec<i32> home;    // by vreg: its stack slot once rewritten into temporaries
+  Vec<u8> temp;     // by vreg: a temporary of spill code
+  Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
+  Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
+  // vreg, minimum spill weight after freeing a register in its loop header
+  Vec<std::pair<u32, double>> retry;
   u8 noTemps[RC_COUNT] = {};
 };
 
@@ -1325,73 +1326,75 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
 
         // A split around calls competes with both spilling x and evicting
         // the cheapest occupants of a register preserved across the calls.
-        if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL) && f.level > 0 && !sp.temp[x] && callSites.n &&
-            ix.intersectFrom(calls, callsCur) != NONE && (remat[x] || c != RC_VEC || T.vecSpills())) {
-          u32 lo = 0, hi = callSites.n;
-          while (lo < hi) {
-            u32 mid = (lo + hi) / 2;
-            if (callSites[mid].pd < pos)
-              lo = mid + 1;
-            else
-              hi = mid;
-          }
-          double callFreq = 0;
-          u32 nCrossed = 0;
-          for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
-            if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
-              callFreq += callSites[k].freq;
-              nCrossed++;
+        if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL)) {
+          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
+              (remat[x] || c != RC_VEC || T.vecSpills())) {
+            u32 lo = 0, hi = callSites.n;
+            while (lo < hi) {
+              u32 mid = (lo + hi) / 2;
+              if (callSites[mid].pd < pos)
+                lo = mid + 1;
+              else
+                hi = mid;
             }
-          double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
-          double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
-          if (nCrossed && callCost < spillCost) {
-            double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
-            i32 csPick = -1, csBest = -1;
-            double limit = budget - saveCost;
-            RegSet freeNoCall;
-            for (u32 r : ord(c)) {
-              if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
-                continue;
-              if (cost[r] == 0)
-                freeNoCall.set(r);
-              if (csBest < 0 || cost[r] < cost[csBest])
-                csBest = (i32)r;
-            }
-            // prefer copy partners so loop phis and return values coalesce
-            auto tryHintNC = [&](u32 p) {
-              i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
-                                                                      : -1;
-              if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r))
-                csPick = r;
-            };
-            for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
-              tryHintNC(hints[h]);
-            for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
-              u32 p = hints[h];
-              if (isVreg(p) && assign[p - VREG0] < 0) {
-                u32 q = p - VREG0;
-                for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
-                  u32 p2 = hints[g];
-                  i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
-                                                                             : -1;
-                  if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r) && allowed(q, (u32)r) &&
-                      (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
-                    csPick = r;
+            double callFreq = 0;
+            u32 nCrossed = 0;
+            for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
+              if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
+                callFreq += callSites[k].freq;
+                nCrossed++;
+              }
+            double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
+            double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
+            if (nCrossed && callCost < spillCost) {
+              double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
+              i32 csPick = -1, csBest = -1;
+              double limit = budget - saveCost;
+              RegSet freeNoCall;
+              for (u32 r : ord(c)) {
+                if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
+                  continue;
+                if (cost[r] == 0)
+                  freeNoCall.set(r);
+                if (csBest < 0 || cost[r] < cost[csBest])
+                  csBest = (i32)r;
+              }
+              // prefer copy partners so loop phis and return values coalesce
+              auto tryHintNC = [&](u32 p) {
+                i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                        : -1;
+                if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r))
+                  csPick = r;
+              };
+              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
+                tryHintNC(hints[h]);
+              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
+                u32 p = hints[h];
+                if (isVreg(p) && assign[p - VREG0] < 0) {
+                  u32 q = p - VREG0;
+                  for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
+                    u32 p2 = hints[g];
+                    i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
+                                                                               : -1;
+                    if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r) && allowed(q, (u32)r) &&
+                        (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
+                      csPick = r;
+                  }
                 }
               }
-            }
-            for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
-              for (u32 r : ord(c))
-                if (freeNoCall.has(r) && (pass || !inSub(r))) {
-                  csPick = (i32)r;
-                  break;
-                }
-            if (csPick < 0)
-              csPick = csBest;
-            if (csPick >= 0) {
-              pick = csPick;
-              callSplit[x] = 1;
-              effWeight[x] = weight[x] - saveCost;
+              for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
+                for (u32 r : ord(c))
+                  if (freeNoCall.has(r) && (pass || !inSub(r))) {
+                    csPick = (i32)r;
+                    break;
+                  }
+              if (csPick < 0)
+                csPick = csBest;
+              if (csPick >= 0) {
+                pick = csPick;
+                callSplit[x] = 1;
+                effWeight[x] = weight[x] - saveCost;
+              }
             }
           }
         }
@@ -1637,7 +1640,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         }
       }
     }
-    // Each spilled vreg its own slot, coalesced after allocation.
+    // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
     Vec<i32> slot;
     slot.resize(nv);
     slot.fill(-1);
