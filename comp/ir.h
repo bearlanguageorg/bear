@@ -408,6 +408,7 @@ struct IRFunc {
   bool retVal = false;
   u8 retTy = IT_VOID;
   Vec<u8> paramTy;
+  Vec<u8> noCapture;    // by direct argument: unknown (0), local (1) or may escape (2)
   CallSig abi;          // calling convention
   Vec<DbgVar> dbgVars;  // by frontend variable id
   i32 dbgRet = -1;      // DbgType of the result
@@ -810,7 +811,7 @@ void irCleanup(IRFunc* f);
 // unreachable blocks lose their edges out (also cycles of them), so walks
 // over predecessors see only reachable blocks
 void cutUnreachable(IRFunc* f);
-// whether the address of x (a Slot or Global) may reach other code: all
+// whether the address of x (a Slot, Global or Arg) may reach other code: all
 // values derived from it by adding integers must be addresses of loads and
 // stores into it, or compared; with uses, the escaping uses are collected instead
 bool addressEscapes(Inst* x, Vec<Inst*>* uses = nullptr);

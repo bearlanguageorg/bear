@@ -249,6 +249,11 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
       // (where addrObject finds the object, else disambiguation could not)
       case Op::Add:
       case Op::Sub: {
+        // For arguments, only retention matters, not the base of a derived address.
+        if (x->op == Op::Arg) {
+          push(u);
+          break;
+        }
         Inst* other = u->args[0] == v ? u->args[1] : u->args[0];
         if (u->args[0] == u->args[1] || (u->op == Op::Sub && u->args[1] == v) || hasAddress(other) || addrObject(u) != x) {
           if (escape(u))
@@ -259,7 +264,7 @@ bool addressEscapes(Inst* x, Vec<Inst*>* uses) {
         break;
       }
       case Op::Phi:
-        if (addrObject(u) != x) {
+        if (x->op != Op::Arg && addrObject(u) != x) {
           if (escape(u))
             return true;
           break;

@@ -1,0 +1,78 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir: call mix
+// ir-count: 1 = loadu8
+
+*u32 kept;
+
+// The buffer is read and written, but only the second parameter escapes.
+fn mix(*u32 p, *u32 save, u32 rounds) {
+    kept = &save[1];
+    for (u32 k = 0; k < rounds; k += 1) {
+        p[0] += p[1];
+        p[3] ^= p[0];
+        p[2] += p[3];
+        p[1] ^= p[2];
+        p[0] += p[1];
+        p[3] ^= p[0];
+        p[2] += p[3];
+        p[1] ^= p[2];
+    }
+}
+
+pub fn u32 reuse(*u8 src, u32 n) {
+    [4]u32 a;
+    [2]u32 b;
+    a[0] = 1;
+    mix(&a[0], &b[0], n);
+    if (n == 0)
+        return 0;
+    u32 x = src[0] as u32;
+    a[1] = x;
+    u32 y = src[0] as u32;
+    if (x != y)
+        return 0;
+    mix(&a[0], &b[0], n);
+    a[0] + a[1] + a[2] + a[3]
+}
+
+pub fn u32 retain(u32 n) {
+    [4]u32 a;
+    mix(&a[0], &a[0], n);
+    if (n == 0)
+        return 0;
+    a[1] = n;
+    *kept += n;
+    a[1]
+}
+
+// The unroller must forget initial slot contents modified by mix.
+pub fn u32 prefix(u32 n) {
+    [4]u32 a;
+    [2]u32 b;
+    a[0] = 1;
+    mix(&a[0], &b[0], n);
+    if (n == 0)
+        return 0;
+    if (a[3] == 0)
+        return 1;
+    u32 k = 0;
+    while (k < countof(a) && a[k] != 0)
+        k += 1;
+    k
+}
+
+fn isize main() {
+    fn u32(*u8, u32) f = reuse;
+    fn u32(u32) g = retain, h = prefix;
+    u8 x = 5;
+    if (f(&x, 1) != 81)
+        return 1;
+    if (g(4) != 8)
+        return 2;
+    if (h(1) != 4)
+        return 3;
+    42
+}

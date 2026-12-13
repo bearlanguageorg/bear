@@ -552,16 +552,51 @@ void Opt::slotEscapeAnalysis() {
   if (anySlotEsc) {
     static Vec<u32> cands;
     cands.clear();
+    struct LocalUse {
+      u32 slot, block;
+    };
+    static Vec<LocalUse> local;
+    local.clear();
+    auto transient = [&](Inst* u, u32 s) {
+      if (u->op != Op::Call)
+        return false;
+      IRFunc* g = M.funcs[(u32)u->imm];
+      // Legalization can expand an argument into several words.
+      if (g->exported || !g->blocks.n || g->nparams != u->args.n)
+        return false;
+      auto& nc = g->noCapture;
+      if (!nc.n)
+        nc.resize(g->nparams);
+      bool found = false;
+      for (u32 j = 0; j < u->args.n; j++) {
+        Inst* o = addrObj(u->args[j]);
+        if (o && o->op == Op::Slot && (u32)o->imm == s) {
+          if (!nc[j]) {
+            for (Inst* a : g->blocks[0]->insts)
+              if (!a->dead && a->op == Op::Arg && a->imm == j)
+                nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+          }
+          if (nc[j] != 1)
+            return false;
+          found = true;
+        }
+      }
+      return found;
+    };
     Block* entry = f->blocks[0];
     for (u32 s = 0; s < ns; s++) {
       if (!slotEscapes[s])
         continue;
       bool fromEntry = false;
+      u32 n = 0;
       for (Inst* u : esc[s])
-        if (u->bb == entry) {
-          fromEntry = true;
-          break;
+        if (transient(u, s))
+          local.push(LocalUse{s, u->bb->id});
+        else {
+          fromEntry |= u->bb == entry;
+          esc[s][n++] = u;
         }
+      esc[s].n = n;
       if (!fromEntry)
         cands.push(s);
     }
@@ -628,6 +663,12 @@ void Opt::slotEscapeAnalysis() {
           }
         }
       }
+    }
+    // A noncapturing call can still read and write its arguments in this block.
+    for (LocalUse u : local) {
+      i32 bit = slotBit[u.slot];
+      if (bit >= 0)
+        slotReachBits[u.block * slotReachW + ((u32)bit >> 6)] |= 1ull << (bit & 63);
     }
   }
   escEpoch = irEpoch;

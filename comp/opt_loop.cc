@@ -502,7 +502,7 @@ bool Opt::known(const EVal& a, u32 n, u64& v) {
 bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   off = -1;
   if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)
-    return !slot;
+    return !slot || !slotPrivateAt(obj, i->bb);
   if (i->op != Op::Store && i->op != Op::VStore)
     return false;
   Inst* o = addrObj(i->args[0]);
