@@ -72,25 +72,58 @@ bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
   return false;
 }
 
-// the edge into blk from its k-th predecessor is taken only where v < n
-// for a b-bit n: the predecessor, or the one above a chain of blocks with
-// a single predecessor, branches to it on v < n
-bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
+// The branch controlling the edge, through single-predecessor blocks.
+static Inst* edgeTest(Block* blk, u32 k, bool& truth) {
   Block *to = blk, *p = blk->preds[k];
-  for (u32 d = 0; d < 8; d++) {
+  for (;;) {
     Inst* t = p->term();
     if (!t)
-      return false;
-    if (t->op == Op::CondBr)
-      return t->tgt[0] != t->tgt[1] &&
-             ((t->tgt[0] == to && below(t->args[0], true, v, b, sign)) ||
-              (t->tgt[1] == to && below(t->args[0], false, v, b, sign)));
-    if (t->op != Op::Br || p->preds.n != 1)
-      return false;
+      return nullptr;
+    if (t->op == Op::CondBr && (t->tgt[0] == to) != (t->tgt[1] == to)) {
+      truth = t->tgt[0] == to;
+      return t->args[0];
+    }
+    if (p == blk || t->op != Op::Br || p->preds.n != 1)
+      return nullptr;
     to = p;
     p = p->preds[0];
   }
-  return false;
+}
+
+bool Opt::edgeBelow(Block* blk, u32 k, Inst* v, u32 b, bool sign) {
+  bool truth;
+  Inst* c = edgeTest(blk, k, truth);
+  return c && below(c, truth, v, b, sign);
+}
+
+// If p < limit guards p + 1, or p + 1 < limit guards the backedge,
+// the phi stays within max(seed, limit). Leave room for the increment
+// even when the test or the update is narrower than a word.
+u32 Opt::inductionWidth(Inst* p) {
+  u32 W = M.wordBits;
+  if (p->args.n != 2 || p->bb->preds.n != 2)
+    return W;
+  auto bound = [&](Inst* v) { return widthOf(v, [&](u32) { return W; }); };
+  for (u32 k = 0; k < 2; k++) {
+    Inst *next = p->args[k], *add = next;
+    if (next->op == Op::ZExt || next->op == Op::SExt)
+      add = next->args[0];
+    if (add->op != Op::Add || add->args[0] != p || !isK(add->args[1], 1))
+      continue;
+    bool truth;
+    Inst* c = edgeTest(p->bb, k, truth);
+    if (!c || !truth || (c->op != Op::LtU && c->op != Op::LtS))
+      continue;
+    Inst* v = c->args[0];
+    if (v != p && v != next && v != add)
+      continue;
+    u32 bits = std::max(bound(p->args[1 - k]), bound(c->args[1]));
+    u32 cmp = c->imm ? (u32)c->imm : W;
+    if (bits < cmp - (c->op == Op::LtS) &&
+        (next == add || bits < (u32)next->imm - (next->op == Op::SExt)))
+      return bits;
+  }
+  return W;
 }
 
 // x = p + 1 for a b-bit p is a b-bit value where p < n for a b-bit n: a

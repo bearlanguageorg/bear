@@ -160,11 +160,12 @@ void Opt::knownWidths() {
   wl.clear();
   u32 W = M.wordBits;
   auto eval = [&](Inst* x) {
-    return widthOf(x, [&](u32 k) {
+    u32 w = widthOf(x, [&](u32 k) {
       Inst* a = x->args[k];
       return a->ty != IT_W ? W : a->id < n ? (u32)wtabP[a->id]
                                            : W;
     });
+    return x->op == Op::Phi ? std::min(w, inductionWidth(x)) : w;
   };
   for (Block* b : po)
     for (Inst* x : b->insts) {

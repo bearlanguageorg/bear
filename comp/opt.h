@@ -218,6 +218,7 @@ struct Opt {
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
+  u32 inductionWidth(Inst* p);
   void knownWidths();
   void signWidths();
   u32 width(Inst* x);

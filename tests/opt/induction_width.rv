@@ -1,0 +1,45 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir: shrl
+// ir-not: shra
+// Both the counter and its product fit below the sign bit.
+
+pub fn i32 sum(u8 n, u8 stride) {
+    i32 result = 0;
+    for (i32 i = 0; i < n as i32; i += 1)
+        result += (i * stride as i32 + i) >> 3;
+    result
+}
+
+// A signed seed and a narrowing increment can each introduce negative values.
+pub fn i32 below(i8 start, u8 n) {
+    i32 count = 0;
+    for (i32 i = start as i32; i < n as i32; i += 1)
+        count += (i < 0) as i32;
+    count
+}
+
+pub fn i32 wrap(u8 n) {
+    i8 i = 0;
+    while (i as i32) < n as i32 {
+        if (i < 0)
+            return i as i32;
+        i += 1;
+    }
+    i as i32
+}
+
+fn isize main() {
+    fn i32(u8, u8) s = sum;
+    fn i32(i8, u8) b = below;
+    fn i32(u8) w = wrap;
+    if (s(0, 255) != 0 || s(255, 255) != 1036320)
+        return 1;
+    if (b(-128, 255) != 128 || b(5, 100) != 0)
+        return 2;
+    if (w(127) != 127 || w(128) != -128)
+        return 3;
+    42
+}
