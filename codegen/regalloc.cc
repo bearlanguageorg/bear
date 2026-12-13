@@ -196,6 +196,7 @@ struct Split {
   Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
 
   Vec<std::pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
+  u32 rounds = 0;
   u8 noTemps[RC_COUNT] = {};
 };
 
@@ -308,17 +309,17 @@ bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
 
 // the natural loops of f, their nesting and dedicated preheaders
 struct Loops {
-  Vec<Vec<u32>> body;  // the header first
-  Vec<u64> in;         // body bits, W words per loop
-  Vec<i32> inner;      // by block: its innermost loop, -1 none
-  Vec<i32> parent;     // by loop: the loop around it, -1 none
-  Vec<i32> pre;        // by loop: its preheader, -1 none
+  Vec<Vec<u32>> body;   // the header first
+  Vec<Vec<u32>> preds;  // block predecessors
+  Vec<u64> in;          // body bits, W words per loop
+  Vec<i32> inner;       // by block: its innermost loop, -1 none
+  Vec<i32> parent;      // by loop: the loop around it, -1 none
+  Vec<i32> pre;         // by loop: its preheader, -1 none
   u32 W = 0;
   bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
   Loops(MFunc& f, Target& T) {
     u32 nb = f.blocks.n;
     Vec<i32> idom;
-    Vec<Vec<u32>> preds;
     if (hasBackEdge(f)) {
       blockDominators(f, idom);
       naturalLoops(f, idom, body);
@@ -421,12 +422,74 @@ void foldUse(const MFunc& f, Target& T, MInst& m, Slot slot, InArg inArg) {
   }
 }
 
+struct LoopExit {
+  u32 b, target;
+  bool atStart;
+};
+
+struct LoopTempSpec {
+  static constexpr bool relocatable = true;
+  u32 l = 0;
+  bool rw = false, loadInPre = true;
+  Vec<LoopExit> exits;
+};
+
+struct LiveThruSpec {
+  static constexpr bool relocatable = true;
+  u32 y = 0, l = 0;
+  Vec<LoopExit> exits;
+};
+
+// Exit placement points for vreg x leaving loop l; false if any live-out exit is a critical edge.
+bool findLoopExits(MFunc& f, Target& T, const Loops& L, const Vec<u64>& lin, u32 W, u32 l, u32 x, Vec<LoopExit>& exits) {
+  exits.clear();
+  for (u32 u : L.body[l])
+    for (u32 v : f.blocks[u].succs) {
+      if (L.has(l, v))
+        continue;
+      if (!(lin[v * W + x / 64] >> (x % 64) & 1))
+        continue;
+      bool allIn = v != 0 && L.preds[v].n > 0;
+      for (u32 p : L.preds[v])
+        if (!L.has(l, p)) {
+          allIn = false;
+          break;
+        }
+      if (allIn) {
+        bool seen = false;
+        for (const LoopExit& e : exits)
+          if (e.atStart && e.b == v) {
+            seen = true;
+            break;
+          }
+        if (!seen)
+          exits.push(LoopExit{v, 0, true});
+      } else if (f.blocks[u].succs.n == 1 && Loops::jumpAt(f, T, u, v) >= 0)
+        exits.push(LoopExit{u, v, false});
+      else
+        return false;
+    }
+  return true;
+}
+
+MInst firstRealRef(const MFunc& f, const MBlock& mb) {
+  for (const MInst& m : mb.insts)
+    if (!(m.flags & MF_DBG))
+      return m;
+  MInst ref;
+  ref.line = f.line;
+  ref.file = f.file;
+  return ref;
+}
+
 // each use of a vreg in out reads a new temporary loaded (or rematerialized)
 // before it, each def writes one stored to the vreg's home slot after it
-// at: by vreg the loops whose reads take a temporary loaded before the loop
+// at: by vreg the loops whose accesses take a loop temporary
+// ltSplits: live-through vregs split around loops to free registers inside them
 void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const Vec<u8>& remat,
                      const Vec<i32>& rdefIdx, const Vec<MInst>& rematDefs,
-                     const Vec<i32>& slot, const Loops& L, const Vec<Vec<u32>>& at) {
+                     const Vec<i32>& slot, const Loops& L, const Vec<Vec<LoopTempSpec>>& at,
+                     const Vec<LiveThruSpec>& ltSplits) {
   const RegInfo& ri = T.ri;
   u32 nv = f.nvregs - VREG0;
   for (u32 x = 0; x < nv; x++)
@@ -450,23 +513,36 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
     return m;
   };
   u32 nb = f.blocks.n;
-  Vec<Vec<std::pair<u32, u32>>> loopTemp;  // by vreg: (loop, temporary)
+  struct LoopTemp {
+    u32 l, t;
+    bool rw, loadInPre;
+    const Vec<LoopExit>* exits;
+  };
+  Vec<Vec<LoopTemp>> loopTemp;  // by vreg: loop temporaries
   loopTemp.resize(nv);
   for (u32 x = 0; x < nv; x++)
-    for (u32 l : at[x]) {
+    for (const LoopTempSpec& s : at[x]) {
       u32 t = f.newVreg(f.vclass[x]);
       if (x < f.vsub.n && f.vsub[x])
         f.restrict(t, f.vsub[x]);
-      loopTemp[x].push(std::make_pair(l, t));
+      loopTemp[x].push(LoopTemp{s.l, t, s.rw, s.loadInPre, &s.exits});
     }
   // the temporary holding vreg r in block b, 0 if none
-  auto held = [&](u32 r, u32 b) -> u32 {
+  auto held = [&](u32 r, u32 b, bool forDef) -> u32 {
     if (!in(r) || !loopTemp[r - VREG0].n)
       return 0;
-    for (auto& p : loopTemp[r - VREG0])
-      if (L.has(p.first, b))
-        return p.second;
+    for (const LoopTemp& p : loopTemp[r - VREG0])
+      if (L.has(p.l, b) && (!forDef || p.rw))
+        return p.t;
     return 0;
+  };
+  auto isHomeStore = [&](const MInst& m) -> bool {
+    if (m.nd || !(m.flags & MF_FRAME) || !isAccess(f, T, m))
+      return false;
+    for (u32 j = 0; j < m.nu; j++)
+      if (in(m.r[j]) && (i32)m.sym == sp.home[m.r[j] - VREG0])
+        return true;
+    return false;
   };
   Vec<std::pair<u32, u32>> tm;  // vreg, its temporary in this instruction
   Vec<MInst> post;
@@ -489,16 +565,26 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
     u32 pos = 0;
     for (MInst m : mb.insts) {
       u32 cd, cs;
-      if (!(m.flags & MF_DBG))
-        for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-          if (u32 t = held(m.r[j], b))
-            m.r[j] = t;
-      if (m.flags & MF_DBG)
+      if (m.flags & MF_DBG) {
+        for (u32 p = 0; p < dbgPieces(m); p++)
+          if (dbgKind(m, p) == DK_REG)
+            if (u32 t = held(m.r[p], b, true))
+              m.r[p] = t;
         o.push(m);
-      else if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
         continue;
-      // a loop temporary spilled again: its load from its home goes
+      }
+      for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+        if (u32 t = held(m.r[j], b, false))
+          m.r[j] = t;
+      for (u32 j = 0; j < m.nd; j++)
+        if (u32 t = held(m.r[j], b, true))
+          m.r[j] = t;
+      if (m.nd == 1 && in(m.r[0]) && remat[m.r[0] - VREG0])
+        continue;
+      // a loop temporary spilled again: its load from or store to its home goes
       else if (m.nd == 1 && in(m.r[0]) && (m.flags & MF_FRAME) && (i32)m.sym == sp.home[m.r[0] - VREG0] && isAccess(f, T, m))
+        continue;
+      else if (isHomeStore(m))
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
@@ -593,16 +679,67 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
     sp.temp.push((u8)0);
   while (sp.within.n < f.nvregs - VREG0)
     sp.within.push(-1);
-  // the loads before the loops, at their preheaders' jumps
+  // 1. Live-through stores in preheaders (before loopTemp loads so live ranges do not overlap)
+  Vec<u32> ltSlot;
+  ltSlot.reserve(ltSplits.n);
+  for (const LiveThruSpec& ls : ltSplits) {
+    u8 c = f.vclass[ls.y];
+    f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
+    u32 s = f.slots.n - 1;
+    while (sp.isHome.n < f.slots.n)
+      sp.isHome.push((u8)0);
+    sp.isHome[s] = 1;
+    ltSlot.push(s);
+    u32 h = L.body[ls.l][0], P = (u32)L.pre[ls.l];
+    Vec<MInst>& pi = f.blocks[P].insts;
+    u32 jt = (u32)Loops::jumpAt(f, T, P, h);
+    pi.insert(jt, access(f, T, false, VREG0 + ls.y, s, pi[jt], c));
+  }
+  // 2. LoopTemp loads in preheaders
   for (u32 x = 0; x < nv; x++)
-    for (auto& p : loopTemp[x]) {
-      u32 l = p.first, t = p.second, h = L.body[l][0], P = (u32)L.pre[l];
-      sp.home[t - VREG0] = sp.home[x];
-      sp.within[t - VREG0] = (i32)h;
-      Vec<MInst>& pi = f.blocks[P].insts;
-      u32 jt = (u32)Loops::jumpAt(f, T, P, h);
-      pi.insert(jt, load(t, VREG0 + x, pi[jt]));
+    for (const LoopTemp& p : loopTemp[x]) {
+      u32 h = L.body[p.l][0], P = (u32)L.pre[p.l];
+      sp.home[p.t - VREG0] = sp.home[x];
+      sp.within[p.t - VREG0] = (i32)h;
+      if (p.loadInPre) {
+        Vec<MInst>& pi = f.blocks[P].insts;
+        u32 jt = (u32)Loops::jumpAt(f, T, P, h);
+        pi.insert(jt, load(p.t, VREG0 + x, pi[jt]));
+      }
     }
+  // 3. Live-through exit reloads at block starts (prepended first so loopTemp exit stores precede them)
+  for (u32 k = 0; k < ltSplits.n; k++) {
+    const LiveThruSpec& ls = ltSplits[k];
+    u8 c = f.vclass[ls.y];
+    for (const LoopExit& ex : ls.exits)
+      if (ex.atStart) {
+        MBlock& eb = f.blocks[ex.b];
+        eb.insts.insert(0, access(f, T, true, VREG0 + ls.y, ltSlot[k], firstRealRef(f, eb), c));
+      }
+  }
+  // 4. LoopTemp exit stores (at block starts or before exit jumps)
+  for (u32 x = 0; x < nv; x++)
+    for (const LoopTemp& p : loopTemp[x])
+      for (const LoopExit& ex : *p.exits) {
+        MBlock& eb = f.blocks[ex.b];
+        if (ex.atStart)
+          eb.insts.insert(0, access(f, T, false, p.t, (u32)sp.home[x], firstRealRef(f, eb), f.vclass[x]));
+        else {
+          u32 jt = (u32)Loops::jumpAt(f, T, ex.b, ex.target);
+          eb.insts.insert(jt, access(f, T, false, p.t, (u32)sp.home[x], eb.insts[jt], f.vclass[x]));
+        }
+      }
+  // 5. Live-through exit reloads before exit jumps (inserted after loopTemp exit stores)
+  for (u32 k = 0; k < ltSplits.n; k++) {
+    const LiveThruSpec& ls = ltSplits[k];
+    u8 c = f.vclass[ls.y];
+    for (const LoopExit& ex : ls.exits)
+      if (!ex.atStart) {
+        MBlock& eb = f.blocks[ex.b];
+        u32 jt = (u32)Loops::jumpAt(f, T, ex.b, ex.target);
+        eb.insts.insert(jt, access(f, T, true, VREG0 + ls.y, ltSlot[k], eb.insts[jt], c));
+      }
+  }
 }
 
 struct CopyHint {
@@ -1555,18 +1692,25 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   Vec<u32>& first = sc.first;
 
   f.slots.resize(slots0);
-  // a spilled vreg that a loop reads but does not define is loaded once
-  // before the loop into a temporary of its own, the outermost such loop
-  // around each read (of a loop temporary spilled again, within its loop)
-  // with a register whose values there weigh less than the reloads saved,
-  // the heaviest vregs first (spill code at loop boundaries: Callahan and
-  // Koblenz, "Register allocation via hierarchical graph coloring", PLDI 1991)
+  sp.rounds++;
+  bool allowSplit = sp.rounds <= 16;
+  // Split spilled vregs at loop boundaries into loop temporaries (read-only and
+  // read-write when exits are clean), and split live-through vregs around hot
+  // loops when doing so frees a register for a heavier spilled vreg inside
+  // (Callahan and Koblenz, PLDI 1991).
   Loops L(f, T);
-  Vec<Vec<u32>> at, defAt, useAt;  // by vreg: loops, definition positions, use blocks
+  Vec<Vec<LoopTempSpec>> at;
+  Vec<Vec<u32>> defAt, useAt, defBlocks;
   at.resize(nv);
   defAt.resize(nv);
   useAt.resize(nv);
-  Vec<u32> us, ds, cand, chain;
+  defBlocks.resize(nv);
+  Vec<u64> touched;
+  if (L.body.n) {
+    touched.resize(L.body.n * W);
+    touched.fill(0);
+  }
+  Vec<u32> us, ds, cand, chain, accBlocks;
   Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
   Vec<u8> input;
   if (addresses.n && L.body.n) {
@@ -1597,11 +1741,20 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
           u32 x = d - VREG0;
           if (split[x] || (input.n && input[x]))
             defAt[x].push(pos);
+          if (split[x])
+            defBlocks[x].push(b);
+          for (i32 l = L.inner[b]; l >= 0; l = L.parent[(u32)l])
+            touched[(u32)l * W + x / 64] |= 1ull << (x % 64);
         }
       pos += 2;
       for (u32 u : us)
-        if (isVreg(u) && split[u - VREG0])
-          useAt[u - VREG0].push(b);
+        if (isVreg(u)) {
+          u32 x = u - VREG0;
+          if (split[x])
+            useAt[x].push(b);
+          for (i32 l = L.inner[b]; l >= 0; l = L.parent[(u32)l])
+            touched[(u32)l * W + x / 64] |= 1ull << (x % 64);
+        }
     }
   // Rebuild a cheap address at its less frequent uses if neither input
   // is spilled or redefined while the address is live (Briggs et al. 1992).
@@ -1629,11 +1782,18 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   while (sp.within.n < nv)
     sp.within.push(-1);
   for (u32 x = 0; x < nv; x++)
-    if (split[x] && (!remat[x] || (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG)) && !sp.temp[x] && useAt[x].n)
+    if (split[x] && (!remat[x] || (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG)) && !sp.temp[x] &&
+        (useAt[x].n || (allowSplit && !remat[x] && defBlocks[x].n)))
       cand.push(x);
   msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
   // per loop and register the weight of the values it holds in the loop or
-  // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
+  // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL);
+  // live-through vregs with clean exits are priced at their boundary split cost
+  Vec<Vec<LiveThruSpec>> ltList;
+  ltList.resize(L.body.n);
+  Vec<Vec<u32>> ltDone;  // by vreg: loops it is already scheduled to split around
+  ltDone.resize(nv);
+  Vec<LiveThruSpec> ltSplits;
   Vec<double> held;
   Vec<u8> known, defd, callIn;
   held.resize(L.body.n * NPHYS);
@@ -1646,6 +1806,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     for (u32 a : ri.alias[r])
       c[a] += w;
   };
+  Vec<LoopExit> ltExits, rwExits;
   auto heldIn = [&](u32 l) {
     double* c = &held[l * NPHYS];
     if (known[l])
@@ -1666,27 +1827,80 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     for (u32 r = 0; r < NPHYS; r++)
       if (fixed[r].n && fixed[r].intersect(span) != NONE)
         add(c, r, HUGE_VAL);
-    for (u32 y = 0; y < nv; y++)
-      if (assign[y] >= 0 && live[y].n && live[y].intersect(span) != NONE)
-        add(c, (u32)assign[y], weight[y] == HUGE_VAL ? HUGE_VAL : raw[y]);
+    u32 h = L.body[l][0];
+    for (u32 y = 0; y < nv; y++) {
+      if (assign[y] < 0 || !live[y].n || live[y].intersect(span) == NONE)
+        continue;
+      double yw = weight[y] == HUGE_VAL ? HUGE_VAL : raw[y];
+      if (allowSplit && L.pre[l] >= 0 && !sp.temp[y] && !remat[y] && !sc.pinned[y] &&
+          (f.vclass[y] != RC_VEC || T.vecSpills()) && (sc.lin[h * W + y / 64] >> (y % 64) & 1) &&
+          !(touched[l * W + y / 64] >> (y % 64) & 1) &&
+          findLoopExits(f, T, L, sc.lin, W, l, y, ltExits) && ltExits.n) {
+        double scost = pow8(sc.depth[(u32)L.pre[l]]);
+        for (const LoopExit& ex : ltExits)
+          scost += pow8(sc.depth[ex.b]);
+        if (scost < yw) {
+          add(c, (u32)assign[y], scost);
+          LiveThruSpec& lc = ltList[l].add();
+          lc.y = y;
+          lc.l = l;
+          lc.exits = std::move(ltExits);
+          continue;
+        }
+      }
+      add(c, (u32)assign[y], yw);
+    }
     return c;
   };
   auto nested = [&](u32 a, u32 b) { return L.has(a, L.body[b][0]) || L.has(b, L.body[a][0]); };
+  auto ltReady = [&](u32 l, u32 r, bool& hasLt) {
+    hasLt = false;
+    for (const LiveThruSpec& lc : ltList[l]) {
+      if (!overlaps((u32)assign[lc.y], r))
+        continue;
+      hasLt = true;
+      for (u32 o : ltDone[lc.y])
+        if (o == l || nested(l, o))
+          return false;
+    }
+    return true;
+  };
+  auto commitLt = [&](u32 l, u32 r) {
+    for (const LiveThruSpec& lc : ltList[l]) {
+      if (!overlaps((u32)assign[lc.y], r))
+        continue;
+      ltDone[lc.y].push(l);
+      LiveThruSpec& ls = ltSplits.add();
+      ls.y = lc.y;
+      ls.l = l;
+      for (const LoopExit& ex : lc.exits)
+        ls.exits.push(ex);
+    }
+  };
   for (u32 x : cand) {
     defd.fill(0);
     for (u32 p : defAt[x])
       for (i32 l = L.inner[blockOf(p)]; l >= 0; l = L.parent[(u32)l])
         defd[(u32)l] = 1;
     i32 w = sp.within[x];
-    for (u32 b : useAt[x]) {
+    accBlocks.clear();
+    for (u32 b : useAt[x])
+      accBlocks.push(b);
+    if (allowSplit && !remat[x])
+      for (u32 b : defBlocks[x])
+        accBlocks.push(b);
+    bool freedLocal = false;
+    for (u32 b : accBlocks) {
+      if (freedLocal)
+        break;
       // Trade a header address for an invariant read every iteration.
       // Price one avoided reload over the header for the remaining scans.
-      i32 l = L.inner[b];
-      if (rebuild.n && l >= 0 && rebuild[l].n && L.body[l][0] == b && !defd[l] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
+      i32 l0 = L.inner[b];
+      if (rebuild.n && l0 >= 0 && rebuild[l0].n && L.body[l0][0] == b && !defd[l0] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
         double reload = sc.bfreq[b] / (first[b + 1] - first[b] + bias);
         if (reload > weight[x]) {
-          const AddrCand& ac = addresses[rebuild[l].back()];
-          rebuild[l].pop();
+          const AddrCand& ac = addresses[rebuild[l0].back()];
+          rebuild[l0].pop();
           u32 y = ac.x;
           rdefIdx[y] = (i32)rematDefs.n;
           rematDefs.push(ac.m);
@@ -1697,37 +1911,91 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         }
       }
       bool covered = false, inside = w < 0;
-      for (u32 l : at[x])
-        covered |= L.has(l, b);
+      for (const LoopTempSpec& s : at[x])
+        covered |= L.has(s.l, b);
       chain.clear();
-      for (i32 l = L.inner[b]; l >= 0 && !defd[(u32)l] && !covered; l = L.parent[(u32)l]) {
+      for (i32 l = L.inner[b]; l >= 0 && !covered; l = L.parent[(u32)l]) {
         if ((i32)L.body[(u32)l][0] == w) {
           inside = true;
           break;
         }
-        chain.push((u32)l);
+        if (!defd[(u32)l] || (allowSplit && !remat[x]))
+          chain.push((u32)l);
       }
       for (u32 k = chain.n; k-- > 0 && inside && !covered;) {
         u32 l = chain[k];
         bool clash = L.pre[l] < 0;
-        for (u32 o : at[x])
-          clash |= nested(l, o);
+        for (const LoopTempSpec& o : at[x])
+          clash |= nested(l, o.l);
         if (clash)
           continue;
-        double gain = -pow8(sc.depth[(u32)L.pre[l]]);
+        bool rw = defd[l] != 0;
+        bool liveInH = !rw || (sc.lin[L.body[l][0] * W + x / 64] >> (x % 64) & 1) != 0;
+        rwExits.clear();
+        if (rw && !findLoopExits(f, T, L, sc.lin, W, l, x, rwExits))
+          continue;
+        bool hasOutside = !rw || liveInH || rwExits.n > 0;
+        if (!hasOutside) {
+          for (u32 u : useAt[x])
+            if (!L.has(l, u)) {
+              hasOutside = true;
+              break;
+            }
+          for (u32 d : defBlocks[x])
+            if (!L.has(l, d)) {
+              hasOutside = true;
+              break;
+            }
+        }
+        double gain = 0;
         for (u32 u : useAt[x])
           gain += L.has(l, u) ? pow8(sc.depth[u]) : 0;
+        if (rw)
+          for (u32 d : defBlocks[x])
+            gain += L.has(l, d) ? pow8(sc.depth[d]) : 0;
+        if (hasOutside) {
+          if (liveInH)
+            gain -= pow8(sc.depth[(u32)L.pre[l]]);
+          for (const LoopExit& ex : rwExits)
+            gain -= pow8(sc.depth[ex.b]);
+        }
+        if (gain <= 0)
+          continue;
         double* c = heldIn(l);
         i32 r = -1;
-        for (u32 q : ord(f.vclass[x]))
-          if (allowed(x, q) && !(callIn[l] && vecCall(f.vclass[x], q)) && c[q] < gain && (r < 0 || c[q] < c[r]))
+        bool rHasLt = false;
+        for (u32 q : ord(f.vclass[x])) {
+          if (!allowed(x, q) || (callIn[l] && vecCall(f.vclass[x], q)) || c[q] >= gain)
+            continue;
+          bool hasLt = false;
+          if (!ltReady(l, q, hasLt))
+            continue;
+          if (!hasOutside && (!hasLt || at[x].n))
+            continue;
+          if (r < 0 || c[q] < c[r]) {
             r = (i32)q;
+            rHasLt = hasLt;
+          }
+        }
         if (r < 0)
           continue;
-        at[x].push(l);
+        if (rHasLt)
+          commitLt(l, (u32)r);
         for (u32 o = 0; o < L.body.n; o++)
           if (L.pre[o] >= 0 && nested(l, o))
             add(heldIn(o), (u32)r, HUGE_VAL);
+        if (!hasOutside) {
+          // Loop-local vreg: freeing a live-through register in l is enough; keep x intact.
+          split[x] = 0;
+          freedLocal = true;
+          covered = true;
+          break;
+        }
+        LoopTempSpec& spec = at[x].add();
+        spec.l = l;
+        spec.rw = rw;
+        spec.loadInPre = liveInH;
+        spec.exits = std::move(rwExits);
         covered = true;
       }
     }
@@ -1743,7 +2011,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
       slot[x] = (i32)f.slots.n - 1;
     }
-  spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at);
+  spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at, ltSplits);
 }
 
 static i32 internDbg(Vec<MInst>& dbgPool, const MInst& dm) {
@@ -2998,6 +3266,7 @@ void regalloc(MFunc& f, Target& T) {
   sp.isHome.clear();
   sp.within.clear();
   sp.retry.clear();
+  sp.rounds = 0;
   for (u32 c = 0; c < RC_COUNT; c++)
     sp.noTemps[c] = 0;
   // slots from here on are spill slots
