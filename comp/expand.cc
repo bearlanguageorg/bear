@@ -1142,7 +1142,7 @@ struct Expander {
         }
         // a misaligned store as bytes, of a stored byte swap's operand reversed
         // unless the swap stays its operand's swapped load (the load's only user)
-        if (i->op == Op::Store && misaligned(i) && !has(FT_MISALIGNED)) {
+        if (i->op == Op::Store && ((misaligned(i) && !has(FT_MISALIGNED)) || (i->size & (i->size - 1)))) {
           Inst* v = i->args[1];
           bool rev = v->op == Op::Bswap && v->imm == i->size * 8u && (has(FT_BSWAP) || swappedStores(v) || !swapLoad(v));
           storeBytes(i->args[0], rev ? v->args[0] : v, i->size, rev);

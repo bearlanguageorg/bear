@@ -38,8 +38,9 @@ Scalar passes also combine byte accesses in straight-line `inline` helpers
 before costing, lower single-bit products to masks, bound guarded unit-step
 induction variables (through casts and signed limit offsets), fold power-of-two
 and bounded remainder-zero tests, carry shifted/masked load expressions across
-read-only loops, and keep local buffers private across noncapturing private
-calls.
+read-only loops, keep local buffers private across noncapturing private calls,
+and lower 32-bit targets' 64-bit (and soft 32-bit) division via Möller–Granlund
+reciprocal multiplication.
 Under register pressure, linear scan compares saving a value around calls with
 spilling or evicting other live values, reuses stack slots for saves around
 separate calls, and at `-O2`+ can rematerialize indexed addresses at less

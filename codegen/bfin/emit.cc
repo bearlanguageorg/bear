@@ -211,7 +211,7 @@ bool BFIN::addImm(const MInst& m, u32& r, i64& k) {
 }
 
 bool BFIN::dispFits(const MInst& m, i64 d) {
-  return (m.op >= LD8U && m.op <= ST32) && fits16(d);
+  return (m.op >= LD8U && m.op <= ST32) && !m.aux && fits16(d);
 }
 
 MInst BFIN::spillLoad(u32 reg, u32 slot, u8) {
@@ -838,6 +838,19 @@ struct BfinEmit : Emitter {
       f.blocks[brBlk].insts[brIdx].aux = 1;
       loopEndBlock[b] = (u32)brBlk;
     }
+    for (u32 b = 0; b < f.blocks.n; b++)
+      for (MInst& m : f.blocks[b].insts)
+        if (condBr(m)) {
+          // the IR's estimate (aux: permille + 1), else a backward branch
+          // closes a loop (Ball and Larus's loop branch heuristic, 88%)
+          u32 p = m.sym <= b ? 880 : 500;
+          if (m.op == BRCC && m.aux)
+            p = m.aux - 1;
+          m.imm |= 3 * p > 2000 ? BP : 0;
+          m.imm |= 3 * p < 1000 ? UNLIKELY : 0;
+        }
+    if (T.ext & (WA_245 | WA_426))
+      anomalies();
     // anomaly 05000506: a loop with a conditional jump to its last instruction
     // can underflow when the next LSETUP of its loop registers follows after
     // exactly one instruction (a stall on it). Then a nop makes it two, where
@@ -861,19 +874,6 @@ struct BfinEmit : Emitter {
         in.insert(end + 1, pad);
       }
     }
-    for (u32 b = 0; b < f.blocks.n; b++)
-      for (MInst& m : f.blocks[b].insts)
-        if (condBr(m)) {
-          // the IR's estimate (aux: permille + 1), else a backward branch
-          // closes a loop (Ball and Larus's loop branch heuristic, 88%)
-          u32 p = m.sym <= b ? 880 : 500;
-          if (m.op == BRCC && m.aux)
-            p = m.aux - 1;
-          m.imm |= 3 * p > 2000 ? BP : 0;
-          m.imm |= 3 * p < 1000 ? UNLIKELY : 0;
-        }
-    if (T.ext & (WA_245 | WA_426))
-      anomalies();
     if (T.ext & WA_371)
       quickReturns();
   }
