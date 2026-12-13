@@ -29,9 +29,11 @@ char* readFile(const char* path, u32& len) {
   Vec<char> buf;
   char tmp[65536];
   size_t n;
-  while ((n = fread(tmp, 1, sizeof tmp, f)) > 0)
-    for (size_t i = 0; i < n; i++)
-      buf.push(tmp[i]);
+  while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) {
+    u32 o = buf.n;
+    buf.resize(o + (u32)n);
+    memcpy(buf.p + o, tmp, n);
+  }
   bool err = ferror(f) != 0;
   fclose(f);
   if (err)
@@ -43,15 +45,19 @@ char* readFile(const char* path, u32& len) {
 // every source's tokens, parsed once all are read (the names of generics
 // are known before parsing any file)
 static Vec<Vec<Token>> srcToks;
-static Vec<u32> srcIds;  // their srcFiles index
-static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false) {
+static Vec<u32> srcIds;     // their srcFiles index
+static Vec<u8> srcFromLib;  // loaded from compiler's lib/ directory
+static void parseSource(Module& m, const char* name, const char* text, u32 len, bool owned = false,
+                        bool imported = false, bool fromLib = false) {
   SrcFile sf;
   sf.name = name;
   sf.text = text;
   sf.len = len;
   sf.owned = owned;
+  sf.imported = imported;
   srcFiles.push(sf);
   srcIds.push(srcFiles.n - 1);
+  srcFromLib.push(fromLib ? 1 : 0);
   lexFile(srcFiles.n - 1, srcToks.add());
 }
 
@@ -103,7 +109,7 @@ static std::string defaultLibDir() {
   return hasStd("lib") ? "lib" : "";
 }
 static Vec<u8> loadedPath;  // by the interned real path
-static bool loadOnce(Module& m, const char* path) {
+static bool loadOnce(Module& m, const char* path, bool imported = false, bool fromLib = false) {
   char* real = realpath(path, nullptr);
   if (!real)
     return false;
@@ -116,37 +122,56 @@ static bool loadOnce(Module& m, const char* path) {
   loadedPath[r] = 1;
   u32 len;
   const char* text = readFile(path, len);
-  parseSource(m, S(strtab.intern(path)), text, len, true);
+  parseSource(m, S(strtab.intern(path)), text, len, true, imported, fromLib);
   return true;
 }
 static void loadImports(Module& m, const CompileOptions& opt, const char* targetName) {
   std::string libDir = defaultLibDir();
+  std::string_view tn(targetName ? targetName : "");
+  size_t dash = tn.rfind('-');
+  std::string os(dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1));
+  bool osDir = !libDir.empty() && (os == "krnl" || os == "windows");
+  Vec<u8> libModLoaded;  // Sym of import path -> already loaded from lib/
   Vec<Import> ims;
   for (u32 f = 0; f < srcToks.n; f++) {
     const char* from = srcFiles[srcIds[f]].name;
-    if (from[0] == '<')
-      continue;
+    bool builtin = from[0] == '<';
     ims.clear();
-    importsOf(srcToks[f], ims);
+    scanTopLevel(srcToks[f], builtin ? nullptr : &ims);
+    if (builtin || !ims.n)
+      continue;
     std::string_view dir = from;
     size_t slash = dir.rfind('/');
     dir = slash == std::string_view::npos ? std::string_view() : dir.substr(0, slash + 1);
+    bool inLib = srcFromLib[f] != 0;
     for (Import& im : ims) {
+      bool cachedLib = im.path < libModLoaded.n && libModLoaded[im.path];
+      if (inLib && cachedLib)
+        continue;
       std::string_view p = S(im.path);
       std::string rel = p == "sys" ? std::string("sys/") + targetName + ".rv" : std::string(p) + ".rv";
       bool found = false;
       // a system's own modules first: lib/krnl/, lib/windows/
-      std::string_view tn(targetName ? targetName : "");
-      size_t dash = tn.rfind('-');
-      std::string os(dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1));
-      if (!libDir.empty() && (os == "krnl" || os == "windows"))
-        found = loadOnce(m, (libDir + "/" + os + "/" + rel).c_str());
+      if (osDir && loadOnce(m, (libDir + "/" + os + "/" + rel).c_str(), true, true)) {
+        found = true;
+        if (libModLoaded.n <= im.path)
+          libModLoaded.resize(im.path + 1);
+        libModLoaded[im.path] = 1;
+      }
       if (!found)
-        found = loadOnce(m, (std::string(dir) + rel).c_str());
+        found = loadOnce(m, (std::string(dir) + rel).c_str(), true, inLib);
       for (u32 k = 0; k < opt.importDirs.n && !found; k++)
-        found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str());
-      if (!found && !libDir.empty())
-        found = loadOnce(m, (libDir + "/" + rel).c_str());
+        found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str(), true, false);
+      if (!found && !libDir.empty()) {
+        if (cachedLib) {
+          found = true;
+        } else if (loadOnce(m, (libDir + "/" + rel).c_str(), true, true)) {
+          found = true;
+          if (libModLoaded.n <= im.path)
+            libModLoaded.resize(im.path + 1);
+          libModLoaded[im.path] = 1;
+        }
+      }
       if (found)
         continue;
       std::string name(p);
@@ -430,14 +455,13 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
       fatal("cannot open '%s'", path);
   loadImports(m, opt, T.name);
   for (Vec<Token>& t : srcToks)
-    markGenerics(t);
-  for (Vec<Token>& t : srcToks)
     parseTokens(t, m);
   srcToks.clear();
   srcIds.clear();
+  srcFromLib.clear();
   loadedPath.clear();
   exitOnErrors();
-  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn && !T.argsFn, &T);
+  sema(m, W / 8, T.maxAlign, !lib, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
   exitOnErrors();
 
   M.wordBits = W;
@@ -521,7 +545,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (!opt.verifyIr)
       return;
     for (IRFunc* f : M.funcs)
-      if (!only || f->index >= only->n || (*only)[f->index])
+      if (f->blocks.n && (!only || f->index >= only->n || (*only)[f->index]))
         irVerify(M, f, stage);
   };
   lowerModule(m, M);

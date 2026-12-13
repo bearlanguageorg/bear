@@ -395,6 +395,7 @@ struct Func {
   Stmt* body = nullptr;
   u32 index = 0;
   bool used = false;
+  bool checked = false;
   bool inlineHint = false;   // 'inline fn'
   bool cConv = false;        // 'fn cdecl'
   bool pub = false;          // exported, visible in every file
@@ -452,7 +453,8 @@ struct Import {
   Sym path = 0;
   Loc loc;
 };
-void importsOf(const Vec<Token>& toks, Vec<Import>& out);
+// single-pass top-level scan: marks generics and, if ims is non-null, collects imports
+void scanTopLevel(const Vec<Token>& toks, Vec<Import>* ims);
 StructDecl* parseStructInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 Func* parseFuncInstance(Module& m, Generic* g, Slice<Type*> args, Sym name);
 void parseTokens(Vec<Token>& toks, Module& m);
@@ -460,4 +462,4 @@ void parseTokens(Vec<Token>& toks, Module& m);
 // the pub functions and globals; a freestanding target has no command line
 // for main's parameters
 struct Target;
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt = nullptr);
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt = nullptr, bool checkAll = false);

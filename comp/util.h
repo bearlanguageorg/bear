@@ -368,6 +368,7 @@ struct SrcFile {
   const char* text;
   u32 len;
   bool owned;
+  bool imported = false;
 };
 extern Vec<SrcFile> srcFiles;
 

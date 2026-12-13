@@ -935,3 +935,339 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   padDefaults(f, e->args);
   return f->ret;
 }
+
+// --- RAII overlay desugaring: local ctors/dtors, param dtors, drop flags, moves ---
+// Lowers high-level RAII constructs to core SK::Defer, plain bool drop-flag
+// locals, guarded SK::If dtor calls, and EK::Block moves before IR lowering.
+void Sema::desugarRaii(Func* f) {
+  if (!f->body)
+    return;
+  struct RaiiDesugar {
+    Sema& S;
+    Func* f;
+    Vec<Var*> dropFlags;
+
+    Var* mkSynVar(Type* ty, bool mem, Loc l) {
+      Var* v = S.m.A.make<Var>();
+      v->loc = l;
+      v->ty = ty;
+      v->mut = true;
+      v->mem = mem;
+      v->read = true;
+      v->id = f->vars.n;
+      f->vars.push(v);
+      return v;
+    }
+    Var* dropFlagOf(Var* v) const { return v && v->id < dropFlags.n ? dropFlags[v->id] : nullptr; }
+    Expr* mkVarRef(Var* v, Loc l) {
+      Expr* e = S.mkExpr(EK::Name, l);
+      e->var = v;
+      e->ty = v->ty;
+      return e;
+    }
+    Stmt* mkSetFlag(Var* df, bool val, Loc l) {
+      Expr* b = S.mkExpr(EK::Bool, l);
+      b->ival = val ? 1 : 0;
+      b->ty = types.tbool;
+      Stmt* a = S.mkStmt(SK::Assign, l);
+      a->lhs = mkVarRef(df, l);
+      a->e = b;
+      return a;
+    }
+    Stmt* mkDtorStmt(Var* v, Func* dtor, Loc l) {
+      Expr* self = S.mkExpr(EK::AddrOf, l);
+      self->a = mkVarRef(v, l);
+      self->ty = types.ptr(v->ty);
+      Stmt* s = S.mkStmt(SK::Expr, l);
+      s->e = S.mkCall(dtor, self, l);
+      s->e->ty = types.tvoid;
+      return s;
+    }
+    Stmt* mkGuardedDefer(Var* v, Stmt* dtorStmt, Loc l) {
+      Stmt* body = dtorStmt;
+      if (Var* df = dropFlagOf(v)) {
+        Stmt* ifs = S.mkStmt(SK::If, l);
+        ifs->e = mkVarRef(df, l);
+        ifs->then_ = dtorStmt;
+        body = ifs;
+      }
+      Stmt* def = S.mkStmt(SK::Defer, l);
+      def->then_ = body;
+      return def;
+    }
+
+    void expr(Expr* e) {
+      if (!e)
+        return;
+      switch (e->k) {
+      case EK::Move: {
+        Var* v = e->a && e->a->k == EK::Name ? e->a->var : nullptr;
+        if (Var* df = dropFlagOf(v)) {
+          Vec<Stmt*> seq;
+          seq.push(mkSetFlag(df, false, e->loc));
+          Stmt* tail = S.mkStmt(SK::Expr, e->loc);
+          tail->e = e->a;
+          tail->tail = true;
+          tail->ty = e->ty;
+          seq.push(tail);
+          Stmt* blk = S.mkBlock(seq, e->loc);
+          blk->tail = true;
+          blk->ty = e->ty;
+          e->k = EK::Block;
+          e->st = blk;
+          e->a = nullptr;
+        } else if (e->a) {
+          Expr* inner = e->a;
+          *e = *inner;
+          expr(e);
+        }
+        return;
+      }
+      case EK::Unary:
+      case EK::Deref:
+      case EK::AddrOf:
+      case EK::Cast:
+      case EK::Field:
+        expr(e->a);
+        return;
+      case EK::Binary:
+      case EK::Index:
+        expr(e->a);
+        expr(e->b);
+        return;
+      case EK::Call:
+        expr(e->a);
+        for (Expr* a : e->args)
+          expr(a);
+        return;
+      case EK::ArrayLit:
+      case EK::StructLit:
+      case EK::Ctor:
+        for (Expr* a : e->args)
+          expr(a);
+        return;
+      case EK::If:
+      case EK::Block:
+      case EK::Switch:
+        stmt(e->st, nullptr);
+        return;
+      default:
+        return;
+      }
+    }
+
+    void stmt(Stmt* s, Vec<Stmt*>* out) {
+      if (!s)
+        return;
+      switch (s->k) {
+      case SK::Block: {
+        Vec<Stmt*> nb;
+        for (Stmt* c : s->body)
+          stmt(c, &nb);
+        s->body = S.m.A.slice(nb);
+        if (out)
+          out->push(s);
+        return;
+      }
+      case SK::Let: {
+        expr(s->e);
+        Expr* ctor = s->lhs;
+        Stmt* dtor = s->else_;
+        s->lhs = nullptr;
+        s->else_ = nullptr;
+        if (ctor || dtor) {
+          if (ctor)
+            expr(ctor);
+          Vec<Stmt*> seq;
+          Stmt* letSt = out ? s : S.m.A.make<Stmt>();
+          if (!out)
+            *letSt = *s;
+          seq.push(letSt);
+          if (ctor) {
+            Stmt* cs = S.mkStmt(SK::Expr, ctor->loc);
+            cs->e = ctor;
+            seq.push(cs);
+          }
+          if (dtor) {
+            if (Var* df = dropFlagOf(letSt->var))
+              seq.push(mkSetFlag(df, true, letSt->loc));
+            seq.push(mkGuardedDefer(letSt->var, dtor, letSt->loc));
+          }
+          if (out) {
+            for (Stmt* x : seq)
+              out->push(x);
+          } else {
+            Loc l = s->loc;
+            *s = Stmt{};
+            s->k = SK::Block;
+            s->loc = l;
+            s->body = S.m.A.slice(seq);
+          }
+        } else if (out) {
+          out->push(s);
+        }
+        return;
+      }
+      case SK::Assign: {
+        if (!s->list.n && s->lhs && s->lhs->ty && s->lhs->ty->plain()->kind == Type::Struct) {
+          if (s->lhs->k == EK::Name && s->e && s->e->k == EK::Move && s->lhs->var == s->e->a->var) {
+            if (!out) {
+              Loc l = s->loc;
+              *s = Stmt{};
+              s->k = SK::Block;
+              s->loc = l;
+            }
+            return;
+          }
+          if (Func* dtor = s->lhs->ty->plain()->sd->dtor) {
+            expr(s->e);
+            expr(s->lhs);
+            Loc l = s->loc;
+            Type* lt = s->lhs->ty;
+            Var* tmp = mkSynVar(lt, true, l);
+            Vec<Stmt*> seq;
+            Stmt* letTmp = S.mkStmt(SK::Let, l);
+            letTmp->var = tmp;
+            letTmp->e = s->e;
+            seq.push(letTmp);
+            if (s->lhs->k == EK::Name) {
+              Var* lv = s->lhs->var;
+              Stmt* ds = mkDtorStmt(lv, dtor, l);
+              if (Var* df = dropFlagOf(lv)) {
+                Stmt* ifs = S.mkStmt(SK::If, l);
+                ifs->e = mkVarRef(df, l);
+                ifs->then_ = ds;
+                seq.push(ifs);
+                seq.push(mkSetFlag(df, true, l));
+              } else {
+                seq.push(ds);
+              }
+              Stmt* as = S.mkStmt(SK::Assign, l);
+              as->lhs = s->lhs;
+              as->e = mkVarRef(tmp, l);
+              seq.push(as);
+            } else {
+              Type* pt = types.ptr(lt);
+              Var* dst = mkSynVar(pt, false, l);
+              Expr* ao = S.mkExpr(EK::AddrOf, l);
+              ao->a = s->lhs;
+              ao->ty = pt;
+              Stmt* letDst = S.mkStmt(SK::Let, l);
+              letDst->var = dst;
+              letDst->e = ao;
+              seq.push(letDst);
+              Stmt* ds = S.mkStmt(SK::Expr, l);
+              ds->e = S.mkCall(dtor, mkVarRef(dst, l), l);
+              ds->e->ty = types.tvoid;
+              seq.push(ds);
+              Expr* dr = S.mkExpr(EK::Deref, l);
+              dr->a = mkVarRef(dst, l);
+              dr->ty = lt;
+              Stmt* as = S.mkStmt(SK::Assign, l);
+              as->lhs = dr;
+              as->e = mkVarRef(tmp, l);
+              seq.push(as);
+            }
+            *s = Stmt{};
+            s->k = SK::Block;
+            s->loc = l;
+            s->body = S.m.A.slice(seq);
+            if (out)
+              out->push(s);
+            return;
+          }
+        }
+        expr(s->lhs);
+        expr(s->e);
+        for (Expr* x : s->list)
+          expr(x);
+        if (out)
+          out->push(s);
+        return;
+      }
+      case SK::Expr:
+      case SK::Throw:
+        expr(s->e);
+        break;
+      case SK::If:
+        expr(s->e);
+        stmt(s->then_, nullptr);
+        stmt(s->else_, nullptr);
+        break;
+      case SK::While:
+        expr(s->e);
+        stmt(s->then_, nullptr);
+        stmt(s->else_, nullptr);
+        break;
+      case SK::Return:
+        expr(s->e);
+        for (Expr* x : s->list)
+          expr(x);
+        break;
+      case SK::Switch:
+        expr(s->e);
+        for (Case& c : s->cases)
+          stmt(c.body, nullptr);
+        break;
+      case SK::Defer:
+        stmt(s->then_, nullptr);
+        break;
+      case SK::Inline:
+        for (Stmt* c : s->body)
+          stmt(c, nullptr);
+        break;
+      case SK::Asm:
+        if (s->asm_) {
+          for (AsmOp& o : s->asm_->outs)
+            expr(o.e);
+          for (AsmOp& o : s->asm_->ins)
+            expr(o.e);
+        }
+        break;
+      default:
+        break;
+      }
+      if (out)
+        out->push(s);
+    }
+  };
+
+  RaiiDesugar d{*this, f, {}};
+  u32 origVars = f->vars.n;
+  for (u32 k = 0; k < origVars; k++) {
+    Var* v = f->vars[k];
+    if (v->everMoved && v->ty && v->ty->plain()->kind == Type::Struct && v->ty->plain()->sd->dtor) {
+      if (d.dropFlags.n <= v->id)
+        d.dropFlags.resize(v->id + 1);
+      d.dropFlags[v->id] = d.mkSynVar(types.tbool, false, v->loc);
+    }
+  }
+  d.stmt(f->body, nullptr);
+
+  // parameter destructors: guarded defers at function entry (run LIFO on exit)
+  Vec<Stmt*> pre;
+  for (Param& p : f->params) {
+    Var* v = p.var;
+    if (v && v->ty && v->ty->plain()->kind == Type::Struct && v->ty->plain()->sd->dtor) {
+      if (Var* df = d.dropFlagOf(v))
+        pre.push(d.mkSetFlag(df, true, p.loc));
+      pre.push(d.mkGuardedDefer(v, d.mkDtorStmt(v, v->ty->plain()->sd->dtor, p.loc), p.loc));
+    }
+  }
+  if (pre.n) {
+    if (f->body->k == SK::Block) {
+      for (Stmt* c : f->body->body)
+        pre.push(c);
+      f->body->body = m.A.slice(pre);
+    } else {
+      bool tail = f->body->tail;
+      Type* ty = f->body->ty;
+      Loc l = f->body->loc;
+      pre.push(f->body);
+      Stmt* blk = mkBlock(pre, l);
+      blk->tail = tail;
+      blk->ty = ty;
+      f->body = blk;
+    }
+  }
+}

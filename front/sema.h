@@ -59,6 +59,7 @@ struct Sema {
   Vec<Type*> primBySym;
   bool program = true;
   bool freestanding = false;
+  bool checkAll = false;
   const Target* tgt = nullptr;
 
   Sym symBuiltin[BI_COUNT];
@@ -300,6 +301,7 @@ struct Sema {
   Stmt* mkBlock(Vec<Stmt*>& v, Loc l);
   Func* implicitMember(StructDecl* d, u8 kind);
   void members(StructDecl* d);
+  void desugarRaii(Func* f);
 
   // --- generics: instances made by the checker ---
   // A use names a generic with type arguments; the arguments resolve where

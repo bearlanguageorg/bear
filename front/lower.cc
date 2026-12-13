@@ -32,13 +32,7 @@ struct Lower {
   };
   Vec<LoopCtx> loops;
   // deferred statements of the enclosing blocks, innermost last
-  struct DeferEnt {
-    Stmt* st = nullptr;
-    Var* dropVar = nullptr;
-    Func* dtor = nullptr;
-  };
-  Vec<DeferEnt> defers;
-  Vec<u32> dropFlag;  // Var::id -> SSA var id + 1 for guarded dtor (0 = unguarded)
+  Vec<Stmt*> defers;
   // destructors of anonymous temporaries created in the current full expression
   struct TempDtor {
     Func* dtor;
@@ -94,43 +88,11 @@ struct Lower {
       emitDtor(td);
     }
   }
-  void runGuardedDtor(Var* v, Func* dtor, Stmt* st) {
-    u32 df = v->id < dropFlag.n ? dropFlag[v->id] : 0;
-    auto fire = [&]() {
-      if (st)
-        stmt(st);
-      else
-        emitDtor(TempDtor{dtor, slotAddr(v)});
-    };
-    if (!df) {
-      fire();
-      return;
-    }
-    Inst* fl = readVar(df - 1, cur);
-    if (fl->op == Op::Const) {
-      if (fl->imm)
-        fire();
-      return;
-    }
-    Block *run = newBlock(false), *skip = newBlock(false);
-    condbr(fl, run, skip);
-    seal(run);
-    cur = run;
-    fire();
-    br(skip);
-    seal(skip);
-    cur = skip;
-  }
   // the deferred statements above 'to', the last first (they stay pending
   // for the other ways out)
   void runDefers(u32 to) {
-    for (u32 k = defers.n; k-- > to;) {
-      DeferEnt de = defers[k];
-      if (de.dropVar)
-        runGuardedDtor(de.dropVar, de.dtor, de.st);
-      else
-        stmt(de.st);
-    }
+    for (u32 k = defers.n; k-- > to;)
+      stmt(defers[k]);
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
 
@@ -704,7 +666,7 @@ struct Lower {
     t->dbgIndex = M.dbgTypes.n;
     return t->dbgIndex - 1;
   }
-  bool described(u32 v) { return M.debug && v < fn->vars.n && !fn->vars[v]->mem; }
+  bool described(u32 v) { return M.debug && v < fn->vars.n && !fn->vars[v]->mem && fn->vars[v]->name; }
   // the variable v has the value val from here on
   void dbgValue(u32 v, Inst* val) {
     if (!described(v))
@@ -1728,15 +1690,6 @@ struct Lower {
   Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return slotAddr(e->var);
-    case EK::Move: {
-      Var* v = e->a->var;
-      if (v->id < dropFlag.n && dropFlag[v->id])
-        writeVar(dropFlag[v->id] - 1, cur, cnst(0));
-      Inst* a = slotAddr(v);
-      if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
-        tempDtors.push(TempDtor{e->ty->plain()->sd->dtor, a});
-      return a;
-    }
     case EK::Call: {
       Inst* a = call(e);
       if (e->ty && e->ty->plain()->kind == Type::Struct && e->ty->plain()->sd->dtor)
@@ -1796,12 +1749,6 @@ struct Lower {
     case EK::Bool: return cnst((i64)e->ival);
     case EK::Null: return cnst(0);
     case EK::Str: return vnEmit(Op::Global, nullptr, nullptr, IT_W, strIndex(e->sym));
-    case EK::Move: {
-      Var* v = e->a->var;
-      if (v->id < dropFlag.n && dropFlag[v->id])
-        writeVar(dropFlag[v->id] - 1, cur, cnst(0));
-      return rval(e->a);
-    }
     case EK::Addr: {
       Inst* g = vnEmit(e->fn ? Op::Func : Op::Global, nullptr, nullptr, IT_W,
                        e->fn ? e->fn->index : e->var ? e->var->id
@@ -1843,7 +1790,8 @@ struct Lower {
     // literals are stored into memory, storeLit
     case EK::ArrayLit:
     case EK::StructLit:
-    case EK::SizeOf: fatal("internal: literal or sizeof as a value");
+    case EK::SizeOf:
+    case EK::Move: fatal("internal: undesugared expression as a value");
     }
     return nullptr;
   }
@@ -1903,12 +1851,7 @@ struct Lower {
       constructAt(dst, e, al);
     else if (e->k == EK::Call)
       copyMem(dst, call(e), t, e->ty);
-    else if (e->k == EK::Move) {
-      Var* v = e->a->var;
-      if (v->id < dropFlag.n && dropFlag[v->id])
-        writeVar(dropFlag[v->id] - 1, cur, cnst(0));
-      copyMem(dst, slotAddr(v), t, e->ty);
-    } else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
       storeStmt(dst, e->st, t, al);
     else
       copyMem(dst, addr(e), t, e->ty);
@@ -2251,17 +2194,6 @@ struct Lower {
         writeVar(v->id, cur, val);
         dbgValue(v->id, val);
       }
-      // the struct overlay: constructed, and destroyed when the block is left
-      if (s->lhs)
-        rval(s->lhs);
-      if (s->else_) {
-        if (v->id < dropFlag.n && dropFlag[v->id]) {
-          writeVar(dropFlag[v->id] - 1, cur, cnst(1));
-          defers.push(DeferEnt{s->else_, v, nullptr});
-        } else {
-          defers.push(DeferEnt{s->else_, nullptr, nullptr});
-        }
-      }
       runTempDtors(tm);
       break;
     }
@@ -2318,27 +2250,8 @@ struct Lower {
         writeVar(l->var->id, cur, val);
         dbgValue(l->var->id, val);
       } else if (l->ty->kind == Type::Struct) {
-        if (l->k == EK::Name && s->e->k == EK::Move && l->var == s->e->a->var) {
-          runTempDtors(tm);
-          break;
-        }
-        Func* dtor = l->ty->sd->dtor;
-        if (dtor) {
-          u32 sl = newSlot(l->ty);
-          Inst* tmp = slotAt(sl);
-          storeStruct(tmp, s->e, l->ty, f->slots[sl].align);
-          Inst* dst = addr(l);
-          if (l->k == EK::Name && l->var->id < dropFlag.n && dropFlag[l->var->id]) {
-            runGuardedDtor(l->var, dtor, nullptr);
-            writeVar(dropFlag[l->var->id] - 1, cur, cnst(1));
-          } else {
-            emitDtor(TempDtor{dtor, dst});
-          }
-          copyMem(dst, tmp, l->ty, l->ty);
-        } else {
-          Inst* src = addr(s->e);
-          copyMem(addr(l), src, l->ty, s->e->ty);
-        }
+        Inst* src = addr(s->e);
+        copyMem(addr(l), src, l->ty, s->e->ty);
       } else {
         Inst* a = addr(l);
         Inst* val;
@@ -2510,7 +2423,7 @@ struct Lower {
       defers.resize(mark);
       break;
     }
-    case SK::Defer: defers.push(DeferEnt{s->then_, nullptr, nullptr}); break;
+    case SK::Defer: defers.push(s->then_); break;
     // the runtime's call, which does not return
     case SK::Throw: {
       u32 tm = tempDtors.n;
@@ -2618,15 +2531,6 @@ struct Lower {
     loops.clear();
     defers.clear();
     tempDtors.clear();
-    dropFlag.clear();
-    dropFlag.resize(fn->vars.n);
-    for (Var* v : fn->vars) {
-      if (v->everMoved && v->ty->plain()->kind == Type::Struct && v->ty->plain()->sd->dtor) {
-        u32 df = nvars++;
-        varTy.push(IT_W);
-        dropFlag[v->id] = df + 1;
-      }
-    }
     vnReset();
     ssaReset();
     mem.clear();
@@ -2672,11 +2576,6 @@ struct Lower {
         else
           for (const AbiPiece& x : p.pieces)
             storePiece(sa, pargs[q++], x);
-        if (v->ty->sd->dtor) {
-          if (v->id < dropFlag.n && dropFlag[v->id])
-            writeVar(dropFlag[v->id] - 1, cur, cnst(1));
-          defers.push(DeferEnt{nullptr, v, v->ty->sd->dtor});
-        }
         continue;
       }
       Inst* a = pargs[q++];
@@ -2759,7 +2658,16 @@ void lowerModule(Module& m, IRModule& M) {
   L.globals(m);
   Sym mainSym = strtab.intern("main");
   for (Func* fn : m.funcs) {
-    M.funcs.push(L.lowerFn(fn));
+    if (!fn->checked) {
+      IRFunc* stub = M.A.make<IRFunc>();
+      stub->name = fn->name;
+      stub->loc = fn->loc;
+      stub->index = fn->index;
+      stub->exported = fn->pub;
+      M.funcs.push(stub);
+    } else {
+      M.funcs.push(L.lowerFn(fn));
+    }
     if (fn->name == mainSym) {
       M.mainIdx = fn->index;
       M.hasMain = true;

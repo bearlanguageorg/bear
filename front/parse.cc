@@ -95,34 +95,12 @@ static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps)
   return v[nameAt].k == T_IDENT && paramList(v, lt, ps, e) && e == p;
 }
 
-void importsOf(const Vec<Token>& v, Vec<Import>& out) {
-  u32 depth = 0;
-  for (u32 k = 0; k < v.n; k++) {
-    if (v[k].k == T_LBRACE)
-      depth++;
-    else if (v[k].k == T_RBRACE && depth)
-      depth--;
-    else if (!depth && v[k].k == T_IMPORT && (!k || v[k - 1].k == T_SEMI || v[k - 1].k == T_RBRACE)) {
-      std::string p;
-      for (u32 j = k + 1; j < v.n && v[j].k == T_IDENT; j += 2) {
-        if (!p.empty())
-          p += '/';
-        p += S(v[j].sym);
-        if (v[j + 1].k != T_DOT)
-          break;
-      }
-      if (!p.empty())
-        out.push(Import{strtab.intern(p), v[k].loc});
-    }
-  }
-}
-
 void clearGenerics() {
   pubGenerics.clear();
   privGenerics.clear();
 }
 
-void markGenerics(const Vec<Token>& v) {
+void scanTopLevel(const Vec<Token>& v, Vec<Import>* ims) {
   Vec<Sym> ps;
   u32 depth = 0, nameAt;
   for (u32 k = 0; k < v.n; k++) {
@@ -130,23 +108,38 @@ void markGenerics(const Vec<Token>& v) {
       depth++;
     else if (v[k].k == T_RBRACE && depth)
       depth--;
-    else if (!depth && !(v[k].k == T_FN && k > 0 && v[k - 1].k == T_INLINE) && genericHeader(v, k, nameAt, ps)) {
-      Sym n = v[nameAt].sym;
-      u8 kind = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
-                                                                   : 2;
-      if (k > 0 && v[k - 1].k == T_PUB) {
-        if (pubGenerics.n <= n) {
-          u32 o = pubGenerics.n;
-          pubGenerics.resize(n + 1);
-          for (u32 j = o; j < pubGenerics.n; j++)
-            pubGenerics[j] = 0;
+    else if (!depth) {
+      if (ims && v[k].k == T_IMPORT && (!k || v[k - 1].k == T_SEMI || v[k - 1].k == T_RBRACE)) {
+        std::string p;
+        for (u32 j = k + 1; j < v.n && v[j].k == T_IDENT; j += 2) {
+          if (!p.empty())
+            p += '/';
+          p += S(v[j].sym);
+          if (v[j + 1].k != T_DOT)
+            break;
         }
-        pubGenerics[n] = kind;
-      } else
-        privGenerics.push(PrivGen{n, v[k].loc.file, kind});
+        if (!p.empty())
+          ims->push(Import{strtab.intern(p), v[k].loc});
+      } else if (!(v[k].k == T_FN && k > 0 && v[k - 1].k == T_INLINE) && genericHeader(v, k, nameAt, ps)) {
+        Sym n = v[nameAt].sym;
+        u8 kind = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
+                                                                     : 2;
+        if (k > 0 && v[k - 1].k == T_PUB) {
+          if (pubGenerics.n <= n) {
+            u32 o = pubGenerics.n;
+            pubGenerics.resize(n + 1);
+            for (u32 j = o; j < pubGenerics.n; j++)
+              pubGenerics[j] = 0;
+          }
+          pubGenerics[n] = kind;
+        } else
+          privGenerics.push(PrivGen{n, v[k].loc.file, kind});
+      }
     }
   }
 }
+
+void markGenerics(const Vec<Token>& v) { scanTopLevel(v, nullptr); }
 
 struct Parser {
   Vec<Token>& t;

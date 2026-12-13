@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sema.h"
+#include "codegen/target.h"
 #include <cfenv>
 #include <charconv>
 #include <cmath>
@@ -1553,54 +1554,71 @@ void Sema::run() {
   for (u32 k = 0; k < m.globals.n; k++)
     if (m.globals[k]->var)
       global(m.globals[k]->var);
-  for (u32 k = 0; k < m.funcs.n; k++) {
-    Func* f = m.funcs[k];
-    curFile = f->loc.file;
-    fn = f;
-    depth = f->depth;
-    u32 mark = errorCount();
-    popScope(0);
-    moved.clear();
-    moveLocals.clear();
-    defers.clear();
-    for (Param& p : f->params) {
-      pushScope(p.name, p.var);
-      if (p.var && noCopy(p.var->ty)) {
-        p.var->read = true;
-        StructDecl* d = p.var->ty->plain()->sd;
-        if (d && d->dtor) {
-          if (!access(d, d->dtor->mpub))
-            denied(p.loc, d, "destructor", d->name);
-          d->dtor->used = true;
+  bool more = true;
+  while (more) {
+    more = false;
+    for (u32 k = 0; k < m.funcs.n; k++) {
+      Func* f = m.funcs[k];
+      if (f->checked)
+        continue;
+      bool imp = f->loc.file < srcFiles.n && srcFiles[f->loc.file].imported;
+      bool need = checkAll || !imp || f->used || (!program && f->pub) || f->name == symMain ||
+                  (tgt && tgt->argsFn && S(f->name) == std::string_view(tgt->argsFn)) ||
+                  (tgt && tgt->syscallFn && S(f->name) == std::string_view(tgt->syscallFn));
+      if (!need)
+        continue;
+      f->checked = true;
+      more = true;
+      curFile = f->loc.file;
+      fn = f;
+      depth = f->depth;
+      u32 mark = errorCount();
+      popScope(0);
+      moved.clear();
+      moveLocals.clear();
+      defers.clear();
+      for (Param& p : f->params) {
+        pushScope(p.name, p.var);
+        if (p.var && noCopy(p.var->ty)) {
+          p.var->read = true;
+          StructDecl* d = p.var->ty->plain()->sd;
+          if (d && d->dtor) {
+            if (!access(d, d->dtor->mpub))
+              denied(p.loc, d, "destructor", d->name);
+            d->dtor->used = true;
+          }
         }
       }
-    }
-    // the value ending the body of a function with a result is returned
-    if (f->ret->kind != Type::Void && f->body->tail) {
-      if (Type* t = valueOf(f->body, f->ret)) {
-        Loc loc = tailLoc(f->body);
-        same(loc, t, f->ret);
-        if (noCopy(f->ret) && !bad(t) && !isMoveValStmt(f->body))
-          copied(loc, f->ret);
-        if (Var* lv = localAddrStmt(f->body))
-          errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
+      // the value ending the body of a function with a result is returned
+      if (f->ret->kind != Type::Void && f->body->tail) {
+        if (Type* t = valueOf(f->body, f->ret)) {
+          Loc loc = tailLoc(f->body);
+          same(loc, t, f->ret);
+          if (noCopy(f->ret) && !bad(t) && !isMoveValStmt(f->body))
+            copied(loc, f->ret);
+          if (Var* lv = localAddrStmt(f->body))
+            errorAt(loc, "address of local variable '%s' escapes function", S(lv->name));
+        }
+      } else {
+        stmt(f->body);
       }
-    } else {
-      stmt(f->body);
+      for (Var* v : f->vars)
+        if (f->inst)
+          instVars.push(v);
+        else
+          unused(v);
+      if (errorCount() == mark)
+        desugarRaii(f);
+      if (f->inst && errorCount() > mark)
+        noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
     }
-    for (Var* v : f->vars)
-      if (f->inst)
-        instVars.push(v);
-      else
-        unused(v);
-    if (f->inst && errorCount() > mark)
-      noteAt(f->instAt, "in '%s', made here", S(f->owner ? f->owner->name : f->name));
   }
   depth = 0;
   unusedInstVars();
   // pub functions are an interface; an object needs no main
   for (Func* f : m.funcs)
-    if (!f->used && !f->pub && !f->inst && S(f->name)[0] != '_')
+    if (!f->used && !f->pub && !f->inst && S(f->name)[0] != '_' &&
+        !(f->loc.file < srcFiles.n && srcFiles[f->loc.file].imported))
       warnAt(W_UNUSED_FUNCTION, f->loc, "unused function '%s'", S(f->name));
   Func* mainFn = nullptr;
   for (Func* f = fnBySym[symMain]; f; f = f->nextSame)
@@ -1626,11 +1644,12 @@ void Sema::run() {
     errorAt(mainFn->loc, "'main' returns nothing or isize, the exit status");
 }
 
-void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt) {
+void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt, bool checkAll) {
   types.init(ptrBytes, maxAlign);
   Sema s(m);
   s.program = program;
   s.freestanding = freestanding;
+  s.checkAll = checkAll;
   s.tgt = tgt;
   s.run();
 }

@@ -458,7 +458,8 @@ struct FuncInfo {
     }
     siteVars.resize(ns);
     for (u32 vi = 0; vi < irf.dbgVars.n; vi++)
-      siteVars[irf.dbgVars[vi].site].push(vi);
+      if (irf.dbgVars[vi].name)
+        siteVars[irf.dbgVars[vi].site].push(vi);
     for (u32 k = 1; k < ns; k++)
       kids[irf.sites[k - 1].parent].push(k);
     for (SiteRange& r : f.sites)
