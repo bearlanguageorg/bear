@@ -2022,23 +2022,21 @@ struct Vectorizer : VecBase {
   }
 
   bool analyze(Block* h) {
-    H = h;
+    CountedLoop cl;
+    if (!irMatchHeaderTest(h, cl, true))
+      return false;
+    H = cl.H;
     Inst* t = H->term();
-    if (!t || t->op != Op::CondBr || H->preds.n < 2)
-      return false;
-    cmp = t->args[0];
-    if ((cmp->op != Op::LtS && cmp->op != Op::LtU) || cmp->bb != H)
-      return false;
+    cmp = cl.cmp;
     E = t->tgt[0];
-    X = t->tgt[1];
+    X = cl.X;
     if (E == H || X == E || X == H || !region())
       return false;
-    u32 pb = 0;
-    while (pb < H->preds.n && H->preds[pb] != L)
-      pb++;
-    if (pb == H->preds.n)
+    cl.L = L;
+    if (!irFindLatchEdge(cl))
       return false;
-    P = H->preds.n == 2 ? H->preds[1 - pb] : nullptr;
+    u32 pb = cl.lk;
+    P = cl.P;
     // record invariant header ops to hoist into P if transformation proceeds
     headerHoist.clear();
     for (Inst* x : H->insts) {
@@ -2058,17 +2056,16 @@ struct Vectorizer : VecBase {
         continue;
       if (x->op != Op::Phi)
         return false;
-      if (x == cmp->args[0])
-        iv = x;
-      else
+      if (x != cl.iv)
         phis.push(x);
     }
     this->pb = pb;
-    if (!iv || iv->ty != IT_W || !invariant(cmp->args[1]))
+    iv = cl.iv;
+    n = cl.bound;
+    if (!invariant(n))
       return false;
-    n = cmp->args[1];
-    i0 = H->preds.n == 2 ? iv->args[1 - pb] : nullptr;
-    inc = iv->args[pb];
+    i0 = cl.init;
+    inc = cl.inc;
     // a 32-bit counter of a 64-bit target is extended after its increment;
     // the vector loop stays below n, so it never needs that when n fits 32 bits
     step = inc;
@@ -2082,8 +2079,8 @@ struct Vectorizer : VecBase {
       if (fits32)
         step = inc->args[0];
     }
-    if (step->op != Op::Add || !inBody(step) || !always(step->bb) || step->args[0] != iv || step->args[1]->op != Op::Const ||
-        step->args[1]->imm != 1)
+    i64 stride = 0;
+    if (!inBody(step) || !always(step->bb) || !irMatchConstStep(step, iv, stride) || stride != 1)
       return false;
     for (Block* b : R) {
       bstart.push(seq.n);
@@ -4734,36 +4731,17 @@ struct EarlyExit : VecBase {
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
 
   bool analyze(Block* h, const Vec<i32>& domOrder, const Vec<i32>& domIdom) {
-    H = h;
-    if (H->preds.n < 2 || (U.align && !U.alignOpt) || (!ff && !U.bytes))
+    if ((U.align && !U.alignOpt) || (!ff && !U.bytes))
       return false;
-    // the loop: blocks reaching the latch without passing H, the other
-    // predecessors enter it (through a preheader made by transform)
-    for (Block* p : H->preds)
-      if (p != H && p->id < domOrder.n && domOrder[p->id] >= 0 && irDominates(domIdom, H, p)) {
-        L = p;
-        break;
-      }
-    if (!L)
+    CountedLoop cl;
+    if (!irMatchSingleLatch(h, domOrder, domIdom, cl, false) || cl.L == h)
       return false;
-    in.resize(f->blocks.n);
-    in.fill(0);
-    in[H->id] = 1;
-    in[L->id] = 1;
-    u32 nloop = 2;
-    Vec<Block*> work;
-    work.push(L);
-    while (work.n) {
-      Block* b = work.back();
-      work.pop();
-      for (Block* q : b->preds)
-        if (!in[q->id]) {
-          in[q->id] = 1;
-          if (++nloop > 9)
-            return false;
-          work.push(q);
-        }
-    }
+    H = cl.H;
+    L = cl.L;
+    Vec<Block*> loopBlocks;
+    irLoopBody(f, H, L, in, &loopBlocks);
+    if (loopBlocks.n > 9)
+      return false;
     for (Block* p : H->preds)
       if (p != L && in[p->id])
         return false;
@@ -4788,7 +4766,7 @@ struct EarlyExit : VecBase {
         return false;
       b = next;
     }
-    if (nloop != chain.n)
+    if (loopBlocks.n != chain.n)
       return false;
     for (Inst* x : H->insts) {
       if (x->dead || x->op != Op::Phi)
@@ -4799,11 +4777,9 @@ struct EarlyExit : VecBase {
     }
     if (!iv)
       return false;
-    u32 pl = 0;
-    while (H->preds[pl] != L)
-      pl++;
-    inc = iv->args[pl];
-    if (inc->op != Op::Add || inc->args[0] != iv || !isC(inc->args[1]) || inc->args[1]->imm != 1 || !inLoop(inc))
+    inc = iv->args[cl.lk];
+    i64 stride = 0;
+    if (!inLoop(inc) || !irMatchConstStep(inc, iv, stride) || stride != 1)
       return false;
     role.resize(f->nextId);
     role.fill(0);

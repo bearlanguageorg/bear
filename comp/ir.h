@@ -868,6 +868,34 @@ inline bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
 // natural loop of back edge latch -> header: marks members in `in`, and if
 // body is given fills it in rpo order (if rpo is provided) or reverse walk order
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body = nullptr, const Vec<Block*>* rpo = nullptr);
+// common structure of a counted loop's header, preheader, latch, exit and counter
+struct CountedLoop {
+  Block *H = nullptr, *P = nullptr, *L = nullptr, *X = nullptr;
+  u32 pk = 0, lk = 0;
+  Inst *iv = nullptr, *inc = nullptr, *bound = nullptr, *cmp = nullptr;
+  Inst* init = nullptr;
+  Inst* down = nullptr;
+  i64 step = 0;
+  Op lt = Op::LtS;
+  bool cont = true;
+};
+// splits H's predecessors into latches (dominated by H) and a single preheader P
+bool irMatchLoopHeader(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, Block*& P, u32& pk, Vec<Block*>& latches);
+// matches a single-latch loop header (and single preheader when required)
+bool irMatchSingleLatch(Block* H, const Vec<i32>& domOrder, const Vec<i32>& domIdom, CountedLoop& cl, bool singlePreheader = true);
+// matches a latch-tested counter: i += s < n, !(n <= i += s), or countdown 0 < i -= 1
+bool irMatchLatchCounter(CountedLoop& cl, bool allowDown = true);
+// matches a header-tested loop: CondBr(iv < n, body, X) with word Phi iv in H
+bool irMatchHeaderTest(Block* H, CountedLoop& cl, bool allowNarrowCmp = false);
+// locates the unique latch edge cl.L -> cl.H, setting lk, P/pk/init (if 2 preds) and inc
+bool irFindLatchEdge(CountedLoop& cl);
+// matches inc = Add(iv, Const step) at word width
+inline bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
+  if (!inc || inc->op != Op::Add || inc->ty != IT_W || inc->args[0] != iv || inc->args[1]->op != Op::Const)
+    return false;
+  step = inc->args[1]->imm;
+  return true;
+}
 // marks i dead and detaches it from its operands' user lists
 void killInst(Inst* i);
 // the reachable blocks in reverse postorder, block ids unchanged

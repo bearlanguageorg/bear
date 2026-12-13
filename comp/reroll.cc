@@ -86,31 +86,29 @@ struct Reroller {
   }
 
   bool analyze(Block* h) {
-    H = h;
+    CountedLoop cl;
+    if (!irMatchHeaderTest(h, cl, false))
+      return false;
+    H = cl.H;
     Inst* t = H->term();
-    if (!t || t->op != Op::CondBr || H->preds.n < 2)
-      return false;
     B = t->tgt[0];
-    X = t->tgt[1];
-    cmp = t->args[0];
-    if (B == H || X == H || B == X || B->preds.n != 1 || B->succs.n != 1 || B->succs[0] != H || cmp->bb != H ||
-        cmp->imm != 0 || (cmp->op != Op::LtS && cmp->op != Op::LtU))
+    X = cl.X;
+    cmp = cl.cmp;
+    if (B == H || X == H || B == X || B->preds.n != 1 || B->succs.n != 1 || B->succs[0] != H)
       return false;
-    u32 latches = 0;
-    for (u32 k = 0; k < H->preds.n; k++)
-      if (H->preds[k] == B) {
-        pb = k;
-        latches++;
-      }
-    iv = cmp->args[0];
-    n = cmp->args[1];
-    if (latches != 1 || iv->bb != H || iv->op != Op::Phi || iv->ty != IT_W || n->bb == H || n->bb == B)
+    cl.L = B;
+    if (!irFindLatchEdge(cl))
       return false;
-    inc = iv->args[pb];
-    if (inc->op != Op::Add || !inB(inc) || inc->args[0] != iv || inc->args[1]->op != Op::Const || inc->args[1]->imm < 2 ||
-        inc->args[1]->imm > 1024)
+    pb = cl.lk;
+    iv = cl.iv;
+    n = cl.bound;
+    inc = cl.inc;
+    if (n->bb == H || n->bb == B)
       return false;
-    K = (u32)inc->args[1]->imm;
+    i64 stride = 0;
+    if (!inB(inc) || !irMatchConstStep(inc, iv, stride) || stride < 2 || stride > 1024)
+      return false;
+    K = (u32)stride;
     for (Inst* x : H->insts) {
       if (x->dead || dbg(x) || x == cmp || x == t || x == iv || constLike(x))
         continue;

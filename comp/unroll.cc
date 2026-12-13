@@ -57,60 +57,34 @@ struct Unroller {
   // the loop of header h and its counter: one preheader, one latch whose
   // test is the only exit, no inner loops, nothing a copy cannot repeat
   bool analyze(Block* h) {
-    H = h;
-    L = P = nullptr;
     if (h->rem || f->domOrder[h->id] < 0 || h == f->blocks[0])
       return false;
-    for (u32 k = 0; k < H->preds.n; k++) {
-      Block* p = H->preds[k];
-      if (f->domOrder[p->id] >= 0 && dom(H, p)) {
-        if (L)
-          return false;
-        L = p;
-        lk = k;
-      } else {
-        if (P)
-          return false;
-        P = p;
-        pk = k;
-      }
-    }
-    Inst* pt = P ? P->term() : nullptr;
-    if (!L || !pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
+    CountedLoop cl;
+    if (!irMatchSingleLatch(h, f->domOrder, f->domIdom, cl, true))
+      return false;
+    Inst* pt = cl.P->term();
+    if (!pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
       return false;
     // the counter: i += s while i < n, or i -= 1 while 0 < i
-    Inst* t = L->term();
-    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+    if (!irMatchLatchCounter(cl, true))
       return false;
-    cont = t->tgt[0] == H;
-    X = t->tgt[cont ? 1 : 0];
-    cmp = t->args[0];
-    if (cmp->imm || cmp->args.n != 2)
-      return false;
-    if (cont && (cmp->op == Op::LtS || cmp->op == Op::LtU)) {
-      inc = cmp->args[0];
-      n = cmp->args[1];
-      lt = cmp->op;
-    } else if (!cont && (cmp->op == Op::LeS || cmp->op == Op::LeU)) {
-      inc = cmp->args[1];
-      n = cmp->args[0];
-      lt = cmp->op == Op::LeS ? Op::LtS : Op::LtU;
-    } else
-      return false;
-    down = count = nullptr;
-    if (inc->op == Op::Const && !inc->imm) {
-      down = n;
-      n = inc;
-      inc = down->op == (lt == Op::LtS ? Op::SExt : Op::ZExt) ? down->args[0] : down;
-    }
-    if (n->ty != IT_W || inc->op != Op::Add || inc->ty != IT_W || inc->args[1]->op != Op::Const)
-      return false;
-    iv = inc->args[0];
-    step = inc->args[1]->imm;
-    if (iv->op != Op::Phi || iv->bb != H || iv->args[lk] != inc)
-      return false;
+    H = cl.H;
+    L = cl.L;
+    P = cl.P;
+    X = cl.X;
+    pk = cl.pk;
+    lk = cl.lk;
+    cont = cl.cont;
+    cmp = cl.cmp;
+    lt = cl.lt;
+    inc = cl.inc;
+    n = cl.bound;
+    iv = cl.iv;
+    step = cl.step;
+    down = cl.down;
+    count = nullptr;
     if (down) {
-      if (down->ty != IT_W || step != -1 || !guarded(iv->args[pk]))
+      if (down->ty != IT_W || step != -1 || !guarded(cl.init))
         return false;
     } else if (step <= 0 || step > 0xffff || (step & (step - 1)))
       return false;

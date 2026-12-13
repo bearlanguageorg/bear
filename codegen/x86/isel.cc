@@ -88,8 +88,10 @@ static const VecForm vecForms[] = {
     {::Op::FMin, VL_F64, VS_BIN, MINPD},
     {::Op::FMax, VL_F32, VS_BIN, MAXPS},
     {::Op::FMax, VL_F64, VS_BIN, MAXPD},
+    {::Op::FSqrt, VL_F32, VS_UN, SQRTPS},
+    {::Op::FSqrt, VL_F64, VS_UN, SQRTPD},
 };
-const u32 N3DNOW = 13, NSSEF = 13, NVEC = countof(vecForms);
+const u32 N3DNOW = 13, NSSEF = 15, NVEC = countof(vecForms);
 
 namespace {
 
@@ -1989,6 +1991,31 @@ struct Sel : ISel {
       put(mP(VZEROUPPER));
   }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
+  u32 vshuf2(u16 op, u32 d, u32 a, u32 b, i64 imm, u32 aux) {
+    if (evex() || vex()) {
+      MInst m = mRR(op, d, a);
+      m.nu = 2;
+      m.r[2] = b;
+      m.imm = imm;
+      m.aux = aux;
+      put(m);
+    } else {
+      vcopy(d, a);
+      MInst m = m2(op, d, b);
+      m.imm = imm;
+      m.aux = aux;
+      put(m);
+    }
+    return d;
+  }
+  u32 vextract(u16 op, u32 src, i64 imm, u32 aux) {
+    u32 hi = newV(RC_VEC);
+    MInst e = mRR(op, hi, src);
+    e.imm = imm;
+    e.aux = aux;
+    put(e);
+    return hi;
+  }
   // d = a op b
   void vbin(u16 op, u32 d, u32 a, u32 b) {
     if (vex() || evex()) {
@@ -2567,13 +2594,7 @@ struct Sel : ISel {
       u16 sl = L == 1 ? PSLLW : PSLLD, sr = L == 1 ? PSRAW : PSRAD;
       x = xshift(sr, xshift(sl, x, sh, true), sh, true);
     }
-    u32 lo = x, hi = 0;
-    if (avx()) {
-      hi = newV(RC_VEC);
-      MInst e = mRR(VEXTRACTI128, hi, x);
-      e.aux = X_VEX;
-      put(e);
-    }
+    u32 lo = x, hi = avx() ? vextract(VEXTRACTI128, x, 0, X_VEX) : 0;
     if (L == 3) {
       if (hi)
         lo = xop(SHUFPS, lo, hi, 0x88);
@@ -2727,13 +2748,7 @@ struct Sel : ISel {
         put(m);
         continue;
       }
-      u32 t = x;
-      if (j) {
-        t = newV(RC_VEC);
-        MInst e = mRR(VEXTRACTI128, t, x);
-        e.aux = X_VEX;
-        put(e);
-      }
+      u32 t = j ? vextract(VEXTRACTI128, x, 0, X_VEX) : x;
       for (u32 o = 0; o < s;) {
         u32 n = s - o >= 8 ? 8 : s - o >= 4 ? 4
                              : s - o >= 2   ? 2
@@ -2766,6 +2781,368 @@ struct Sel : ISel {
     }
   }
 
+  void vpmovm2(u32 dst, u32 kr, u32 lg) {
+    MInst m = mP(VPMOVM2);
+    m.nd = 1;
+    m.r[0] = dst;
+    m.imm = lg;
+    m.aux = kr << X_KREG;
+    put(m);
+  }
+  void v128add(u16 add, u32 d, u32 x, u32 y) {
+    if (evex())
+      vbin(add, d, x, y);
+    else
+      vshuf2(add, d, x, y, 0, x128());
+  }
+  u32 vfold128(u16 add, u32 cur, bool fl) {
+    if (evex()) {
+      u16 sh = fl ? VSHUFF32X4 : VSHUFI32X4;
+      u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
+      v128add(add, s1, cur, vshuf2(sh, newV(RC_VEC), cur, cur, 0xEE, X_EVEX));
+      v128add(add, s2, s1, vshuf2(sh, newV(RC_VEC), s1, s1, 0x55, X_EVEX));
+      return s2;
+    }
+    if (avx()) {
+      u32 s1 = newV(RC_VEC);
+      v128add(add, s1, cur, vextract(VEXTRACTI128, cur, 0, X_VEX));
+      return s1;
+    }
+    return cur;
+  }
+  void vmem(Inst* i, Inst* a, Inst* b, u8 t, bool fl) {
+    bool st = i->op == ::Op::VStore;
+    Inst* cnt = i->args[st ? 2 : 1];
+    bool part = !isC(cnt);
+    if (fl && i->size == 2) {
+      MInst m = st ? mSt(VCVTPS2PH, 0, reg(b), 0) : mLd(VCVTPH2PS, v(i), 0, 0);
+      m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
+      m.msize = 2;
+      addrMode(a, m, st ? 0 : 1, 16);
+      put(m);
+      return;
+    }
+    if (i->aux == 4) {
+      if (st)
+        blockStore(i, a, b);
+      else
+        blockLoad(i, a);
+      return;
+    }
+    if (!st && ctlMem(i) && onlyCtl(i))
+      return;
+    if (i->size < laneBytes(t)) {
+      if (st)
+        truncStore(i, a, b, part);
+      else
+        extLoad(i, a, part);
+      return;
+    }
+    u64 subBytes = !part ? (u64)cnt->imm * laneBytes(t) : 0;
+    bool sub128 = subBytes == 16 && M.vec.bytes > 16;
+    bool sub256 = subBytes == 32 && evex();
+    u32 al = (i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u) |
+             (fl && !mmx() ? (u32)X_FLT : 0u);
+    MInst m = vm(st ? mSt(MOVDQU_ST, 0, reg(b), 0) : mLd(MOVDQU_LD, v(i), 0, 0));
+    m.aux |= al;
+    if (sub128)
+      m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
+    else if (sub256)
+      m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
+    if (part)
+      m.aux |= X_MASK;
+    addrMode(a, m, st ? 0 : 1, 16);
+    put(m);
+  }
+  void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
+    if (a->op == ::Op::Const && splatZero(i)) {
+      MInst z = mP(VZERO);
+      z.nd = 1;
+      z.r[0] = v(i);
+      put(vm(z));
+      return;
+    }
+    if (sse2Legacy() && a->op == ::Op::Const) {
+      if (onlySplatFold(i))
+        return;
+      MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
+      m.aux |= X_ALIGN;
+      m.sym = splatPool(i);
+      if (pcb) {
+        m.flags = MF_PCREL;
+        m.r[1] = pcb;
+      } else {
+        m.nu = 0;
+        m.flags = MF_DATA;
+      }
+      put(m);
+      return;
+    }
+    if (fl && mmx() && a->op == ::Op::Const) {
+      if (unusedOne(i))
+        return;
+      if (!(u32)a->imm) {
+        MInst z = mP(VZERO);
+        z.nd = 1;
+        z.r[0] = v(i);
+        put(vm(z));
+        return;
+      }
+      u32 g = newV();
+      put(mRI(g, (i64)(u32)a->imm));
+      put(vm(mRR(MOVQ_XG, v(i), g)));
+      put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+      return;
+    }
+    u32 x = reg(a);
+    if (evex() && !fl) {
+      put(vm(mRR(VPBROADCASTG, v(i), x)));
+      return;
+    }
+    if (avx() || evex()) {
+      u32 s = x;
+      if (!fl) {
+        s = newV(RC_VEC);
+        MInst m = mRR(MOVQ_XG, s, x);
+        m.aux = k == 3 ? (u32)X_W : 0u;
+        put(m);
+      }
+      MInst m = vm(mRR(VPBROADCAST, v(i), s));
+      m.imm = fl ? (f64 ? 17 : 16) : 1 << k;
+      put(m);
+      return;
+    }
+    if (fl && !mmx() && m32 && x87(x)) {
+      u32 s = newV(RC_VEC), ts = tmpSlot();
+      MInst st = slotted(mSt(XST, RSP, x, 0), ts), ld = slotted(mLd(LDF, s, RSP, 0), ts);
+      st.aux = f64 ? XK_F64 : XK_F32;
+      ld.aux = f64;
+      put(st);
+      put(ld);
+      x = s;
+    }
+    if (fl && !mmx()) {
+      put(mRRi(PSHUFD, v(i), x, f64 ? 0x44 : 0));
+      return;
+    }
+    if (fl && m32 && x87(x)) {
+      u32 g = newV(), ts = tmpSlot();
+      MInst st = slotted(mSt(XST, RSP, x, 0), ts);
+      st.aux = XK_F32;
+      put(st);
+      put(slotted(mLd(LD32U, g, RSP, 0), ts));
+      x = g;
+    } else if (fl) {
+      u32 g = newV();
+      put(mRR(MOVQ_XF, g, x));
+      x = g;
+    }
+    {
+      MInst m = vm(mRR(MOVQ_XG, v(i), x));
+      m.aux |= k == 3 ? (u32)X_W : 0u;
+      put(m);
+    }
+    if (mmx()) {
+      if (k == 0)
+        put(vm(m2(PUNPCKLBW, v(i), v(i))));
+      if (k <= 1 && m32)
+        put(vm(m2(PUNPCKLWD, v(i), v(i))));
+      if (k <= 1 && !m32)
+        put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
+      else if (k <= 2 || fl)
+        put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+      return;
+    }
+    if (k == 0 && ssse3()) {
+      put(vm(m2(PSHUFB, v(i), vconst(VZERO))));
+      return;
+    }
+    if (k == 0)
+      put(m2(PUNPCKLBW, v(i), v(i)));
+    if (k <= 1)
+      put(m2(PUNPCKLWD, v(i), v(i)));
+    if (k <= 2)
+      put(mRRi(PSHUFD, v(i), v(i), 0));
+    else
+      put(m2(PUNPCKLQDQ, v(i), v(i)));
+  }
+  void vcmp(Inst* i, Inst* a, Inst* b, u32 k, bool fl, bool f64) {
+    if (i->op == ::Op::FEq || i->op == ::Op::FLt || i->op == ::Op::FLe) {
+      u32 cc = i->op == ::Op::FEq ? 0 : i->op == ::Op::FLt ? 1
+                                                           : 2;
+      u32 ra = reg(a), rb = reg(b);
+      if (evex()) {
+        u32 kr = kreg++ & 3;
+        MInst km = mP(KCMPF);
+        km.nu = 2;
+        km.r[0] = ra;
+        km.r[1] = rb;
+        km.imm = cc;
+        km.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
+        put(km);
+        vpmovm2(v(i), kr, f64 ? 3 : 2);
+        return;
+      }
+      vshuf2(f64 ? CMPPD : CMPPS, v(i), ra, rb, cc, vaux());
+      return;
+    }
+    if (fusedEq(i))
+      return;
+    if (evex() && !fl) {
+      u32 kr = kreg++ & 3;
+      vpmovm2(v(i), kr, kcompare(i, kr));
+      return;
+    }
+    if (i->op == ::Op::LtU)
+      fatal("internal: x86 unsigned vector compare without AVX-512");
+    if (i->op == ::Op::LtS) {
+      static const u16 gt[] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
+      u32 rb = reg(b), ra = reg(a);
+      vbin(gt[k], v(i), rb, ra);
+      return;
+    }
+    static const u16 eq[] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
+    if (fl || (k == 3 && mmx()))
+      fatal("internal: x86 vector compare of this lane type");
+    u32 ra = reg(a), rb = reg(b);
+    if (k < 3 || sse41()) {
+      vbin(eq[k], v(i), ra, rb);
+      return;
+    }
+    u32 e = newV(RC_VEC), s = newV(RC_VEC);
+    vbin(PCMPEQD, e, ra, rb);
+    put(vm(mRRi(PSHUFD, s, e, 0xb1)));
+    vbin(PAND, v(i), e, s);
+  }
+  void vfirst(Inst* i, Inst* a) {
+    u32 g = newV(), lb = laneBytes(a->ty);
+    bool nx = a->op == ::Op::Not;
+    Inst* y = nx ? a->args[0] : a;
+    if (fusedEq(y)) {
+      kcompare(y);
+      MInst m = mP(KMOVQG);
+      m.nd = 1;
+      m.r[0] = g;
+      put(m);
+      if (!nx)
+        put(mRR(NOT, g, g));
+      put(mRR(BSF, v(i), g));
+      return;
+    }
+    if (evex()) {
+      MInst km = mP(VPMOVB2M);
+      km.nu = 1;
+      km.r[0] = reg(y);
+      put(km);
+      MInst m = mP(KMOVQG);
+      m.nd = 1;
+      m.r[0] = g;
+      put(m);
+    } else {
+      put(vm(mRR(PMOVMSKB, g, reg(y))));
+    }
+    if (!nx) {
+      MInst n = mRR(NOT, g, g);
+      n.aux = evex() ? 0 : 1;
+      put(n);
+    }
+    put(mRR(BSF, v(i), g));
+    if (lb > 1)
+      put(m2i(SHRI, v(i), lgBytes(lb)));
+  }
+  void vred(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
+    if ((fl && i->imm != (i64)::Op::FAdd) || (!fl && i->imm != (i64)::Op::Add))
+      fatal("internal: x86 vector reduction of this lane type");
+    if (!fl) {
+      u32 cur = reg(a), ek = k;
+      if (k == 0) {
+        u32 s = newV(RC_VEC);
+        vbin(PSADBW, s, cur, vconst(VZERO));
+        cur = s;
+        ek = 3;
+      } else if (i->aux && (k == 1 || k == 2)) {
+        u32 lo = newV(RC_VEC), hi = newV(RC_VEC), s = newV(RC_VEC);
+        lane = ek = k + 1;
+        u32 sh = k == 1 ? 16 : 32;
+        vshift(k == 1 ? PSLLD : PSLLQ, lo, cur, sh);
+        vshift(k == 1 ? PSRLD : PSRLQ, lo, lo, sh);
+        vshift(k == 1 ? PSRLD : PSRLQ, hi, cur, sh);
+        vbin(k == 1 ? PADDD : PADDQ, s, lo, hi);
+        cur = s;
+      }
+      lane = ek;
+      u16 add = ek == 1 ? PADDW : ek == 2 ? PADDD
+                                          : PADDQ;
+      auto shuf = [&](u32 x, i64 imm) {
+        u32 t = newV(RC_VEC);
+        MInst m = mRRi(PSHUFD, t, x, imm);
+        m.aux = x128();
+        put(m);
+        return t;
+      };
+      cur = vfold128(add, cur, false);
+      u32 s = newV(RC_VEC);
+      v128add(add, s, cur, shuf(cur, 0x0E));
+      cur = s;
+      if (ek <= 2) {
+        s = newV(RC_VEC);
+        v128add(add, s, cur, shuf(cur, 0x01));
+        cur = s;
+      }
+      if (ek == 1) {
+        u32 hi = newV(RC_VEC);
+        if (evex() || vex()) {
+          MInst sh = mRRi(PSRLD, hi, cur, 16);
+          sh.aux = x128();
+          put(sh);
+        } else {
+          vcopy(hi, cur);
+          put(m2i(PSRLD, hi, 16));
+        }
+        s = newV(RC_VEC);
+        v128add(add, s, cur, hi);
+        cur = s;
+      }
+      MInst mv = mRR(MOVQ_XF, v(i), cur);
+      mv.imm = ek < 3 ? 1 : 0;
+      if (evex())
+        mv.aux = X_EVEX | X_V128 | (ek < 3 ? 0u : (u32)X_W);
+      put(mv);
+      return;
+    }
+    if (unit & EXT_3DNOW) {
+      if (f64)
+        fatal("internal: x86 vector reduction of this lane type");
+      u32 s = newV(RC_VEC), ts = tmpSlot();
+      vcopy(s, reg(a));
+      put(vm(m2(PFACC, s, s)));
+      put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
+      MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
+      ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
+      put(ld);
+      return;
+    }
+    u16 add = f64 ? ADDPD : ADDPS;
+    u32 cur = vfold128(add, reg(a), true);
+    u32 fshAux = evex() ? (u32)X_EVEX : x128();
+    u32 out = x87(v(i)) ? newV(RC_VEC) : v(i);
+    if (f64) {
+      v128add(add, out, cur, vshuf2(SHUFPS, newV(RC_VEC), cur, cur, 0x0E, fshAux));
+    } else {
+      u32 s1 = newV(RC_VEC);
+      v128add(add, s1, cur, vshuf2(SHUFPS, newV(RC_VEC), cur, cur, 0x0E, fshAux));
+      v128add(add, out, s1, vshuf2(SHUFPS, newV(RC_VEC), s1, s1, 0x01, fshAux));
+    }
+    if (x87(v(i))) {
+      u32 ts = tmpSlot();
+      MInst st = slotted(mSt(STF, RSP, out, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
+      st.aux = fprec(i->ty);
+      ld.aux = f64 ? XK_F64 : XK_F32;
+      put(st);
+      put(ld);
+    }
+  }
+
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -2776,10 +3153,7 @@ struct Sel : ISel {
                          : t == IT_V32   ? 2
                                          : 3;  // integer lane index
     bool fl = isVecFloat(t), f64 = t == IT_VF64;
-    lane = i->op == ::Op::VLen ? 0 : laneBytes(t) == 1 ? 0
-                                 : laneBytes(t) == 2   ? 1
-                                 : laneBytes(t) == 4   ? 2
-                                                       : 3;
+    lane = i->op == ::Op::VLen ? 0 : lgBytes(laneBytes(t));
     if (i->op == ::Op::Mul && k == 2 && !mmx() && (mul16(i, a, b) || (!evex() && !sse41()))) {
       mul32(i, a, b);
       return;
@@ -2792,80 +3166,9 @@ struct Sel : ISel {
     }
     if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i))
       return;
-    // a partial vector (AVX-512): accesses under k1
-    bool part = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !isC(i->args[i->op == ::Op::VLoad ? 1 : 2]);
-    // 128-bit SLP or 256-bit half-width epilogue access on a wider unit
-    u64 subBytes = (i->op == ::Op::VLoad || i->op == ::Op::VStore) && !part &&
-                           isC(i->args[i->op == ::Op::VLoad ? 1 : 2])
-                       ? (u64)i->args[i->op == ::Op::VLoad ? 1 : 2]->imm * laneBytes(t)
-                       : 0;
-    bool sub128 = subBytes == 16 && M.vec.bytes > 16;
-    bool sub256 = subBytes == 32 && evex();
-    // movdqa/movaps/movapd for 16-byte vectors known aligned; float vectors in FP domain
-    u32 al = (i->aux & 2 && !part && !evex() && !avx() && !mmx() ? (u32)X_ALIGN : 0u) |
-             (fl && !mmx() ? (u32)X_FLT : 0u);
     switch (i->op) {
-    case ::Op::VLoad: {
-      // f16 elements (F16C): vcvtph2ps from memory
-      if (fl && i->size == 2) {
-        MInst m = mLd(VCVTPH2PS, v(i), 0, 0);
-        m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
-        m.msize = 2;
-        addrMode(a, m, 1, 16);
-        put(m);
-        break;
-      }
-      if (i->aux == 4) {
-        blockLoad(i, a);
-        break;
-      }
-      if (ctlMem(i) && onlyCtl(i))
-        break;
-      if (i->size < laneBytes(i->ty)) {
-        extLoad(i, a, part);
-        break;
-      }
-      MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
-      m.aux |= al;
-      if (sub128)
-        m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
-      else if (sub256)
-        m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
-      if (part)
-        m.aux |= X_MASK;
-      addrMode(a, m, 1, 16);
-      put(m);
-      break;
-    }
-    case ::Op::VStore: {
-      if (fl && i->size == 2) {
-        MInst m = mSt(VCVTPS2PH, 0, reg(b), 0);
-        m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
-        m.msize = 2;
-        addrMode(a, m, 0, 16);
-        put(m);
-        break;
-      }
-      if (i->aux == 4) {
-        blockStore(i, a, b);
-        break;
-      }
-      if (i->size < laneBytes(b->ty)) {
-        truncStore(i, a, b, part);
-        break;
-      }
-      MInst m = vm(mSt(MOVDQU_ST, 0, reg(b), 0));
-      m.aux |= al;
-      if (sub128)
-        m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
-      else if (sub256)
-        m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
-      if (part)
-        m.aux |= X_MASK;
-      addrMode(a, m, 0, 16);
-      put(m);
-      break;
-    }
+    case ::Op::VLoad:
+    case ::Op::VStore: vmem(i, a, b, t, fl); break;
     // pshufb in each 128-bit block (a constant control read from memory),
     // or'ed with the third operand
     case ::Op::VPerm: {
@@ -2905,12 +3208,7 @@ struct Sel : ISel {
         vbin(PMADDWD, s1, p1, ones);
         put(vm(mRR(VPMOVDW, n0, s0)));
         put(vm(mRR(VPMOVDW, n1, s1)));
-        MInst sh = mRR(VSHUFI32X4, v(i), n0);
-        sh.nu = 2;
-        sh.r[2] = n1;
-        sh.imm = 0x44;
-        sh.aux = X_EVEX;
-        put(sh);
+        vshuf2(VSHUFI32X4, v(i), n0, n1, 0x44, X_EVEX);
       } else if (avx()) {
         u32 h = newV(RC_VEC);
         vbin(PHADDW, h, p0, p1);
@@ -2924,36 +3222,15 @@ struct Sel : ISel {
     }
     case ::Op::VUnpack: {
       u32 s = lgBytes(i->size), part = (u32)i->imm, np = 1u << (lane - s), src = reg(a);
-      if (np == 2 && part) {
-        u32 hi = newV(RC_VEC);
-        MInst e = mRR(VEXTRACTI64X4, hi, src);
-        e.aux = X_EVEX;
-        e.imm = 1;
-        put(e);
-        src = hi;
-      } else if (np == 4 && part) {
-        u32 hi = newV(RC_VEC);
-        MInst e = mRR(VEXTRACTI128, hi, src);
-        e.aux = X_EVEX;
-        e.imm = part;
-        put(e);
-        src = hi;
-      } else if (np == 8) {
-        if (part >> 1) {
-          u32 hi = newV(RC_VEC);
-          MInst e = mRR(VEXTRACTI128, hi, src);
-          e.aux = X_EVEX;
-          e.imm = part >> 1;
-          put(e);
-          src = hi;
-        }
-        if (part & 1) {
-          u32 sh = newV(RC_VEC);
-          MInst p = mRRi(PSHUFD, sh, src, 0xEE);
-          p.aux = X_EVEX | X_V128;
-          put(p);
-          src = sh;
-        }
+      if (np == 2 && part)
+        src = vextract(VEXTRACTI64X4, src, 1, X_EVEX);
+      else if (np == 4 && part)
+        src = vextract(VEXTRACTI128, src, part, X_EVEX);
+      else if (np == 8) {
+        if (part >> 1)
+          src = vextract(VEXTRACTI128, src, part >> 1, X_EVEX);
+        if (part & 1)
+          src = vextract(PSHUFD, src, 0xEE, X_EVEX | X_V128);
       }
       MInst m = vm(mRR(PMOVXR, v(i), src));
       m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? lane - 1 : s == 1 ? lane + 1
@@ -2969,12 +3246,7 @@ struct Sel : ISel {
         u32 n0 = newV(RC_VEC), n1 = newV(RC_VEC);
         put(vm(mRR(op, n0, ra)));
         put(vm(mRR(op, n1, rb)));
-        MInst sh = mRR(VSHUFI32X4, v(i), n0);
-        sh.nu = 2;
-        sh.r[2] = n1;
-        sh.imm = 0x44;
-        sh.aux = X_EVEX;
-        put(sh);
+        vshuf2(VSHUFI32X4, v(i), n0, n1, 0x44, X_EVEX);
         break;
       }
       if (lane == 2) {
@@ -2994,19 +3266,9 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::VPack: {
-      if (vex() || evex()) {
-        MInst m = mRR(PUNPCKLQDQ, v(i), reg(a));
-        m.nu = 2;
-        m.r[2] = reg(b);
-        m.aux = x128() | (evex() ? (u32)X_W : 0u);
-        put(m);
-      } else {
-        vcopy(v(i), reg(a));
-        put(m2(PUNPCKLQDQ, v(i), reg(b)));
-      }
+    case ::Op::VPack:
+      vshuf2(PUNPCKLQDQ, v(i), reg(a), reg(b), 0, x128() | (evex() ? (u32)X_W : 0u));
       break;
-    }
     case ::Op::VExtract: {
       MInst m = mRRi(PEXTRW, v(i), reg(a), i->imm);
       m.aux = x128();
@@ -3014,7 +3276,6 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VReverse: {
-      // Reverse subword lanes inside each dword first.
       u32 src = reg(a);
       for (u32 l = lane; l < 2; l++) {
         u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
@@ -3023,18 +3284,12 @@ struct Sel : ISel {
         src = newV(RC_VEC);
         vbin(POR, src, lo, hi);
       }
-      // PSHUFD works within 128-bit blocks. Reverse the blocks as well.
       u32 d = blocks() == 1 ? v(i) : newV(RC_VEC);
       MInst p = mRRi(PSHUFD, d, src, lane == 3 ? 0x4e : 0x1b);
       p.aux = evex() ? (u32)X_EVEX : vaux();
       put(p);
-      if (blocks() > 1) {
-        MInst m = mRRi(evex() ? VSHUFI32X4 : VPERM2I128, v(i), d, evex() ? 0x1b : 0x01);
-        m.nu = 2;
-        m.r[2] = d;
-        m.aux = evex() ? (u32)X_EVEX : (u32)X_VEX;
-        put(m);
-      }
+      if (blocks() > 1)
+        vshuf2(evex() ? VSHUFI32X4 : VPERM2I128, v(i), d, d, evex() ? 0x1b : 0x01, evex() ? (u32)X_EVEX : (u32)X_VEX);
       break;
     }
     case ::Op::VSwap: {
@@ -3070,324 +3325,47 @@ struct Sel : ISel {
       put(km);
       break;
     }
-    case ::Op::VSplat: {
-      // zero splats on all x86 vector units (SSE/AVX/AVX2/AVX-512/MMX): one (v)pxor
-      if (a->op == ::Op::Const && splatZero(i)) {
-        MInst z = mP(VZERO);
-        z.nd = 1;
-        z.r[0] = v(i);
-        put(vm(z));
-        break;
-      }
-      // legacy SSE2 constant splats: from deduplicated 16-byte aligned .rodata
-      // (.Lvconst), or folded directly into binary ops
-      if (sse2Legacy() && a->op == ::Op::Const) {
-        if (onlySplatFold(i))
-          break;
-        MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
-        m.aux |= X_ALIGN;
-        m.sym = splatPool(i);
-        if (pcb) {
-          m.flags = MF_PCREL;
-          m.r[1] = pcb;
-        } else {
-          m.nu = 0;
-          m.flags = MF_DATA;
-        }
-        put(m);
-        break;
-      }
-      // 3DNow! constants: their bits from an immediate, zero by pxor
-      if (fl && mmx() && a->op == ::Op::Const) {
-        if (unusedOne(i))
-          break;
-        if (!(u32)a->imm) {
-          MInst z = mP(VZERO);
-          z.nd = 1;
-          z.r[0] = v(i);
-          put(vm(z));
-          break;
-        }
-        u32 g = newV();
-        put(mRI(g, (i64)(u32)a->imm));
-        put(vm(mRR(MOVQ_XG, v(i), g)));
-        put(vm(m2(PUNPCKLDQ, v(i), v(i))));
-        break;
-      }
-      u32 x = reg(a);
-      if (evex() && !fl) {
-        put(vm(mRR(VPBROADCASTG, v(i), x)));
-        break;
-      }
-      if (avx() || evex()) {
-        // vpbroadcast from an xmm holding the scalar
-        u32 s = x;
-        if (!fl) {
-          s = newV(RC_VEC);
-          MInst m = mRR(MOVQ_XG, s, x);
-          m.aux = k == 3 ? (u32)X_W : 0u;
-          put(m);
-        }
-        MInst m = vm(mRR(VPBROADCAST, v(i), s));
-        m.imm = fl ? (f64 ? 17 : 16) : 1 << k;
-        put(m);
-        break;
-      }
-      // i386: an x87 scalar into the low lane through memory
-      if (fl && !mmx() && m32 && x87(x)) {
-        u32 s = newV(RC_VEC);
-        u32 ts = tmpSlot();
-        MInst st = slotted(mSt(XST, RSP, x, 0), ts), ld = slotted(mLd(LDF, s, RSP, 0), ts);
-        st.aux = f64 ? XK_F64 : XK_F32;
-        ld.aux = f64;
-        put(st);
-        put(ld);
-        x = s;
-      }
-      if (fl && !mmx()) {
-        put(mRRi(PSHUFD, v(i), x, f64 ? 0x44 : 0));
-        break;
-      }
-      // 3DNow! floats: the bits of the scalar through a general register
-      if (fl && m32 && x87(x)) {
-        u32 g = newV();
-        u32 ts = tmpSlot();
-        MInst st = slotted(mSt(XST, RSP, x, 0), ts);
-        st.aux = XK_F32;
-        put(st);
-        put(slotted(mLd(LD32U, g, RSP, 0), ts));
-        x = g;
-      } else if (fl) {
-        u32 g = newV();
-        put(mRR(MOVQ_XF, g, x));
-        x = g;
-      }
-      {
-        MInst m = vm(mRR(MOVQ_XG, v(i), x));
-        m.aux |= k == 3 ? (u32)X_W : 0u;
-        put(m);
-      }
-      if (mmx()) {
-        // pshufw for bytes and halves, punpckldq for words (i386: the
-        // Pentium MMX and K6-2 have no pshufw, unpacks only)
-        if (k == 0)
-          put(vm(m2(PUNPCKLBW, v(i), v(i))));
-        if (k <= 1 && m32)
-          put(vm(m2(PUNPCKLWD, v(i), v(i))));
-        if (k <= 1 && !m32)
-          put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
-        else if (k <= 2 || fl)
-          put(vm(m2(PUNPCKLDQ, v(i), v(i))));
-        break;
-      }
-      // SSSE3: the low byte into every byte by pshufb with zeros
-      if (k == 0 && ssse3()) {
-        u32 z = vconst(VZERO);
-        put(vm(m2(PSHUFB, v(i), z)));
-        break;
-      }
-      if (k == 0)
-        put(m2(PUNPCKLBW, v(i), v(i)));
-      if (k <= 1)
-        put(m2(PUNPCKLWD, v(i), v(i)));
-      if (k <= 2)
-        put(mRRi(PSHUFD, v(i), v(i), 0));
-      else
-        put(m2(PUNPCKLQDQ, v(i), v(i)));
-      break;
-    }
+    case ::Op::VSplat: vsplat(i, a, k, fl, f64); break;
     // ~x & y is pandn
     case ::Op::And: {
       Inst *nx = andNot(a) ? a : b, *y = nx == a ? b : a;
-      u32 rx = reg(nx->args[0]), ry = reg(y);
-      vbin(PANDN, v(i), rx, ry);
+      vbin(PANDN, v(i), reg(nx->args[0]), reg(y));
       break;
     }
-    case ::Op::Not: {
-      if (andNot(i) || tests(i) || fusedEq(a))
-        break;  // in the and's pandn, VAll/VFirst, or the k2 compare
-      u32 ra = reg(a), o = vconst(VONES);
-      vbin(PXOR, v(i), ra, o);
+    case ::Op::Not:
+      if (!andNot(i) && !tests(i) && !fusedEq(a))
+        vbin(PXOR, v(i), reg(a), vconst(VONES));
       break;
-    }
-    // a < b as b > a: pcmpgt, AVX-512 into k2 and back to lanes
     case ::Op::LtS:
-    case ::Op::LtU: {
-      if (fusedEq(i))
-        break;  // in the VAll/VFirst's compare
-      if (evex()) {
-        u32 kr = kreg++ & 3;
-        u32 lg = kcompare(i, kr);
-        MInst m = mP(VPMOVM2);
-        m.nd = 1;
-        m.r[0] = v(i);
-        m.imm = lg;
-        m.aux = kr << X_KREG;
-        put(m);
-        break;
-      }
-      if (i->op == ::Op::LtU)
-        fatal("internal: x86 unsigned vector compare without AVX-512");
-      static const u16 gt[] = {PCMPGTB, PCMPGTW, PCMPGTD, PCMPGTQ};
-      u32 rb = reg(b), ra = reg(a);
-      vbin(gt[k], v(i), rb, ra);
-      break;
-    }
-    case ::Op::Eq: {
-      if (fusedEq(i))
-        break;  // in the VAll's compare
-      // AVX-512 compares into k2..k5, then all ones lanes
-      if (evex() && !fl) {
-        u32 kr = kreg++ & 3;
-        u32 lg = kcompare(i, kr);
-        MInst m = mP(VPMOVM2);
-        m.nd = 1;
-        m.r[0] = v(i);
-        m.imm = lg;
-        m.aux = kr << X_KREG;
-        put(m);
-        break;
-      }
-      static const u16 ops[] = {PCMPEQB, PCMPEQW, PCMPEQD, PCMPEQQ};
-      if (fl || (k == 3 && mmx()))
-        fatal("internal: x86 vector compare of this lane type");
-      u32 ra = reg(a), rb = reg(b);
-      if (k < 3 || sse41()) {
-        vbin(ops[k], v(i), ra, rb);
-        break;
-      }
-      // SSE2 quads: both dword halves equal, pcmpeqd and with its halves swapped
-      u32 e = newV(RC_VEC), s = newV(RC_VEC);
-      vbin(PCMPEQD, e, ra, rb);
-      put(vm(mRRi(PSHUFD, s, e, 0xb1)));
-      vbin(PAND, v(i), e, s);
-      break;
-    }
+    case ::Op::LtU:
+    case ::Op::Eq:
     case ::Op::FEq:
     case ::Op::FLt:
-    case ::Op::FLe: {
-      u32 cc = i->op == ::Op::FEq ? 0 : i->op == ::Op::FLt ? 1
-                                                           : 2;
-      u32 ra = reg(a), rb = reg(b);
-      if (evex()) {
-        u32 kr = kreg++ & 3;
-        MInst k = mP(KCMPF);
-        k.nu = 2;
-        k.r[0] = ra;
-        k.r[1] = rb;
-        k.imm = cc;
-        k.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
-        put(k);
-        MInst mv = mP(VPMOVM2);
-        mv.nd = 1;
-        mv.r[0] = v(i);
-        mv.imm = f64 ? 3 : 2;
-        mv.aux = kr << X_KREG;
-        put(mv);
-        break;
-      }
-      u16 op = f64 ? CMPPD : CMPPS;
-      if (vex()) {
-        MInst m = mRR(op, v(i), ra);
-        m.nu = 2;
-        m.r[2] = rb;
-        m.imm = cc;
-        put(vm(m));
-      } else {
-        vcopy(v(i), ra);
-        MInst m = m2(op, v(i), rb);
-        m.imm = cc;
-        put(vm(m));
-      }
-      break;
-    }
+    case ::Op::FLe: vcmp(i, a, b, k, fl, f64); break;
     case ::Op::VAll:
       if (!folded[i->id]) {
         u8 cc = allLanes(i, newV());
         put(mMV(v(i), flag(cc)));
       }
       break;
-    // the lowest clear sign bit of the bytes, in lanes
-    case ::Op::VFirst: {
-      u32 g = newV();
-      u32 lb = laneBytes(a->ty);
-      // AVX-512: a fused compare's lane bits (the first set one for a not,
-      // the first clear one else), or the 64 byte sign bits, through k2
-      bool nx = a->op == ::Op::Not;
-      Inst* y = nx ? a->args[0] : a;
-      if (fusedEq(y)) {
-        kcompare(y);
-        MInst m = mP(KMOVQG);
-        m.nd = 1;
-        m.r[0] = g;
-        put(m);
-        if (!nx) {
-          MInst n = mRR(NOT, g, g);
-          put(n);
-        }
-        put(mRR(BSF, v(i), g));
-        break;
-      }
-      if (evex()) {
-        MInst k = mP(VPMOVB2M);
-        k.nu = 1;
-        k.r[0] = reg(y);
-        put(k);
-        MInst m = mP(KMOVQG);
-        m.nd = 1;
-        m.r[0] = g;
-        put(m);
-      } else {
-        put(vm(mRR(PMOVMSKB, g, reg(y))));
-      }
-      if (!nx) {
-        MInst n = mRR(NOT, g, g);
-        n.aux = evex() ? 0 : 1;
-        put(n);
-      }
-      put(mRR(BSF, v(i), g));
-      if (lb > 1)
-        put(m2i(SHRI, v(i), lb == 2 ? 1 : lb == 4 ? 2
-                                                  : 3));
-      break;
-    }
-    case ::Op::FNeg: {
-      // SSE without SSE2's integer operations: the sign bit from memory, splat
-      if (m32 && !mmx() && !(unit & EXT_SSE2)) {
-        u32 ra = reg(a), s = newV(RC_VEC), sm = newV(RC_VEC);
-        put(poolLoad(LDF, s, 0x80000000u, 4));
-        put(mRRi(PSHUFD, sm, s, 0));
-        vbin(PXOR, v(i), ra, sm);
-        break;
-      }
-      u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
-      vshift(f64 ? PSLLQ : PSLLD, sm, o, f64 ? 63 : 31);
-      vbin(PXOR, v(i), ra, sm);
-      break;
-    }
+    case ::Op::VFirst: vfirst(i, a); break;
+    case ::Op::FNeg:
     case ::Op::FAbs: {
+      bool neg = i->op == ::Op::FNeg;
+      u32 ra = reg(a), sm = newV(RC_VEC);
       if (m32 && !mmx() && !(unit & EXT_SSE2)) {
-        u32 ra = reg(a), s = newV(RC_VEC), sm = newV(RC_VEC);
-        put(poolLoad(LDF, s, 0x7fffffffu, 4));
+        u32 s = newV(RC_VEC);
+        put(poolLoad(LDF, s, neg ? 0x80000000u : 0x7fffffffu, 4));
         put(mRRi(PSHUFD, sm, s, 0));
-        vbin(PAND, v(i), ra, sm);
-        break;
+      } else {
+        vshift(neg ? (f64 ? PSLLQ : PSLLD) : (f64 ? PSRLQ : PSRLD), sm, vconst(VONES), neg ? (f64 ? 63 : 31) : 1);
       }
-      u32 ra = reg(a), o = vconst(VONES), sm = newV(RC_VEC);
-      vshift(f64 ? PSRLQ : PSRLD, sm, o, 1);
-      vbin(PAND, v(i), ra, sm);
+      vbin(neg ? PXOR : PAND, v(i), ra, sm);
       break;
     }
-    // 3DNow! estimates (-ffast-math): a * 1/b, x * 1/sqrt(x) (0 where x <= 0:
-    // IEEE estimates, as qemu's, are infinite for 0), a * 1/sqrt(x) of an
-    // FSqrt only this division takes, 1/b and 1/sqrt(x) without the product
+    // 3DNow! estimates (-ffast-math): a * 1/b, x * 1/sqrt(x) (0 where x <= 0)
     case ::Op::FDiv:
     case ::Op::FSqrt: {
-      if (i->op == ::Op::FSqrt && fl && !(unit & EXT_3DNOW)) {
-        u32 ra = reg(a);
-        put(vm(mRR(f64 ? SQRTPD : SQRTPS, v(i), ra)));
-        break;
-      }
       if (!fl || f64 || !(unit & EXT_3DNOW))
         fatal("internal: x86 vector '%s' of this lane type", opName(i->op));
       if (rsqrtOf(i))
@@ -3406,179 +3384,7 @@ struct Sel : ISel {
         vbin(PFMUL, v(i), r, reg(a));
       break;
     }
-    // horizontal sum: 3DNow! pfacc, else in-register folding (512->256->128->64->32[->16])
-    case ::Op::VRed: {
-      if ((fl && i->imm != (i64)::Op::FAdd) || (!fl && i->imm != (i64)::Op::Add))
-        fatal("internal: x86 vector reduction of this lane type");
-      if (!fl) {
-        u32 cur = reg(a), ek = k;
-        if (k == 0) {
-          u32 z = vconst(VZERO), s = newV(RC_VEC);
-          vbin(PSADBW, s, cur, z);
-          cur = s;
-          ek = 3;
-        } else if (i->aux && (k == 1 || k == 2)) {
-          u32 lo = newV(RC_VEC), hi = newV(RC_VEC), s = newV(RC_VEC);
-          lane = ek = k + 1;
-          u32 sh = k == 1 ? 16 : 32;
-          vshift(k == 1 ? PSLLD : PSLLQ, lo, cur, sh);
-          vshift(k == 1 ? PSRLD : PSRLQ, lo, lo, sh);
-          vshift(k == 1 ? PSRLD : PSRLQ, hi, cur, sh);
-          vbin(k == 1 ? PADDD : PADDQ, s, lo, hi);
-          cur = s;
-        }
-        lane = ek;
-        u16 add = ek == 1 ? PADDW : ek == 2 ? PADDD
-                                            : PADDQ;
-        auto addStep = [&](u32 d, u32 x, u32 y) {
-          if (evex()) {
-            vbin(add, d, x, y);
-          } else if (vex()) {
-            MInst m = mRR(add, d, x);
-            m.nu = 2;
-            m.r[2] = y;
-            m.aux = X_VEX | X_V128;
-            put(m);
-          } else {
-            vcopy(d, x);
-            put(m2(add, d, y));
-          }
-        };
-        auto shuf = [&](u32 x, i64 imm) {
-          u32 t = newV(RC_VEC);
-          MInst m = mRRi(PSHUFD, t, x, imm);
-          m.aux = x128();
-          put(m);
-          return t;
-        };
-        if (evex()) {
-          auto sh4 = [&](u32 x, i64 imm) {
-            u32 t = newV(RC_VEC);
-            MInst m = mRR(VSHUFI32X4, t, x);
-            m.nu = 2;
-            m.r[2] = x;
-            m.imm = imm;
-            m.aux = X_EVEX;
-            put(m);
-            return t;
-          };
-          u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
-          addStep(s1, cur, sh4(cur, 0xEE));
-          addStep(s2, s1, sh4(s1, 0x55));
-          cur = s2;
-        } else if (avx()) {
-          u32 hi = newV(RC_VEC), s1 = newV(RC_VEC);
-          MInst e = mRR(VEXTRACTI128, hi, cur);
-          e.aux = X_VEX;
-          put(e);
-          addStep(s1, cur, hi);
-          cur = s1;
-        }
-        u32 s = newV(RC_VEC);
-        addStep(s, cur, shuf(cur, 0x0E));
-        cur = s;
-        if (ek <= 2) {
-          s = newV(RC_VEC);
-          addStep(s, cur, shuf(cur, 0x01));
-          cur = s;
-        }
-        if (ek == 1) {
-          u32 hi = newV(RC_VEC);
-          if (evex() || vex()) {
-            MInst sh = mRRi(PSRLD, hi, cur, 16);
-            sh.aux = x128();
-            put(sh);
-          } else {
-            vcopy(hi, cur);
-            put(m2i(PSRLD, hi, 16));
-          }
-          s = newV(RC_VEC);
-          addStep(s, cur, hi);
-          cur = s;
-        }
-        MInst mv = mRR(MOVQ_XF, v(i), cur);
-        mv.imm = ek < 3 ? 1 : 0;
-        if (evex())
-          mv.aux = X_EVEX | X_V128 | (ek < 3 ? 0u : (u32)X_W);
-        put(mv);
-        break;
-      }
-      if (unit & EXT_3DNOW) {
-        if (f64)
-          fatal("internal: x86 vector reduction of this lane type");
-        u32 s = newV(RC_VEC), ra = reg(a), ts = tmpSlot();
-        vcopy(s, ra);
-        put(vm(m2(PFACC, s, s)));
-        put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
-        MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
-        ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
-        put(ld);
-        break;
-      }
-      u16 add = f64 ? ADDPD : ADDPS;
-      u32 cur = reg(a);
-      auto addStep = [&](u32 d, u32 x, u32 y) {
-        if (evex()) {
-          vbin(add, d, x, y);
-        } else if (vex()) {
-          MInst m = mRR(add, d, x);
-          m.nu = 2;
-          m.r[2] = y;
-          m.aux = x128();
-          put(m);
-        } else {
-          vcopy(d, x);
-          put(m2(add, d, y));
-        }
-      };
-      auto shuf = [&](u16 op, u32 x, i64 imm) {
-        u32 t = newV(RC_VEC);
-        if (evex() || vex()) {
-          MInst m = mRR(op, t, x);
-          m.nu = 2;
-          m.r[2] = x;
-          m.imm = imm;
-          m.aux = evex() ? (u32)X_EVEX : x128();
-          put(m);
-        } else {
-          vcopy(t, x);
-          MInst m = m2(op, t, x);
-          m.imm = imm;
-          put(m);
-        }
-        return t;
-      };
-      if (evex()) {
-        u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
-        addStep(s1, cur, shuf(VSHUFF32X4, cur, 0xEE));
-        addStep(s2, s1, shuf(VSHUFF32X4, s1, 0x55));
-        cur = s2;
-      } else if (avx()) {
-        u32 hi = newV(RC_VEC), s1 = newV(RC_VEC);
-        MInst e = mRR(VEXTRACTI128, hi, cur);
-        e.aux = X_VEX;
-        put(e);
-        addStep(s1, cur, hi);
-        cur = s1;
-      }
-      u32 out = x87(v(i)) ? newV(RC_VEC) : v(i);
-      if (f64) {
-        addStep(out, cur, shuf(SHUFPS, cur, 0x0E));
-      } else {
-        u32 s1 = newV(RC_VEC);
-        addStep(s1, cur, shuf(SHUFPS, cur, 0x0E));
-        addStep(out, s1, shuf(SHUFPS, s1, 0x01));
-      }
-      if (x87(v(i))) {
-        u32 ts = tmpSlot();
-        MInst st = slotted(mSt(STF, RSP, out, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
-        st.aux = fprec(i->ty);
-        ld.aux = f64 ? XK_F64 : XK_F32;
-        put(st);
-        put(ld);
-      }
-      break;
-    }
+    case ::Op::VRed: vred(i, a, k, fl, f64); break;
     default: fatal("internal: no x86 form of vector '%s'", opName(i->op));
     }
   }

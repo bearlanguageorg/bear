@@ -419,6 +419,8 @@ void BFIN::finalize(MFunc& f) {
   }
 }
 
+namespace {
+
 struct BfinEmit : Emitter {
   Vec<u32> loopEndBlock;  // for LC0_SET with aux=1: block containing matching LC0_BR
 
@@ -1209,6 +1211,8 @@ struct BfinEmit : Emitter {
     }
   }
 };
+
+}  // namespace
 
 void BFIN::emit(MFunc& f, Obj& o) {
   BfinEmit e(*this, f, o);

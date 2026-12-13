@@ -1519,23 +1519,8 @@ u32 Opt::log2of(i64 m) {
 }
 
 bool Opt::loopAt(Block* H, Loop& L) {
-  if (H->preds.n < 2)
-    return false;
   L.H = H;
-  L.P = nullptr;
-  L.latches.clear();
-  for (u32 k = 0; k < H->preds.n; k++) {
-    Block* p = H->preds[k];
-    if (order[p->id] >= 0 && dominates(H, p)) {
-      L.latches.push(p);
-    } else {
-      if (L.P)
-        return false;
-      L.P = p;
-      L.pk = k;
-    }
-  }
-  if (!L.P || !L.latches.n)
+  if (!irMatchLoopHeader(H, order, idom, L.P, L.pk, L.latches))
     return false;
   if (L.in.n == f->blocks.n && L.cfgEpoch == f->cfgEpoch) {
     for (Block* b : L.blocks)
