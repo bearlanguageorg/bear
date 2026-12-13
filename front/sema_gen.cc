@@ -409,6 +409,7 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   ix->a = vp;
   ix->b = k;
   ix->ty = types.ptr(types.tu8);
+  ix->ro = true;
   Expr* c = mkExpr(EK::Cast, e->loc);
   c->a = ix;
   c->ty = f->ty;

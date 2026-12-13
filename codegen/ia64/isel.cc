@@ -260,7 +260,7 @@ struct Sel : ISel {
       postForm(m, up, false);
     else
       addrMode(i->args[0], m, 1, i->size);
-    if (M.strictAlias && i->tc)
+    if ((M.strictAlias && i->tc) || i->tc == TC_RO)
       m.aux |= (u32)i->tc << 8;
     put(m);
     if (!f && i->sign && k < 3 && !skipLoadSext(i))
@@ -280,7 +280,7 @@ struct Sel : ISel {
       postForm(m, up, true);
     else
       addrMode(i->args[0], m, 0, i->size);
-    if (M.strictAlias && i->tc)
+    if ((M.strictAlias && i->tc) || i->tc == TC_RO)
       m.aux |= (u32)i->tc << 8;
     put(m);
   }
@@ -683,6 +683,10 @@ struct Sel : ISel {
   void mul32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     if (fitsS16(a) && fitsS16(b)) {
+      if (a->op == ::Op::SExt && a->imm == 16)
+        a = a->args[0];
+      if (b->op == ::Op::SExt && b->imm == 16)
+        b = b->args[0];
       u32 ra = reg(a), rb = reg(b);
       put(mR(PMPY2R, v(i), ra, rb));
       return;
@@ -733,13 +737,26 @@ struct Sel : ISel {
     u8 p = pc(i->ty);
     switch (i->op) {
     case ::Op::FAdd: {
-      u32 ra = reg(a), rb = reg(b);
-      fma(FMA, v(i), ra, F1, rb, p);
+      if (b->op == ::Op::FNeg) {
+        u32 ra = reg(a), rb = reg(b->args[0]);
+        fma(FMS, v(i), ra, F1, rb, p);
+      } else if (a->op == ::Op::FNeg) {
+        u32 ra = reg(a->args[0]), rb = reg(b);
+        fma(FMS, v(i), rb, F1, ra, p);
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        fma(FMA, v(i), ra, F1, rb, p);
+      }
       break;
     }
     case ::Op::FSub: {
-      u32 ra = reg(a), rb = reg(b);
-      fma(FMS, v(i), ra, F1, rb, p);
+      if (b->op == ::Op::FNeg) {
+        u32 ra = reg(a), rb = reg(b->args[0]);
+        fma(FMA, v(i), ra, F1, rb, p);
+      } else {
+        u32 ra = reg(a), rb = reg(b);
+        fma(FMS, v(i), ra, F1, rb, p);
+      }
       break;
     }
     case ::Op::FMul: {
@@ -748,8 +765,20 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
-      fma(FMA, v(i), ra, rb, rc, p);
+      Inst* c = i->args[2];
+      if (c->op == ::Op::FNeg) {
+        u32 ra = reg(a), rb = reg(b), rc = reg(c->args[0]);
+        fma(FMS, v(i), ra, rb, rc, p);
+      } else if (a->op == ::Op::FNeg) {
+        u32 ra = reg(a->args[0]), rb = reg(b), rc = reg(c);
+        fma(FNMA, v(i), ra, rb, rc, p);
+      } else if (b->op == ::Op::FNeg) {
+        u32 ra = reg(a), rb = reg(b->args[0]), rc = reg(c);
+        fma(FNMA, v(i), ra, rb, rc, p);
+      } else {
+        u32 ra = reg(a), rb = reg(b), rc = reg(c);
+        fma(FMA, v(i), ra, rb, rc, p);
+      }
       break;
     }
     case ::Op::FDiv: fseq(i, i->ty == IT_F32 ? FDIVS : FDIVD); break;
@@ -1183,12 +1212,14 @@ struct Sel : ISel {
         Inst* lo = vpPair[i->id];
         if (laneBytes(b->ty) == 4) {
           u32 v1 = reg(lo->args[1]), v2 = reg(b);
-          u32 m1 = newV(), m2 = newV(), c = newV(), mask = newV(), cm = newV(), p = newV();
-          put(mI(MUX2, m1, v1, 0x08));
-          put(mI(MUX2, m2, v2, 0x08));
-          MInst u = mR(UNPACKL, c, m2, m1);
-          u.imm = 2;
-          put(u);
+          u32 u1 = newV(), u2 = newV(), c = newV(), mask = newV(), cm = newV(), p = newV();
+          MInst mh = mR(UNPACKH, u1, v2, v1);
+          mh.imm = 2;
+          put(mh);
+          MInst ml = mR(UNPACKL, u2, v2, v1);
+          ml.imm = 2;
+          put(ml);
+          put(mR(MIX2R, c, u1, u2));
           li(mask, 0x00ff00ff00ff00ffll);
           put(mR(AND, cm, c, mask));
           put(mR(PACK2USS, p, cm, R0));

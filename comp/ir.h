@@ -255,8 +255,9 @@ inline u32 floatBits(u8 t) { return t == IT_F16 ? 16 : t == IT_F32 ? 32
 // class of a load's or store's source type; accesses of different classes
 // never overlap, TC_ANY (bytes, unions, copies, unknown) overlaps all
 enum TypeClass : u8 { TC_ANY = 0,
-                      TC_INT = 1,       // + log2 of the width in bytes: integers, pointers
-                      TC_FLOAT = 16 };  // + log2 of the width in bytes
+                      TC_INT = 1,     // + log2 of the width in bytes: integers, pointers
+                      TC_FLOAT = 16,  // + log2 of the width in bytes
+                      TC_RO = 32 };   // read-only memory (vtables, rodata): never aliases stores
 
 struct Block;
 
@@ -875,7 +876,11 @@ Inst* addrBase(Inst* a, i64& off);
 bool readOnlyObject(const IRModule& m, Inst* obj);
 // whether accesses of type classes a and b may overlap: always without
 // strict aliasing, else when one is TC_ANY or both are the same
-inline bool classesAlias(const IRModule& M, u8 a, u8 b) { return !M.strictAlias || !a || !b || a == b; }
+inline bool classesAlias(const IRModule& M, u8 a, u8 b) {
+  if (a == TC_RO || b == TC_RO)
+    return false;
+  return !M.strictAlias || !a || !b || a == b;
+}
 // whether a store of n bytes at s (0: unknown) may write the bytes a load
 // of m bytes at l reads; priv(obj): no address of unknown origin reaches obj;
 // accesses of classes cs and cl overlap where their addresses do not tell

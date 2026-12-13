@@ -155,6 +155,7 @@ enum Op : u16 {
   MOVPRROT,
   CLRRRB,
   CTOP,
+  WTOP,
   BSP,      // d = ar.bsp after flushrs
   SYSCALL,  // r15, out0..: break, -errno in r8
   P_MV,
@@ -187,7 +188,9 @@ enum CmpKind : u32 { CMP_EQ = 0,
                      CMP_PAR_OR = 1u << 6,
                      CMP_PAR_AND = 2u << 6,
                      CMP_PAR = 3u << 6,
-                     CMP_PAIR_SHIFT = 8 };
+                     CMP_PAIR_SHIFT = 8,
+                     CMP_UNC = 1u << 11,
+                     CMP_WTOP = 1u << 12 };
 // FMA precision: the register format (status field 1), single, double
 enum FpPc : u8 { PC_EXT = 0,
                  PC_S = 1,

@@ -1780,7 +1780,7 @@ struct Lower {
     }
     case EK::Index:
     case EK::Deref:
-    case EK::Field: return load(addr(e), e->ty, lvClass(e));
+    case EK::Field: return load(addr(e), e->ty, e->ro ? (u8)TC_RO : lvClass(e));
     case EK::AddrOf: return addr(e->a);
     case EK::Cast: return cast(e);
     case EK::If:

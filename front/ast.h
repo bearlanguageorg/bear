@@ -159,6 +159,7 @@ struct Expr {
   Tok op = T_EOF;
   u8 builtin = 0;        // a Builtin
   bool multiOk = false;  // Call: may give several results (taken apart)
+  bool ro = false;       // read-only memory access (vtable lookup)
   Loc loc;
   Sym sym = 0;
   Type* ty = nullptr;
