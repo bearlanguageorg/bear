@@ -403,31 +403,46 @@ void Opt::computeBounds() {
   Vec<Inst*>& wl = scrWl;
   wl.clear();
   u32 W = M.wordBits;
+  ValBounds full{(u8)W, (u8)W};
   auto tabArg = [btabP, n, W](Inst* a) -> ValBounds {
     if (a->ty == IT_W && a->id < n)
       return btabP[a->id];
     return ValBounds{(u8)W, (u8)W};
   };
-  auto eval = [&](Inst* x) {
-    ValBounds b = boundsOfImpl(W, x, tabArg);
-    if (x->op == Op::Phi) {
-      u32 iw = inductionWidth(x);
-      if (iw < b.u) {
-        b.u = (u8)iw;
-        if (b.u < W && b.u + 1 < b.s)
-          b.s = (u8)(b.u + 1);
-      }
-    }
-    return b;
-  };
+  static Vec<u8> indW;
+  bool hasInd = false;
   for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;
-      ValBounds v = eval(x);
+      Op op = x->op;
+      if (op == Op::Slot || op == Op::Global || op == Op::Func ||
+          op == Op::Call || op == Op::CallInd || op == Op::Syscall ||
+          ((op == Op::Load || op == Op::Arg) && (!x->size || x->size * 8u >= W))) {
+        byteP[x->id] = 3;
+        btabP[x->id] = full;
+        continue;
+      }
+      ValBounds v = boundsOfImpl(W, x, tabArg);
+      if (op == Op::Phi) {
+        u32 iw = inductionWidth(x);
+        if (iw < W) {
+          if (!hasInd) {
+            indW.resize(n);
+            memset(indW.p, 0, n);
+            hasInd = true;
+          }
+          indW.p[x->id] = (u8)(iw + 1);
+          if (iw < v.u) {
+            v.u = (u8)iw;
+            if (v.u < W && v.u + 1 < v.s)
+              v.s = (u8)(v.u + 1);
+          }
+        }
+      }
       byteP[x->id] = 1;
       btabP[x->id] = v;
-      if (x->op == Op::Phi) {
+      if (op == Op::Phi) {
         for (Inst* a : x->args)
           if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
             byteP[x->id] = 2;
@@ -444,9 +459,17 @@ void Opt::computeBounds() {
   while (wl.n) {
     Inst* x = wl.p[--wl.n];
     byteP[x->id] = 1;
-    ValBounds v = eval(x);
+    ValBounds v = boundsOfImpl(W, x, tabArg);
     ValBounds prev = btabP[x->id];
     if (x->op == Op::Phi) {
+      if (hasInd && indW.p[x->id]) {
+        u8 iw = (u8)(indW.p[x->id] - 1);
+        if (iw < v.u) {
+          v.u = iw;
+          if (v.u < W && v.u + 1 < v.s)
+            v.s = (u8)(v.u + 1);
+        }
+      }
       if (v.u > prev.u)
         v.u = widen(v.u);
       if (v.s > prev.s)
@@ -463,6 +486,8 @@ void Opt::computeBounds() {
         }
     }
   }
+  if (indW.cap > 65536)
+    indW.reset();
   wEpoch = irEpoch;
 }
 
@@ -5942,19 +5967,24 @@ void Opt::layout() {
     double w;
     u32 from, to, seq;
   };
-  // each edge's frequency, also for the machine code's placement (Block::weight)
+  // each edge's frequency, also for the machine code's placement (IRFunc::blockWeights)
+  f->blockWeights.clear();
+  f->edgeWeights.clear();
   Vec<Edge> es;
   for (Block* b : rpo) {
-    b->weight.clear();
+    u32 off = f->edgeWeights.n;
     for (u32 k = 0; k < b->succs.n; k++) {
       Block* s = b->succs[k];
-      b->weight.push(freq[b->id] * edgeProb(b, k));
+      double w = freq[b->id] * edgeProb(b, k);
+      f->edgeWeights.push(w);
       // a back edge stays a branch: as a fallthrough it would put the
       // latch above its loop's head, and the exit edge would need a jump
       if (s == b || !s->id || dominates(s, b))
         continue;
-      es.push(Edge{b->weight[k], b->id, s->id, es.n});
+      es.push(Edge{w, b->id, s->id, es.n});
     }
+    if (b->succs.n)
+      f->blockWeights.push(BlockWeight{b, off, b->succs.n});
   }
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
   // chains as linked blocks: next, the chain's head and tail

@@ -882,6 +882,7 @@ struct Allocator {
   Ranges (&fixedNoCall)[NPHYS];
   Ranges& calls;
   RegSet& prevAlloc;
+  RegSet allocCallerSaved, callClobSet;
   u32 nb, nv, W, slots0;
   u8 withScratch[RC_COUNT] = {};
   Vec<AddrCand> addresses;
@@ -1103,9 +1104,20 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
     }
   prevAlloc = allocSet;
   calls.clear();
-  RegSet allocCallerSaved;
+  allocCallerSaved = {};
+  callClobSet = {};
   for (u32 w = 0; w < countof(allocSet.w); w++)
     allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
+  for (u32 r = 0; r < NPHYS; r++) {
+    if (allocCallerSaved.has(r))
+      callClobSet.set(r);
+    else
+      for (u32 a : ri.alias[r])
+        if (allocCallerSaved.has(a)) {
+          callClobSet.set(r);
+          break;
+        }
+  }
   bool hasInArgStore = false;
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
@@ -1180,13 +1192,10 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
       }
       if (clob) {
         calls.push(Range{pd, pd});
-        for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
-          for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1) {
-            u32 r = w * 64 + (u32)__builtin_ctzll(m);
-            fixed[r].push(Range{pd, pd});
-            if (!splitCall)
-              fixedNoCall[r].push(Range{pd, pd});
-          }
+        if (!splitCall)
+          for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
+            for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1)
+              fixedNoCall[w * 64 + (u32)__builtin_ctzll(m)].push(Range{pd, pd});
       }
       for (u32 u : uses) {
         if (isVreg(u)) {
@@ -1355,11 +1364,12 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         return true;
     return false;
   };
+  bool callHit = calls.n && ix.intersectFrom(calls, callsCur) != NONE;
   i32 pick = -1;
   double budget = weight[x];
   for (u32 r : ord(c))
     if (cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
-        !(vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)) {
+        !(callHit && (callClobSet.has(r) || vecCall(c, r)))) {
       pick = (i32)r;
       budget = cost[r];
     }
@@ -1367,7 +1377,7 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
   // A split around calls competes with both spilling x and evicting
   // the cheapest occupants of a register preserved across the calls.
   if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL)) {
-    if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
+    if (f.level > 0 && !sp.temp[x] && callSites.n && callHit &&
         (sc.remat[x] || c != RC_VEC || T.vecSpills())) {
       u32 lo = 0, hi = callSites.n;
       while (lo < hi) {
@@ -1694,6 +1704,7 @@ void Allocator::linearScan() {
       };
       for (u32 y : active)
         blocks(y, 0);
+      u32 callHit = calls.n ? ix.intersectFrom(calls, callsCur) : NONE;
       for (u32 r : ord(c)) {
         if (!freeUntil[r])
           continue;
@@ -1703,10 +1714,8 @@ void Allocator::linearScan() {
             u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
             fx = p < fx ? p : fx;
           }
-        if (vecCall(c, r)) {
-          u32 p = ix.intersectFrom(calls, callsCur);
-          fx = p < fx ? p : fx;
-        }
+        if (callHit != NONE && (callClobSet.has(r) || vecCall(c, r)))
+          fx = callHit < fx ? callHit : fx;
         freeUntil[r] = fx;
       }
       for (u32 y : inactive) {
@@ -1753,7 +1762,8 @@ void Allocator::linearScan() {
             i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
                                                                        : -1;
             if (r >= 0 && inOrd[c].has((u32)r) && freeUntil[r] > end && allowed(x, (u32)r) &&
-                allowed(q, (u32)r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE))
+                allowed(q, (u32)r) && (!fixed[r].n || live[q].intersect(fixed[r]) == NONE) &&
+                (!calls.n || !allocCallerSaved.has((u32)r) || live[q].intersect(calls) == NONE))
               pick = r;
           }
         }
@@ -1806,6 +1816,8 @@ void Allocator::linearScan() {
               if (pick < 0)
                 pick = (i32)r;
               u32 fe = fixedCur[r] ? fixed[r][fixedCur[r] - 1].e : 0;
+              if (callsCur && allocCallerSaved.has(r) && calls[callsCur - 1].e > fe)
+                fe = calls[callsCur - 1].e;
               u32 u = fe > lastUse[r] ? fe : lastUse[r];
               // last read by the defining instruction itself: no anti dependence
               // (after the registers never used)
@@ -2023,7 +2035,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
     span.finish();
     callIn[l] = calls.intersect(span) != NONE;
     for (u32 r = 0; r < NPHYS; r++)
-      if (fixed[r].n && fixed[r].intersect(span) != NONE)
+      if ((fixed[r].n && fixed[r].intersect(span) != NONE) || (callIn[l] && allocCallerSaved.has(r)))
         add(c, r, HUGE_VAL);
     u32 h = L.body[l][0];
     for (u32 y = 0; y < nv; y++) {
@@ -3011,6 +3023,8 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // writes before reading it; redundant register-to-register copies go too
 static void redundantReloads(MFunc& f, Target& T, u32 first) {
   bool hasSpills = f.slots.n > first;
+  if (!hasSpills && !f.level)
+    return;
   Holds h(f, T);
   Vec<MInst>& out = rsc.out;
   Vec<u8>& over = rsc.over;
@@ -3127,18 +3141,27 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     }
   };
   Vec<u32>&uses = h.uses, &defs = h.defs;
-  struct ExitState {
-    i32 slot[NPHYS];
-    i16 copy[NPHYS];
-    u16 copyOp[NPHYS], active[NPHYS];
-    u8 copyAux[NPHYS], copyFull[NPHYS];
-    i64 copyImm[NPHYS];
-    u32 activeN;
+  struct ExitCopy {
+    i64 imm;
+    u16 reg, op;
+    i16 src;
+    u8 aux, full;
+  };
+  struct ExitSlot {
+    u16 reg;
+    i32 slot;
+  };
+  struct ExitSpan {
+    u32 copyOff = 0, copyLen = 0;
+    u32 slotOff = 0, slotLen = 0;
+    bool saved = false;
   };
   Vec<Vec<u32>> preds;
-  Vec<u32> order, exitIdx;
+  Vec<u32> order;
   Vec<u8> needExit;
-  Vec<ExitState> exits;
+  Vec<ExitSpan> exitAt;
+  Vec<ExitCopy> exitCopies;
+  Vec<ExitSlot> exitSlots;
   u32 nb = f.blocks.n;
   order.reserve(nb);
   if (nb > 1) {
@@ -3148,8 +3171,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     for (u32 b = 1; b < nb; b++)
       if (preds[b].n == 1 && preds[b][0] != b)
         needExit[preds[b][0]] = 1;
-    exitIdx.resize(nb);
-    exitIdx.fill(NONE);
+    exitAt.resize(nb);
     Vec<u8> vis;
     vis.resize(nb);
     vis.fill(0);
@@ -3185,20 +3207,21 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   auto saveExit = [&](u32 b) {
     if (!needExit.n || !needExit[b])
       return;
-    ExitState& es = exits.add();
-    if (hasSpills)
-      memcpy(es.slot, h.slot, sizeof(es.slot));
-    es.activeN = activeN;
+    ExitSpan& es = exitAt[b];
+    es.saved = true;
+    es.copyOff = exitCopies.n;
+    es.copyLen = activeN;
     for (u32 i = 0; i < activeN; i++) {
       u16 a = active[i];
-      es.active[i] = a;
-      es.copy[a] = copy[a];
-      es.copyOp[a] = copyOp[a];
-      es.copyAux[a] = copyAux[a];
-      es.copyFull[a] = copyFull[a];
-      es.copyImm[a] = copyImm[a];
+      exitCopies.push(ExitCopy{copyImm[a], a, copyOp[a], copy[a], copyAux[a], copyFull[a]});
     }
-    exitIdx[b] = exits.n - 1;
+    if (hasSpills) {
+      es.slotOff = exitSlots.n;
+      for (u32 r = 0; r < NPHYS; r++)
+        if (h.slot[r] >= 0)
+          exitSlots.push(ExitSlot{(u16)r, h.slot[r]});
+      es.slotLen = exitSlots.n - es.slotOff;
+    }
   };
   auto sweepDead = [&](Vec<MInst>& v, bool spills) {
     if (spills)
@@ -3253,20 +3276,26 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   for (u32 bi : order) {
     MBlock& mb = f.blocks[bi];
     u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi ? preds[bi][0] : NONE;
-    if (pred != NONE && exitIdx[pred] != NONE) {
-      const ExitState& es = exits[exitIdx[pred]];
-      if (hasSpills)
-        memcpy(h.slot, es.slot, sizeof(h.slot));
+    if (pred != NONE && exitAt[pred].saved) {
+      const ExitSpan& es = exitAt[pred];
+      if (hasSpills) {
+        h.reset();
+        for (u32 i = 0; i < es.slotLen; i++) {
+          const ExitSlot& s = exitSlots[es.slotOff + i];
+          h.slot[s.reg] = s.slot;
+        }
+      }
       resetCopy();
-      activeN = es.activeN;
+      activeN = es.copyLen;
       for (u32 i = 0; i < activeN; i++) {
-        u16 a = es.active[i];
+        const ExitCopy& c = exitCopies[es.copyOff + i];
+        u16 a = c.reg;
         active[i] = a;
-        copy[a] = es.copy[a];
-        copyOp[a] = es.copyOp[a];
-        copyAux[a] = es.copyAux[a];
-        copyFull[a] = es.copyFull[a];
-        copyImm[a] = es.copyImm[a];
+        copy[a] = c.src;
+        copyOp[a] = c.op;
+        copyAux[a] = c.aux;
+        copyFull[a] = c.full;
+        copyImm[a] = c.imm;
       }
     } else {
       resetCopy();

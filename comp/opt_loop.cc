@@ -322,13 +322,15 @@ Inst* Opt::clone(Inst* i, Block* b) {
   c->vol = i->vol;
   c->ptr = i->ptr;
   c->tc = i->tc;
-  c->imm = i->imm;
   c->aux = i->aux;
   c->loc = i->loc;
   c->id = f->nextId++;
   c->bb = b;
-  for (u32 t = 0; t < countof(c->tgt); t++)
-    c->tgt[t] = i->tgt[t];
+  if (hasTgt(i->op))
+    for (u32 t = 0; t < countof(c->tgt); t++)
+      c->tgt[t] = i->tgt[t];
+  else
+    c->imm = i->imm;
   b->insts.push(c);
   return c;
 }
@@ -971,7 +973,6 @@ bool Opt::unroll(Block* H) {
           c = clone(i, nb);
           for (Inst* a : i->args)
             addArg(c, mapped(a));
-          c->tgt[0] = c->tgt[1] = nullptr;
         }
         map[i->id] = c;
         if (slotOf[i->id] >= 0)
@@ -3126,9 +3127,10 @@ void Opt::cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Bl
         Inst* y = map[x->id];
         for (Inst* a : x->args)
           addArg(y, mapped(a));
-        for (u32 t = 0; t < countof(y->tgt); t++)
-          if (y->tgt[t] && copyOf(y->tgt[t]))
-            y->tgt[t] = copyOf(y->tgt[t]);
+        if (hasTgt(y->op))
+          for (u32 t = 0; t < countof(y->tgt); t++)
+            if (y->tgt[t] && copyOf(y->tgt[t]))
+              y->tgt[t] = copyOf(y->tgt[t]);
       }
     for (u32 k = 0; k < b->preds.n; k++)
       c->preds.push(b == H && k == pk ? P2 : copyOf(b->preds[k]));

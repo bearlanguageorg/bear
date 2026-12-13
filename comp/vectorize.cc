@@ -5322,20 +5322,30 @@ bool vectorize(IRModule& m, IRFunc* f) {
       heads.push(b);
   if (!heads.n)
     return false;
-  Vec<u32> vis;
+  Vec<u32> vis, headIdx;
   Vec<Block*> stk;
+  Vec<u8> nested;
   u32 visGen = 0;
-  auto isNested = [&](Block* h) {
-    if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
-      return false;
+  nested.resize(heads.n);
+  auto computeNested = [&]() {
+    nested.fill(0);
+    if (heads.n < 2)
+      return;
     if (vis.n < f->blocks.n) {
       u32 old = vis.n;
       vis.resize(f->blocks.n);
       for (u32 i = old; i < vis.n; i++)
         vis[i] = 0;
     }
+    headIdx.resize(f->blocks.n);
+    headIdx.fill(~0u);
+    for (u32 hi = 0; hi < heads.n; hi++) {
+      Block* h = heads[hi];
+      if (h->id < headIdx.n && h->id < f->domOrder.n && f->domOrder[h->id] >= 0)
+        headIdx[h->id] = hi;
+    }
     for (Block* o : heads) {
-      if (o == h || o->id >= f->domOrder.n || f->domOrder[o->id] < 0 || !irDominates(f->domIdom, o, h))
+      if (o->id >= f->domOrder.n || f->domOrder[o->id] < 0)
         continue;
       u32 gen = ++visGen;
       stk.clear();
@@ -5348,8 +5358,8 @@ bool vectorize(IRModule& m, IRFunc* f) {
       while (stk.n) {
         Block* x = stk.back();
         stk.pop();
-        if (x == h)
-          return true;
+        if (x->id < headIdx.n && headIdx[x->id] != ~0u && !nested[headIdx[x->id]] && irDominates(f->domIdom, o, x))
+          nested[headIdx[x->id]] = 1;
         for (Block* p : x->preds)
           if (p->id < vis.n && vis[p->id] != gen) {
             vis[p->id] = gen;
@@ -5357,28 +5367,31 @@ bool vectorize(IRModule& m, IRFunc* f) {
           }
       }
     }
-    return false;
   };
-  bool any = false;
-  for (Block* h : heads) {
-    if (any) {
+  computeNested();
+  bool any = false, dirty = false;
+  for (u32 hi = 0; hi < heads.n; hi++) {
+    Block* h = heads[hi];
+    if (dirty) {
       ensureDominators(f);
-      if (!hasBackEdge(h))
-        continue;
+      computeNested();
+      dirty = false;
     }
-    bool nest = isNested(h);
+    if (any && !hasBackEdge(h))
+      continue;
+    bool nest = nested[hi] != 0;
     Vectorizer v(m, f);
     v.nested = nest;
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
-      any = true;
+      any = dirty = true;
       continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
     Rerolled r;
     if (!reroll(m, f, h, r))
       continue;
-    any = true;
+    any = dirty = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
     w.nested = nest;

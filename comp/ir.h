@@ -265,6 +265,8 @@ enum TypeClass : u8 { TC_ANY = 0,
 
 struct Block;
 
+inline bool hasTgt(Op op) { return op == Op::Br || op == Op::CondBr || op == Op::CountBr; }
+
 struct Inst {
   Op op;
   u8 ty = IT_W;
@@ -277,19 +279,19 @@ struct Inst {
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
-  i64 imm = 0;
   Block* bb = nullptr;
   SmallVec<Inst*, 2> args;
-  SmallVec<Inst*, 2> users;
-  u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
-  Loc loc;      // source statement, for debug line tables
   union {
     Block* tgt[2] = {nullptr, nullptr};
+    i64 imm;
     Inst* fwd;  // replacement of a removed phi (never a terminator)
   };
+  SmallVec<Inst*, 1> users;
+  u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
+  Loc loc;      // source statement, for debug line tables
 };
 static_assert(offsetof(Inst, args) + sizeof(Inst::args) <= 64, "Inst hot fields exceed 1 cache line");
-static_assert(sizeof(Inst) == 128, "Inst size");
+static_assert(sizeof(Inst) <= 112, "Inst size");
 inline bool hasRealUser(const Inst* i) {
   for (const Inst* u : i->users)
     if (!u->dead && u->op != Op::DbgValue)
@@ -306,14 +308,19 @@ struct Block {
   // SSA construction state
   bool sealed = false;
   bool reachable = false;
-  bool rem = false;    // a remainder loop's block (vector, unrolled loops): not unrolled
-  Vec<double> weight;  // -O1 layout: each successor edge's estimated frequency
+  bool rem = false;  // a remainder loop's block (vector, unrolled loops): not unrolled
   Inst* term() {
     if (!insts.n)
       return nullptr;
     Op o = insts.back()->op;
     return o == Op::Br || o == Op::CondBr || o == Op::Ret || o == Op::Switch || o == Op::JumpTable || o == Op::CountBr ? insts.back() : nullptr;
   }
+};
+static_assert(sizeof(Block) <= 64, "Block size");
+
+struct BlockWeight {
+  Block* b;
+  u32 off, len;
 };
 
 // debug descriptions from the frontend, only with -g
@@ -452,6 +459,9 @@ struct IRFunc {
   Vec<i32> domOrder, domIdom;
   u64 domEpoch = 0;
   u32 domBlocks = 0;
+  // -O1 layout: each block's successor edge frequencies (flat in edgeWeights)
+  Vec<BlockWeight> blockWeights;
+  Vec<double> edgeWeights;
   bool inlineHint = false;
   bool exported = false;  // pub (and main): a global symbol, a root of objects
   bool cConv = false;     // 'fn cdecl': the C convention where the default is another

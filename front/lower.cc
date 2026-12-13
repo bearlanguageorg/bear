@@ -583,7 +583,7 @@ struct Lower {
 
   // --- SSA construction ---
   static Inst* res(Inst* v) {
-    while (v->fwd)
+    while (v->op == Op::Phi && v->fwd)
       v = v->fwd;
     return v;
   }

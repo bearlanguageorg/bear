@@ -4,7 +4,7 @@
 #include "fold.h"
 
 template <class T>
-static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
+static inline void trimVec(Vec<T>& v, u32 maxBytes = 65536) {
   if ((size_t)v.cap * sizeof(T) > maxBytes)
     v.reset();
 }
@@ -490,11 +490,12 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
   for (u32 k : ks) {
     Block* p = b->preds[k];
     Inst* t = p->term();
-    for (u32 q = 0; q < countof(t->tgt); q++)
-      if (t->tgt[q] == b) {
-        t->tgt[q] = d;
-        break;
-      }
+    if (hasTgt(t->op))
+      for (u32 q = 0; q < countof(t->tgt); q++)
+        if (t->tgt[q] == b) {
+          t->tgt[q] = d;
+          break;
+        }
     for (Block*& s : p->succs)
       if (s == b) {
         s = d;
@@ -629,7 +630,7 @@ void irCleanup(IRFunc* f) {
   }
 
   // phis made trivial by removed predecessors
-  if (f->blocks.n > 1) {
+  if (!cfgSame && f->blocks.n > 1) {
     static Vec<Block*> phiBlocks;
     phiBlocks.clear();
     bool phiChanged = false;
@@ -689,8 +690,9 @@ void irCleanup(IRFunc* f) {
   u32 wlN = 0;
   static Vec<u8> live;
   static u8 liveMark = 0;
-  if (++liveMark == 0) {
-    liveMark = 1;
+  liveMark += 2;
+  if (liveMark == 0) {
+    liveMark = 2;
     if (live.n)
       memset(live.p, 0, live.n);
   }
@@ -841,7 +843,20 @@ void irCleanup(IRFunc* f) {
   }
 
   // kill dead values (marking their debug markers unavailable), compact and renumber
-  bool changed = false, needRenumber = false;
+  static Vec<Inst*> dirtyUsers;
+  dirtyUsers.clear();
+  auto detachUser = [&](Inst* a, Inst* u) {
+    if (a->users.n > 16) {
+      if (isMemOrAddrOp(u->op) || a->op == Op::Slot || a->op == Op::Global)
+        memEpoch++;
+      if (liveP[a->id] == mark) {
+        liveP[a->id] = mark | 1;
+        dirtyUsers.push(a);
+      }
+    } else
+      removeUser(a, u);
+  };
+  bool needRenumber = false;
   u32 bid = 0, id = 0;
   for (Block* b : f->blocks) {
     if (!cfgSame)
@@ -854,24 +869,22 @@ void irCleanup(IRFunc* f) {
         i->args.reset();
         if (!i->users.n)
           i->users.reset();
-        changed = true;
         continue;
       }
-      if (liveP[i->id] != mark && i->op != Op::DbgValue) {
+      if ((liveP[i->id] & ~1u) != mark && i->op != Op::DbgValue) {
         for (Inst* u : i->users)
           if (u->op == Op::DbgValue) {
             for (Inst* a : u->args)
-              if (a != i && !a->dead && liveP[a->id] == mark)
-                removeUser(a, u);
+              if (a != i && !a->dead && (liveP[a->id] & ~1u) == mark)
+                detachUser(a, u);
             u->args.reset();
           }
         i->users.reset();
         for (Inst* a : i->args)
-          if (!a->dead && liveP[a->id] == mark)
-            removeUser(a, i);
+          if (!a->dead && (liveP[a->id] & ~1u) == mark)
+            detachUser(a, i);
         i->args.reset();
         i->dead = true;
-        changed = true;
         continue;
       }
       if (i->id != id)
@@ -881,26 +894,39 @@ void irCleanup(IRFunc* f) {
     }
     b->insts.n = k;
   }
-  if (needRenumber) {
-    id = 0;
-    for (Block* b : f->blocks) {
-      Inst** ip = b->insts.p;
-      u32 ni = b->insts.n;
-      for (u32 idx = 0; idx < ni; idx++) {
-        Inst* i = ip[idx];
-        if (i->id != id) {
-          i->id = id;
-          changed = true;
+  for (Inst* a : dirtyUsers) {
+    u32 w = 0;
+    for (u32 k = 0; k < a->users.n; k++) {
+      Inst* u = a->users[k];
+      if (!u->dead && !(u->op == Op::DbgValue && !u->args.n))
+        a->users[w++] = u;
+    }
+    a->users.n = w;
+  }
+  trimVec(dirtyUsers, 65536);
+  bool renumbered = false;
+  if (f->nextId > id + 64) {
+    if (needRenumber) {
+      u32 nid = 0;
+      for (Block* b : f->blocks) {
+        Inst** ip = b->insts.p;
+        u32 ni = b->insts.n;
+        for (u32 idx = 0; idx < ni; idx++) {
+          Inst* i = ip[idx];
+          if (i->id != nid) {
+            i->id = nid;
+            renumbered = true;
+          }
+          nid++;
         }
-        id++;
       }
     }
+    if (f->nextId != id) {
+      f->nextId = id;
+      renumbered = true;
+    }
   }
-  if (f->nextId != id) {
-    f->nextId = id;
-    changed = true;
-  }
-  if (changed)
+  if (renumbered)
     irEpoch++;
   f->cleanEpoch = irEpoch;
   f->cleanCfgEpoch = f->cfgEpoch;
@@ -1486,11 +1512,12 @@ void moveEdge(IRFunc* f, Block* p, Block* from, Block* to) {
       break;
     }
   if (Inst* t = p->term())
-    for (u32 q = 0; q < countof(t->tgt); q++)
-      if (t->tgt[q] == from) {
-        t->tgt[q] = to;
-        break;
-      }
+    if (hasTgt(t->op))
+      for (u32 q = 0; q < countof(t->tgt); q++)
+        if (t->tgt[q] == from) {
+          t->tgt[q] = to;
+          break;
+        }
   to->preds.push(p);
 }
 

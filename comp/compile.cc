@@ -471,8 +471,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     if (!loadOnce(m, path))
       fatal("cannot open '%s'", path);
   loadImports(m, opt, T.name);
-  for (Vec<Token>& t : srcToks)
+  for (Vec<Token>& t : srcToks) {
     parseTokens(t, m);
+    t.reset();
+  }
   srcToks.reset();
   srcIds.reset();
   srcFromLib.reset();
@@ -585,6 +587,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     f->rpo.reset();
     f->domOrder.reset();
     f->domIdom.reset();
+    f->blockWeights.reset();
+    f->edgeWeights.reset();
     f->A.reset();
   };
   if (!opt.dumpIr) {

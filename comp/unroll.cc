@@ -290,11 +290,13 @@ struct Unroller {
     c->vol = i->vol;
     c->ptr = i->ptr;
     c->tc = i->tc;
-    c->imm = i->imm;
     c->aux = i->aux;
     c->loc = i->loc;
-    c->tgt[0] = i->tgt[0];
-    c->tgt[1] = i->tgt[1];
+    if (hasTgt(i->op)) {
+      c->tgt[0] = i->tgt[0];
+      c->tgt[1] = i->tgt[1];
+    } else
+      c->imm = i->imm;
     return c;
   }
   Block* block(u32& at) {
@@ -582,9 +584,10 @@ struct Unroller {
           Inst* c = map[x->id];
           for (Inst* a : x->args)
             addArg(c, mapped(a));
-          for (u32 t = 0; t < countof(c->tgt); t++)
-            if (c->tgt[t])
-              c->tgt[t] = cb[idx[c->tgt[t]->id]];
+          if (hasTgt(c->op))
+            for (u32 t = 0; t < countof(c->tgt); t++)
+              if (c->tgt[t])
+                c->tgt[t] = cb[idx[c->tgt[t]->id]];
         }
         if (o != H)
           for (Block* p : o->preds)
@@ -808,9 +811,10 @@ struct Unroller {
           Inst* c = map[x->id];
           for (Inst* a : x->args)
             addArg(c, mapped(a));
-          for (u32 t = 0; t < countof(c->tgt); t++)
-            if (c->tgt[t])
-              c->tgt[t] = cb[idx[c->tgt[t]->id]];
+          if (hasTgt(c->op))
+            for (u32 t = 0; t < countof(c->tgt); t++)
+              if (c->tgt[t])
+                c->tgt[t] = cb[idx[c->tgt[t]->id]];
         }
         if (o != H)
           for (Block* p : o->preds)

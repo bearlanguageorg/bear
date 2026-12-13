@@ -1727,6 +1727,16 @@ void ISel::run() {
       fmaOperands(b);
   Vec<u8> tailEnd;
   bool anyTail = false;
+  Vec<u32> weightIdx;
+  if (f.blockWeights.n) {
+    weightIdx.resize(f.blocks.n);
+    weightIdx.fill(~0u);
+    for (u32 k = 0; k < f.blockWeights.n; k++) {
+      Block* wb = f.blockWeights[k].b;
+      if (wb->id < f.blocks.n && f.blocks[wb->id] == wb)
+        weightIdx[wb->id] = k;
+    }
+  }
   for (Block* b : f.blocks) {
     cb = &mf.blocks[b->id];
     flagsCond = nullptr;
@@ -1841,9 +1851,12 @@ void ISel::run() {
     for (Block* s : b->succs)
       if (!tail)
         cb->succs.push(s->id);
-    if (b->weight.n == b->succs.n && !tail)
-      for (double w : b->weight)
-        cb->weight.push(w);
+    if (!tail && weightIdx.n && weightIdx[b->id] != ~0u) {
+      const BlockWeight& bw = f.blockWeights[weightIdx[b->id]];
+      if (bw.len == b->succs.n)
+        for (u32 k = 0; k < bw.len; k++)
+          cb->weight.push(f.edgeWeights[bw.off + k]);
+    }
     cb->rem = b->rem;
   }
   // a return block that only sibling calls reached is left empty

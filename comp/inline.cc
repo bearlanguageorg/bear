@@ -341,14 +341,17 @@ struct Inliner {
         c->vol = i->vol;
         c->ptr = i->ptr;
         c->tc = i->tc;
-        c->imm = i->imm;
         c->aux = i->aux;
-        if (i->op == Op::Slot || i->op == Op::SlotEnd)
-          c->imm += slotBase;
-        if (i->op == Op::DbgValue)
-          c->imm += varBase;
-        for (u32 t = 0; t < countof(c->tgt); t++)
-          c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+        if (hasTgt(i->op)) {
+          for (u32 t = 0; t < countof(c->tgt); t++)
+            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+        } else {
+          c->imm = i->imm;
+          if (i->op == Op::Slot || i->op == Op::SlotEnd)
+            c->imm += slotBase;
+          if (i->op == Op::DbgValue)
+            c->imm += varBase;
+        }
         im[i->id] = c;
         nb->insts.push(c);
       }
@@ -635,18 +638,21 @@ struct Inliner {
           c->vol = i->vol;
           c->ptr = i->ptr;
           c->tc = i->tc;
-          c->imm = i->imm;
           c->aux = i->aux;
-          // specialize recursive self-calls that forward the same function-pointer args
-          if (i->op == Op::Call && (u32)i->imm == g->index) {
-            bool same = true;
-            for (auto& kv : spec)
-              same &= kv.first < i->args.n && i->args[kv.first]->op == Op::Arg && (u32)i->args[kv.first]->imm == kv.first;
-            if (same)
-              c->imm = nf->index;
+          if (hasTgt(i->op)) {
+            for (u32 t = 0; t < countof(c->tgt); t++)
+              c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+          } else {
+            c->imm = i->imm;
+            // specialize recursive self-calls that forward the same function-pointer args
+            if (i->op == Op::Call && (u32)i->imm == g->index) {
+              bool same = true;
+              for (auto& kv : spec)
+                same &= kv.first < i->args.n && i->args[kv.first]->op == Op::Arg && (u32)i->args[kv.first]->imm == kv.first;
+              if (same)
+                c->imm = nf->index;
+            }
           }
-          for (u32 t = 0; t < countof(c->tgt); t++)
-            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
         }
         im[i->id] = c;
         nb->insts.push(c);
@@ -986,10 +992,12 @@ struct Inliner {
           c->vol = i->vol;
           c->ptr = i->ptr;
           c->tc = i->tc;
-          c->imm = i->imm;
           c->aux = i->aux;
-          for (u32 t = 0; t < countof(c->tgt); t++)
-            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+          if (hasTgt(i->op))
+            for (u32 t = 0; t < countof(c->tgt); t++)
+              c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+          else
+            c->imm = i->imm;
           im[i->id] = c;
           nb->insts.push(c);
         }
