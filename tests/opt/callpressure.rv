@@ -1,0 +1,37 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Seven integers live across a rare call, six callee-saved registers.
+// Save an accumulator at the call instead of spilling the input pointer.
+// ir-target: x86-64
+// asm-not: st64	rsp, rdi
+// asm: callr
+// exit: 0
+
+pub fn isize accumulate(*isize a, isize n, fn (isize) cb) {
+    isize s = 0, t = 0, u = 0;
+    for (isize i = 0; i < n; i += 1) {
+        isize v = a[i];
+        s += v;
+        t ^= v;
+        u += v * i;
+        if ((i & 63) == 63)
+            cb(i);
+    }
+    s + t + u
+}
+
+fn isize(*isize, isize, fn (isize)) compute = accumulate;
+isize hits;
+
+fn visit(isize i) {
+    hits += i;
+}
+
+fn isize main() {
+    const isize N = 128;
+    [N]isize a;
+    for (isize i = 0; i < N; i += 1)
+        a[i] = i;
+    isize result = compute(&a[0], N, visit);
+    if (result == 699008 && hits == 190) 0 else 1
+}

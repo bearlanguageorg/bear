@@ -1658,6 +1658,8 @@ struct PpcEmitter : Emitter {
       break;
     }
     case SC:
+      // Keep the number out of r0 until after spills using r0 for offsets.
+      b32(xform(d, R0, d, 444));  // mr r0, d
       b32(0x44000002);
       if (!krnl) {
         bc(CR_SO, 8);  // bns: errors return -errno like on other targets

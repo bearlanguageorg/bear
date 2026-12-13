@@ -31,18 +31,11 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
 - **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, …).
 
-The vectorizer can process both arms of a counted loop after the optimizer
-moves an invariant branch outside it. Early and late loop unswitching
-share one code growth budget.
-Loop promotion keeps full-width vector accumulators in registers across
-branches when they occupy a private stack slot.
-For accesses to adjacent array rows, the vectorizer uses the loop bounds
-to prove that the rows do not overlap.
-On x86-64 and AArch64 NEON, descending unit-stride accesses reverse
-the lanes of full vectors and leave the tail to the scalar loop.
-These targets also convert clamped floats to signed integers in SIMD
-lanes and can apply a rounding correction to negative results before
-extracting the low 16 bits in the original store order.
+The vectorizer handles unswitched counted loops, private vector accumulators
+across loop branches, adjacent array-row disjointness, descending unit-stride
+accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
+Under register pressure, linear scan compares saving a value around calls with
+spilling or evicting other live values.
 
 ## Targets
 

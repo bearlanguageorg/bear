@@ -1053,15 +1053,15 @@ struct Sel : ISel {
     }
   }
 
-  // r0 also serves as temporary for large offsets, so it is written last
   void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
       put(mMV(R3 + k - 1, av[k]));
-    put(mMV(R0, av[0]));
     MInst c = mP(SC);
+    c.nu = 1;
+    c.r[0] = av[0];
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))

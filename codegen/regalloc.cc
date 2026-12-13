@@ -1274,204 +1274,133 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
           if (ix.intersectFrom(live[y], liveCur[y]) != NONE)
             inactHit.push(y);
         }
-        // evict the cheapest register's intervals, or spill x
+        // Charge each register for all overlapping intervals it would evict.
         for (u32 r : ord(c))
-          cost[r] = !allowed(x, r) || (fixed[r].n && ix.intersectFrom(fixed[r], fixedCur[r]) != NONE) ||
-                            (vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)
-                        ? -1
-                        : 0;
-        // not evicted across classes: storage another class holds stays
-        for (u32 r : ord(c))
-          for (u32 a : ri.alias[r])
-            if (fixed[a].n && ix.intersectFrom(fixed[a], fixedCur[a]) != NONE)
+          cost[r] = allowed(x, r) ? 0 : -1;
+        auto charge = [&](u32 y) {
+          u32 r = (u32)assign[y];
+          if (f.vclass[y] == c) {
+            if (cost[r] >= 0)
+              cost[r] += effWeight[y];
+          } else {
+            if (inOrd[c].has(r))
               cost[r] = -1;
-        auto held = [&](u32 y) {
-          if (inOrd[c].has(assign[y]))
-            cost[assign[y]] = -1;
-          for (u32 a : ri.alias[assign[y]])
-            cost[a] = -1;
+            for (u32 a : ri.alias[r])
+              cost[a] = -1;
+          }
         };
         for (u32 y : active)
-          if (f.vclass[y] != c)
-            held(y);
+          charge(y);
         for (u32 y : inactHit)
-          if (f.vclass[y] != c)
-            held(y);
-        for (u32 y : active)
-          if (f.vclass[y] == c && cost[assign[y]] >= 0)
-            cost[assign[y]] += effWeight[y];
-        for (u32 y : inactHit)
-          if (f.vclass[y] == c && cost[assign[y]] >= 0)
-            cost[assign[y]] += effWeight[y];
-        i32 best = -1;
+          charge(y);
+
+        auto conflict = [&](u32 r, Ranges* ranges, u32* cur) {
+          if (ranges[r].n && ix.intersectFrom(ranges[r], cur[r]) != NONE)
+            return true;
+          for (u32 a : ri.alias[r])
+            if (ranges[a].n && ix.intersectFrom(ranges[a], cur[a]) != NONE)
+              return true;
+          return false;
+        };
+        double budget = weight[x];
         for (u32 r : ord(c))
-          if (cost[r] >= 0 && (best < 0 || cost[r] < cost[best]))
-            best = (i32)r;
-        if (best < 0 || cost[best] >= weight[x]) {
-          // live-range splitting around occasional/cold calls: keep x in a
-          // caller-saved register and save/reload it only around crossed calls
-          // when that is cheaper than spilling x at every use and def
-          i32 csPick = -1;
-          double csNetWeight = 0;
-          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
-              (remat[x] || c != RC_VEC || T.vecSpills())) {
-            u32 lo = 0, hi = callSites.n;
-            while (lo < hi) {
-              u32 mid = (lo + hi) / 2;
-              if (callSites[mid].pd < pos)
-                lo = mid + 1;
-              else
-                hi = mid;
+          if (cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
+              !(vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)) {
+            pick = (i32)r;
+            budget = cost[r];
+          }
+
+        // A split around calls competes with both spilling x and evicting
+        // the cheapest occupants of a register preserved across the calls.
+        if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL) && f.level > 0 && !sp.temp[x] && callSites.n &&
+            ix.intersectFrom(calls, callsCur) != NONE && (remat[x] || c != RC_VEC || T.vecSpills())) {
+          u32 lo = 0, hi = callSites.n;
+          while (lo < hi) {
+            u32 mid = (lo + hi) / 2;
+            if (callSites[mid].pd < pos)
+              lo = mid + 1;
+            else
+              hi = mid;
+          }
+          double callFreq = 0;
+          u32 nCrossed = 0;
+          for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
+            if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
+              callFreq += callSites[k].freq;
+              nCrossed++;
             }
-            double callFreq = 0;
-            u32 nCrossed = 0;
-            for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
-              if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
-                callFreq += callSites[k].freq;
-                nCrossed++;
-              }
-            double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
-            double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
-            if (nCrossed && spillCost > 0 && callCost < spillCost) {
-              auto fixedConflict = [&](u32 r) {
-                if (fixedNoCall[r].n && ix.intersectFrom(fixedNoCall[r], fixedNoCallCur[r]) != NONE)
-                  return true;
-                for (u32 a : ri.alias[r])
-                  if (fixedNoCall[a].n && ix.intersectFrom(fixedNoCall[a], fixedNoCallCur[a]) != NONE)
-                    return true;
-                return false;
-              };
-              u8 freeNoCall[NPHYS] = {}, ncOk[NPHYS] = {};
-              for (u32 r : ord(c)) {
-                ncOk[r] = allowed(x, r) && !fixedConflict(r);
-                freeNoCall[r] = ncOk[r];
-              }
-              auto blockNC = [&](u32 y) {
-                if (inOrd[c].has(assign[y]))
-                  freeNoCall[assign[y]] = 0;
-                for (u32 a : ri.alias[assign[y]])
-                  freeNoCall[a] = 0;
-              };
-              for (u32 y : active)
-                blockNC(y);
-              for (u32 y : inactHit)
-                blockNC(y);
-              // prefer copy partners so loop phis and return values coalesce
-              auto tryHintNC = [&](u32 p) {
-                i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
-                                                                        : -1;
-                if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall[r])
-                  csPick = r;
-              };
-              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
-                tryHintNC(hints[h]);
-              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
-                u32 p = hints[h];
-                if (isVreg(p) && assign[p - VREG0] < 0) {
-                  u32 q = p - VREG0;
-                  for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
-                    u32 p2 = hints[g];
-                    i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
-                                                                               : -1;
-                    if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall[r] && allowed(q, (u32)r) &&
-                        (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
-                      csPick = r;
-                  }
-                }
-              }
-              for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
-                for (u32 r : ord(c))
-                  if (freeNoCall[r] && (pass || !inSub(r))) {
-                    csPick = (i32)r;
-                    break;
-                  }
-              csNetWeight = weight[x] == HUGE_VAL ? HUGE_VAL : weight[x] * (1.0 - callCost / spillCost);
-              if (csPick < 0) {
-                // try evicting cheaper intervals from a caller-saved register
-                for (u32 r : ord(c))
-                  cost[r] = ncOk[r] ? 0 : -1;
-                for (u32 y : active)
-                  if (f.vclass[y] != c)
-                    held(y);
-                for (u32 y : inactHit)
-                  if (f.vclass[y] != c)
-                    held(y);
-                for (u32 y : active)
-                  if (f.vclass[y] == c && cost[assign[y]] >= 0)
-                    cost[assign[y]] += effWeight[y];
-                for (u32 y : inactHit)
-                  if (f.vclass[y] == c && cost[assign[y]] >= 0)
-                    cost[assign[y]] += effWeight[y];
-                i32 csBest = -1;
-                for (u32 r : ord(c))
-                  if (cost[r] >= 0 && (csBest < 0 || cost[r] < cost[csBest]))
-                    csBest = (i32)r;
-                if (csBest >= 0 && cost[csBest] < csNetWeight) {
-                  for (u32 k = 0; k < active.n;) {
-                    u32 y = active[k];
-                    if (assign[y] == csBest) {
-                      assign[y] = -1;
-                      callSplit[y] = 0;
-                      spillTo(y);
-                      active[k] = active.back();
-                      active.pop();
-                    } else
-                      k++;
-                  }
-                  for (u32 k = 0; k < inactive.n;) {
-                    u32 y = inactive[k];
-                    if (assign[y] == csBest && ix.intersectFrom(live[y], liveCur[y]) != NONE) {
-                      assign[y] = -1;
-                      callSplit[y] = 0;
-                      spillTo(y);
-                      inactive[k] = inactive.back();
-                      inactive.pop();
-                    } else
-                      k++;
-                  }
-                  csPick = csBest;
+          double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
+          double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
+          if (nCrossed && callCost < spillCost) {
+            double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
+            i32 csPick = -1, csBest = -1;
+            double limit = budget - saveCost;
+            RegSet freeNoCall;
+            for (u32 r : ord(c)) {
+              if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
+                continue;
+              if (cost[r] == 0)
+                freeNoCall.set(r);
+              if (csBest < 0 || cost[r] < cost[csBest])
+                csBest = (i32)r;
+            }
+            // prefer copy partners so loop phis and return values coalesce
+            auto tryHintNC = [&](u32 p) {
+              i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                      : -1;
+              if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r))
+                csPick = r;
+            };
+            for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
+              tryHintNC(hints[h]);
+            for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
+              u32 p = hints[h];
+              if (isVreg(p) && assign[p - VREG0] < 0) {
+                u32 q = p - VREG0;
+                for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
+                  u32 p2 = hints[g];
+                  i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
+                                                                             : -1;
+                  if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r) && allowed(q, (u32)r) &&
+                      (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
+                    csPick = r;
                 }
               }
             }
+            for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
+              for (u32 r : ord(c))
+                if (freeNoCall.has(r) && (pass || !inSub(r))) {
+                  csPick = (i32)r;
+                  break;
+                }
+            if (csPick < 0)
+              csPick = csBest;
+            if (csPick >= 0) {
+              pick = csPick;
+              callSplit[x] = 1;
+              effWeight[x] = weight[x] - saveCost;
+            }
           }
-          if (csPick < 0) {
-            spillTo(x);
-            continue;
-          }
-          bool needSplit = ri.callerSaved.has((u32)csPick) || vecCall(c, (u32)csPick);
-          for (u32 a : ri.alias[csPick])
-            needSplit |= ri.callerSaved.has(a);
-          if (needSplit) {
-            callSplit[x] = 1;
-            effWeight[x] = csNetWeight;
-          }
-          pick = csPick;
-        } else {
-          for (u32 k = 0; k < active.n;) {
-            u32 y = active[k];
-            if (assign[y] == best) {
+        }
+        if (pick < 0) {
+          spillTo(x);
+          continue;
+        }
+        auto evict = [&](Vec<u32>& set, bool activeNow) {
+          for (u32 k = 0; k < set.n;) {
+            u32 y = set[k];
+            if (assign[y] == pick && (activeNow || ix.intersectFrom(live[y], liveCur[y]) != NONE)) {
               assign[y] = -1;
               callSplit[y] = 0;
               spillTo(y);
-              active[k] = active.back();
-              active.pop();
+              set[k] = set.back();
+              set.pop();
             } else
               k++;
           }
-          for (u32 k = 0; k < inactive.n;) {
-            u32 y = inactive[k];
-            if (assign[y] == best && ix.intersectFrom(live[y], liveCur[y]) != NONE) {
-              assign[y] = -1;
-              callSplit[y] = 0;
-              spillTo(y);
-              inactive[k] = inactive.back();
-              inactive.pop();
-            } else {
-              k++;
-            }
-          }
-          pick = best;
-        }
+        };
+        evict(active, true);
+        evict(inactive, false);
       }
       assign[x] = pick;
       used.set((u32)pick);
