@@ -103,3 +103,19 @@ struct Emitter {
 };
 
 void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out);
+
+inline bool hasSchedRes(const Vec<u32>& v, u32 r) {
+  for (u32 x : v)
+    if (x == r)
+      return true;
+  return false;
+}
+
+// Post-RA backward intra-block compare-to-zero folding driver (ARM, PPC).
+struct CmpFold {
+  virtual bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) = 0;
+  virtual bool isBarrier(u16 op) = 0;
+  // returns 1 if folded (kills k), -1 to stop scanning, 0 to continue
+  virtual int tryFold(MBlock& mb, const Vec<u8>& kill, u32 j, u32 k, bool defsFlags) = 0;
+};
+void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);

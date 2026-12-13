@@ -771,96 +771,60 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
 
 void PPC::afterAlloc(MFunc& f) {
   const u32 CR0 = RES0, CA = RES0 + 2;
-  const u16 cmpOp = w32 ? CMPWI : CMPDI;
-  Vec<u32> uses, defs;
-  SchedInfo si;
-  auto hasRes = [](const Vec<u32>& v, u32 r) {
-    for (u32 x : v)
-      if (x == r)
-        return true;
-    return false;
-  };
-  auto isBranchOrCall = [](u16 op) {
-    return op == P_CALL || op == P_CALLR || op == SC || op == P_TAIL || op == P_RET || op == P_J || op == BC ||
-           op == P_JR;
-  };
-  for (MBlock& mb : f.blocks) {
-    Vec<u8> kill;
-    kill.resize(mb.insts.n);
-    kill.fill(0);
-    bool any = false;
-    for (u32 k = 0; k < mb.insts.n; k++) {
-      MInst& m = mb.insts[k];
-      if (m.op != cmpOp || m.imm != 0 || (m.flags & MF_DBG))
-        continue;
-      for (u32 j = k; j-- > 0;) {
-        MInst& p = mb.insts[j];
-        if (kill[j] || (p.flags & MF_DBG))
-          continue;
-        if (isBranchOrCall(p.op))
-          break;
-        si = SchedInfo{};
-        schedInfo(p, si);
-        if (hasRes(si.uses, CR0))
-          break;
-        if (p.op == ANDI && p.nd == 1 && p.r[0] == m.r[0] && !(p.flags & MF_FRAME)) {
-          kill[k] = 1;
-          any = true;
-          break;
+  struct Fold : CmpFold {
+    PPC& T;
+    u16 cmpOp;
+    SchedInfo si;
+    Fold(PPC& t, u16 c) : T(t), cmpOp(c) {}
+    bool isCmp(const MBlock& mb, u32 k, u32& r0, u32&) override {
+      const MInst& m = mb.insts[k];
+      if (m.op != cmpOp || m.imm != 0)
+        return false;
+      r0 = m.r[0];
+      return true;
+    }
+    bool isBarrier(u16 op) override {
+      return op == P_CALL || op == P_CALLR || op == SC || op == P_TAIL || op == P_RET || op == P_J || op == BC ||
+             op == P_JR;
+    }
+    int tryFold(MBlock& mb, const Vec<u8>& kill, u32 j, u32 k, bool defsFlags) override {
+      MInst& p = mb.insts[j];
+      const MInst& m = mb.insts[k];
+      if (p.op == ANDI && p.nd == 1 && p.r[0] == m.r[0] && !(p.flags & MF_FRAME))
+        return 1;
+      if (defsFlags)
+        return -1;
+      if (p.nd == 1 && p.r[0] == m.r[0] && !(p.flags & MF_FRAME)) {
+        if (ppcRecordable(p.op)) {
+          p.aux |= 1;
+          return 1;
         }
-        if (hasRes(si.defs, CR0))
-          break;
-        if (p.nd == 1 && p.r[0] == m.r[0] && !(p.flags & MF_FRAME)) {
-          if (ppcRecordable(p.op)) {
-            p.aux |= 1;
-            kill[k] = 1;
-            any = true;
-            break;
-          }
-          if (p.op == ADDI && p.r[1] != R0 && fits16(p.imm)) {
-            bool caDead = true;
-            for (u32 t = j + 1; t < mb.insts.n; t++) {
-              const MInst& u = mb.insts[t];
-              if (kill[t] || (u.flags & MF_DBG))
-                continue;
-              si = SchedInfo{};
-              schedInfo(u, si);
-              if (hasRes(si.uses, CA)) {
-                caDead = false;
-                break;
-              }
-              if (hasRes(si.defs, CA))
-                break;
-            }
-            if (caDead) {
-              p.op = ADDIC;
-              p.aux |= 1;
-              kill[k] = 1;
-              any = true;
+        if (p.op == ADDI && p.r[1] != R0 && fits16(p.imm)) {
+          bool caDead = true;
+          for (u32 t = j + 1; t < mb.insts.n; t++) {
+            const MInst& u = mb.insts[t];
+            if (kill[t] || (u.flags & MF_DBG))
+              continue;
+            si = SchedInfo{};
+            T.schedInfo(u, si);
+            if (hasSchedRes(si.uses, CA)) {
+              caDead = false;
               break;
             }
+            if (hasSchedRes(si.defs, CA))
+              break;
+          }
+          if (caDead) {
+            p.op = ADDIC;
+            p.aux |= 1;
+            return 1;
           }
         }
-        uses.clear();
-        defs.clear();
-        bool clob = false;
-        operands(p, uses, defs, clob);
-        bool hit = clob;
-        for (u32 d : defs)
-          if (d == m.r[0])
-            hit = true;
-        if (hit)
-          break;
       }
+      return 0;
     }
-    if (any) {
-      u32 w = 0;
-      for (u32 k = 0; k < mb.insts.n; k++)
-        if (!kill[k])
-          mb.insts[w++] = mb.insts[k];
-      mb.insts.n = w;
-    }
-  }
+  } cf(*this, w32 ? CMPWI : CMPDI);
+  foldCmpZero(*this, f, CR0, cf);
 }
 
 MInst PPC::spillLoad(u32 reg, u32 slot, u8 cls) {

@@ -41,6 +41,18 @@ inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonSh
   return true;
 }
 
+// match UMin (or SMin when allowSMin) clamping a value to (1 << dstBits) - 1
+inline Inst* neonMatchClamp(Inst* val, Block* b, u32 dstBits, bool allowSMin = false) {
+  if ((val->op != ::Op::UMin && (!allowSMin || val->op != ::Op::SMin)) || val->bb != b || ISel::realUsers(val) != 1)
+    return nullptr;
+  u64 lim = (1ull << dstBits) - 1;
+  u32 srcBits = 8 * laneBytes(val->ty);
+  for (u32 j = 0; j < 2; j++)
+    if (neonSplatConst(val->args[j], srcBits, lim))
+      return val->args[1 - j];
+  return nullptr;
+}
+
 // whether x (a narrow load, field, unpack, or constant splat) fits in narrow
 // width N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
 inline bool neonNarrowFit(Inst* x, u32 L, bool sgn) {

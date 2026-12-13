@@ -3035,6 +3035,11 @@ struct Vectorizer : VecBase {
       Inst*& m = splats[x->id];
       if (!m)
         m = make(G, Op::VSplat, t, k(G, (i64)((1ull << x->imm) - 1)));
+      u32 c = U.caps[t - IT_V8];
+      if (c & VC_UMIN)
+        return make(b, Op::UMin, t, s, m);
+      if (c & VC_SMIN)
+        return make(b, Op::SMin, t, m, s);
       Inst* ov = make(b, Op::LtS, t, m, s);
       return make(b, Op::Xor, t, s, make(b, Op::And, t, make(b, Op::Xor, t, m, s), ov));
     }

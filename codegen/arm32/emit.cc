@@ -111,6 +111,9 @@ static const char* names[OP_COUNT] = {
     "vneg.f32",
     "vabs.f32",
     "vmin.s",
+    "vmax.s",
+    "vmin.u",
+    "vmax.u",
     "vceq.i0",
     "vclt.s0",
     "vshl.i",
@@ -274,7 +277,7 @@ bool ARM32::enableExt(std::string_view name) {
     vec.regs = 8;
     vec.splatLocal = true;
     for (u32 k = 0; k < 3; k++)
-      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | (k ? (u32)VC_WIDEN : 0u);
+      vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | VC_ABS | VC_SMIN | VC_UMIN | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = VC_FADD | VC_FMUL;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
@@ -506,6 +509,9 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NNEG:
   case NABS:
   case NMIN:
+  case NMAX:
+  case NMINU:
+  case NMAXU:
   case NCEQZ:
   case NCLTZ:
   case NSHL:
@@ -1497,7 +1503,14 @@ struct A32Emitter : Emitter {
     case NABS: nq(0xF3B10300 | (u32)m.imm << 18, d, Q0, a); break;
     case NFNEG: nq(0xF3B90780, d, Q0, a); break;
     case NFABS: nq(0xF3B90700, d, Q0, a); break;
-    case NMIN: nq(0xF2000610 | (u32)m.imm << 20, d, a, b); break;
+    case NMIN:
+    case NMAX:
+    case NMINU:
+    case NMAXU:
+      nq(0xF2000600 | ((m.op == NMINU || m.op == NMAXU) ? 1u << 24 : 0u) |
+             ((m.op == NMIN || m.op == NMINU) ? 0x10u : 0u) | (u32)m.imm << 20,
+         d, a, b);
+      break;
     case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
     case NCLTZ: nq(0xF3B10200 | (u32)m.imm << 18, d, Q0, a); break;
     case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;

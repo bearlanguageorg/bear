@@ -156,14 +156,9 @@ struct Sel : ISel {
           if (isVecFloat(val->ty) || st->size >= laneBytes(val->ty))
             continue;
           u32 L = lg(laneBytes(val->ty)), nb = 4u << L;
-          if (val->op == ::Op::UMin && val->bb == b && realUsers(val) == 1) {
-            u64 lim = (1ull << (8 * st->size)) - 1;
-            for (u32 j = 0; j < 2; j++)
-              if (isSplatConst(val->args[j], 8 * laneBytes(val->ty), lim)) {
-                vshrnSkip[val->id] = 1;
-                vshrnInfo[val->id] = Shrn{val->args[1 - j], 0, 0, 1};
-                break;
-              }
+          if (Inst* src = neonMatchClamp(val, b, 8 * st->size)) {
+            vshrnSkip[val->id] = 1;
+            vshrnInfo[val->id] = Shrn{src, 0, 0, 1};
             continue;
           }
           neonMatchShrn(val, b, nb, vshrnSkip, vshrnInfo[val->id]);
@@ -570,7 +565,6 @@ struct Sel : ISel {
   static u32 argBit(u32 r) { return r >= V0 ? 1u << (8 + r - V0) : 1u << (r == X8 ? 16 : r - X0); }
   // arguments and results: x0-x7 (x8), v0-v7; P_RET aux bits 0-1 x, 8-11 v
   static u32 argReg(const ArgLoc& l) { return l.fp ? V0 + l.reg : X0 + l.reg; }
-  static u32 retBit(const ArgLoc& l) { return l.fp ? 1u << (8 + l.reg) : 1u << l.reg; }
 
   void fop(Inst* i) {
     Inst* a = i->args[0];
@@ -1323,6 +1317,7 @@ struct Sel : ISel {
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   bool tailOk(Inst* i) override { return true; }
@@ -2901,15 +2896,7 @@ struct Sel : ISel {
       put(j);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        copyTo(argReg(f.abi.rets[k]), i->args[k]);
-        r.aux |= retBit(f.abi.rets[k]);
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }

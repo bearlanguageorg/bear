@@ -606,6 +606,8 @@ struct Sel : ISel {
     }
   }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { put(mov(dst, resReg(l), ty == IT_F32)); }
+  u32 abiRetReg(const ArgLoc& l) override { return resReg(l); }
+  u32 abiRetBit(const ArgLoc& l) override { return resBit(l); }
   void abiCallDir(MInst& c, u32 sym) override {
     c.sym = sym;
     addBase(c);
@@ -1050,15 +1052,7 @@ struct Sel : ISel {
       put(j);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        copyTo(resReg(f.abi.rets[k]), i->args[k]);
-        r.aux |= resBit(f.abi.rets[k]);
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }

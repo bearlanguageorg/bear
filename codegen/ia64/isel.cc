@@ -346,6 +346,8 @@ struct Sel : ISel {
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
+  u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
+  u32 abiRetBit(const ArgLoc& l) override { return retBit(l); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool tail) override { put(mov(argReg(l, !tail), val)); }
   // direct sibling branch: same gp (static image or local function),
@@ -1555,15 +1557,7 @@ struct Sel : ISel {
       put(j);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        copyTo(retReg(f.abi.rets[k]), i->args[k]);
-        r.aux |= retBit(f.abi.rets[k]);
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }

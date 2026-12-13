@@ -218,6 +218,7 @@ struct Sel : ISel {
   void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { put(mSt(l.byte ? ST8 : ST16, Y, val, 1 + l.off)); }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mMV(l.reg, val)); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mMV(dst, l.reg)); }
+  u32 abiRetReg(const ArgLoc& l) override { return l.reg; }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   // caller-saved argument pairs only (r18-r25): the epilogue pops r4-r17
@@ -335,16 +336,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        u32 p = f.abi.rets[k].reg;
-        copyTo(p, i->args[k]);
-        r.aux |= bit(p);
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }

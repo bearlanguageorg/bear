@@ -799,16 +799,7 @@ struct Sel : ISel {
       emitJump(i->tgt[1]->id);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        u32 reg = R0 + f.abi.rets[k].reg;
-        copyTo(reg, i->args[k]);
-        r.aux |= 1u << f.abi.rets[k].reg;
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     // --- 2x16-bit DSP SIMD (in R0-R7) ---
     case ::Op::VLoad: {
       Addr r = address(a, 4);
@@ -844,6 +835,8 @@ struct Sel : ISel {
     }
   }
 
+  u32 abiRetReg(const ArgLoc& l) override { return R0 + l.reg; }
+  u32 abiRetBit(const ArgLoc& l) override { return 1u << l.reg; }
   void run() {
     classify();
     ISel::run();

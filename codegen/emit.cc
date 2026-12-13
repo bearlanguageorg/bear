@@ -1148,3 +1148,57 @@ u32 Target::regByName(std::string_view n) const {
   }
   return ~0u;
 }
+
+void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
+  Vec<u32> uses, defs;
+  SchedInfo si;
+  for (MBlock& mb : f.blocks) {
+    Vec<u8> kill;
+    kill.resize(mb.insts.n);
+    kill.fill(0);
+    bool any = false;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      if (mb.insts[k].flags & MF_DBG)
+        continue;
+      u32 r0 = ~0u, r1 = ~0u;
+      if (!cf.isCmp(mb, k, r0, r1))
+        continue;
+      for (u32 j = k; j-- > 0;) {
+        MInst& p = mb.insts[j];
+        if (kill[j] || (p.flags & MF_DBG))
+          continue;
+        if (cf.isBarrier(p.op))
+          break;
+        si = SchedInfo{};
+        t.schedInfo(p, si);
+        if (hasSchedRes(si.uses, flagsRes))
+          break;
+        int rc = cf.tryFold(mb, kill, j, k, hasSchedRes(si.defs, flagsRes));
+        if (rc > 0) {
+          kill[k] = 1;
+          any = true;
+          break;
+        }
+        if (rc < 0)
+          break;
+        uses.clear();
+        defs.clear();
+        bool clob = false;
+        t.operands(p, uses, defs, clob);
+        bool hit = clob;
+        for (u32 d : defs)
+          if (d == r0 || d == r1)
+            hit = true;
+        if (hit)
+          break;
+      }
+    }
+    if (any) {
+      u32 w = 0;
+      for (u32 k = 0; k < mb.insts.n; k++)
+        if (!kill[k])
+          mb.insts[w++] = mb.insts[k];
+      mb.insts.n = w;
+    }
+  }
+}

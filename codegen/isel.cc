@@ -177,6 +177,16 @@ void ISel::stdTailCall(Inst* i, u16 opTail) {
   put(c);
 }
 
+void ISel::stdRet(Inst* i, u16 opRet) {
+  MInst r = mP(opRet);
+  for (u32 k = 0; k < i->args.n; k++) {
+    const ArgLoc& l = f.abi.rets[k];
+    copyTo(abiRetReg(l), i->args[k]);
+    r.aux |= abiRetBit(l);
+  }
+  put(r);
+}
+
 void ISel::selectAsm(Inst* i) {
   const AsmBlob& b = M.asms[(u32)i->imm];
   for (u32 k = 0; k < b.inRegs.n; k++) {

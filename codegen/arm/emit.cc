@@ -883,35 +883,23 @@ bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
 
 void ARM::afterAlloc(MFunc& f) {
   const u32 FLAGS = RES0;
-  Vec<u32> uses, defs;
-  SchedInfo si;
-  auto hasFlags = [](const Vec<u32>& v) {
-    for (u32 r : v)
-      if (r == FLAGS)
-        return true;
-    return false;
-  };
-  auto isBranchOrCall = [](u16 op) {
-    return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET || op == P_J ||
-           op == BCC || op == CBZ || op == CBNZ || op == TBZ || op == TBNZ || op == BRR;
-  };
-  for (MBlock& mb : f.blocks) {
-    Vec<u8> kill;
-    kill.resize(mb.insts.n);
-    kill.fill(0);
-    bool any = false;
-    for (u32 k = 0; k < mb.insts.n; k++) {
-      MInst& m = mb.insts[k];
-      if ((m.op != CMP && m.op != CMPI) || (m.flags & MF_DBG))
-        continue;
-      bool allEqNe = true, allSignedOrEq = true;
+  struct Fold : CmpFold {
+    ARM& T;
+    SchedInfo si;
+    bool allEqNe = false, allSignedOrEq = false;
+    Fold(ARM& t) : T(t) {}
+    bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) override {
+      const MInst& m = mb.insts[k];
+      if (m.op != CMP && m.op != CMPI)
+        return false;
+      allEqNe = allSignedOrEq = true;
       for (u32 t = k + 1; t < mb.insts.n; t++) {
         const MInst& u = mb.insts[t];
         if (u.flags & MF_DBG)
           continue;
         si = SchedInfo{};
-        schedInfo(u, si);
-        if (hasFlags(si.uses)) {
+        T.schedInfo(u, si);
+        if (hasSchedRes(si.uses, FLAGS)) {
           u8 cc = 0xff;
           if (u.op == BCC || u.op == CSET || u.op == CSEL || u.op == CSINC || u.op == CSINV || u.op == CSNEG)
             cc = (u8)u.imm;
@@ -922,65 +910,52 @@ void ARM::afterAlloc(MFunc& f) {
           if (cc != EQ && cc != NE && cc != MI && cc != LT && cc != GE && cc != LE && cc != GT)
             allSignedOrEq = false;
         }
-        if (hasFlags(si.defs) || u.op == P_CALL || u.op == P_CALLR || u.op == SVC || u.op == P_TAIL || u.op == P_RET)
+        if (hasSchedRes(si.defs, FLAGS) || u.op == P_CALL || u.op == P_CALLR || u.op == SVC || u.op == P_TAIL ||
+            u.op == P_RET)
           break;
       }
+      r0 = m.r[0];
+      if (m.op == CMP)
+        r1 = m.r[1];
+      return true;
+    }
+    bool isBarrier(u16 op) override {
+      return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET || op == P_J || op == BCC ||
+             op == CBZ || op == CBNZ || op == TBZ || op == TBNZ || op == BRR;
+    }
+    int tryFold(MBlock& mb, const Vec<u8>&, u32 j, u32 k, bool defsFlags) override {
+      if (defsFlags)
+        return -1;
+      MInst& p = mb.insts[j];
+      const MInst& m = mb.insts[k];
       u32 w32 = m.aux & 1;
-      for (u32 j = k; j-- > 0;) {
-        MInst& p = mb.insts[j];
-        if (kill[j] || (p.flags & MF_DBG))
-          continue;
-        if (isBranchOrCall(p.op))
-          break;
-        si = SchedInfo{};
-        schedInfo(p, si);
-        if (hasFlags(si.uses) || hasFlags(si.defs))
-          break;
-        bool okReg = p.nd == 1 && (p.aux & 1) == w32 && p.r[0] != SP && p.r[0] != XZR && p.r[1] != SP &&
-                     !(p.flags & MF_FRAME) && ((p.op != ADDI && p.op != SUBI) || p.r[1] != XZR);
-        bool p1 = false, p2 = false;
-        if (okReg && m.op == CMPI && m.imm == 0 && p.r[0] == m.r[0]) {
-          if ((p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI) && allEqNe)
-            p1 = true;
-          else if ((p.op == AND || p.op == ANDI || p.op == BIC) && allSignedOrEq)
-            p1 = true;
-        }
-        if (!p1 && okReg) {
-          if (m.op == CMP && m.imm == 0 && p.op == SUB && p.imm == 0 && p.r[1] == m.r[0] && p.r[2] == m.r[1] &&
-              p.r[0] != m.r[0] && p.r[0] != m.r[1])
-            p2 = true;
-          else if (m.op == CMPI && p.op == SUBI && p.r[1] == m.r[0] && p.imm == m.imm && p.r[0] != m.r[0])
-            p2 = true;
-          else if (m.op == CMPI && p.op == ADDI && p.r[1] == m.r[0] && p.imm != 0 && p.imm != INT64_MIN &&
-                   p.imm == -m.imm && p.r[0] != m.r[0])
-            p2 = true;
-        }
-        if (p1 || p2) {
-          p.aux |= 2;
-          kill[k] = 1;
-          any = true;
-          break;
-        }
-        uses.clear();
-        defs.clear();
-        bool clob = false;
-        operands(p, uses, defs, clob);
-        bool hit = clob;
-        for (u32 d : defs)
-          if (d == m.r[0] || (m.op == CMP && d == m.r[1]))
-            hit = true;
-        if (hit)
-          break;
+      bool okReg = p.nd == 1 && (p.aux & 1) == w32 && p.r[0] != SP && p.r[0] != XZR && p.r[1] != SP &&
+                   !(p.flags & MF_FRAME) && ((p.op != ADDI && p.op != SUBI) || p.r[1] != XZR);
+      bool p1 = false, p2 = false;
+      if (okReg && m.op == CMPI && m.imm == 0 && p.r[0] == m.r[0]) {
+        if ((p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI) && allEqNe)
+          p1 = true;
+        else if ((p.op == AND || p.op == ANDI || p.op == BIC) && allSignedOrEq)
+          p1 = true;
       }
+      if (!p1 && okReg) {
+        if (m.op == CMP && m.imm == 0 && p.op == SUB && p.imm == 0 && p.r[1] == m.r[0] && p.r[2] == m.r[1] &&
+            p.r[0] != m.r[0] && p.r[0] != m.r[1])
+          p2 = true;
+        else if (m.op == CMPI && p.op == SUBI && p.r[1] == m.r[0] && p.imm == m.imm && p.r[0] != m.r[0])
+          p2 = true;
+        else if (m.op == CMPI && p.op == ADDI && p.r[1] == m.r[0] && p.imm != 0 && p.imm != INT64_MIN &&
+                 p.imm == -m.imm && p.r[0] != m.r[0])
+          p2 = true;
+      }
+      if (p1 || p2) {
+        p.aux |= 2;
+        return 1;
+      }
+      return 0;
     }
-    if (any) {
-      u32 w = 0;
-      for (u32 k = 0; k < mb.insts.n; k++)
-        if (!kill[k])
-          mb.insts[w++] = mb.insts[k];
-      mb.insts.n = w;
-    }
-  }
+  } cf(*this);
+  foldCmpZero(*this, f, FLAGS, cf);
 }
 
 void ARM::finalize(MFunc& f) {

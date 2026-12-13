@@ -303,6 +303,8 @@ struct Sel : ISel {
   u32 argReg(const ArgLoc& l) { return l.fp ? FR4 + l.reg : l.reg < (w64 ? NARG64 : NARG) ? 26 - l.reg
                                                                                           : (u32)RET0; }
   static u32 retReg(const ArgLoc& l) { return l.fp ? FR4 + l.reg : retInt[l.reg]; }
+  u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
+  u32 abiRetBit(const ArgLoc& l) override { return mask(retReg(l)); }
   u16 stOp(u8 ty) { return ty == IT_F32 ? FSTW : ty == IT_F64 ? FSTD
                                              : w64            ? STD
                                                               : STW; }
@@ -1101,15 +1103,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::JumpTable: jumpTable(i); break;
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        copyTo(retReg(f.abi.rets[k]), i->args[k]);
-        r.aux |= mask(retReg(f.abi.rets[k]));
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));
     }
   }

@@ -884,6 +884,7 @@ struct Sel : ISel {
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
   // ELFv2: not to a function another module may provide (a call stub
@@ -2405,15 +2406,7 @@ struct Sel : ISel {
       put(j);
       break;
     }
-    case ::Op::Ret: {
-      MInst r = mP(P_RET);
-      for (u32 k = 0; k < i->args.n; k++) {
-        copyTo(argReg(f.abi.rets[k]), i->args[k]);
-        r.aux |= argBit(argReg(f.abi.rets[k]));
-      }
-      put(r);
-      break;
-    }
+    case ::Op::Ret: stdRet(i, P_RET); break;
     case ::Op::Ext64:
     case ::Op::Trunc64:
     default: fatal("internal: unexpected '%s' for this target", opName(i->op));

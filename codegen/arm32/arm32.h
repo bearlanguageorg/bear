@@ -165,7 +165,10 @@ enum Op : u16 {
   NABS,
   NFNEG,
   NFABS,  // d, a
-  NMIN,   // d, a, b: signed lane min
+  NMIN,
+  NMAX,
+  NMINU,
+  NMAXU,  // d, a, b: signed/unsigned lane min/max
   NCEQZ,  // d, a: lane masks of a's zero lanes
   NCLTZ,  // d, a: lane masks of a's negative lanes (vclt #0)
   NSHL,
