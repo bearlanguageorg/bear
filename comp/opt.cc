@@ -3843,6 +3843,59 @@ bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i6
       }
     }
   }
+  if (isCmp(op)) {
+    u32 w = imm == 32 ? 32 : M.wordBits;
+    auto relMask = [](Op o, bool sw, bool v) -> u8 {
+      u8 m = o == Op::Eq ? 2 : o == Op::Ne                  ? 5
+                           : (o == Op::LtS || o == Op::LtU) ? 1
+                                                            : 3;
+      if (sw)
+        m = (u8)((m & 2) | ((m & 1) << 2) | ((m & 4) >> 2));
+      return v ? m : (u8)(m ^ 7);
+    };
+    u8 sm = 7, um = 7;
+    for (u32 fi = 0; fi < nf; fi++) {
+      const Fact& F = fp[fi];
+      if (!isCmp(F.c->op) || F.c->args.n != 2 || (F.c->imm == 32 ? 32u : M.wordBits) != w)
+        continue;
+      bool sw;
+      if (F.c->args[0] == a0 && F.c->args[1] == a1)
+        sw = false;
+      else if (F.c->args[0] == a1 && F.c->args[1] == a0)
+        sw = true;
+      else
+        continue;
+      u8 m = relMask(F.c->op, sw, F.v);
+      if (F.c->op == Op::Eq || F.c->op == Op::Ne) {
+        sm &= m;
+        um &= m;
+      } else if (F.c->op == Op::LtS || F.c->op == Op::LeS) {
+        sm &= m;
+      } else {
+        um &= m;
+      }
+      if (!(sm & 2))
+        um &= 5;
+      else if (sm == 2)
+        um &= 2;
+      if (!(um & 2))
+        sm &= 5;
+      else if (um == 2)
+        sm &= 2;
+    }
+    if (!sm || !um)
+      return false;
+    u8 qm = relMask(op, false, true);
+    u8 dom = (op == Op::LtU || op == Op::LeU) ? um : sm;
+    if ((dom & qm) == dom) {
+      out = 1;
+      return true;
+    }
+    if (!(dom & qm)) {
+      out = 0;
+      return true;
+    }
+  }
   Inst* x;
   i64 c;
   bool sw;
@@ -4060,9 +4113,10 @@ void Opt::dominatingConditions() {
       bool nonNeg = (i->op == Op::ShrA && i->ty == IT_W) || (i->op == Op::Abs && i->ty == IT_W) ||
                     (i->op == Op::IToF && !i->sign && i->args.n == 1 && i->args[0]->ty == IT_W);
       bool ucmp = (i->op == Op::LtU || i->op == Op::LeU) && i->args.n == 2 && i->args[0]->ty == IT_W;
+      bool cmp = isCmp(i->op) && i->args.n == 2 && i->args[0]->ty == IT_W;
       bool cz = (i->op == Op::Clz || i->op == Op::Ctz) && !i->sign && i->ty == IT_W;
       bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
-      if (!div && !nonNeg && !ucmp && !cz && (!br || isC(i->args[0])))
+      if (!div && !nonNeg && !ucmp && !cmp && !cz && (!br || isC(i->args[0])))
         continue;
       if (cz) {
         Inst* a = i->args[0];
@@ -4098,11 +4152,9 @@ void Opt::dominatingConditions() {
             if (strict ? ku <= half : ku < half) {
               setArg(i, sw ? 1 : 0, sum->args[0]);
               changed = true;
-              continue;
             }
-          }
-          if (nf && (sum->op == Op::Add || sum->op == Op::Sub) && sum->ty == IT_W &&
-              (!sum->imm || (i->imm == 32 && sum->imm == 32))) {
+          } else if (nf && (sum->op == Op::Add || sum->op == Op::Sub) && sum->ty == IT_W &&
+                     (!sum->imm || (i->imm == 32 && sum->imm == 32))) {
             Inst* x = sum->op == Op::Add && isC(sum->args[0]) ? sum->args[1]
                       : isC(sum->args[1])                     ? sum->args[0]
                                                               : nullptr;
@@ -4121,10 +4173,17 @@ void Opt::dominatingConditions() {
             }
           }
         }
-        continue;
       }
       if (!nf)
         continue;
+      if (cmp) {
+        i64 v = 0;
+        if (decides(fp, nf, i->op, i->args[0], i->args[1], (u32)i->imm, v, true)) {
+          toConst(i, v, IT_W);
+          changed = true;
+        }
+        continue;
+      }
       if (div) {
         Inst zero{};
         zero.op = Op::Const;

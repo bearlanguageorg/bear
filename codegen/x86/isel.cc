@@ -2731,8 +2731,12 @@ struct Sel : ISel {
       return false;
     };
     bool packFast = (i->sign && (s == 0 || sse41())) || (s == 0 && knownByte(b));
-    if (!avx() && !evex() && !mmx() && !part && !i->vol && L == 1 && s == 0 &&
-        isC(i->args[2]) && i->args[2]->imm == 8) {
+    bool avxPair = avx() && !evex() && ((L == 1 && s == 0) || (L == 2 && s == 1));
+    bool ssePair = !avx() && !evex() && !mmx() && L == 1 && s == 0;
+    u32 pairLanes = avxPair ? (32u >> L) : 8u;
+    i64 pairBytes = avxPair ? 16 : 8;
+    if ((ssePair || avxPair) && !part && !i->vol &&
+        isC(i->args[2]) && i->args[2]->imm == pairLanes) {
       Addr ai = address(a, 16);
       Inst* pair = nullptr;
       bool rev = false;
@@ -2740,12 +2744,12 @@ struct Sel : ISel {
         Inst* w = i->bb->insts[p];
         if (w->dead || w->op == ::Op::DbgValue)
           continue;
-        if (w->op == ::Op::VStore && w->aux != 4 && w->size == 1 && w->args[1]->ty == IT_V16 &&
-            isC(w->args[2]) && w->args[2]->imm == 8 && !w->vol && !blkDone[w->id] &&
+        if (w->op == ::Op::VStore && w->aux != 4 && w->size == i->size && w->args[1]->ty == b->ty &&
+            isC(w->args[2]) && w->args[2]->imm == pairLanes && !w->vol && !blkDone[w->id] &&
             (w->args[1]->bb != i->bb || at[w->args[1]->id] < at[i->id])) {
           Addr aw = address(w->args[0], 16);
           if (aw.base == ai.base && aw.slot == ai.slot && aw.index == ai.index && aw.shift == ai.shift &&
-              (aw.disp == ai.disp + 8 || aw.disp == ai.disp - 8)) {
+              (aw.disp == ai.disp + pairBytes || aw.disp == ai.disp - pairBytes)) {
             pair = w;
             rev = aw.disp < ai.disp;
             break;
@@ -2758,13 +2762,39 @@ struct Sel : ISel {
       if (pair) {
         Addr base = ai;
         if (rev)
-          base.disp -= 8;
+          base.disp -= pairBytes;
         if (dispOk(base.disp)) {
           blkDone[pair->id] = 1;
           Inst *loI = rev ? pair : i, *hiI = rev ? i : pair;
           Inst *loB = loI->args[1], *hiB = hiI->args[1];
           u32 lo = reg(loB), hi = reg(hiB);
-          bool loFast = loI->sign || knownByte(loB), hiFast = hiI->sign || knownByte(hiB);
+          bool loFast = loI->sign || (s == 0 && knownByte(loB));
+          bool hiFast = hiI->sign || (s == 0 && knownByte(hiB));
+          if (avxPair) {
+            u16 packOp;
+            if (loFast && hiFast) {
+              packOp = s == 0 ? PACKUSWB : PACKUSDW;
+            } else {
+              u32 sh = s == 0 ? 8 : 16;
+              u16 sl = s == 0 ? PSLLW : PSLLD, sr = s == 0 ? PSRAW : PSRAD;
+              lo = xshift(sr, xshift(sl, lo, sh, true), sh, true);
+              hi = xshift(sr, xshift(sl, hi, sh, true), sh, true);
+              packOp = s == 0 ? PACKSSWB : PACKSSDW;
+            }
+            u32 packed = newV(RC_VEC);
+            MInst& pk = putRR(packOp, packed, lo);
+            pk.nu = 2;
+            pk.r[2] = hi;
+            pk.aux = X_VEX;
+            u32 dst = newV(RC_VEC);
+            MInst& pm = putI(VPERMQ, dst, packed, 0xD8);
+            pm.aux = X_VEX;
+            MInst st = mSt(MOVDQU_ST, 0, dst, 0);
+            st.aux = X_VEX;
+            setAddr(base, st, 0);
+            put(st);
+            return;
+          }
           if (loFast && hiFast) {
             lo = xop(PACKUSWB, lo, hi);
           } else {

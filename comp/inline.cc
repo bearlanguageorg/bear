@@ -755,20 +755,27 @@ struct Inliner {
     components(comp, sccs);
     Vec<u8> rec;
     rec.resize(origN);
+    rec.fill(0);
+    Vec<u32> internalCalls;
+    internalCalls.resize(origN);
+    internalCalls.fill(0);
     for (u32 gi = 0; gi < origN; gi++) {
-      if (sccs[comp[gi]].n > 1) {
+      if (sccs[comp[gi]].n > 1)
         rec[gi] = 1;
-        continue;
-      }
       for (Block* b : M.funcs[gi]->blocks)
         for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call && (u32)i->imm == gi)
-            rec[gi] = 1;
+          if (!i->dead && i->op == Op::Call) {
+            u32 t = (u32)i->imm;
+            if (t == gi)
+              rec[gi] = 1;
+            else if (t < origN)
+              internalCalls[t]++;
+          }
     }
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
-      if (rec[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) || g->sret || g->abi.pop || g->abi.retTy.n > 1 ||
-          g->blocks.n < 3 || cost(M, g) <= SMALL)
+      if (rec[gi] || !internalCalls[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) || g->sret || g->abi.pop ||
+          g->abi.retTy.n > 1 || g->blocks.n < 3 || cost(M, g) <= SMALL)
         continue;
       bool hasBsp = false;
       for (Block* b : g->blocks)

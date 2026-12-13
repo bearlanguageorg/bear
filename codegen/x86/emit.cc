@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "x86.h"
+#include "codegen/cfg.h"
 #include "codegen/emit.h"
 #include "codegen/frame.h"
 
@@ -1746,41 +1747,147 @@ void X86::finalize(MFunc& f) {
     // forward dataflow: upper bits of ymm0..15/zmm0..15 are dirty only after a
     // wide VEX/EVEX def of XMM0..XMM15; erase vzeroupper reached clean
     if (hasVz) {
-      auto step = [](const MInst& m, u8& d) {
+      auto wideDef = [](const MInst& m) {
+        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+          for (u32 j = 0; j < m.nd; j++)
+            if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
+              return true;
+        return false;
+      };
+      auto wideUse = [](const MInst& m) {
+        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+          for (u32 j = m.nd; j < m.nd + m.nu; j++)
+            if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
+              return true;
+        return false;
+      };
+      auto step = [&](const MInst& m, u8& d) {
         if (m.flags & MF_DBG)
           return;
         if (m.op == VZEROUPPER || m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
           d = 0;
           return;
         }
-        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
-          for (u32 j = 0; j < m.nd; j++)
-            if (m.r[j] >= XMM0 && m.r[j] <= XMM15) {
-              d = 1;
-              return;
-            }
+        if (wideDef(m))
+          d = 1;
       };
       u32 nb = f.blocks.n;
       Vec<u8> dirtyIn, dirtyOut;
       dirtyIn.resize(nb);
       dirtyOut.resize(nb);
-      dirtyIn.fill(0);
-      dirtyOut.fill(0);
-      for (bool changed = true; changed;) {
-        changed = false;
-        for (u32 b = 0; b < nb; b++) {
-          u8 d = dirtyIn[b];
-          for (const MInst& m : f.blocks[b].insts)
-            step(m, d);
-          if (d != dirtyOut[b]) {
-            dirtyOut[b] = d;
-            for (u32 s : f.blocks[b].succs)
-              if (d && !dirtyIn[s]) {
-                dirtyIn[s] = 1;
-                changed = true;
-              }
+      auto runDataflow = [&]() {
+        dirtyIn.fill(0);
+        dirtyOut.fill(0);
+        for (bool changed = true; changed;) {
+          changed = false;
+          for (u32 b = 0; b < nb; b++) {
+            u8 d = dirtyIn[b];
+            for (const MInst& m : f.blocks[b].insts)
+              step(m, d);
+            if (d != dirtyOut[b]) {
+              dirtyOut[b] = d;
+              for (u32 s : f.blocks[b].succs)
+                if (d && !dirtyIn[s]) {
+                  dirtyIn[s] = 1;
+                  changed = true;
+                }
+            }
           }
         }
+      };
+      runDataflow();
+      // hoist vzeroupper out of clean call loops onto dirty incoming preheaders
+      if (hasBackEdge(f)) {
+        Vec<Vec<u32>> preds, loops;
+        Vec<i32> idom;
+        blockPreds(f, preds);
+        blockDominators(f, idom);
+        naturalLoops(idom, preds, loops);
+        Vec<u8> inLoop, vis;
+        inLoop.resize(nb);
+        vis.resize(nb);
+        Vec<u32> pre, work;
+        bool hoisted = false;
+        for (const Vec<u32>& L : loops) {
+          u32 h = L[0];
+          if (!dirtyIn[h])
+            continue;
+          inLoop.fill(0);
+          bool hasWide = false, loopHasVz = false;
+          for (u32 b : L) {
+            inLoop[b] = 1;
+            for (const MInst& m : f.blocks[b].insts) {
+              if (m.flags & MF_DBG)
+                continue;
+              if (wideDef(m))
+                hasWide = true;
+              if (m.op == VZEROUPPER)
+                loopHasVz = true;
+            }
+          }
+          if (hasWide || !loopHasVz)
+            continue;
+          pre.clear();
+          bool ok = true;
+          for (u32 p : preds[h]) {
+            if (inLoop[p] || !dirtyOut[p])
+              continue;
+            if (f.blocks[p].succs.n != 1) {
+              ok = false;
+              break;
+            }
+            pre.push(p);
+          }
+          if (!ok || !pre.n)
+            continue;
+          // ensure no wide use of XMM0..15 is reachable from h before a clear
+          vis.fill(0);
+          work.clear();
+          vis[h] = 1;
+          work.push(h);
+          while (work.n && ok) {
+            u32 u = work.back();
+            work.pop();
+            bool cleared = false;
+            for (const MInst& m : f.blocks[u].insts) {
+              if (m.flags & MF_DBG)
+                continue;
+              if (wideUse(m)) {
+                ok = false;
+                break;
+              }
+              if (m.op == VZEROUPPER || m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
+                cleared = true;
+                break;
+              }
+            }
+            if (ok && !cleared)
+              for (u32 s : f.blocks[u].succs)
+                if (!vis[s]) {
+                  vis[s] = 1;
+                  work.push(s);
+                }
+          }
+          if (!ok)
+            continue;
+          for (u32 p : pre) {
+            MBlock& pb = f.blocks[p];
+            u32 ins = pb.insts.n;
+            while (ins > 0 && ((pb.insts[ins - 1].flags & MF_DBG) || pb.insts[ins - 1].op == P_J ||
+                               pb.insts[ins - 1].op == JCC))
+              ins--;
+            MInst vz{};
+            vz.op = VZEROUPPER;
+            pb.insts.push(vz);
+            for (u32 k = pb.insts.n - 1; k > ins; k--)
+              pb.insts[k] = pb.insts[k - 1];
+            pb.insts[ins] = vz;
+            dirtyOut[p] = 0;
+            hoisted = true;
+          }
+        }
+        if (hoisted)
+          runDataflow();
       }
       for (u32 b = 0; b < nb; b++) {
         u8 d = dirtyIn[b];

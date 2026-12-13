@@ -867,6 +867,48 @@ void RISCV::afterAlloc(MFunc& f) {
     is.resize(k);
   }
 
+  // ratio-preserving backward vtype fusion into vsetvli when no readsVtype intervenes
+  if (!xth) {
+    auto ratio = [](i64 v) {
+      i32 lmul = (i32)(v & 7);
+      if (lmul >= 4)
+        lmul -= 8;
+      return (i32)((v >> 3) & 7) - lmul;
+    };
+    for (MBlock& b : f.blocks) {
+      Vec<MInst>& is = b.insts;
+      u32 last = ~0u;
+      bool hasLoad = false;
+      Vec<u8> drop;
+      drop.resize(is.n);
+      drop.fill(0);
+      for (u32 j = 0; j < is.n; j++) {
+        MInst& m = is[j];
+        if (m.flags & MF_DBG)
+          continue;
+        if (m.op == VSETVLI) {
+          if (m.r[0] == ZERO && m.r[1] == ZERO && last != ~0u &&
+              ratio(is[last].imm) == ratio(m.imm) && (!hasLoad || (is[last].imm >> 6) == (m.imm >> 6))) {
+            is[last].imm = m.imm;
+            drop[j] = 1;
+          } else {
+            last = j;
+            hasLoad = false;
+          }
+        } else if (readsVtype(m.op) || killsVtype(m.op)) {
+          last = ~0u;
+        } else if ((m.op >= VLE8 && m.op <= VLE64) || (m.op >= VLSE8 && m.op <= VLSE64)) {
+          hasLoad = true;
+        }
+      }
+      u32 k = 0;
+      for (u32 j = 0; j < is.n; j++)
+        if (!drop[j])
+          is[k++] = is[j];
+      is.resize(k);
+    }
+  }
+
   // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
   for (MBlock& b : f.blocks) {
     bool known = false, vlmax = false;

@@ -807,11 +807,12 @@ void Emitter::run() {
         }
         // if that placement crosses an ll boundary (e.g. an 8 KiB page),
         // advance to the next ll boundary (which is also aligned to fb)
-        if (ll && from[b] + span[b] <= ll && (base + pos + q) % ll + from[b] + span[b] > ll)
+        if (ll && from[b] + span[b] <= ll && (base + pos + (fw ? q : pad[b])) % ll + from[b] + span[b] > ll)
           q = ll - (base + pos) % ll;
-        if (host[b] == b || host[b] == ~0u)
-          pad[b] = q;
-        else if (q) {
+        if (host[b] == b || host[b] == ~0u) {
+          if (fw || q > pad[b])
+            pad[b] = q;
+        } else if (q) {
           u32 m = ll > fb ? ll : fb;
           carry[host[b]] = (carry[host[b]] + q) % m;
           changed = 1;
