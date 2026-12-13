@@ -462,7 +462,16 @@ struct RISCV : Target {
     return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX) || m.op == VFWMUL_VV;
   }
   bool remat(const MInst& m) override {
-    return m.nd == 1 && ((m.op == ADDI && m.nu == 1 && m.r[1] == ZERO) || ((m.op == LUI || m.op == P_LA) && m.nu == 0) || (m.op == BSETI && m.r[1] == ZERO) || m.op == FLI);
+    if (m.nd != 1)
+      return false;
+    if (!m.nu && (m.op == LUI || m.op == P_LA || m.op == P_LAF || m.op == FLI))
+      return true;
+    if (m.nu == 1 && m.r[1] == ZERO && (m.op == ADDI || m.op == BSETI))
+      return true;
+    if (m.nu == 1 && m.r[1] == SP &&
+        ((m.op == ADDI && (m.flags & MF_FRAME)) || ((m.flags & MF_INARG) && (m.op == LD || m.op == FLD))))
+      return true;
+    return false;
   }
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // li sequences, addresses, float constants from integer registers

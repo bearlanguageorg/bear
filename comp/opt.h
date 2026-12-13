@@ -176,6 +176,11 @@ struct Opt {
     case Op::Abs: n = arg(0) + 1; break;
     case Op::Not: n = arg(0); break;
     case Op::Mul: n = arg(0) + arg(1); break;
+    case Op::DivS:
+    case Op::RemS:
+      if (x->imm == 32)
+        n = 32;
+      break;
     case Op::And:
     case Op::Or:
     case Op::Xor:
@@ -207,7 +212,7 @@ struct Opt {
     return n < W ? n : W;
   }
   // known unsigned and signed widths of the words of f, cached by irEpoch
-  // (optimistic fixpoint over RPO for wtab, single RPO pass for stab)
+  // (optimistic fixpoint over RPO for wtab and stab)
   Vec<u8> wtab, stab;
   u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;

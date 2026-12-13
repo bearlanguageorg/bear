@@ -394,7 +394,17 @@ struct PPC : Target {
   // 32-bit: bcl 20,31 of jump tables and PC-relative addresses (pic);
   // 64-bit addresses are TOC-relative
   bool writesRA(const MInst& m) override { return w32 && (m.op == P_LAB || (pic && (m.op == P_LA || m.op == P_LAF))); }
-  bool remat(const MInst& m) override { return (m.op == LI || m.op == LIS || (m.op == P_LA && !w32)) && m.nd == 1 && m.nu == 0; }
+  bool remat(const MInst& m) override {
+    if (m.nd != 1)
+      return false;
+    if (!m.nu && (m.op == LI || m.op == LIS || (!w32 && (m.op == P_LA || m.op == P_LAF))))
+      return true;
+    if (m.nu == 1 && m.r[1] == R1 &&
+        ((m.op == ADDI && (m.flags & MF_FRAME)) ||
+         ((m.flags & MF_INARG) && (m.op == LD || m.op == LWZ || m.op == LFS || m.op == LFD))))
+      return true;
+    return false;
+  }
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // li sequences, addresses, float constants (aux 1: a load from the pool),
   // vector splats of immediates

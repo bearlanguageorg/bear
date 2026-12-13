@@ -484,6 +484,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case BIC:
   case EON:
     s.cls = (m.imm >> 8) || (m.imm & 63) > 4 ? OC_SHIFT : OC_ALU;
+    if (m.aux & 2)
+      s.defs.push(FLAGS);
     break;
   case LSLV:
   case LSRV:
@@ -493,6 +495,10 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case ADDI:
   case SUBI:
   case ANDI:
+    s.cls = OC_ALU;
+    if ((m.op == ADDI || m.op == SUBI || m.op == ANDI) && (m.aux & 2))
+      s.defs.push(FLAGS);
+    break;
   case ORRI:
   case EORI:
   case UBFM:
@@ -874,6 +880,108 @@ bool ARM::isCopy(const MInst& m, u32& d, u32& s) {
   return true;
 }
 
+void ARM::afterAlloc(MFunc& f) {
+  const u32 FLAGS = RES0;
+  Vec<u32> uses, defs;
+  SchedInfo si;
+  auto hasFlags = [](const Vec<u32>& v) {
+    for (u32 r : v)
+      if (r == FLAGS)
+        return true;
+    return false;
+  };
+  auto isBranchOrCall = [](u16 op) {
+    return op == P_CALL || op == P_CALLR || op == SVC || op == P_TAIL || op == P_RET || op == P_J ||
+           op == BCC || op == CBZ || op == CBNZ || op == TBZ || op == TBNZ || op == BRR;
+  };
+  for (MBlock& mb : f.blocks) {
+    Vec<u8> kill;
+    kill.resize(mb.insts.n);
+    kill.fill(0);
+    bool any = false;
+    for (u32 k = 0; k < mb.insts.n; k++) {
+      MInst& m = mb.insts[k];
+      if ((m.op != CMP && m.op != CMPI) || (m.flags & MF_DBG))
+        continue;
+      bool allEqNe = true, allSignedOrEq = true;
+      for (u32 t = k + 1; t < mb.insts.n; t++) {
+        const MInst& u = mb.insts[t];
+        if (u.flags & MF_DBG)
+          continue;
+        si = SchedInfo{};
+        schedInfo(u, si);
+        if (hasFlags(si.uses)) {
+          u8 cc = 0xff;
+          if (u.op == BCC || u.op == CSET || u.op == CSEL || u.op == CSINC || u.op == CSINV || u.op == CSNEG)
+            cc = (u8)u.imm;
+          else if (u.op == FCSEL)
+            cc = (u8)(u.imm >> 4);
+          if (cc != EQ && cc != NE)
+            allEqNe = false;
+          if (cc != EQ && cc != NE && cc != MI && cc != LT && cc != GE && cc != LE && cc != GT)
+            allSignedOrEq = false;
+        }
+        if (hasFlags(si.defs) || u.op == P_CALL || u.op == P_CALLR || u.op == SVC || u.op == P_TAIL || u.op == P_RET)
+          break;
+      }
+      u32 w32 = m.aux & 1;
+      for (u32 j = k; j-- > 0;) {
+        MInst& p = mb.insts[j];
+        if (kill[j] || (p.flags & MF_DBG))
+          continue;
+        if (isBranchOrCall(p.op))
+          break;
+        si = SchedInfo{};
+        schedInfo(p, si);
+        if (hasFlags(si.uses) || hasFlags(si.defs))
+          break;
+        bool okReg = p.nd == 1 && (p.aux & 1) == w32 && p.r[0] != SP && p.r[0] != XZR && p.r[1] != SP &&
+                     !(p.flags & MF_FRAME) && ((p.op != ADDI && p.op != SUBI) || p.r[1] != XZR);
+        bool p1 = false, p2 = false;
+        if (okReg && m.op == CMPI && m.imm == 0 && p.r[0] == m.r[0]) {
+          if ((p.op == ADD || p.op == SUB || p.op == ADDI || p.op == SUBI) && allEqNe)
+            p1 = true;
+          else if ((p.op == AND || p.op == ANDI || p.op == BIC) && allSignedOrEq)
+            p1 = true;
+        }
+        if (!p1 && okReg) {
+          if (m.op == CMP && p.op == SUB && p.imm == 0 && p.r[1] == m.r[0] && p.r[2] == m.r[1] &&
+              p.r[0] != m.r[0] && p.r[0] != m.r[1])
+            p2 = true;
+          else if (m.op == CMPI && p.op == SUBI && p.r[1] == m.r[0] && p.imm == m.imm && p.r[0] != m.r[0])
+            p2 = true;
+          else if (m.op == CMPI && p.op == ADDI && p.r[1] == m.r[0] && p.imm != 0 && p.imm != INT64_MIN &&
+                   p.imm == -m.imm && p.r[0] != m.r[0])
+            p2 = true;
+        }
+        if (p1 || p2) {
+          p.aux |= 2;
+          kill[k] = 1;
+          any = true;
+          break;
+        }
+        uses.clear();
+        defs.clear();
+        bool clob = false;
+        operands(p, uses, defs, clob);
+        bool hit = clob;
+        for (u32 d : defs)
+          if (d == m.r[0] || (m.op == CMP && d == m.r[1]))
+            hit = true;
+        if (hit)
+          break;
+      }
+    }
+    if (any) {
+      u32 w = 0;
+      for (u32 k = 0; k < mb.insts.n; k++)
+        if (!kill[k])
+          mb.insts[w++] = mb.insts[k];
+      mb.insts.n = w;
+    }
+  }
+}
+
 void ARM::finalize(MFunc& f) {
   i64 off = alignUp(f.outArgs, 8);
   i64 nVec = 0;
@@ -1067,12 +1175,13 @@ struct A64Emitter : Emitter {
     });
   }
 
-  void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false) {
+  void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false, bool setf = false) {
     if (v < 0) {
       v = -v;
       sub = !sub;
     }
-    u32 base = (sub ? 0xD1000000 : 0x91000000) & (w32 ? 0x7fffffffu : ~0u);
+    u32 sf = setf ? 0x20000000u : 0u;
+    u32 base = ((sub ? 0xD1000000 : 0x91000000) | sf) & (w32 ? 0x7fffffffu : ~0u);
     if (v < 4096)
       b32(base | (u32)v << 10 | rn << 5 | rd);
     else if (!(v & 0xfff) && (v >> 12) < 4096)
@@ -1080,7 +1189,7 @@ struct A64Emitter : Emitter {
     else {
       li(X15, (u64)v);
       // extended register (uxtx, or uxtw for W), 31 = SP
-      u32 x = w32 ? (sub ? 0x4B204000 : 0x0B204000) : (sub ? 0xCB206000 : 0x8B206000);
+      u32 x = (w32 ? (sub ? 0x4B204000 : 0x0B204000) : (sub ? 0xCB206000 : 0x8B206000)) | sf;
       b32(x | X15 << 16 | rn << 5 | rd);
     }
   }
@@ -1115,10 +1224,11 @@ struct A64Emitter : Emitter {
       b32(op | rn << 5 | rt);
       return;
     }
-    // register offset, shifted by the access size or not
-    if (m.index)
-      b32((op & ~0x01000000u) | 0x00206800 | E(m.r[m.index]) << 16 | (m.shift ? 1u << 12 : 0) | rn << 5 | rt);
-    else if (v >= 0 && v % sz == 0 && v / sz < 4096)
+    // register offset, shifted by the access size or not (option in m.shift >> 3: 2 UXTW, 6 SXTW, 0->3 LSL)
+    if (m.index) {
+      u32 opt = m.shift >> 3 ? (u32)(m.shift >> 3) : 3u;
+      b32((op & ~0x01000000u) | 0x00200800 | opt << 13 | E(m.r[m.index]) << 16 | (m.shift & 7 ? 1u << 12 : 0) | rn << 5 | rt);
+    } else if (v >= 0 && v % sz == 0 && v / sz < 4096)
       b32(op | (u32)(v / sz) << 10 | rn << 5 | rt);
     else if (v >= -256 && v < 256)
       b32((op & ~0x01000000u) | ((u32)v & 0x1ff) << 12 | rn << 5 | rt);
@@ -1137,10 +1247,12 @@ struct A64Emitter : Emitter {
     case EOR:
     case ORN:
     case BIC:
-    case EON:
-      b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
+    case EON: {
+      u32 sf = m.aux & 2 ? (m.op == AND || m.op == BIC ? 0x60000000u : 0x20000000u) : 0u;
+      b32(((rOps[m.op] | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
           (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
+    }
     case MUL:
     case SDIV:
     case UDIV:
@@ -1158,12 +1270,13 @@ struct A64Emitter : Emitter {
       break;
     }
     case ADDI:
-    case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux); break;
+    case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux & 1, m.aux & 2); break;
     case ANDI:
     case ORRI:
     case EORI: {
       static const u32 base[] = {0x92000000, 0xB2000000, 0xD2000000};
-      b32((base[m.op - ANDI] & (m.aux ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | (m.nu ? E(m.r[1]) : 31u) << 5 | E(m.r[0]));
+      u32 sf = m.op == ANDI && (m.aux & 2) ? 0x60000000u : 0u;
+      b32(((base[m.op - ANDI] | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | (m.nu ? E(m.r[1]) : 31u) << 5 | E(m.r[0]));
       break;
     }
     case UBFM:

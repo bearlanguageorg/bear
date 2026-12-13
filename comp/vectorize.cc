@@ -4141,7 +4141,7 @@ struct Vectorizer : VecBase {
           }
           remTrips %= step;
         }
-        loop(cur, i, copies, useHalf() ? i : iStart);
+        loop(cur, i, copies, iStart);
       };
       auto once = [&](u32 step) {
         Block *t = block(), *exit = block();
@@ -4157,30 +4157,6 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
-      if (useHalf() && !pl && !knownTrips) {
-        u32 sm = ~0u;
-        for (u32 j = 0; j < mem.n; j++)
-          if (mem[j].op->op == Op::Store) {
-            sm = j;
-            break;
-          }
-        if (sm != ~0u) {
-          Block *t = block(), *exit = block();
-          Inst* a = addr(cur, mem[sm], i);
-          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, U.bytes - 1)), k(cur, U.bytes / 2));
-          Inst* cond = make(cur, Op::And, IT_W, fits(cur, i, lanes / 2, true), half);
-          condbr(cur, cond, t, exit);
-          curCopies = 0;
-          body(t, i, 0, k(t, lanes / 2));
-          Inst* ni = make(t, Op::Add, IT_W, i, k(t, lanes / 2));
-          br(t, exit);
-          Inst* e = make(exit, Op::Phi, IT_W);
-          addArg(e, i);
-          addArg(e, ni);
-          i = e;
-          cur = exit;
-        }
-      }
       emitStep(unroll);
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);

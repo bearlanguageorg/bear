@@ -168,6 +168,7 @@ static const char* names[] = {
     "pcmpeqw",
     "pmovmskb",
     "pandn",
+    "vpternlog",
     "bsf",
     "bsr",
     "vpbroadcast.g",
@@ -816,6 +817,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PCMPEQW:
   case PMOVMSKB:
   case PANDN:
+  case VPTERNLOG:
   case VPBROADCASTG:
   case PSHUFB:
   case PCMPEQQ:
@@ -2331,7 +2333,7 @@ struct X64Emitter : Emitter {
     if (((m.op >= ADD && m.op <= XORI) || (m.op >= NEG && m.op <= SHRDI) ||
          ((m.op >= FADD && m.op <= FMAX && m.op != FZERO) && !vexAll) ||
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD)) && !(m.aux & (X_VEX | X_EVEX))) ||
-         m.op == CMOVCC || m.op == PCLMULQDQ || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
+         m.op == CMOVCC || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
@@ -3033,6 +3035,10 @@ struct X64Emitter : Emitter {
       break;
     }
     case PANDN: vx(m, 0x66, 1, 0xDF, r0, r1, r2, false); break;
+    case VPTERNLOG:
+      vx(m, 0x66, 3, 0x25, r0, r2, m.r[3], false);
+      b8((u32)m.imm);
+      break;
     case BSF: rr(0, !m.aux, {0x0F, 0xBC}, r0, r1); break;
     case BSR: rr(0, !m.aux, {0x0F, 0xBD}, r0, r1); break;
     case VPBROADCASTG: {

@@ -4509,11 +4509,11 @@ bool Opt::recognizeCrc32() {
       if (cPhi->ty != IT_W || (dPhi && dPhi->ty != IT_W))
         continue;
 
-      // only cPhi may escape the loop
+      // only cPhi (and constants in H, which is kept) may escape the loop
       bool escapes = false;
       for (Block* b : body)
         for (Inst* i : b->insts) {
-          if (i->dead || i == cPhi || i->op == Op::DbgValue)
+          if (i->dead || i == cPhi || i->op == Op::DbgValue || (b == H && i->op == Op::Const))
             continue;
           for (Inst* u : i->users)
             if (!u->dead && u->op != Op::DbgValue && !in[u->bb->id])

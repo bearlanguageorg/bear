@@ -409,7 +409,14 @@ struct ARM : Target {
   bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
-    return (m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP) && m.nd == 1 && m.nu == 0;
+    if ((m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF) &&
+        m.nd == 1 && m.nu == 0)
+      return true;
+    if (m.op == ADDI && (m.flags & MF_FRAME) && m.nd == 1 && m.nu == 1 && m.r[1] == SP)
+      return true;
+    if ((m.flags & MF_INARG) && m.nd == 1 && m.nu == 1 && m.r[1] == SP && (m.op == LDRX || m.op == LDRD))
+      return true;
+    return false;
   }
   u32 rematCost(const MInst& m) override { return m.op == P_LA || m.op == P_LAF ? 2 : 1; }
   // mov and movk chains, addresses, float constants, vector splats and length
@@ -419,6 +426,7 @@ struct ARM : Target {
   }
   bool enableExt(std::string_view name) override;
   MInst addIndex(u32 d, u32 base, u32 index, u32 shift) override;
+  void afterAlloc(MFunc& f) override;
   void finalize(MFunc& f) override;
   void emit(MFunc& f, Obj& o) override;
   void emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) override;

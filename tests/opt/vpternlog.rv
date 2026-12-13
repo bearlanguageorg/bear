@@ -1,0 +1,42 @@
+// exit: 0
+// AVX-512 vpternlog fusion of 2-op bitwise vector trees
+// ir-target: x86-64
+// ir-flags: --cpu +avx512
+// asm: vpternlog	zmm
+// asm-not: pxor	zmm
+
+pub fn mask_xor(*u8 dst, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = (src[i] & 0xc0) ^ 0x80;
+}
+
+pub fn nand_bytes(*u8 dst, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = ~(a[i] & b[i]);
+}
+
+pub fn orn_bytes(*u8 dst, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = (~a[i]) | b[i];
+}
+
+fn isize main() {
+    [128]u8 a, b, out;
+    for (isize i = 0; i < 128; i += 1) {
+        a[i] = (i * 13 + 7) as u8;
+        b[i] = (i * 29 + 3) as u8;
+    }
+    mask_xor(&out[0], &a[0], 128);
+    for (isize i = 0; i < 128; i += 1)
+        if (out[i] != ((a[i] & 0xc0) ^ 0x80))
+            return 1;
+    nand_bytes(&out[0], &a[0], &b[0], 128);
+    for (isize i = 0; i < 128; i += 1)
+        if (out[i] != (~(a[i] & b[i])))
+            return 2;
+    orn_bytes(&out[0], &a[0], &b[0], 128);
+    for (isize i = 0; i < 128; i += 1)
+        if (out[i] != ((~a[i]) | b[i]))
+            return 3;
+    return 0;
+}

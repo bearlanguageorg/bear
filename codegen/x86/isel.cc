@@ -130,7 +130,7 @@ struct Sel : ISel {
     return m;
   }
 
-  // float constants go through an integer register (i386: from memory)
+  // float constants from the read-only pool (RIP-relative on x86-64)
   void fconst(u32 d, Inst* c) {
     if (m32) {
       fconst32(d, c);
@@ -143,19 +143,13 @@ struct Sel : ISel {
       put(m);
       return;
     }
-    u32 t = newV();
-    put(mRI(t, c->imm));
-    put(mRR(MOVQ_FX, d, t));
+    bool s = c->ty == IT_F32;
+    u64 bits = s ? (u64)(u32)c->imm : (u64)c->imm;
+    put(poolLoad(LDF, d, bits, s ? 4 : 8));
   }
   u32 fbits(u64 bits) {
-    if (m32) {
-      u32 x = newV(RC_FP);
-      put(poolLoad(LDF, x, bits, bits >> 32 ? 8 : 4));
-      return x;
-    }
-    u32 t = newV(), x = newV(RC_FP);
-    put(mRI(t, (i64)bits));
-    put(mRR(MOVQ_FX, x, t));
+    u32 x = newV(RC_FP);
+    put(poolLoad(LDF, x, bits, bits >> 32 ? 8 : 4));
     return x;
   }
 
@@ -211,13 +205,24 @@ struct Sel : ISel {
   }
 
   bool vexScalar() const { return !m32 && (T->ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)); }
-  // d = a op [m] for the folded load b
+  bool fpoolOk(Inst* c) const {
+    return !m32 && !curInLoop() && isC(c) && (c->ty == IT_F32 || c->ty == IT_F64) && c->imm != 0;
+  }
+  // d = a op [m] for the folded load or non-loop constant b
   bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
-    if (!memLoad(b))
+    bool pool = !memLoad(b) && fpoolOk(b);
+    if (!memLoad(b) && !pool)
       return false;
     u32 ra = reg(a);
     MInst m = sse((u16)op, v(d), 0, p);
-    memAt(m, b, 2);
+    if (pool) {
+      bool s = b->ty == IT_F32;
+      m.nu = 1;
+      m.flags = MF_DATA;
+      m.sym = T->poolEntry(M, s ? (u64)(u32)b->imm : (u64)b->imm, s ? 4 : 8);
+    } else {
+      memAt(m, b, 2);
+    }
     if (vexScalar())
       m.r[1] = ra;
     else
@@ -225,16 +230,22 @@ struct Sel : ISel {
     put(m);
     return true;
   }
-  // the flags of x - y, y a register or a folded load
+  // the flags of x - y, y a register, folded load, or non-loop constant
   void ucomi(Inst* x, Inst* y, u32 p) {
-    MInst c = mP(memLoad(y) ? UCOMIM : UCOMI);
-    c.nu = 2;
+    bool ml = memLoad(y), pool = !ml && fpoolOk(y);
+    MInst c = mP(ml || pool ? UCOMIM : UCOMI);
+    c.nu = pool ? 1 : 2;
     c.r[0] = reg(x);
     c.aux = p;
-    if (memLoad(y))
+    if (ml) {
       memAt(c, y, 1);
-    else
+    } else if (pool) {
+      bool s = y->ty == IT_F32;
+      c.flags = MF_DATA;
+      c.sym = T->poolEntry(M, s ? (u64)(u32)y->imm : (u64)y->imm, s ? 4 : 8);
+    } else {
       c.r[1] = reg(y);
+    }
     put(c);
   }
 
@@ -256,7 +267,7 @@ struct Sel : ISel {
       if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
           (realUsers(a) > 1 || a->bb != i->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
         std::swap(a, b);
-      if (memLoad(a))
+      if (memLoad(a) || ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && fpoolOk(a) && !memLoad(b) && !fpoolOk(b)))
         std::swap(a, b);
       if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p))
         break;
@@ -337,7 +348,7 @@ struct Sel : ISel {
     }
     case ::Op::FEq:
     case ::Op::FNe: {
-      if (memLoad(a))
+      if (memLoad(a) || ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && fpoolOk(a) && !memLoad(b) && !fpoolOk(b)))
         std::swap(a, b);
       ucomi(a, b, p);
       bool eq = i->op == ::Op::FEq;
@@ -815,7 +826,7 @@ struct Sel : ISel {
           (!half && (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.bytes) ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
-          (u->op == ::Op::And && (andNot(a) || andNot(b))))
+          (u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u))
         return false;
       if (u->op == ::Op::FMA) {
         if (!(M.features & FT_FMA) || (!vex() && !evex()) || (u->ty != IT_VF32 && u->ty != IT_VF64))
@@ -2148,7 +2159,7 @@ struct Sel : ISel {
       Inst *a = u->args[0], *b = u->args[1];
       if (memLoad(a) || memLoad(b))
         return false;
-      if (u->op == ::Op::And && (andNot(a) || andNot(b)))
+      if ((u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u))
         return false;
       if (u->op == ::Op::Mul && u->ty == IT_V32 && !evex() && !mmx() && (!sse41() || mul16(u, a, b))) {
         if (!mul16(u, a, b))
@@ -2281,6 +2292,86 @@ struct Sel : ISel {
       if (u->op == ::Op::And && u->bb == x->bb && isVecTy(u->ty) && u->args[0] != u->args[1])
         return u->args[0] == x || !loneNot(u->args[0]) || u->args[0]->bb != u->bb;
     return false;
+  }
+  static bool isVecBitOp(const Inst* x) {
+    return isVecTy(x->ty) && (x->op == ::Op::And || x->op == ::Op::Or || x->op == ::Op::Xor || x->op == ::Op::Not);
+  }
+  // AVX-512 vpternlogd/q: match a 2-op bitwise vector tree in the same block
+  Inst* ternlogChildOf(Inst* i) {
+    if (!evex() || !isVecBitOp(i) || tests(i) || (i->op == ::Op::Not && fusedEq(i->args[0])))
+      return nullptr;
+    if (i->op == ::Op::And && (andNot(i->args[0]) || andNot(i->args[1])))
+      return nullptr;
+    for (Inst* x : i->args) {
+      if (!isVecBitOp(x) || x->bb != i->bb || realUsers(x) != 1)
+        continue;
+      if (x->op == ::Op::Not && (tests(x) || fusedEq(x->args[0]) || andNot(x)))
+        continue;
+      if (x->op == ::Op::And && (andNot(x->args[0]) || andNot(x->args[1])))
+        continue;
+      if (!ternlogChildOf(x))
+        return x;
+    }
+    return nullptr;
+  }
+  bool isTernlogFolded(Inst* x) {
+    if (!evex() || !isVecBitOp(x) || realUsers(x) != 1)
+      return false;
+    Inst* u = realUser(x);
+    return u && u->bb == x->bb && ternlogChildOf(u) == x;
+  }
+  static u8 bitOpTT(::Op op, u8 a, u8 b) {
+    switch (op) {
+    case ::Op::And: return a & b;
+    case ::Op::Or: return a | b;
+    case ::Op::Xor: return a ^ b;
+    case ::Op::Not: return ~a;
+    default: return 0;
+    }
+  }
+  void emitTernlog(Inst* i, Inst* c) {
+    Inst* leaf[3] = {};
+    u32 nl = 0;
+    auto collect = [&](Inst* x) {
+      for (u32 k = 0; k < nl; k++)
+        if (leaf[k] == x)
+          return;
+      leaf[nl++] = x;
+    };
+    for (Inst* x : c->args)
+      collect(x);
+    for (Inst* x : i->args)
+      if (x != c)
+        collect(x);
+    if (nl > 1 && !(realUsers(leaf[0]) == 1 && leaf[0]->bb == i->bb)) {
+      for (u32 k = 1; k < nl; k++)
+        if (realUsers(leaf[k]) == 1 && leaf[k]->bb == i->bb) {
+          std::swap(leaf[0], leaf[k]);
+          break;
+        }
+    }
+    static const u8 ttVar[3] = {0xF0, 0xCC, 0xAA};
+    auto varOf = [&](Inst* x) -> u8 {
+      for (u32 k = 0; k < nl; k++)
+        if (leaf[k] == x)
+          return ttVar[k];
+      return 0;
+    };
+    u8 vc = bitOpTT(c->op, varOf(c->args[0]), c->args.n > 1 ? varOf(c->args[1]) : 0);
+    u8 va = i->args[0] == c ? vc : varOf(i->args[0]);
+    u8 vb = i->args.n > 1 ? (i->args[1] == c ? vc : varOf(i->args[1])) : 0;
+    u8 imm8 = bitOpTT(i->op, va, vb);
+    u32 r0 = reg(leaf[0]), r1 = nl > 1 ? reg(leaf[1]) : r0, r2 = nl > 2 ? reg(leaf[2]) : r1;
+    vcopy(v(i), r0);
+    MInst m = mP(VPTERNLOG);
+    m.nd = 1;
+    m.nu = 3;
+    m.r[0] = m.r[1] = v(i);
+    m.r[2] = r1;
+    m.r[3] = r2;
+    m.aux = vaux() | X_W;
+    m.imm = imm8;
+    put(m);
   }
   u32 vconst(u16 op) {
     u32 t = newV(RC_VEC);
@@ -2683,6 +2774,12 @@ struct Sel : ISel {
                                                        : 3;
     if (i->op == ::Op::Mul && k == 2 && !mmx() && (mul16(i, a, b) || (!evex() && !sse41()))) {
       mul32(i, a, b);
+      return;
+    }
+    if (isTernlogFolded(i))
+      return;
+    if (Inst* tc = ternlogChildOf(i)) {
+      emitTernlog(i, tc);
       return;
     }
     if (!(i->op == ::Op::And && (andNot(a) || andNot(b))) && vecForm(i))
@@ -4169,7 +4266,7 @@ struct Sel : ISel {
                                                         : XK_F80) |
                             XK_POOL
                       : (size == 8) | XK_POOL;
-    if (T->pic)
+    if (m32 && T->pic)
       poolBase(m);
     return m;
   }
@@ -4283,7 +4380,7 @@ struct Sel : ISel {
     MInst m = mP(XLDCW);
     m.flags = MF_DATA;
     m.sym = T->poolEntry(M, word, 2);
-    if (T->pic)
+    if (m32 && T->pic)
       poolBase(m);
     put(m);
   }
@@ -4342,7 +4439,7 @@ struct Sel : ISel {
     m.aux = op | XK_F32 << 4;
     m.flags = MF_DATA;
     m.sym = T->poolEntry(M, bits, 4);
-    if (T->pic)
+    if (m32 && T->pic)
       poolBase(m);
     put(m);
   }
@@ -4761,6 +4858,7 @@ void X86::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   s.vec = mm ? vecForms : vecForms + N3DNOW;
   s.nvec = mm ? NVEC - NSSEF : NVEC - N3DNOW;
   s.initMuxFold();
+  s.findLoops();
   s.run();
   if (s.pcb)
     placePcBase(f, mf, s.pcb);

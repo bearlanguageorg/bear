@@ -1257,11 +1257,23 @@ struct Sel : ISel {
     m.imm = r.disp;
     if (!r.index)
       return;
+    u32 opt = 0;
+    Inst* idx = r.index;
+    if (idx->op == ::Op::SExt && idx->imm == 32 && inReg(idx->args[0])) {
+      idx = idx->args[0];
+      opt = 6;  // SXTW
+    } else if (idx->op == ::Op::ZExt && idx->imm == 32 && inReg(idx->args[0])) {
+      idx = idx->args[0];
+      opt = 2;  // UXTW
+    } else if (idx->op == ::Op::And && isC(idx->args[1]) && (u64)idx->args[1]->imm == 0xffffffffull && inReg(idx->args[0])) {
+      idx = idx->args[0];
+      opt = 2;  // UXTW
+    }
     u32 x = m.nd + m.nu++;
-    m.r[x] = reg(r.index);
+    m.r[x] = reg(idx);
     m.base = (u8)baseIdx;
     m.index = (u8)x;
-    m.shift = (u8)r.shift;
+    m.shift = (u8)(r.shift | (opt << 3));
   }
 
   // post-index [xn], #c (aux 1) and pre-index [xn, #c]! (aux 2)

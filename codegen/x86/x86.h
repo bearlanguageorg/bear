@@ -249,6 +249,7 @@ enum Op : u16 {
   PCMPEQW,       // like PCMPEQD
   PMOVMSKB,      // general d from the byte sign bits of s
   PANDN,         // d, d, s: ~d & s
+  VPTERNLOG,     // AVX-512: d, d, b, c; imm = truth table (d=0xF0, b=0xCC, c=0xAA)
   BSF,           // d, s: index of the lowest set bit of 64 (s nonzero)
   BSR,           // d, s: index of the highest set bit (s nonzero), aux = 1 for 32 bits
   VPBROADCASTG,  // AVX-512: d from general s
@@ -554,11 +555,16 @@ struct X86 : Target {
   static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKLDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
-    if (m.nd == 1 && !m.nu && ((m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK)) || m.op == VZERO))
+    if (m.nd == 1 && !m.nu &&
+        ((m.op == MOVDQU_LD && (m.flags & MF_DATA) && !(m.aux & X_MASK)) || m.op == VZERO || m.op == VONES ||
+         m.op == FZERO || m.op == P_LA || m.op == P_LAF || (m.op == LDF && (m.aux & XK_POOL))))
       return true;
-    if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST || m.op == P_LA || m.op == P_LAF))
+    if (m.op == LEA && (m.flags & MF_FRAME) && m.nd == 1 && m.nu == 1 && m.r[1] == RSP)
       return true;
-    if (m32 && (m.flags & MF_INARG) && m.nd == 1 && m.nu == 1 && m.r[1] == RSP && (m.op == LD32U || m.op == LDF || m.op == XLD))
+    if ((m.flags & MF_INARG) && m.nd == 1 && m.nu == 1 && m.r[1] == RSP &&
+        (m.op == LD64 || m.op == LD32U || m.op == LD32S || m.op == LDF || (m32 && m.op == XLD)))
+      return true;
+    if (m32 && m.nd == 1 && !m.nu && ((m.op == XLD && (m.aux & XK_POOL)) || m.op == XCONST))
       return true;
     return m.op == MOVRI && m.nd == 1 && m.nu == 0;
   }

@@ -229,19 +229,61 @@ void Opt::signWidths() {
   const Vec<Block*>& po = irRPO(f);
   u32 n = f->nextId;
   stab.resize(n);
-  if (n)
+  scrByte.resize(n);
+  if (n) {
     memset(stab.p, 0, n);
+    memset(scrByte.p, 0, n);
+  }
   u8* stabP = stab.p;
+  u8* byteP = scrByte.p;
   u8* wtabP = wtab.p;
   u32 wtabN = wtab.n;
-  auto get = [&](Inst* a) { return a->ty == IT_W && a->id < n && stabP[a->id] ? (u32)stabP[a->id] : W; };
+  Vec<Inst*>& wl = scrWl;
+  wl.clear();
+  auto eval = [&](Inst* x) {
+    u32 u = x->id < wtabN ? (u32)wtabP[x->id] : W;
+    return signWidthOf(
+        x,
+        [&](u32 k) {
+          Inst* a = x->args[k];
+          return a->ty != IT_W ? W : a->id < n ? (u32)stabP[a->id]
+                                               : W;
+        },
+        u);
+  };
   for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;
-      u32 u = x->id < wtabN ? (u32)wtabP[x->id] : W;
-      stabP[x->id] = (u8)signWidthOf(x, [&](u32 k) { return get(x->args[k]); }, u);
+      u32 w = eval(x);
+      byteP[x->id] = 1;
+      stabP[x->id] = (u8)w;
+      if (x->op == Op::Phi) {
+        for (Inst* a : x->args)
+          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
+            byteP[x->id] = 2;
+            wl.push(x);
+            break;
+          }
+      }
     }
+  while (wl.n) {
+    Inst* x = wl.p[--wl.n];
+    byteP[x->id] = 1;
+    u32 w = eval(x);
+    if (x->op == Op::Phi && w > stabP[x->id])
+      w = w <= 8 ? 8 : w <= 16 ? 16
+                   : w <= 32   ? 32
+                               : W;
+    if (w != stabP[x->id]) {
+      stabP[x->id] = (u8)w;
+      for (Inst* u : x->users)
+        if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
+          byteP[u->id] = 2;
+          wl.push(u);
+        }
+    }
+  }
   sEpoch = irEpoch;
 }
 
@@ -4097,6 +4139,21 @@ void Opt::splitPhis(const Vec<u8>& dem) {
       if (split)
         return;
     }
+    // every user of web now needs at most b bits: unwrap the loop's own
+    // extensions before simplify() can fold away the new exit extension
+    Op extOp = sign ? Op::SExt : Op::ZExt;
+    auto unwrap = [&](Inst* x, auto& self) -> void {
+      if (x->dead)
+        return;
+      if (x->op == extOp && (u32)x->imm == b)
+        replace(x, x->args[0]);
+      else if (x->op == Op::Select)
+        for (u32 k = 1; k <= 2; k++)
+          if (realUsers(x->args[k]) == 1)
+            self(x->args[k], self);
+    };
+    for (Inst* w : web)
+      unwrap(w, unwrap);
   }
 }
 

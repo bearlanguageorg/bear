@@ -839,6 +839,9 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::FNe; }
+  bool foldsSelect(Inst* c) override {
+    return c->op == ::Op::Eq || c->op == ::Op::Ne || c->op == ::Op::LeS || c->op == ::Op::LeU;
+  }
   void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
@@ -1734,17 +1737,62 @@ struct Sel : ISel {
     }
     // Zicond: a ? b : y as czero.eqz b, a | czero.nez y, a (one of them for a 0 side)
     case ::Op::Select: {
-      Inst *cond = a, *y = i->args[2];
-      if ((a->op == ::Op::Eq || a->op == ::Op::Ne) && (isK0(a->args[1]) || isK0(a->args[0]))) {
-        cond = isK0(a->args[1]) ? a->args[0] : a->args[1];
-        if (a->op == ::Op::Eq)
-          std::swap(b, y);
+      Inst* y = i->args[2];
+      u32 c = 0;
+      if (folded[a->id]) {
+        Inst *ca = a->args[0], *cb2 = a->args[1];
+        if (a->op == ::Op::Eq || a->op == ::Op::Ne) {
+          if (isK0(cb2) || isK0(ca)) {
+            c = reg(isK0(cb2) ? ca : cb2);
+          } else {
+            c = newV();
+            if (isC(cb2) && fits12(cb2->imm))
+              put(mI(XORI, c, reg(ca), cb2->imm));
+            else if (isC(ca) && fits12(ca->imm))
+              put(mI(XORI, c, reg(cb2), ca->imm));
+            else {
+              u32 ra = reg(ca), rb = reg(cb2);
+              put(mR(XOR, c, ra, rb));
+            }
+          }
+          if (a->op == ::Op::Eq)
+            std::swap(b, y);
+        } else {
+          // LeS / LeU: use slti/sltiu when imm+1 fits, else slt/sltu(b, a) and swap arms
+          bool sgn = a->op == ::Op::LeS;
+          bool maxv = isC(cb2) && (sgn ? cb2->imm == INT64_MAX : (u64)cb2->imm == UINT64_MAX);
+          i64 p1 = isC(cb2) ? (i64)((u64)cb2->imm + 1) : 0;
+          c = newV();
+          if (isC(cb2) && !maxv && fits12(p1)) {
+            put(mI(sgn ? SLTI : SLTIU, c, reg(ca), p1));
+          } else {
+            u32 ra = reg(ca), rb = reg(cb2);
+            put(mR(sgn ? SLT : SLTU, c, rb, ra));
+            std::swap(b, y);
+          }
+        }
+      } else {
+        Inst* cond = a;
+        if ((a->op == ::Op::Eq || a->op == ::Op::Ne) && (isK0(a->args[1]) || isK0(a->args[0]))) {
+          cond = isK0(a->args[1]) ? a->args[0] : a->args[1];
+          if (a->op == ::Op::Eq)
+            std::swap(b, y);
+        }
+        c = reg(cond);
       }
-      u32 c = reg(cond), d = v(i);
+      u32 d = v(i);
       if (isK0(y)) {
         put(mR(CZERO_EQZ, d, reg(b), c));
       } else if (isK0(b)) {
         put(mR(CZERO_NEZ, d, reg(y), c));
+      } else if (isC(b) && isC(y) && (fits12(y->imm) || fits12(b->imm))) {
+        bool useY = fits12(y->imm);
+        i64 kbase = useY ? y->imm : b->imm;
+        i64 diff = (i64)((u64)(useY ? b->imm : y->imm) - (u64)kbase);
+        u32 t = newV(), z = newV();
+        li(cb->insts, t, diff, zbs(), zba());
+        put(mR(useY ? CZERO_EQZ : CZERO_NEZ, z, t, c));
+        put(mI(ADDI, d, z, kbase));
       } else if (b->op == ::Op::Add && (b->args[0] == y || b->args[1] == y)) {
         u32 ry = reg(y), rk = reg(b->args[0] == y ? b->args[1] : b->args[0]), t = newV();
         put(mR(CZERO_EQZ, t, rk, c));
