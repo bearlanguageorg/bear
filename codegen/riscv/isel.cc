@@ -826,15 +826,21 @@ struct Sel : ISel {
       if (!ra)
         ra = reg(a);
       u32 rb = reg(b);
-      switch (c->op) {
-      case ::Op::Eq: put(mB(BEQ, ra, rb, tb)); break;
-      case ::Op::Ne: put(mB(BNE, ra, rb, tb)); break;
-      case ::Op::LtS: put(mB(BLT, ra, rb, tb)); break;
-      case ::Op::LtU: put(mB(BLTU, ra, rb, tb)); break;
-      case ::Op::LeS: put(mB(BGE, rb, ra, tb)); break;
-      case ::Op::LeU: put(mB(BGEU, rb, ra, tb)); break;
-      default: fatal("internal: bad folded compare");
-      }
+      static const struct {
+        u16 op;
+        bool swap;
+      } brTbl[] = {
+          {BEQ, false},
+          {BNE, false},
+          {BLT, false},
+          {BGE, true},
+          {BLTU, false},
+          {BGEU, true},
+      };
+      if (c->op < ::Op::Eq || c->op > ::Op::LeU)
+        fatal("internal: bad folded compare");
+      const auto& br = brTbl[(int)c->op - (int)::Op::Eq];
+      put(mB(br.op, br.swap ? rb : ra, br.swap ? ra : rb, tb));
     } else {
       put(mB(BNE, reg(c), ZERO, tb));
     }
@@ -1308,6 +1314,13 @@ struct Sel : ISel {
       return;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
                                                                                                                : i->ty;
+    auto emitMaskVec = [&](Inst* dst) {
+      MInst z = mP(VMV_V_I);
+      z.nd = 1;
+      z.r[0] = v(dst);
+      put(z);
+      put(mI(VMERGE_VIM, v(dst), v(dst), -1));
+    };
     switch (i->op) {
     case ::Op::VLen:
       if (loadedLen(a)) {
@@ -1410,11 +1423,7 @@ struct Sel : ISel {
           put(mR(VMSGT_VX, V0, reg(b), reg(s)));
       } else
         put(mR(VMSLT_VV, V0, reg(a), reg(b)));
-      MInst z = mP(VMV_V_I);
-      z.nd = 1;
-      z.r[0] = v(i);
-      put(z);
-      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      emitMaskVec(i);
       break;
     }
     case ::Op::Eq: {
@@ -1432,42 +1441,33 @@ struct Sel : ISel {
         u32 ra = reg(a), rb = reg(b);
         put(mR(VMSEQ_VV, V0, ra, rb));
       }
-      MInst z = mP(VMV_V_I);
-      z.nd = 1;
-      z.r[0] = v(i);
-      put(z);
-      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      emitMaskVec(i);
       break;
     }
     case ::Op::FEq:
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe: {
-      bool eq = i->op == ::Op::FEq, ne = i->op == ::Op::FNe, lt = i->op == ::Op::FLt;
+      static const struct {
+        u16 vv, vf, rvf;
+      } fcmp[] = {
+          {VMFEQ_VV, VMFEQ_VF, VMFEQ_VF},
+          {VMFNE_VV, VMFNE_VF, VMFNE_VF},
+          {VMFLT_VV, VMFLT_VF, VMFGT_VF},
+          {VMFLE_VV, VMFLE_VF, VMFGE_VF},
+      };
+      const auto& fc = fcmp[(int)i->op - (int)::Op::FEq];
       if (splat(b)) {
         u32 ra = reg(a), rs = reg(b->args[0]);
-        put(mR(eq ? VMFEQ_VF : ne ? VMFNE_VF
-                           : lt   ? VMFLT_VF
-                                  : VMFLE_VF,
-               V0, ra, rs));
+        put(mR(fc.vf, V0, ra, rs));
       } else if (splat(a)) {
         u32 rb = reg(b), rs = reg(a->args[0]);
-        put(mR(eq ? VMFEQ_VF : ne ? VMFNE_VF
-                           : lt   ? VMFGT_VF
-                                  : VMFGE_VF,
-               V0, rb, rs));
+        put(mR(fc.rvf, V0, rb, rs));
       } else {
         u32 ra = reg(a), rb = reg(b);
-        put(mR(eq ? VMFEQ_VV : ne ? VMFNE_VV
-                           : lt   ? VMFLT_VV
-                                  : VMFLE_VV,
-               V0, ra, rb));
+        put(mR(fc.vv, V0, ra, rb));
       }
-      MInst z = mP(VMV_V_I);
-      z.nd = 1;
-      z.r[0] = v(i);
-      put(z);
-      put(mI(VMERGE_VIM, v(i), v(i), -1));
+      emitMaskVec(i);
       break;
     }
     case ::Op::IToF: put(mI(i->sign ? VFCVT_F_X : VFCVT_F_XU, v(i), reg(a), 0)); break;
@@ -1758,27 +1758,28 @@ struct Sel : ISel {
         li(cb->insts, t, diff, zbs(), zba());
         put(mR(useY ? CZERO_EQZ : CZERO_NEZ, z, t, c));
         put(mI(ADDI, d, z, kbase));
-      } else if (b->op == ::Op::Add && (b->args[0] == y || b->args[1] == y)) {
-        u32 ry = reg(y), rk = reg(b->args[0] == y ? b->args[1] : b->args[0]), t = newV();
-        put(mR(CZERO_EQZ, t, rk, c));
-        put(mR(ADD, d, ry, t));
-      } else if (y->op == ::Op::Add && (y->args[0] == b || y->args[1] == b)) {
-        u32 rb = reg(b), rk = reg(y->args[0] == b ? y->args[1] : y->args[0]), t = newV();
-        put(mR(CZERO_NEZ, t, rk, c));
-        put(mR(ADD, d, rb, t));
-      } else if (b->op == ::Op::Sub && b->args[0] == y) {
-        u32 ry = reg(y), rk = reg(b->args[1]), t = newV();
-        put(mR(CZERO_EQZ, t, rk, c));
-        put(mR(SUB, d, ry, t));
-      } else if (y->op == ::Op::Sub && y->args[0] == b) {
-        u32 rb = reg(b), rk = reg(y->args[1]), t = newV();
-        put(mR(CZERO_NEZ, t, rk, c));
-        put(mR(SUB, d, rb, t));
       } else {
-        u32 t = newV(), u = newV();
-        put(mR(CZERO_EQZ, t, reg(b), c));
-        put(mR(CZERO_NEZ, u, reg(y), c));
-        put(mR(OR, d, t, u));
+        auto tryDelta = [&](Inst* arm, Inst* base, u16 cz) {
+          if (arm->op == ::Op::Add && (arm->args[0] == base || arm->args[1] == base)) {
+            u32 rb = reg(base), rk = reg(arm->args[0] == base ? arm->args[1] : arm->args[0]), t = newV();
+            put(mR(cz, t, rk, c));
+            put(mR(ADD, d, rb, t));
+            return true;
+          }
+          if (arm->op == ::Op::Sub && arm->args[0] == base) {
+            u32 rb = reg(base), rk = reg(arm->args[1]), t = newV();
+            put(mR(cz, t, rk, c));
+            put(mR(SUB, d, rb, t));
+            return true;
+          }
+          return false;
+        };
+        if (!tryDelta(b, y, CZERO_EQZ) && !tryDelta(y, b, CZERO_NEZ)) {
+          u32 t = newV(), u = newV();
+          put(mR(CZERO_EQZ, t, reg(b), c));
+          put(mR(CZERO_NEZ, u, reg(y), c));
+          put(mR(OR, d, t, u));
+        }
       }
       break;
     }
@@ -1818,13 +1819,16 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Or:
-      if (!bitOp(i, a, b, BSET, BSETI, false) && !logicNot(ORN, i, a, b))
-        rri(OR, ORI, i, a, b, true);
+    case ::Op::Xor: {
+      static const u16 logOps[2][5] = {
+          {BSET, BSETI, ORN, OR, ORI},
+          {BINV, BINVI, XNOR, XOR, XORI},
+      };
+      const u16* ops = logOps[i->op == ::Op::Xor];
+      if (!bitOp(i, a, b, ops[0], ops[1], false) && !logicNot(ops[2], i, a, b))
+        rri(ops[3], ops[4], i, a, b, true);
       break;
-    case ::Op::Xor:
-      if (!bitOp(i, a, b, BINV, BINVI, false) && !logicNot(XNOR, i, a, b))
-        rri(XOR, XORI, i, a, b, true);
-      break;
+    }
     // Zbb only, the generic expansion handles the others
     case ::Op::RotL:
     case ::Op::RotR: {

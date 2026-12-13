@@ -1060,73 +1060,141 @@ void printMFunc(Target& T, IRModule& M, MFunc& f, FILE* out) {
   fputc('\n', out);
 }
 
+#ifdef RIVR_BACKEND_MIPS
+static Target* mkMIPS() { return targetMIPS(true, false); }
+static Target* mkMIPSEL() { return targetMIPS(false, false); }
+static Target* mkMIPS64() { return targetMIPS(true, true); }
+static Target* mkMIPS64EL() { return targetMIPS(false, true); }
+#endif
+
 Target* targetByName(const std::string& name) {
-  if (name == "rv64")
-    return targetRV64();
-  if (name == "rv64-krnl")
-    return targetRV64Krnl();
-  if (name == "arm64")
-    return targetARM64();
-  if (name == "arm64-macos")
-    return targetARM64MacOS();
-  if (name == "arm64-krnl")
-    return targetARM64Krnl();
-  if (name == "x86-64")
-    return targetX86_64();
-  if (name == "x86-64-macos")
-    return targetX86_64MacOS();
-  if (name == "x86-64-krnl")
-    return targetX86_64Krnl();
-  if (name == "i386")
-    return targetI386();
-  if (name == "i386-krnl")
-    return targetI386Krnl();
-  if (name == "x86-64-windows")
-    return targetX86_64Windows();
-  if (name == "i386-windows")
-    return targetI386Windows();
-  if (name == "ppc64")
-    return targetPPC64();
-  if (name == "ppc64be")
-    return targetPPC64BE();
-  if (name == "ppc64-krnl")
-    return targetPPC64Krnl();
-  if (name == "ppc")
-    return targetPPC32();
-  if (name == "ppc-krnl")
-    return targetPPC32Krnl();
-  if (name == "ia64")
-    return targetIA64();
-  if (name == "arm")
-    return targetARM32();
-  if (name == "alpha")
-    return targetAlpha();
-  if (name == "mips" || name == "mipsel")
-    return targetMIPS(name == "mips", false);
-  if (name == "mips64" || name == "mips64el")
-    return targetMIPS(name == "mips64", true);
-  if (name == "mips64-krnl")
-    return targetMIPS64Krnl();
-  if (name == "sparc")
-    return targetSPARC();
-  if (name == "sparc64")
-    return targetSPARC64();
-  if (name == "sparc64-krnl")
-    return targetSPARC64Krnl();
-  if (name == "m68k")
-    return targetM68K();
-  if (name == "hppa")
-    return targetHPPA();
-  if (name == "sh4")
-    return targetSH4();
-  if (name == "i860")
-    return targetI860();
-  if (name == "hppa64")
-    return targetHPPA64();
-  if (name == "avr")
-    return targetAVR();
-  if (name == "bfin")
-    return targetBFIN();
+  static const struct {
+    const char* name;
+    const char* backend;
+    Target* (*make)();
+  } targets[] = {
+#ifdef RIVR_BACKEND_RISCV
+      {"rv64", "riscv", targetRV64},
+      {"rv64-krnl", "riscv", targetRV64Krnl},
+#else
+      {"rv64", "riscv", nullptr},
+      {"rv64-krnl", "riscv", nullptr},
+#endif
+#ifdef RIVR_BACKEND_ARM
+      {"arm64", "arm", targetARM64},
+      {"arm64-macos", "arm", targetARM64MacOS},
+      {"arm64-krnl", "arm", targetARM64Krnl},
+#else
+      {"arm64", "arm", nullptr},
+      {"arm64-macos", "arm", nullptr},
+      {"arm64-krnl", "arm", nullptr},
+#endif
+#ifdef RIVR_BACKEND_X86
+      {"x86-64", "x86", targetX86_64},
+      {"x86-64-macos", "x86", targetX86_64MacOS},
+      {"x86-64-krnl", "x86", targetX86_64Krnl},
+      {"x86-64-windows", "x86", targetX86_64Windows},
+      {"i386", "x86", targetI386},
+      {"i386-krnl", "x86", targetI386Krnl},
+      {"i386-windows", "x86", targetI386Windows},
+#else
+      {"x86-64", "x86", nullptr},
+      {"x86-64-macos", "x86", nullptr},
+      {"x86-64-krnl", "x86", nullptr},
+      {"x86-64-windows", "x86", nullptr},
+      {"i386", "x86", nullptr},
+      {"i386-krnl", "x86", nullptr},
+      {"i386-windows", "x86", nullptr},
+#endif
+#ifdef RIVR_BACKEND_PPC
+      {"ppc64", "ppc", targetPPC64},
+      {"ppc64be", "ppc", targetPPC64BE},
+      {"ppc64-krnl", "ppc", targetPPC64Krnl},
+      {"ppc", "ppc", targetPPC32},
+      {"ppc-krnl", "ppc", targetPPC32Krnl},
+#else
+      {"ppc64", "ppc", nullptr},
+      {"ppc64be", "ppc", nullptr},
+      {"ppc64-krnl", "ppc", nullptr},
+      {"ppc", "ppc", nullptr},
+      {"ppc-krnl", "ppc", nullptr},
+#endif
+#ifdef RIVR_BACKEND_IA64
+      {"ia64", "ia64", targetIA64},
+#else
+      {"ia64", "ia64", nullptr},
+#endif
+#ifdef RIVR_BACKEND_ARM32
+      {"arm", "arm32", targetARM32},
+#else
+      {"arm", "arm32", nullptr},
+#endif
+#ifdef RIVR_BACKEND_ALPHA
+      {"alpha", "alpha", targetAlpha},
+#else
+      {"alpha", "alpha", nullptr},
+#endif
+#ifdef RIVR_BACKEND_MIPS
+      {"mips", "mips", mkMIPS},
+      {"mipsel", "mips", mkMIPSEL},
+      {"mips64", "mips", mkMIPS64},
+      {"mips64el", "mips", mkMIPS64EL},
+      {"mips64-krnl", "mips", targetMIPS64Krnl},
+#else
+      {"mips", "mips", nullptr},
+      {"mipsel", "mips", nullptr},
+      {"mips64", "mips", nullptr},
+      {"mips64el", "mips", nullptr},
+      {"mips64-krnl", "mips", nullptr},
+#endif
+#ifdef RIVR_BACKEND_SPARC
+      {"sparc", "sparc", targetSPARC},
+      {"sparc64", "sparc", targetSPARC64},
+      {"sparc64-krnl", "sparc", targetSPARC64Krnl},
+#else
+      {"sparc", "sparc", nullptr},
+      {"sparc64", "sparc", nullptr},
+      {"sparc64-krnl", "sparc", nullptr},
+#endif
+#ifdef RIVR_BACKEND_M68K
+      {"m68k", "m68k", targetM68K},
+#else
+      {"m68k", "m68k", nullptr},
+#endif
+#ifdef RIVR_BACKEND_HPPA
+      {"hppa", "hppa", targetHPPA},
+      {"hppa64", "hppa", targetHPPA64},
+#else
+      {"hppa", "hppa", nullptr},
+      {"hppa64", "hppa", nullptr},
+#endif
+#ifdef RIVR_BACKEND_SH
+      {"sh4", "sh", targetSH4},
+#else
+      {"sh4", "sh", nullptr},
+#endif
+#ifdef RIVR_BACKEND_I860
+      {"i860", "i860", targetI860},
+#else
+      {"i860", "i860", nullptr},
+#endif
+#ifdef RIVR_BACKEND_AVR
+      {"avr", "avr", targetAVR},
+#else
+      {"avr", "avr", nullptr},
+#endif
+#ifdef RIVR_BACKEND_BFIN
+      {"bfin", "bfin", targetBFIN},
+#else
+      {"bfin", "bfin", nullptr},
+#endif
+  };
+  for (const auto& t : targets)
+    if (name == t.name) {
+      if (!t.make)
+        fatal("target '%s' is not built in (rebuild with BACKENDS=%s)", name.c_str(), t.backend);
+      return t.make();
+    }
   return nullptr;
 }
 

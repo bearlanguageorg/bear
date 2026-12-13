@@ -62,6 +62,9 @@ static const VecForm neonForms[] = {
     {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, VFDIV},
     {::Op::FMax, VL_FLOAT | VL_F16, VS_BIN, VFMAX},
     {::Op::FMin, VL_FLOAT | VL_F16, VS_BIN, VFMIN},
+    {::Op::FEq, VL_FLOAT | VL_F16, VS_BIN, VFCMEQ},
+    {::Op::FLt, VL_FLOAT | VL_F16, VS_REV, VFCMGT},
+    {::Op::FLe, VL_FLOAT | VL_F16, VS_REV, VFCMGE},
     {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, VNOT},
     {::Op::Neg, VL_INT, VS_UN, VNEG},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, VFNEG},
@@ -90,6 +93,13 @@ static const VecForm sveForms[] = {
     {::Op::Shl, VL_INT, VS_SHIFT, ZLSL},
     {::Op::ShrL, VL_INT, VS_SHIFT, ZLSR},
     {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
+    // destructive under p0 (imm 1: emit movprfx d, a first in vecPut)
+    {::Op::Mul, VL_INT, VS_BIN, ZMUL, 1},
+    {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, ZFDIV, 1},
+    {::Op::SMin, VL_INT, VS_BIN, ZSMIN, 1},
+    {::Op::SMax, VL_INT, VS_BIN, ZSMAX, 1},
+    {::Op::UMin, VL_INT, VS_BIN, ZUMIN, 1},
+    {::Op::UMax, VL_INT, VS_BIN, ZUMAX, 1},
 };
 
 namespace {
@@ -582,9 +592,13 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), t)); break;
-    case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), t)); break;
-    case ::Op::FAbs: put(mI(FABS, v(i), reg(a), t)); break;
+    case ::Op::FNeg:
+    case ::Op::FSqrt:
+    case ::Op::FAbs:
+      put(mI(i->op == ::Op::FNeg ? FNEG : i->op == ::Op::FSqrt ? FSQRT
+                                                               : FABS,
+             v(i), reg(a), t));
+      break;
     // frintz, frintm, frintp, frinta, frintn (Arm ARM C7.2)
     case ::Op::FRound: {
       static const u8 op[] = {11, 10, 9, 12, 8};
@@ -1206,15 +1220,10 @@ struct Sel : ISel {
   }
 
   static u8 cond(::Op op) {
-    switch (op) {
-    case ::Op::Eq: return EQ;
-    case ::Op::Ne: return NE;
-    case ::Op::LtS: return LT;
-    case ::Op::LeS: return LE;
-    case ::Op::LtU: return LO;
-    case ::Op::LeU: return LS;
-    default: fatal("internal: bad compare");
-    }
+    static const u8 cc[] = {EQ, NE, LT, LE, LO, LS};
+    if (op >= ::Op::Eq && op <= ::Op::LeU)
+      return cc[(int)op - (int)::Op::Eq];
+    fatal("internal: bad compare");
   }
 
   // adrp and the access with :lo12:, scaled: the address aligned to the size
@@ -1838,8 +1847,13 @@ struct Sel : ISel {
   }
   // a vector register copy: orr of the source with itself
   void vmove(u32 d, u32 s) { put(vm(sve ? ZORR : VORR, d, s, s, 0)); }
-  // the lane size in imm (NEON floats: 0 S, 1 D), lane bits of shifts in aux
+  // the lane size in imm (NEON floats: 0 S, 1 D), lane bits of shifts in aux;
+  // f.imm != 0: destructive SVE op preceded by movprfx
   void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    if (f.imm) {
+      put(vu(MOVPRFX, m.r[0], m.r[1], 0));
+      m.r[1] = m.r[0];
+    }
     u32 sz = lg(laneBytes(i->ty));
     if (f.shape == VS_SHIFT)
       m.aux = 8 * laneBytes(i->ty);
@@ -2137,20 +2151,10 @@ struct Sel : ISel {
       put(vm(sve ? ZCMPGT : VCMGT, v(i), rb, ra, sz));
       break;
     }
-    case ::Op::FEq:
-    case ::Op::FNe:
-    case ::Op::FLt:
-    case ::Op::FLe: {
-      u32 ra = reg(a), rb = reg(b);
-      if (i->op == ::Op::FEq) {
-        put(vm(VFCMEQ, v(i), ra, rb, fsz));
-      } else if (i->op == ::Op::FNe) {
-        u32 eq = newV(RC_VEC);
-        put(vm(VFCMEQ, eq, ra, rb, fsz));
-        put(vu(VNOT, v(i), eq, 0));
-      } else {
-        put(vm(i->op == ::Op::FLt ? VFCMGT : VFCMGE, v(i), rb, ra, fsz));
-      }
+    case ::Op::FNe: {
+      u32 ra = reg(a), rb = reg(b), eq = newV(RC_VEC);
+      put(vm(VFCMEQ, eq, ra, rb, fsz));
+      put(vu(VNOT, v(i), eq, 0));
       break;
     }
     // SVE: the active lanes reduced into a SIMD register, then moved;
@@ -2210,29 +2214,17 @@ struct Sel : ISel {
         break;
       }
       u32 t = newV(RC_VEC);
-      if (neonSignLts(a) || signPhi(a)) {
+      bool sign = neonSignLts(a) || signPhi(a);
+      if (sign || a->op == ::Op::Not || invPhi(a)) {
         u32 rt = newV();
-        put(vu(VUMAXV, t, reg(neonSignLts(a) ? a->args[1] : a), sz));
+        Inst* src = sign ? (neonSignLts(a) ? a->args[1] : a) : (a->op == ::Op::Not ? a->args[0] : a);
+        put(vu(VUMAXV, t, reg(src), sign ? sz : 0));
         put(mI(FMOV_XF, rt, t, 0));
-        MInst s = mI(UBFM, rt, rt, (8 * laneBytes(a->ty) - 1) | 31 << 8);
-        s.aux = 1;
-        put(s);
-        MInst cm = mP(CMPI);
-        cm.nu = 1;
-        cm.r[0] = rt;
-        cm.aux = 1;
-        put(cm);
-        MInst c = mP(CSET);
-        c.nd = 1;
-        c.r[0] = v(i);
-        c.imm = EQ;
-        put(c);
-        break;
-      }
-      if (a->op == ::Op::Not || invPhi(a)) {
-        u32 rt = newV();
-        put(vu(VUMAXV, t, reg(a->op == ::Op::Not ? a->args[0] : a), 0));
-        put(mI(FMOV_XF, rt, t, 0));
+        if (sign) {
+          MInst s = mI(UBFM, rt, rt, (8 * laneBytes(a->ty) - 1) | 31 << 8);
+          s.aux = 1;
+          put(s);
+        }
         MInst cm = mP(CMPI);
         cm.nu = 1;
         cm.r[0] = rt;
@@ -2305,23 +2297,6 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    // SVE: destructive under p0, movprfx d, a; op d, p0/m, d, b
-    case ::Op::Mul:
-    case ::Op::FDiv:
-    case ::Op::SMin:
-    case ::Op::SMax:
-    case ::Op::UMin:
-    case ::Op::UMax: {
-      u32 ra = reg(a), rb = reg(b);
-      put(vu(MOVPRFX, v(i), ra, 0));
-      u16 op = i->op == ::Op::Mul ? ZMUL : i->op == ::Op::FDiv ? ZFDIV
-                                       : i->op == ::Op::SMin   ? ZSMIN
-                                       : i->op == ::Op::SMax   ? ZSMAX
-                                       : i->op == ::Op::UMin   ? ZUMIN
-                                                               : ZUMAX;
-      put(vm(op, v(i), v(i), rb, sz));
-      break;
-    }
     case ::Op::RotL:
     case ::Op::RotR: {
       // NEON and SVE2: shl, then shift right and insert the high bits;
@@ -2360,6 +2335,20 @@ struct Sel : ISel {
     }
     default: fatal("internal: no %s form of vector '%s'", sve ? "SVE" : "NEON", opName(i->op));
     }
+  }
+
+  void emitShifted(u16 op, u32 d, u32 rn, Inst* s, bool z32 = false) {
+    bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
+    u32 bits = rot ? (u32)s->imm : 64u;
+    u32 amt = (u32)s->args[1]->imm & (bits - 1);
+    u32 rm = reg(z32 ? s->args[0]->args[0] : s->args[0]);
+    if (s->op == ::Op::RotL)
+      amt = (bits - amt) & (bits - 1);
+    u32 sh = rot ? 3u : (u32)s->op - (u32)::Op::Shl;
+    MInst x = mR(op, d, rn, rm);
+    x.imm = amt | sh << 8;
+    x.aux = (rot && bits == 32) || z32;
+    put(x);
   }
 
   void inst(Inst* i) override {
@@ -2485,19 +2474,7 @@ struct Sel : ISel {
           u16 nop = op == AND ? BIC : op == ORR ? ORN
                                                 : EON;
           if (Inst* s = fusedShift(n)) {
-            bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
-            u32 bits = rot ? (u32)s->imm : 64u;
-            u32 amt = (u32)s->args[1]->imm & (bits - 1);
-            u32 rn = reg(o), rm = reg(s->args[0]);
-            if (s->op == ::Op::RotL)
-              amt = (bits - amt) & (bits - 1);
-            u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
-                            : s->op == ::Op::ShrL  ? 1u
-                                                   : 2u;
-            MInst x = mR(nop, v(i), rn, rm);
-            x.imm = amt | sh << 8;
-            x.aux = rot && bits == 32;
-            put(x);
+            emitShifted(nop, v(i), reg(o), s);
             break;
           }
           u32 rn = reg(o), rm = reg(n->args[0]);
@@ -2533,20 +2510,8 @@ struct Sel : ISel {
         }
         if (Inst* s = fusedShift(i)) {
           Inst* o = s == b ? a : b;
-          bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
-          u32 bits = rot ? (u32)s->imm : 64u;
-          u32 amt = (u32)s->args[1]->imm & (bits - 1);
-          bool z32 = s->op == ::Op::ShrL && amt < 32 && low32(i) && fusedShrZExt(s->args[0]);
-          u32 rn = reg(o), rm = reg(z32 ? s->args[0]->args[0] : s->args[0]);
-          if (s->op == ::Op::RotL)
-            amt = (bits - amt) & (bits - 1);
-          u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
-                          : s->op == ::Op::ShrL  ? 1u
-                                                 : 2u;
-          MInst x = mR(op, v(i), rn, rm);
-          x.imm = amt | sh << 8;
-          x.aux = (rot && bits == 32) || z32;
-          put(x);
+          bool z32 = s->op == ::Op::ShrL && ((u32)s->args[1]->imm & 63u) < 32 && low32(i) && fusedShrZExt(s->args[0]);
+          emitShifted(op, v(i), reg(o), s, z32);
           break;
         }
         if (isC(a))
@@ -2600,10 +2565,9 @@ struct Sel : ISel {
         else
           put(mI(i->op == ::Op::ShrL ? UBFM : SBFM, v(i), reg(a), s | 63 << 8));
       } else {
+        static const u16 vsh[] = {LSLV, LSRV, ASRV};
         u32 ra = reg(a), rb = reg(shiftCount(b));
-        put(mR(i->op == ::Op::Shl ? LSLV : i->op == ::Op::ShrL ? LSRV
-                                                               : ASRV,
-               v(i), ra, rb));
+        put(mR(vsh[(int)i->op - (int)::Op::Shl], v(i), ra, rb));
       }
       break;
     }
@@ -2759,22 +2723,10 @@ struct Sel : ISel {
     }
     case ::Op::Not:
       if (!fusedNotOf(i) && !fusedSelOp(i)) {
-        if (Inst* s = fusedShift(i)) {
-          bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
-          u32 bits = rot ? (u32)s->imm : 64u;
-          u32 amt = (u32)s->args[1]->imm & (bits - 1);
-          if (s->op == ::Op::RotL)
-            amt = (bits - amt) & (bits - 1);
-          u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
-                          : s->op == ::Op::ShrL  ? 1u
-                                                 : 2u;
-          MInst x = mR(ORN, v(i), XZR, reg(s->args[0]));
-          x.imm = amt | sh << 8;
-          x.aux = rot && bits == 32;
-          put(x);
-        } else {
+        if (Inst* s = fusedShift(i))
+          emitShifted(ORN, v(i), XZR, s);
+        else
           put(mR(ORN, v(i), XZR, reg(a)));
-        }
       }
       break;
     case ::Op::Eq:

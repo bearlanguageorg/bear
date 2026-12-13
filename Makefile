@@ -6,7 +6,13 @@ CXX ?= g++
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -I. -Icomp -std=c++17 -Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
 
-SRC := $(shell find comp front codegen -name "*.cc" | sort)
+ALL_BACKENDS := alpha arm arm32 avr bfin hppa i860 ia64 m68k mips ppc riscv sh sparc x86
+BACKENDS ?= $(ALL_BACKENDS)
+CXXFLAGS += $(addprefix -DRIVR_BACKEND_,$(shell echo $(BACKENDS) | tr a-z A-Z))
+
+SRC := $(shell find comp front -name "*.cc" | sort) \
+       $(sort $(wildcard codegen/*.cc)) \
+       $(sort $(foreach b,$(BACKENDS),$(wildcard codegen/$(b)/*.cc)))
 # the build tree: build, or objs/cross/T for other hosts
 BUILD ?= build
 OBJ := $(SRC:%.cc=$(BUILD)/%.o)

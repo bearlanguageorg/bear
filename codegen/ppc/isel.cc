@@ -62,37 +62,20 @@ static constexpr VecForm vecForms[] = {
     {::Op::FAbs, VL_F64, VS_UN, XVABSDP},
     {::Op::FSqrt, VL_F32, VS_UN, XVSQRTSP},
     {::Op::FSqrt, VL_F64, VS_UN, XVSQRTDP},
-    {::Op::Add, VL_8, VS_BIN, VADDUBM},
-    {::Op::Add, VL_16, VS_BIN, VADDUHM},
-    {::Op::Add, VL_32, VS_BIN, VADDUWM},
-    {::Op::Add, VL_64, VS_BIN, VADDUDM},
-    {::Op::UAddSat, VL_8, VS_BIN, VADDUBS},
-    {::Op::UAddSat, VL_16, VS_BIN, VADDUHS},
-    {::Op::UAddSat, VL_32, VS_BIN, VADDUWS},
-    {::Op::SMin, VL_8, VS_BIN, VMINSB},
-    {::Op::SMin, VL_16, VS_BIN, VMINSH},
-    {::Op::SMin, VL_32, VS_BIN, VMINSW},
-    {::Op::SMin, VL_64, VS_BIN, VMINSD},
-    {::Op::SMax, VL_8, VS_BIN, VMAXSB},
-    {::Op::SMax, VL_16, VS_BIN, VMAXSH},
-    {::Op::SMax, VL_32, VS_BIN, VMAXSW},
-    {::Op::SMax, VL_64, VS_BIN, VMAXSD},
-    {::Op::UMin, VL_8, VS_BIN, VMINUB},
-    {::Op::UMin, VL_16, VS_BIN, VMINUH},
-    {::Op::UMin, VL_32, VS_BIN, VMINUW},
-    {::Op::UMin, VL_64, VS_BIN, VMINUD},
-    {::Op::UMax, VL_8, VS_BIN, VMAXUB},
-    {::Op::UMax, VL_16, VS_BIN, VMAXUH},
-    {::Op::UMax, VL_32, VS_BIN, VMAXUW},
-    {::Op::UMax, VL_64, VS_BIN, VMAXUD},
-    {::Op::Sub, VL_8, VS_BIN, VSUBUBM},
-    {::Op::Sub, VL_16, VS_BIN, VSUBUHM},
-    {::Op::Sub, VL_32, VS_BIN, VSUBUWM},
-    {::Op::Sub, VL_64, VS_BIN, VSUBUDM},
-    {::Op::Neg, VL_8, VS_NEG, VSUBUBM},
-    {::Op::Neg, VL_16, VS_NEG, VSUBUHM},
-    {::Op::Neg, VL_32, VS_NEG, VSUBUWM},
-    {::Op::Neg, VL_64, VS_NEG, VSUBUDM},
+    // integer rows with imm 1 are indexed by lg(laneBytes) in vecPut
+    {::Op::Add, VL_INT, VS_BIN, VADDUBM, 1},
+    {::Op::UAddSat, VL_8 | VL_16 | VL_32, VS_BIN, VADDUBS, 1},
+    {::Op::SMin, VL_INT, VS_BIN, VMINSB, 1},
+    {::Op::SMax, VL_INT, VS_BIN, VMAXSB, 1},
+    {::Op::UMin, VL_INT, VS_BIN, VMINUB, 1},
+    {::Op::UMax, VL_INT, VS_BIN, VMAXUB, 1},
+    {::Op::Sub, VL_INT, VS_BIN, VSUBUBM, 1},
+    {::Op::Neg, VL_INT, VS_NEG, VSUBUBM, 1},
+    {::Op::Shl, VL_INT, VS_SHIFT, VSLB},
+    {::Op::ShrL, VL_INT, VS_SHIFT, VSRB},
+    {::Op::ShrA, VL_INT, VS_SHIFT, VSRAB},
+    {::Op::RotL, VL_INT, VS_ROTL, VRLB},
+    {::Op::RotR, VL_INT, VS_ROTL, VRLB},
     {::Op::And, VL_INT, VS_BIN, VAND},
     {::Op::Or, VL_INT, VS_BIN, VOR},
     {::Op::Xor, VL_INT, VS_BIN, VXOR},
@@ -1641,6 +1624,20 @@ struct Sel : ISel {
     }
   }
 
+  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+    u32 k = lg(laneBytes(i->ty));
+    if (f.shape == VS_SHIFT || f.shape == VS_ROTL) {
+      m.op = (u16)(m.op + k);
+      m.nu = 2;
+      m.r[2] = vcount(k, (u32)m.imm);
+      m.imm = 0;
+    } else if (f.imm) {
+      m.op = (u16)(m.op + k);
+      m.imm = 0;
+    }
+    put(m);
+  }
+
   void vinst(Inst* i) {
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
@@ -1668,7 +1665,7 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
                                                                                         : i->ty;
-    u32 k = lg(laneBytes(t)), bits = 8 * laneBytes(t);
+    u32 k = lg(laneBytes(t));
     switch (i->op) {
     case ::Op::VLoad: {
       if (narrow(i)) {
@@ -1930,21 +1927,6 @@ struct Sel : ISel {
         put(mR(VSLW, h, x, s));
         put(mR(VADDUWM, v(i), lo, h));
       }
-      break;
-    }
-    case ::Op::Shl:
-    case ::Op::ShrL:
-    case ::Op::ShrA:
-    case ::Op::RotL:
-    case ::Op::RotR: {
-      u32 c = (u32)b->imm & (bits - 1);
-      u16 op = i->op == ::Op::Shl ? (u16)(VSLB + k) : i->op == ::Op::ShrL ? (u16)(VSRB + k)
-                                                  : i->op == ::Op::ShrA   ? (u16)(VSRAB + k)
-                                                                          : (u16)(VRLB + k);
-      if (i->op == ::Op::RotR)
-        c = (bits - c) & (bits - 1);
-      u32 ra = reg(a), cv = vcount(k, c);
-      put(mR(op, v(i), ra, cv));
       break;
     }
     // VSX: the addend copied into d, xvmadda d, a, b (xvmsuba)
