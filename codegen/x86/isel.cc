@@ -2767,9 +2767,9 @@ struct Sel : ISel {
   void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore                                                 ? b->ty
-           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
-                                                                                 : i->ty;
+    u8 t = i->op == ::Op::VStore                                                                            ? b->ty
+           : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract ? a->ty
+                                                                                                            : i->ty;
     u32 k = t == IT_V8 ? 0 : t == IT_V16 ? 1
                          : t == IT_V32   ? 2
                                          : 3;  // integer lane index
@@ -3005,7 +3005,12 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::VExtract: put(vm(mRRi(PEXTRW, v(i), reg(a), i->imm))); break;
+    case ::Op::VExtract: {
+      MInst m = mRRi(PEXTRW, v(i), reg(a), i->imm);
+      m.aux = x128();
+      put(m);
+      break;
+    }
     case ::Op::VReverse: {
       // Reverse subword lanes inside each dword first.
       u32 src = reg(a);

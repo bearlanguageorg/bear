@@ -886,6 +886,7 @@ bool ARM::enableExt(std::string_view name) {
     return false;
   ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
   vec.bytes = 0;
+  vec.reverse = false;
   vec.unpack = false;
   vec.slp = false;
   vec.partial = true;

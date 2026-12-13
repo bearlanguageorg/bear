@@ -864,10 +864,15 @@ struct Vectorizer : VecBase {
       return !fl && !mixed && cmpFits(x) && (c & VC_CMP) && (c & VC_LOGIC) && (c & VC_ADD);
     case Op::LtS:
       if (mixed && bits == 32 && (fc & VC_FTOI) && (c & VC_SHRA)) {
-        for (Inst* u : x->users)
-          if (!dbg(u) && (!decrementNegative(u) || !laneValue(u->args[2])))
+        bool used = false;
+        for (Inst* u : x->users) {
+          if (dbg(u))
+            continue;
+          if (!decrementNegative(u) || !laneValue(u->args[2]))
             return false;
-        return true;
+          used = true;
+        }
+        return used;
       }
       [[fallthrough]];
     case Op::LeS:
