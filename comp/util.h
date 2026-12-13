@@ -40,6 +40,7 @@ struct VecMem {
   u32 cap;
 };
 VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz);
+VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz);
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
@@ -148,6 +149,121 @@ struct Vec {
   }
   void pop() { p[--n].~T(); }
   T& back() { return p[n - 1]; }
+  T& operator[](u32 i) { return p[i]; }
+  const T& operator[](u32 i) const { return p[i]; }
+  T* begin() { return p; }
+  T* end() { return p + n; }
+  const T* begin() const { return p; }
+  const T* end() const { return p + n; }
+};
+
+// growable array with N elements inline; spills to heap only when n > N
+template <class T, u32 N>
+struct SmallVec {
+  static_assert(std::is_trivially_copyable<T>::value, "SmallVec<T, N> requires trivially copyable T");
+  static_assert(alignof(T) <= alignof(std::max_align_t), "SmallVec<T, N> alignment exceeds malloc");
+  T* p = inl;
+  u32 n = 0, cap = N;
+  T inl[N];
+
+  SmallVec() = default;
+  SmallVec(const SmallVec&) = delete;
+  SmallVec& operator=(const SmallVec&) = delete;
+  SmallVec(SmallVec&& o) noexcept : n(o.n), cap(o.cap) {
+    if (o.p == o.inl) {
+      p = inl;
+      if (n)
+        memcpy((void*)inl, (const void*)o.inl, (size_t)n * sizeof(T));
+    } else {
+      p = o.p;
+      o.p = o.inl;
+      o.cap = N;
+    }
+    o.n = 0;
+  }
+  SmallVec& operator=(SmallVec&& o) noexcept {
+    if (this != &o) {
+      if (p != inl)
+        free((void*)p);
+      n = o.n;
+      cap = o.cap;
+      if (o.p == o.inl) {
+        p = inl;
+        if (n)
+          memcpy((void*)inl, (const void*)o.inl, (size_t)n * sizeof(T));
+      } else {
+        p = o.p;
+        o.p = o.inl;
+        o.cap = N;
+      }
+      o.n = 0;
+    }
+    return *this;
+  }
+  ~SmallVec() {
+    if (p != inl)
+      free((void*)p);
+  }
+
+  void clear() { n = 0; }
+  void reset() {
+    if (p != inl) {
+      free((void*)p);
+      p = inl;
+      cap = N;
+    }
+    n = 0;
+  }
+  void grow(u32 c) {
+    VecMem m = smallVecGrow((void*)p, (const void*)inl, n, cap, c, sizeof(T));
+    p = (T*)m.p;
+    cap = m.cap;
+  }
+  void reserve(u32 c) {
+    if (c > cap)
+      grow(c);
+  }
+  void push(const T& v) {
+    if (n == cap) {
+      T tmp = v;
+      grow(n + 1);
+      p[n++] = tmp;
+    } else
+      p[n++] = v;
+  }
+  T& add() {
+    reserve(n + 1);
+    p[n] = T();
+    return p[n++];
+  }
+  void resize(u32 m) {
+    if (m < n) {
+      n = m;
+      return;
+    }
+    reserve(m);
+    for (u32 i = n; i < m; i++)
+      p[i] = T();
+    n = m;
+  }
+  void fill(const T& v) {
+    for (u32 i = 0; i < n; i++)
+      p[i] = v;
+  }
+  void insert(u32 i, const T& v) {
+    T tmp = v;
+    reserve(n + 1);
+    memmove((void*)(p + i + 1), (void*)(p + i), (size_t)(n - i) * sizeof(T));
+    p[i] = tmp;
+    n++;
+  }
+  void erase(u32 i) {
+    memmove((void*)(p + i), (void*)(p + i + 1), (size_t)(n - i - 1) * sizeof(T));
+    n--;
+  }
+  void pop() { n--; }
+  T& back() { return p[n - 1]; }
+  const T& back() const { return p[n - 1]; }
   T& operator[](u32 i) { return p[i]; }
   const T& operator[](u32 i) const { return p[i]; }
   T* begin() { return p; }

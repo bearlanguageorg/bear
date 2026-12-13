@@ -35,6 +35,13 @@ VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) {
   return {np, (u32)nc};
 }
 
+VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz) {
+  VecMem m = vecGrow(p == inl ? nullptr : p, cap, c, sz);
+  if (p == inl && n)
+    memcpy(m.p, inl, (size_t)n * sz);
+  return m;
+}
+
 void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
   b.reserve(b.n + bytes);
   setN(b.p + b.n, v, bytes, be);

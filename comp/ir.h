@@ -272,9 +272,9 @@ struct Inst {
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
   u8 zeroAbove = 0;  // -O1: the bits from this one up are zero, 0 if unknown
   i64 imm = 0;
-  Vec<Inst*> args;
-  Vec<Inst*> users;
   Block* bb = nullptr;
+  SmallVec<Inst*, 2> args;
+  SmallVec<Inst*, 2> users;
   u32 aux = 0;  // after legalization: Arg word k + 1 (low first), Call 1 = result in words
   Loc loc;      // source statement, for debug line tables
   union {
@@ -282,8 +282,8 @@ struct Inst {
     Inst* fwd;  // replacement of a removed phi (never a terminator)
   };
 };
-static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
-static_assert(sizeof(Inst) == 96, "Inst size");
+static_assert(offsetof(Inst, args) + sizeof(Inst::args) <= 64, "Inst hot fields exceed 1 cache line");
+static_assert(sizeof(Inst) == 128, "Inst size");
 inline bool hasRealUser(const Inst* i) {
   for (const Inst* u : i->users)
     if (!u->dead && u->op != Op::DbgValue)
