@@ -191,6 +191,8 @@ static const char* names[] = {
     "vcmpgtuw",
     "vcmpgtud",
     "vbpermq",
+    "vsum4ubs",
+    "vsumsws",
     "vupkhsb",
     "vupkhsh",
     "vupkhsw",
@@ -853,7 +855,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.regs = 28;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_SMIN | VC_UMIN | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
+      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_SMIN | VC_UMIN | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : (u32)VC_RED);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
@@ -863,7 +865,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u) | (k < 2 ? (u32)VC_NARROW : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : (u32)VC_RED) | (k < 2 ? (u32)VC_NARROW : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }
@@ -1312,12 +1314,17 @@ struct PpcEmitter : Emitter {
     case VMAXUH:
     case VMAXUW:
     case VMAXUD:
-    case VBPERMQ: {
+    case VBPERMQ:
+    case VSUM4UBS:
+    case VSUMSWS: {
       static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137, 260, 324,
                                388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196, 12, 76,
                                140, 268, 332, 396, 14, 78, 1102, 72, 328, 512, 576, 640,
                                770, 834, 898, 962, 258, 322, 386, 450, 514, 578, 642, 706, 2, 66, 130, 194};
-      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | (m.op == VBPERMQ ? 1356u : xo[m.op - VADDUBM]));
+      u32 vx = m.op == VBPERMQ ? 1356u : m.op == VSUM4UBS ? 1544u
+                                     : m.op == VSUMSWS    ? 1928u
+                                                          : xo[m.op - VADDUBM];
+      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | vx);
       break;
     }
     // VC-form, Rc (bit 21) for the record form

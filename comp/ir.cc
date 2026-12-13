@@ -516,6 +516,55 @@ bool isPure(Op o) {
   }
 }
 
+static bool isPtrRoot(Inst* p) {
+  return p->op == Op::Slot || p->op == Op::Global || p->op == Op::Arg;
+}
+
+bool addrRange(Inst* a, u32 sz, Inst*& base, i64& lo, i64& hi) {
+  if (!sz)
+    return false;
+  i64 off = 0;
+  for (u32 depth = 0; depth < 8; depth++) {
+    i64 d = 0;
+    a = addrBase(a, d);
+    off += d;
+    if (a->op == Op::Add && a->ptr && a->aux && a->args.n == 2) {
+      Inst *x = a->args[0], *y = a->args[1];
+      i64 dx = 0, dy = 0;
+      Inst *bx = addrBase(x, dx), *by = addrBase(y, dy);
+      bool rx = isPtrRoot(bx), ry = isPtrRoot(by);
+      if (rx && !ry && !addrObject(y)) {
+        base = bx;
+        lo = dx + off;
+        hi = dx + off + (i64)a->aux;
+        return true;
+      }
+      if (ry && !rx && !addrObject(x)) {
+        base = by;
+        lo = dy + off;
+        hi = dy + off + (i64)a->aux;
+        return true;
+      }
+      if (bx->op == Op::Add && bx->ptr && bx->aux && !ry && !addrObject(y)) {
+        off += dx;
+        a = bx;
+        continue;
+      }
+      if (by->op == Op::Add && by->ptr && by->aux && !rx && !addrObject(x)) {
+        off += dy;
+        a = by;
+        continue;
+      }
+      return false;
+    }
+    base = a;
+    lo = off;
+    hi = off + (i64)sz;
+    return true;
+  }
+  return false;
+}
+
 bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv)(Inst*, void*), void* ctx, u8 cs, u8 cl) {
   Inst *os = addrObject(s), *ol = addrObject(l);
   if (readOnlyObject(M, ol))
@@ -529,6 +578,11 @@ bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv
   bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
   if (same)
     return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
+  Inst *rs, *rl;
+  i64 loS, hiS, loL, hiL;
+  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) &&
+      (rs == rl || (rs->op == rl->op && (rs->op == Op::Slot || rs->op == Op::Global) && rs->imm == rl->imm)))
+    return loS < hiL && loL < hiS;
   return classesAlias(M, cs, cl);
 }
 

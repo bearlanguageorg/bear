@@ -1747,7 +1747,9 @@ static bool usesAddrOf(Inst* u, Inst* p, Block* b, u32 depth = 0) {
   for (Inst* a : u->args) {
     if (a == p)
       return true;
-    if (depth < 2 && a->bb == b && (a->op == Op::Load || a->op == Op::VLoad || a->op == Op::Add)) {
+    if (depth < 4 && a->bb == b &&
+        (a->op == Op::Load || a->op == Op::VLoad || a->op == Op::Add || a->op == Op::Shl ||
+         a->op == Op::Eq || a->op == Op::LtS || a->op == Op::LtU)) {
       u32 nu = 0;
       for (Inst* x : a->users)
         if (!x->dead && x->op != Op::DbgValue)

@@ -970,6 +970,57 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  bool fusedMaskAcc(Inst* e) const {
+    if ((e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
+      return false;
+    Inst* u = nullptr;
+    u32 nu = 0;
+    for (Inst* x : e->users)
+      if (!x->dead && x->op != ::Op::DbgValue) {
+        u = x;
+        nu++;
+      }
+    if (nu != 1 || u->bb != e->bb || u->ty != e->ty)
+      return false;
+    if ((vmacMul.n && vmacMul[u->id]) || (vwidenAdd.n && vwidenAdd[u->id]))
+      return false;
+    if (u->op == ::Op::Sub)
+      return u->args[1] == e && u->args[0] != e;
+    if (u->op == ::Op::Add)
+      return (u->args[0] == e && u->args[1] != e) ||
+             (u->args[1] == e && u->args[0] != e && !fusedMaskAcc(u->args[0]));
+    return false;
+  }
+  void emitCmpMask(Inst* e) {
+    Inst *a = e->args[0], *b = e->args[1];
+    if (e->op == ::Op::LtS) {
+      if (splat(b)) {
+        Inst* s = b->args[0];
+        if (isC(s) && fits5(s->imm - 1))
+          putI(VMSLE_VI, V0, reg(a), s->imm - 1);
+        else
+          putR(VMSLT_VX, V0, reg(a), reg(s));
+      } else if (splat(a)) {
+        Inst* s = a->args[0];
+        if (isC(s) && fits5(s->imm))
+          putI(VMSGT_VI, V0, reg(b), s->imm);
+        else
+          putR(VMSGT_VX, V0, reg(b), reg(s));
+      } else
+        putR(VMSLT_VV, V0, reg(a), reg(b));
+    } else if (splat(b) || splat(a)) {
+      Inst *x = splat(b) ? a : b, *s = (splat(b) ? b : a)->args[0];
+      if (isC(s) && fits5(s->imm))
+        putI(VMSEQ_VI, V0, reg(x), s->imm);
+      else {
+        u32 rx = reg(x), rs = reg(s);
+        putR(VMSEQ_VX, V0, rx, rs);
+      }
+    } else {
+      u32 ra = reg(a), rb = reg(b);
+      putR(VMSEQ_VV, V0, ra, rb);
+    }
+  }
   static bool fusedEq(Inst* e) {
     if ((e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
@@ -1063,11 +1114,11 @@ struct Sel : ISel {
            (fa == fb ? fa->users.n == 2 && fa->users[0] == m && fa->users[1] == m
                      : fa->users.n == 1 && fb->users.n == 1);
   }
-  // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/ma and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
+  // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/mu and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
   i64 vtype(u32 sew, i32 l, bool ta = true) const {
     if (xthead())
       return (i64)(sew << 2 | (u32)l);
-    return (i64)((ta ? 0xc0u : 0x80u) | sew << 3 | (u32)(l >= 0 ? l : 8 + l));
+    return (i64)((ta ? 0x40u : 0x00u) | sew << 3 | (u32)(l >= 0 ? l : 8 + l));
   }
   // VLoaded only taken by a VLen of the same lanes: vl is already that
   static bool loadedLen(Inst* x) {
@@ -1338,6 +1389,18 @@ struct Sel : ISel {
         slpSew = (i32)L;
       }
     }
+    if ((i->op == ::Op::Sub || i->op == ::Op::Add) && isVecTy(i->ty) && !isVecFloat(i->ty)) {
+      Inst* c = i->op == ::Op::Sub ? (fusedMaskAcc(b) ? b : nullptr)
+                                   : (fusedMaskAcc(a) ? a : fusedMaskAcc(b) ? b
+                                                                            : nullptr);
+      if (c) {
+        u32 racc = reg(c == a ? b : a);
+        putI(VMV1R_V, v(i), racc, (1 << lmul) - 1);
+        emitCmpMask(c);
+        putI(VADD_VIM, v(i), v(i), i->op == ::Op::Sub ? 1 : -1);
+        return;
+      }
+    }
     // a not tested by VAll or compared again by VAll and VFirst, or a shift/clip fused into narrowing VStore
     Inst* clipDummy = nullptr;
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
@@ -1440,41 +1503,11 @@ struct Sel : ISel {
       break;
     }
     // the mask into v0, then all ones lanes where it is set
-    case ::Op::LtS: {
-      if (fusedEq(i))
-        break;  // compared again by VAll and VFirst
-      if (splat(b)) {
-        Inst* s = b->args[0];
-        if (isC(s) && fits5(s->imm - 1))
-          putI(VMSLE_VI, V0, reg(a), s->imm - 1);
-        else
-          putR(VMSLT_VX, V0, reg(a), reg(s));
-      } else if (splat(a)) {
-        Inst* s = a->args[0];
-        if (isC(s) && fits5(s->imm))
-          putI(VMSGT_VI, V0, reg(b), s->imm);
-        else
-          putR(VMSGT_VX, V0, reg(b), reg(s));
-      } else
-        putR(VMSLT_VV, V0, reg(a), reg(b));
-      emitMaskVec(i);
-      break;
-    }
+    case ::Op::LtS:
     case ::Op::Eq: {
-      if (fusedEq(i))
-        break;  // compared again by VAll and VFirst
-      if (splat(b) || splat(a)) {
-        Inst *x = splat(b) ? a : b, *s = (splat(b) ? b : a)->args[0];
-        if (isC(s) && fits5(s->imm))
-          putI(VMSEQ_VI, V0, reg(x), s->imm);
-        else {
-          u32 rx = reg(x), rs = reg(s);
-          putR(VMSEQ_VX, V0, rx, rs);
-        }
-      } else {
-        u32 ra = reg(a), rb = reg(b);
-        putR(VMSEQ_VV, V0, ra, rb);
-      }
+      if (fusedEq(i) || fusedMaskAcc(i))
+        break;  // compared again by VAll, VFirst or masked vadd.vi
+      emitCmpMask(i);
       emitMaskVec(i);
       break;
     }
@@ -2144,7 +2177,7 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       return false;
     if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
       return false;
-    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && Sel::fusedEq(i))
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
       return false;
     return true;
   };
@@ -2177,7 +2210,7 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       return;
     if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
       return;
-    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && Sel::fusedEq(i))
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
       return;
     auto addArg = [&](Inst* a) {
       if (vid[a->id] >= 0)
@@ -2200,6 +2233,16 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
     if (i->op == ::Op::CondBr && i->args[0]->op == ::Op::VAll) {
       stopUses(i->args[0]->args[0]);
       return;
+    }
+    if ((i->op == ::Op::Sub || i->op == ::Op::Add) && isVecTy(i->ty) && !isVecFloat(i->ty)) {
+      Inst *a = i->args[0], *b = i->args[1];
+      Inst* c = i->op == ::Op::Sub ? (sel.fusedMaskAcc(b) ? b : nullptr)
+                                   : (sel.fusedMaskAcc(a) ? a : sel.fusedMaskAcc(b) ? b
+                                                                                    : nullptr);
+      if (c) {
+        addArg(c->args[0]);
+        addArg(c->args[1]);
+      }
     }
     // A fused multiply has no result register. Its inputs live until
     // the multiply-accumulate, across the copy of the accumulator.

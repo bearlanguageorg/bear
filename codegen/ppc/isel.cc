@@ -1658,8 +1658,8 @@ struct Sel : ISel {
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
-                                                                                        : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                                               : i->ty;
     u32 k = lg(laneBytes(t));
     switch (i->op) {
     case ::Op::VLoad: {
@@ -1778,6 +1778,27 @@ struct Sel : ISel {
       putI(ADDI, e, q, -48);
       if (k)
         putI(SRWI, v(i), e, k);
+      break;
+    }
+    case ::Op::VRed: {
+      if (t != IT_V8 || i->imm != (i64)::Op::Add)
+        fatal("internal: unsupported VRed for PPC");
+      u32 z = vsplti(2, 0), q = newV(RC_VEC), s = newV(RC_VEC);
+      putR(VSUM4UBS, q, reg(a), z);
+      putR(VSUMSWS, s, q, z);
+      if (vsx()) {
+        u32 u = newV(RC_VEC);
+        MInst p = mR(XXPERMDI, u, s, s);
+        p.imm = 3;
+        put(p);
+        putI(MFVSRD, v(i), u, 0);
+      } else {
+        u32 u = newV(RC_VEC), sl = cvtSlot(), addr = newV();
+        putI(VSPLTW, u, s, 3);
+        put(atSlot(mI(ADDI, addr, R1, 0), 0, sl));
+        put(mS(STVEWX, addr, u, 0));
+        put(atSlot(mI(LWZ, v(i), R1, 0), 0, sl));
+      }
       break;
     }
     case ::Op::VSplat: {
@@ -1971,7 +1992,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst) {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed) {
       vinst(i);
       return;
     }

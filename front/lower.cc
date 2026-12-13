@@ -1723,14 +1723,18 @@ struct Lower {
       return e->ival ? bin(Op::Add, base, cnst((i64)e->ival)) : base;
     }
     case EK::Index: {
-      Inst* base = e->a->ty->kind == Type::Array ? addr(e->a) : rval(e->a);
+      bool arr = e->a->ty->kind == Type::Array;
+      Inst* base = arr ? addr(e->a) : rval(e->a);
       Inst* idx = rval(e->b);
       idx = toWord(idx);
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
       Inst* p = bin(Op::Add, base, off);
-      if (p->op == Op::Add)
+      if (p->op == Op::Add) {
         p->ptr = true;
+        if (arr && !p->users.n && e->a->ty->len > 1 && e->a->ty->size() <= UINT32_MAX)
+          p->aux = (u32)e->a->ty->size();
+      }
       return p;
     }
     // a struct literal in a temporary

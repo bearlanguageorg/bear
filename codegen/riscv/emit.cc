@@ -234,6 +234,7 @@ const OpInfo info[] = {
     {"vmsne.vx", F_V, 0x57, 4, 0x19},
     {"vmv.v.i", F_V, 0x57, 3, 0x17},
     {"vmerge.vim", F_V, 0x57, 3, 0x17},
+    {"vadd.vi", F_V, 0x57, 3, 0x00},
     {"vcpop.m", F_VM, 0x57, 2, 0x10, 16},
     {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
     {"vid.v", F_VM, 0x57, 2, 0x14, 17},
@@ -700,7 +701,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = 1;
-  } else if (m.op == VMERGE_VIM) {
+  } else if (m.op == VMERGE_VIM || m.op == VADD_VIM) {
     s.cls = OC_VALU;
     s.uses.push(V0);
   } else if (m.op >= ROL && m.op <= RORIW)
@@ -1226,8 +1227,8 @@ struct RvEmitter : Emitter {
       // vi forms take a 5-bit immediate, vror.vi bit 5 of its count in bit 26
       u32 src = in.f3 == 3 ? (u32)(m.imm & 31) : (m.r[2] & 31);
       u32 hi = m.op == VROR_VI ? (u32)((m.imm >> 5) & 1) << 26 : 0;
-      // vmerge selects by v0 (vm 0); vmv.v.i has no vs2
-      u32 vm = m.op == VMERGE_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
+      // vmerge / masked vadd select by v0 (vm 0); vmv.v.i has no vs2
+      u32 vm = m.op == VMERGE_VIM || m.op == VADD_VIM ? 0 : 1u << 25, vs2 = m.op == VMV_V_I ? 0 : m.r[1] & 31, f6 = in.f7;
       // vfmacc, vfnmsac, vfmsac, vfnmacc (and widening vfwmacc..vfwnmacc)
       if (m.op == VFMACC_VV || m.op == VFMACC_VF || m.op == VFWMACC_VV) {
         static const u32 form[] = {0, 3, 2, 1};

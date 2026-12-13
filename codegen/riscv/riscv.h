@@ -264,6 +264,7 @@ enum Op : u16 {
   VMSNE_VX,
   VMV_V_I,
   VMERGE_VIM,  // d, imm / d, d, imm
+  VADD_VIM,    // d, d, imm under v0.t (masked accumulate)
   VCPOP_M,
   VMSBF_M,  // d, mask s
   VID_V,    // d: lane j is j

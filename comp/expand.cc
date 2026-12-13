@@ -117,7 +117,11 @@ struct Expander {
       d = e.x == x0 && e.wb == wb ? e.d : d;
     if (d || (2 * wb <= W && n >= 2)) {
       if (!d) {
-        d = w(Op::Or, w(Op::Shl, x0, k(wb)), w(Op::And, x0, k((i64)mask(wb))));
+        Inst* hi = w(Op::Shl, x0, k(wb));
+        Inst* lo = (x0->zeroAbove && x0->zeroAbove <= wb) ? x0
+                   : 2 * wb == W                          ? w(Op::ShrL, hi, k(wb))
+                                                          : w(Op::And, x0, k((i64)mask(wb)));
+        d = w(Op::Or, hi, lo);
         doubled.push(Doubled{x0, d, wb});
       }
       return w(Op::And, w(Op::ShrL, d, r), k((i64)mask(wb)));

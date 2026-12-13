@@ -745,6 +745,11 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   if (addrIndexed(s, b1, i1, s1, o1) && addrIndexed(l, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
       (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm)))
     return !n || !m || (o1 < o2 + (i64)m && o2 < o1 + (i64)n);
+  Inst *rs, *rl;
+  i64 loS, hiS, loL, hiL;
+  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) &&
+      (rs == rl || (rs->op == rl->op && (rs->op == Op::Slot || rs->op == Op::Global) && rs->imm == rl->imm)))
+    return loS < hiL && loL < hiS;
   // symbolic difference: same base/IV differing by a non-zero scaled stride
   // (e.g. data[i] vs data[i + 2*dual] with dual > 0)
   if (n && m && at && domEpoch == f->cfgEpoch) {

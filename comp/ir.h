@@ -880,6 +880,7 @@ void escapeAnalysis(IRModule& m, bool program);
 // unknown); the address without its constant terms, which go to off
 Inst* addrObject(Inst* a);
 Inst* addrBase(Inst* a, i64& off);
+bool addrRange(Inst* a, u32 sz, Inst*& base, i64& lo, i64& hi);
 bool readOnlyObject(const IRModule& m, Inst* obj);
 // whether accesses of type classes a and b may overlap: always without
 // strict aliasing, else when one is TC_ANY or both are the same
