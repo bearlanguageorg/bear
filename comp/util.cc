@@ -92,7 +92,16 @@ void vecPushBytes(VecRaw* v, const void* elem, size_t sz) {
     vecPushRaw(v, elem, sz);
     return;
   }
-  memcpy((u8*)v->p + (size_t)v->n * sz, elem, sz);
+  u8* dst = (u8*)v->p + (size_t)v->n * sz;
+  switch (sz) {
+  case 12: memcpy(dst, elem, 12); break;
+  case 16: memcpy(dst, elem, 16); break;
+  case 24: memcpy(dst, elem, 24); break;
+  case 32: memcpy(dst, elem, 32); break;
+  case 48: memcpy(dst, elem, 48); break;
+  case 64: memcpy(dst, elem, 64); break;
+  default: memcpy(dst, elem, sz); break;
+  }
   v->n++;
 }
 

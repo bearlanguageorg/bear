@@ -793,7 +793,8 @@ void irCleanup(IRFunc* f) {
 
   // fast path 2: no newly dead values (only already-dead insts to compact and renumber in one pass)
   if (liveCount + dbgSeen == totalAlive) {
-    bool changed = false;
+    bool renumber = f->nextId > totalAlive + 64;
+    bool renumbered = false;
     u32 bid = 0, id = 0;
     for (Block* b : f->blocks) {
       if (!cfgSame)
@@ -806,23 +807,24 @@ void irCleanup(IRFunc* f) {
           i->args.reset();
           if (!i->users.n)
             i->users.reset();
-          changed = true;
           continue;
         }
-        if (i->id != id) {
-          i->id = id;
-          changed = true;
+        if (renumber) {
+          if (i->id != id) {
+            i->id = id;
+            renumbered = true;
+          }
+          id++;
         }
-        id++;
         ip[k++] = i;
       }
       b->insts.n = k;
     }
-    if (f->nextId != id) {
+    if (renumber && f->nextId != id) {
       f->nextId = id;
-      changed = true;
+      renumbered = true;
     }
-    if (changed)
+    if (renumbered)
       irEpoch++;
     f->cleanEpoch = irEpoch;
     f->cleanCfgEpoch = f->cfgEpoch;
@@ -1138,11 +1140,13 @@ void reversePostorder(IRFunc* f, Vec<Block*>& rpo) {
 // Semi-NCA with a packed 16-byte node table and fused RPO DFS when stale.
 void ensureDominators(IRFunc* f) {
   u32 nb = f->blocks.n;
+  bool rpoFresh = f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == nb && f->rpo.n;
+  bool domFresh = f->domEpoch == f->cfgEpoch && f->domBlocks == nb && f->domOrder.n == nb && f->domIdom.n == nb;
+  if (domFresh && rpoFresh)
+    return;
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
     bp[k]->id = k;
-  bool rpoFresh = f->rpoEpoch == f->cfgEpoch && f->rpoBlocks == nb && f->rpo.n;
-  bool domFresh = f->domEpoch == f->cfgEpoch && f->domBlocks == nb && f->domOrder.n == nb && f->domIdom.n == nb;
   if (!domFresh) {
     f->domOrder.resize(nb);
     f->domIdom.resize(nb);

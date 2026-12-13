@@ -311,6 +311,12 @@ struct Inliner {
     rets.clear();
     for (Block* gb : g->blocks) {
       Block* nb = bm[gb->id];
+      if (gb->insts.n)
+        nb->insts.reserve(gb->insts.n);
+      if (gb->preds.n)
+        nb->preds.reserve(gb->preds.n);
+      if (gb->succs.n)
+        nb->succs.reserve(gb->succs.n);
       for (Inst* i : gb->insts) {
         if (i->dead || i->op == Op::Arg)
           continue;
@@ -601,6 +607,12 @@ struct Inliner {
     im.resize(g->nextId);
     for (Block* gb : g->blocks) {
       Block* nb = bm[gb->id];
+      if (gb->insts.n)
+        nb->insts.reserve(gb->insts.n);
+      if (gb->preds.n)
+        nb->preds.reserve(gb->preds.n);
+      if (gb->succs.n)
+        nb->succs.reserve(gb->succs.n);
       for (Inst* i : gb->insts) {
         if (i->dead)
           continue;
@@ -1194,7 +1206,8 @@ struct Inliner {
           inlined = true;
         }
         if (inlined) {
-          irCleanup(f);
+          if (remSites[fi])
+            irCleanup(f);
           isLeaf[fi] = leaf(f);
           u64 sb = 0;
           for (const Slot& s : f->slots)

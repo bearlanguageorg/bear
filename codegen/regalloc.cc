@@ -1464,10 +1464,106 @@ void Allocator::linearScan() {
   Vec<Ranges>& live = sc.live;
   Vec<u32>& order = sc.order;
   order.clear();
+  order.reserve(nv);
+  Ranges* liveP = live.p;
+  bool sorted = true;
+  u32 prevStart = 0;
   for (u32 x = 0; x < nv; x++)
-    if (live[x].n)
+    if (liveP[x].n) {
+      u32 s = liveP[x].start();
+      if (order.n && s < prevStart)
+        sorted = false;
+      prevStart = s;
       order.push(x);
-  msort(order, [&](u32 a, u32 b) { return live[a].start() < live[b].start(); });
+    }
+  // in-place introsort (Musser 1997), tie-broken by vreg id to match stable sort
+  if (!sorted && order.n > 1) {
+    u32* p = order.p;
+    auto key = [&](u32 a) -> u64 { return ((u64)liveP[a].start() << 32) | a; };
+    auto siftDown = [&](u32 base, u32 n, u32 root) {
+      u32 v = p[base + root];
+      u64 kv = key(v);
+      for (;;) {
+        u32 c = 2 * root + 1;
+        if (c >= n)
+          break;
+        u64 kc = key(p[base + c]);
+        if (c + 1 < n) {
+          u64 kr = key(p[base + c + 1]);
+          if (kr > kc) {
+            c++;
+            kc = kr;
+          }
+        }
+        if (kv >= kc)
+          break;
+        p[base + root] = p[base + c];
+        root = c;
+      }
+      p[base + root] = v;
+    };
+    struct Seg {
+      u32 lo, hi, depth;
+    };
+    Seg stk[64];
+    u32 top = 0;
+    stk[top++] = {0, order.n, 2 * (32 - (u32)__builtin_clz(order.n))};
+    while (top) {
+      Seg seg = stk[--top];
+      u32 lo = seg.lo, hi = seg.hi, depth = seg.depth;
+      while (hi - lo > 16) {
+        if (!depth) {
+          u32 n = hi - lo;
+          for (u32 r = n / 2; r-- > 0;)
+            siftDown(lo, n, r);
+          for (u32 e = n; e-- > 1;) {
+            std::swap(p[lo], p[lo + e]);
+            siftDown(lo, e, 0);
+          }
+          lo = hi;
+          break;
+        }
+        depth--;
+        u32 mid = lo + (hi - lo) / 2;
+        u64 ka = key(p[lo]), kb = key(p[mid]), kc = key(p[hi - 1]);
+        u32 pivIdx = ka < kb ? (kb < kc ? mid : (ka < kc ? hi - 1 : lo))
+                             : (ka < kc ? lo : (kb < kc ? hi - 1 : mid));
+        u64 piv = key(p[pivIdx]);
+        u32 i = lo, j = hi - 1;
+        for (;;) {
+          while (key(p[i]) < piv)
+            i++;
+          while (key(p[j]) > piv)
+            j--;
+          if (i >= j)
+            break;
+          std::swap(p[i], p[j]);
+          i++;
+          j--;
+        }
+        u32 leftN = j + 1 - lo, rightN = hi - (j + 1);
+        if (leftN < rightN) {
+          if (leftN > 1)
+            stk[top++] = {lo, j + 1, depth};
+          lo = j + 1;
+        } else {
+          if (rightN > 1)
+            stk[top++] = {j + 1, hi, depth};
+          hi = j + 1;
+        }
+      }
+      for (u32 i = lo + 1; i < hi; i++) {
+        u32 v = p[i];
+        u64 kv = key(v);
+        u32 j = i;
+        while (j > lo && key(p[j - 1]) > kv) {
+          p[j] = p[j - 1];
+          j--;
+        }
+        p[j] = v;
+      }
+    }
+  }
   Vec<i32>& assign = sc.assign;
   Vec<i32>& spill = sc.spill;
   Vec<u8>& callSplit = sc.callSplit;

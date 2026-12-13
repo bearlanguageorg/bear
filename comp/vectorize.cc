@@ -5276,11 +5276,19 @@ struct EarlyExit : VecBase {
 bool vectorize(IRModule& m, IRFunc* f) {
   if (!(m.features & FT_VEC) || !m.vec.regs)
     return false;
+  bool anyMultiPred = false;
+  for (Block* b : f->blocks)
+    if (b->preds.n >= 2) {
+      anyMultiPred = true;
+      break;
+    }
+  if (!anyMultiPred)
+    return false;
+  ensureDominators(f);
   Vec<Block*> heads;
   auto hasBackEdge = [&](Block* h) {
     if (h->preds.n < 2)
       return false;
-    ensureDominators(f);
     if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
       return false;
     for (Block* p : h->preds)
@@ -5297,7 +5305,6 @@ bool vectorize(IRModule& m, IRFunc* f) {
   Vec<Block*> stk;
   u32 visGen = 0;
   auto isNested = [&](Block* h) {
-    ensureDominators(f);
     if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
       return false;
     if (vis.n < f->blocks.n) {
@@ -5333,8 +5340,11 @@ bool vectorize(IRModule& m, IRFunc* f) {
   };
   bool any = false;
   for (Block* h : heads) {
-    if (any && !hasBackEdge(h))
-      continue;
+    if (any) {
+      ensureDominators(f);
+      if (!hasBackEdge(h))
+        continue;
+    }
     bool nest = isNested(h);
     Vectorizer v(m, f);
     v.nested = nest;
@@ -5362,6 +5372,7 @@ bool vectorize(IRModule& m, IRFunc* f) {
     cmp |= (m.vec.caps[k] & VC_CMP) != 0;
   if (cmp) {
     if (any) {
+      ensureDominators(f);
       heads.clear();
       for (Block* b : f->blocks)
         if (hasBackEdge(b))
@@ -5369,8 +5380,11 @@ bool vectorize(IRModule& m, IRFunc* f) {
     }
     bool earlyAny = false;
     for (Block* h : heads) {
-      if (earlyAny && !hasBackEdge(h))
-        continue;
+      if (earlyAny) {
+        ensureDominators(f);
+        if (!hasBackEdge(h))
+          continue;
+      }
       EarlyExit e(m, f);
       if (e.analyze(h, f->domOrder, f->domIdom)) {
         e.transform();

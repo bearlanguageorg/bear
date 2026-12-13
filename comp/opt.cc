@@ -3980,6 +3980,9 @@ bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i6
 void Opt::dominatingConditions() {
   if (f->blocks.n <= 1)
     return;
+  if (domCondEpoch == irEpoch && domCondCfgEpoch == f->cfgEpoch)
+    return;
+  u64 e0 = irEpoch, c0 = f->cfgEpoch;
   dominators();
   if (!rpo.n)
     return;
@@ -4182,6 +4185,10 @@ void Opt::dominatingConditions() {
   trimScratchVec(dfs);
   trimScratchVec(depthStart);
   trimScratchVec(eqs);
+  if (irEpoch == e0 && f->cfgEpoch == c0) {
+    domCondEpoch = e0;
+    domCondCfgEpoch = c0;
+  }
 }
 
 void Opt::thread() {
@@ -6075,7 +6082,6 @@ void Opt::tidy() {
     if (!changed)
       break;
   }
-  setZeroAbove();
 }
 
 namespace {
@@ -6607,7 +6613,6 @@ void Opt::fixpoint(bool late) {
     if (!changed)
       break;
   }
-  setZeroAbove();
 }
 
 // Factors common constant left-shifts and groups unshifted terms in integer Add
@@ -6824,6 +6829,8 @@ void Opt::run() {
     irCleanup(f);
     fixpoint();
   }
+  if (!lean() && (M.features & FT_VEC) && M.vec.regs)
+    setZeroAbove();
   bool dirty = !lean() && vectorize(M, f);
   postVec = true;
   if (!lean() && (M.features & FT_FSELECT)) {
@@ -6959,6 +6966,7 @@ void Opt::run() {
   }
   if (splitCritical())
     irCleanup(f);
+  setZeroAbove();
 }
 
 void Opt::trimScratch() {
@@ -7075,9 +7083,12 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
       irCleanup(f);
       o.tidy();
     }
-    if ((m.features & FT_CLOOP) && o.countedLoops()) {
-      irCleanup(f);
-      o.tidy();
+    if (m.features & FT_CLOOP) {
+      o.setZeroAbove();
+      if (o.countedLoops()) {
+        irCleanup(f);
+        o.tidy();
+      }
     }
     if (o.lftr()) {
       irCleanup(f);
@@ -7102,6 +7113,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   o.layout();
   o.sinkCompares();
+  o.setZeroAbove();
   o.trimScratch();
 }
 

@@ -20,6 +20,7 @@ struct OptEpochs {
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 simpEpoch = 0, simpCfgEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
+  u64 domCondEpoch = 0, domCondCfgEpoch = 0;
   u64 domEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u64 aoEpoch = 0;
@@ -397,9 +398,9 @@ struct Opt : OptEpochs {
   struct EVal {
     u8 k = 0;
     bool slot = false;
+    bool data = false;
     u32 g = 0;
     i64 v = 0;
-    bool data = false;
   };
   enum : u8 { EV_NONE,
               EV_CONST,

@@ -407,8 +407,8 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_MS_X64 };
 
 struct FuncArena {
-  Slab<Inst, 16, 512> insts;
-  Slab<Block, 8, 256> blocks;
+  Slab<Inst, 16, 128> insts;
+  Slab<Block, 8, 64> blocks;
   void reset() {
     insts.reset();
     blocks.reset();

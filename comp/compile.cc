@@ -723,11 +723,59 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     o.funcs.resize(M.funcs.n);
     if (opt.startStub && M.hasMain)
       T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
-    Vec<u32> fnWork;
+    Vec<u32> fnWork, fnSize;
+    fnSize.resize(M.funcs.n);
+    fnSize.fill(0);
+    for (IRFunc* g : M.funcs)
+      if (done[g->index]) {
+        u32 n = 0;
+        for (Block* b : g->blocks)
+          for (Inst* i : b->insts)
+            n += !i->dead && i->op != Op::DbgValue;
+        fnSize[g->index] = n;
+      }
     reachRoots(M, lib, false, live, fnWork);
+    // min-heap by IR size (excluding DbgValue so -g cannot change order) so
+    // small functions release their IR before the largest function peaks
+    auto fnBetter = [&](u32 a, u32 b) {
+      u32 sa = fnSize[a], sb = fnSize[b];
+      return sa != sb ? sa < sb : a < b;
+    };
+    auto siftDown = [&](u32 i) {
+      u32 v = fnWork[i];
+      for (;;) {
+        u32 c = 2 * i + 1;
+        if (c >= fnWork.n)
+          break;
+        if (c + 1 < fnWork.n && fnBetter(fnWork[c + 1], fnWork[c]))
+          c++;
+        if (!fnBetter(fnWork[c], v))
+          break;
+        fnWork[i] = fnWork[c];
+        i = c;
+      }
+      fnWork[i] = v;
+    };
+    auto heapPush = [&](u32 idx) {
+      u32 i = fnWork.n;
+      fnWork.push(idx);
+      while (i > 0) {
+        u32 p = (i - 1) / 2;
+        if (!fnBetter(idx, fnWork[p]))
+          break;
+        fnWork[i] = fnWork[p];
+        i = p;
+      }
+      fnWork[i] = idx;
+    };
+    for (u32 i = fnWork.n / 2; i-- > 0;)
+      siftDown(i);
     while (fnWork.n) {
-      u32 idx = fnWork.back();
+      u32 idx = fnWork[0];
+      fnWork[0] = fnWork.back();
       fnWork.pop();
+      if (fnWork.n)
+        siftDown(0);
       IRFunc* f = M.funcs[idx];
       if (!done[idx])
         continue;
@@ -747,7 +795,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
           if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && !live[i->imm] &&
               !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
             live[i->imm] = 1;
-            fnWork.push((u32)i->imm);
+            heapPush((u32)i->imm);
           }
       if (!f->exported && f->nparams && f->blocks.n) {
         if (f->noCapture.n < f->nparams)

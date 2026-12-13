@@ -683,7 +683,9 @@ bool Opt::unroll(Block* H) {
   if (outside.n > 1 || latches.n > 1) {
     // skip un-unrollable loops before funnel() bumps cfgEpoch
     bumpGen();
+    loop.clear();
     inMark[H->id] = inGen;
+    loop.push(H);
     work.clear();
     for (Block* l : latches)
       if (inMark[l->id] != inGen) {
@@ -695,12 +697,95 @@ bool Opt::unroll(Block* H) {
       work.pop();
       if (hasDisq(b))
         return false;
+      loop.push(b);
       for (Block* p : b->preds)
         if (inMark[p->id] != inGen) {
           inMark[p->id] = inGen;
           work.push(p);
         }
     }
+    // pre-check that the loop has a constant-evolvable exit condition before funnel() + dominators()
+    Vec<u8>& ev = scrByte;
+    if (ev.n < f->nextId)
+      ev.resize(f->nextId);
+    for (Block* b : loop)
+      for (Inst* i : b->insts)
+        ev[i->id] = 0;
+    Vec<EVal> emptyEnv;
+    auto canVal = [&](Inst* x) -> bool {
+      if (inMark[x->bb->id] == inGen)
+        return ev[x->id] != 0;
+      return evalOf(x, inMark, inGen, emptyEnv).k != EV_NONE;
+    };
+    auto outsideSame = [&](Inst* phi) -> bool {
+      EVal first;
+      bool have = false;
+      for (u32 k = 0; k < H->preds.n; k++) {
+        if (inMark[H->preds[k]->id] == inGen)
+          continue;
+        EVal v = evalOf(phi->args[k], inMark, inGen, emptyEnv);
+        if (!v.k)
+          return false;
+        if (!have) {
+          first = v;
+          have = true;
+        } else if (v.k != first.k || v.slot != first.slot || v.g != first.g || v.v != first.v)
+          return false;
+      }
+      return have;
+    };
+    for (bool more = true; more;) {
+      more = false;
+      for (Block* b : loop)
+        for (Inst* i : b->insts) {
+          if (i->dead || i->op == Op::DbgValue || ev[i->id])
+            continue;
+          bool ok = false;
+          if (i->op == Op::Phi) {
+            if (b == H) {
+              ok = outsideSame(i);
+              for (u32 k = 0; !ok && k < H->preds.n; k++)
+                if (inMark[H->preds[k]->id] == inGen && canVal(i->args[k]))
+                  ok = true;
+            } else {
+              for (Inst* a : i->args)
+                if (canVal(a)) {
+                  ok = true;
+                  break;
+                }
+            }
+          } else if ((isC(i) && !isFloatTy(i->ty)) || i->op == Op::Global || i->op == Op::Slot) {
+            ok = true;
+          } else if (i->op == Op::Add) {
+            ok = canVal(i->args[0]) && canVal(i->args[1]);
+          } else if (i->op == Op::Select) {
+            ok = canVal(i->args[0]) && (canVal(i->args[1]) || canVal(i->args[2]));
+          } else if (i->op == Op::Load) {
+            ok = i->ty == IT_W && !i->vol && canVal(i->args[0]);
+          } else if (binary(i->op) && i->op != Op::RotL && i->op != Op::RotR && !isFloatTy(i->args[0]->ty)) {
+            ok = canVal(i->args[0]) && canVal(i->args[1]);
+          } else if (unary(i->op) && !isFloatTy(i->ty) && !isFloatTy(i->args[0]->ty)) {
+            ok = canVal(i->args[0]);
+          }
+          if (ok) {
+            ev[i->id] = 1;
+            more = true;
+          }
+        }
+    }
+    Inst* ht = H->term();
+    if ((ht->op == Op::CondBr || ht->op == Op::Switch) && !canVal(ht->args[0]))
+      return false;
+    bool hasExitCond = false;
+    for (Block* b : loop) {
+      Inst* t = b->term();
+      if ((t->op == Op::CondBr || t->op == Op::Switch) && canVal(t->args[0])) {
+        hasExitCond = true;
+        break;
+      }
+    }
+    if (!hasExitCond)
+      return false;
     if (outside.n > 1)
       funnel(H, outside);
     if (latches.n > 1)
@@ -1016,6 +1101,7 @@ bool Opt::unrollLoops() {
     foldBranches();
     irCleanup(f);
   }
+  trimScratchVec(unrollEnv);
   return any;
 }
 
@@ -2381,7 +2467,8 @@ bool Opt::reduceIVs() {
       Vec<u8> rwMode;
       rwMode.resize(gs.n);
       rwMode.fill(0);
-      if (exitRw)
+      if (exitRw) {
+        setZeroAbove();
         for (u32 k = 0; k < gs.n; k++) {
           Group& g = gs[k];
           if (g.back || g.s >= M.wordBits)
@@ -2409,6 +2496,7 @@ bool Opt::reduceIVs() {
               rwMode[k] = 1;
           }
         }
+      }
       gone.resize(f->nextId);
       // every choice: groups as pointers (mask), the scaled index of the
       // other ones as induction variables of their own (sc); per
