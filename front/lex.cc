@@ -110,7 +110,7 @@ struct Lexer {
   u32 fid;
   const char* s;
   u32 n, i = 0, line = 1, lineStart = 0;
-  Loc loc(u32 pos) { return Loc{fid, line, pos - lineStart + 1}; }
+  Loc loc(u32 pos) { return Loc{line, pos - lineStart + 1, (u16)fid, 0}; }
 
   void skip() {
     while (i < n) {
@@ -444,12 +444,14 @@ struct Lexer {
         case '^': t.k = c1 == '=' ? (i += 2, T_CARETEQ) : (i++, T_CARET); break;
         case '!': t.k = c1 == '=' ? (i += 2, T_NE) : (i++, T_BANG); break;
         case '=': t.k = c1 == '=' ? (i += 2, T_EQ) : (i++, T_ASSIGN); break;
-        case '&': t.k = c1 == '&' ? (i += 2, T_ANDAND) : c1 == '=' ? (i += 2, T_AMPEQ)
-                                                                   : (i++, T_AMP);
-            break;
-        case '|': t.k = c1 == '|' ? (i += 2, T_OROR) : c1 == '=' ? (i += 2, T_PIPEEQ)
-                                                                 : (i++, T_PIPE);
-            break;
+        case '&':
+          t.k = c1 == '&' ? (i += 2, T_ANDAND) : c1 == '=' ? (i += 2, T_AMPEQ)
+                                                           : (i++, T_AMP);
+          break;
+        case '|':
+          t.k = c1 == '|' ? (i += 2, T_OROR) : c1 == '=' ? (i += 2, T_PIPEEQ)
+                                                         : (i++, T_PIPE);
+          break;
         case '.':
           if (c1 == '.') {
             if (i + 2 < n && s[i + 2] == '.') {

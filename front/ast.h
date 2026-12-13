@@ -155,13 +155,14 @@ enum class EK : u8 { Int,
 
 struct Expr {
   EK k = EK::Int;
-  Tok op = T_EOF;
   bool neg = false;  // negated numeric literal
-  u8 builtin = 0;    // a Builtin
+  Tok op = T_EOF;
+  u8 builtin = 0;        // a Builtin
+  bool multiOk = false;  // Call: may give several results (taken apart)
   Loc loc;
+  Sym sym = 0;
   Type* ty = nullptr;
   u64 ival = 0;  // integer value, float bit pattern after sema
-  Sym sym = 0;
   Expr *a = nullptr, *b = nullptr;
   Slice<Expr*> args;
   TypeExpr* te = nullptr;
@@ -169,10 +170,10 @@ struct Expr {
   Func* fn = nullptr;
   StructDecl* ctorBase = nullptr;  // deferred base-constructor overload call
   Stmt* st = nullptr;              // If and Block: the statement giving the value
-  bool multiOk = false;            // Call: may give several results (taken apart)
   Slice<TypeExpr*> targs;          // Name: type arguments of a generic
   Slice<Sym> names;                // StructLit
 };
+static_assert(sizeof(Expr) == 144, "Expr size");
 
 enum class SK : u8 { Let,
                      Expr,
@@ -234,13 +235,15 @@ struct Case {
 // Throw: e, after sema the runtime's call that ends the program
 struct Stmt {
   SK k = SK::Expr;
-  Tok op = T_EOF;  // compound assignment operator; T_ASSIGN with list for chained assignment
   bool mut = false;
+  Tok op = T_EOF;           // compound assignment operator; T_ASSIGN with list for chained assignment
   bool pub = false;         // a top-level declaration: exported
   bool tail = false;        // Block: the last statement gives its value; Expr: no ';'
   bool exhaustive = false;  // Switch: has default or covers all enum/bool values
+  bool ctor = false;
   Loc loc;
   Sym name = 0;
+  Loc end;             // closing brace of a block
   Type* ty = nullptr;  // value type of a Block or If used as a value
   TypeExpr* te = nullptr;
   Expr *e = nullptr, *lhs = nullptr;
@@ -250,15 +253,14 @@ struct Stmt {
   // Let: T x(args) gives constructor arguments (ctor); after sema lhs is
   // the constructor call and else_ the destructor call deferred
   Slice<Expr*> cargs;
-  bool ctor = false;
   // several results: Return the values, Assign the targets ('_' discards);
   // a Let of several declares body (Lets without initializers, a name of
   // '_' discards) from the call e
   Slice<Expr*> list;
-  Loc end;  // closing brace of a block
   Var* var = nullptr;
   AsmStmt* asm_ = nullptr;
 };
+static_assert(sizeof(Stmt) == 168, "Stmt size");
 
 // C layout: fields at their natural alignment (a union's all at 0), size a
 // multiple of the largest

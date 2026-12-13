@@ -274,8 +274,10 @@ inline const char* S(Sym s) { return strtab.str(s); }
 
 // site: the inline site of inlined code (IRFunc::sites, 1-based), 0 for none
 struct Loc {
-  u32 file = 0, line = 0, col = 0, site = 0;
+  u32 line = 0, col = 0;
+  u16 file = 0, site = 0;
 };
+static_assert(sizeof(Loc) == 12, "Loc size");
 // owned: text is malloc'ed (freed with --free-at-exit)
 struct SrcFile {
   const char* name;

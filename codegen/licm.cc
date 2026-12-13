@@ -600,14 +600,18 @@ struct Licm {
   }
 
   void run() {
+    if (!hasBackEdge(f)) {
+      hasLoops = false;
+      return;
+    }
     blockDominators(f, idom, &place);
+    blockDomTour(idom, domIn, domOut);
     Vec<Vec<u32>> loops;
-    naturalLoops(f, idom, loops);
+    naturalLoops(f, idom, loops, &domIn, &domOut);
     hasLoops = loops.n != 0;
     if (!loops.n)
       return;
     blockPreds(f, preds);
-    blockDomTour(idom, domIn, domOut);
     in.resize(nb);
     v.resize(nv);
     for (u32 x = 0; x < nv; x++)

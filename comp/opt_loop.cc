@@ -148,6 +148,8 @@ Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
 bool Opt::strengthReduce() {
   bool any = false;
   dominators();
+  if (!loopHeaders.n)
+    return false;
   Vec<u8>& body = scrByte;
   Vec<Block*>&work = scrBlocks, &latches = scrBlocks2;
   Vec<SrUse> cand;
@@ -904,6 +906,9 @@ bool Opt::unroll(Block* H) {
 }
 
 bool Opt::unrollLoops() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   Vec<Block*> heads;
   for (u32 pass = 0; pass < 16; pass++) {
@@ -1217,6 +1222,9 @@ bool Opt::separateNested(Block* H) {
 }
 
 bool Opt::rotateLoops() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   static Vec<Block*> heads;
   heads.clear();
   for (Block* b : f->blocks)
@@ -1539,6 +1547,8 @@ bool Opt::hoistInvariants() {
   for (bool del = true; del;) {
     del = false;
     dominators();
+    if (!loopHeaders.n)
+      return any;
     for (u32 r = rpo.n; r-- > 0;) {
       Block* H = rpo[r];
       if (H == f->blocks[0] || !loopAt(H, L) || L.latches.n != 1)
@@ -2107,6 +2117,8 @@ bool Opt::testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, 
 
 bool Opt::reduceIVs() {
   dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
@@ -2511,6 +2523,8 @@ bool Opt::reduceIVs() {
 // its values in one object (fewer than 2^(w-k) steps; as LLVM's inbounds)
 bool Opt::lftr() {
   dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
@@ -3249,6 +3263,9 @@ bool Opt::promoteLoop(Loop& L) {
 }
 
 bool Opt::promoteLoops() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     if (b->preds.n >= 2)
@@ -3281,6 +3298,9 @@ bool Opt::promoteLoops() {
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
 bool Opt::sinkLoopStores() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     if (b->preds.n >= 2)
@@ -3696,6 +3716,9 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
 }
 
 bool Opt::replaceArrayRefs() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   Vec<Block*> heads;
   for (Block* b : f->blocks)
     heads.push(b);
@@ -3824,6 +3847,8 @@ void Opt::moveAfter(Block* B, Inst* x, Inst* a) {
 
 bool Opt::placeSteps() {
   dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   Loop L;
   Vec<Inst*> ps, xs, rs, phis;
@@ -3973,6 +3998,8 @@ i64 Opt::stride(Inst* x, Block* H, const Vec<u8>& in) {
 
 bool Opt::prefetchLoops() {
   dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   u32 nb = f->blocks.n;
   Vec<u8> in;
@@ -4090,6 +4117,8 @@ bool Opt::below(Inst* x, u32 b, u32 W) {
 
 bool Opt::countedLoops() {
   dominators();
+  if (!loopHeaders.n)
+    return false;
   bool any = false;
   Loop lp;
   Vec<Block*> heads;
@@ -4272,6 +4301,9 @@ bool Opt::countedLoops() {
 // 256-entry u16 rodata table lookup, and widen hardware byte loops into
 // 8-byte Op::Crc32(8) + tail.
 bool Opt::recognizeCrc32() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
   const u32 POLY_IEEE = 0xedb88320u, POLY_C = 0x82f63b78u;
   bool hasShr1 = false, hasXor = false, hasCrc = false;
   for (Block* b : f->blocks)

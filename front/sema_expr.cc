@@ -500,53 +500,60 @@ Type* Sema::call(Expr* e, Type* ex) {
       e->a = n;
       return callValue(e);
     }
-  if (e->sym == symBuiltin[BI_SYSCALL] && !defined(e->sym)) {
-    // an imported function named by a string takes any number
-    if (e->args.n < 1 || (e->args.n > 7 && e->args[0]->k != EK::Str))
-      errorAt(e->loc, "syscall takes 1 to 7 arguments");
-    // an imported function's arguments may be floats too
-    bool imp = e->args.n && e->args[0]->k == EK::Str;
-    for (Expr* a : e->args) {
-      Type* t = value(a, types.ti64);
-      if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool && !(imp && t->isFloat() && t->bits >= 32))
-        errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
+  u8 bi = e->sym < builtinBySym.n ? builtinBySym[e->sym] : 0;
+  if (bi && !defined(e->sym)) {
+    if (bi == BI_SYSCALL) {
+      // an imported function named by a string takes any number
+      if (e->args.n < 1 || (e->args.n > 7 && e->args[0]->k != EK::Str))
+        errorAt(e->loc, "syscall takes 1 to 7 arguments");
+      // an imported function's arguments may be floats too
+      bool imp = e->args.n && e->args[0]->k == EK::Str;
+      for (Expr* a : e->args) {
+        Type* t = value(a, types.ti64);
+        if (!bad(t) && !t->isInt() && t->kind != Type::Ptr && t->kind != Type::Bool && !(imp && t->isFloat() && t->bits >= 32))
+          errorAt(a->loc, "invalid syscall argument type '%s'", typeName(t));
+      }
+      e->builtin = BI_SYSCALL;
+      return types.ti64;
     }
-    e->builtin = BI_SYSCALL;
-    return types.ti64;
-  }
-  if (e->sym == symBuiltin[BI_BITCAST] && !defined(e->sym))
-    return bitcast(e, ex);
-  if (e->sym == symBuiltin[BI_BUILD_ERROR] && !defined(e->sym))
-    return buildError(e);
-  // the stack pointer, an address of this code, the register stack (usize), the frame table
-  for (u32 k = BI_STACK_POINTER; k <= BI_REGISTER_STACK; k++)
-    if (e->sym == symBuiltin[k] && !defined(e->sym)) {
+    if (bi == BI_BITCAST)
+      return bitcast(e, ex);
+    if (bi == BI_BUILD_ERROR)
+      return buildError(e);
+    // the stack pointer, an address of this code, the register stack (usize), the frame table
+    if (bi >= BI_STACK_POINTER && bi <= BI_REGISTER_STACK) {
       if (e->args.n)
         errorAt(e->loc, "'%s' takes no arguments", S(e->sym));
-      e->builtin = (u8)k;
-      return k == BI_EH_FRAME ? types.ptr(types.tu8) : types.tusize;
+      e->builtin = bi;
+      return bi == BI_EH_FRAME ? types.ptr(types.tu8) : types.tusize;
     }
-  for (u32 k = BI_SQRT; k <= BI_FROUND; k++)
-    if (e->sym == symBuiltin[k] && !defined(e->sym))
-      return builtin(e, (Builtin)k, ex);
-  Vec<Func*> cands;
-  visibleFns(e->sym, cands);
-  if (!cands.n) {
-    if (StructDecl* d = visible(structBySym, e->sym))
-      return ctorCall(e, d);
-    if (Generic* g = visible(genBySym, e->sym))
-      if (!g->isStruct)
-        return inferredCall(e, g);
+    if (bi >= BI_SQRT && bi <= BI_FROUND)
+      return builtin(e, (Builtin)bi, ex);
   }
-  if (!cands.n) {
-    errorAt(e->loc, "undefined function '%s'", S(e->sym));
-    for (Expr* a : e->args)
-      expr(a, nullptr);
-    return types.terr;
+  Func* f = nullptr;
+  Func* first = e->sym < fnBySym.n ? fnBySym[e->sym] : nullptr;
+  if (first && !first->nextSame && (first->loc.file == curFile || first->pub)) {
+    f = first;
+  } else {
+    Vec<Func*> cands;
+    visibleFns(e->sym, cands);
+    if (!cands.n) {
+      if (StructDecl* d = visible(structBySym, e->sym))
+        return ctorCall(e, d);
+      if (Generic* g = visible(genBySym, e->sym))
+        if (!g->isStruct)
+          return inferredCall(e, g);
+    }
+    if (!cands.n) {
+      errorAt(e->loc, "undefined function '%s'", S(e->sym));
+      for (Expr* a : e->args)
+        expr(a, nullptr);
+      return types.terr;
+    }
+    f = resolveOverload(cands, e->args, e->loc, S(e->sym));
+    if (!f)
+      return types.terr;
   }
-  Func* f = resolveOverload(cands, e->args, e->loc, S(e->sym));
-  if (!f)
-    return types.terr;
   signature(f);
   if (f != fn)
     f->used = true;

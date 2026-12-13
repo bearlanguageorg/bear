@@ -139,9 +139,12 @@ void placeBlocks(MFunc& f, Target& T) {
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
   Vec<Vec<u32>> loops;
-  blockDominators(f, idom);
-  blockDomTour(idom, domIn, domOut);
-  naturalLoops(f, idom, loops);
+  bool cyclic = hasBackEdge(f);
+  if (cyclic) {
+    blockDominators(f, idom);
+    blockDomTour(idom, domIn, domOut);
+    naturalLoops(f, idom, loops, &domIn, &domOut);
+  }
   auto w = [&](u32 b, u32 k) {
     const MBlock& B = f.blocks[b];
     return B.weight.n == B.succs.n ? B.weight[k] : 0.0;
@@ -178,7 +181,7 @@ void placeBlocks(MFunc& f, Target& T) {
   for (u32 b = 0; b < nb; b++)
     for (u32 k = 0; k < to[b].n && !skip[b]; k++) {
       u32 s = to[b][k];
-      if (s != b && s && !table[s] && !skip[s] && !blockDominates(domIn, domOut, s, b))
+      if (s != b && s && !table[s] && !skip[s] && (!cyclic || !blockDominates(domIn, domOut, s, b)))
         es.push(Edge{w(b, k) * (to[b].n == 1 ? 2 : 1), b, s, es.n});
     }
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
@@ -653,7 +656,7 @@ void Emitter::run() {
   last.resize(nb);
   last.fill(0);
   back.resize(nb);
-  if (la || ll || fw) {
+  if ((la || ll || fw) && hasBackEdge(f)) {
     Vec<i32> idom;
     Vec<Vec<u32>> loops;
     blockDominators(f, idom);

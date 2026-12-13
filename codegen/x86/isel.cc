@@ -819,6 +819,7 @@ struct Sel : ISel {
     }
     return true;
   }
+  bool hasMemOps() override { return true; }
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {

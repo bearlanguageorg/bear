@@ -44,6 +44,7 @@ struct Lower {
     u32 flag = 0;  // SSA var id + 1 for guarded dtor (0 = unguarded)
   };
   Vec<TempDtor> tempDtors;
+  Vec<Inst*> callBuf, phiWork;
   void emitDtor(const TempDtor& td) {
     if (cur->term())
       return;
@@ -835,10 +836,11 @@ struct Lower {
     }
     if (!same)
       same = undef(phi->bb, phi->ty);
-    Vec<Inst*> users;
+    u32 base = phiWork.n;
     for (Inst* u : phi->users)
-      if (u != phi)
-        users.push(u);
+      if (u != phi && u->op == Op::Phi && !u->dead)
+        phiWork.push(u);
+    u32 end = phiWork.n;
     for (Inst* a : phi->args)
       removeUser(a, phi);
     phi->args.clear();
@@ -846,9 +848,10 @@ struct Lower {
     phi->fwd = same;
     phi->dead = true;
     irEpoch++;
-    for (Inst* u : users)
-      if (u->op == Op::Phi && !u->dead)
-        tryRemoveTrivialPhi(u);
+    for (u32 k = base; k < end; k++)
+      if (!phiWork[k]->dead)
+        tryRemoveTrivialPhi(phiWork[k]);
+    phiWork.resize(base);
     return same;
   }
   void seal(Block* b) {
@@ -1539,7 +1542,6 @@ struct Lower {
   // a call's value; for an aggregate result the address of a copy
   // pieces: several results in registers are given there, not in a slot
   Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr) {
-    Vec<Inst*> av;
     if (e->builtin && e->builtin != BI_SYSCALL)
       return builtin(e);
     if (e->builtin) {
@@ -1551,9 +1553,10 @@ struct Lower {
       if (imp && !strchr(S(e->args[0]->sym), '!'))
         errorAt(e->loc, "an imported function is named \"dll!function\"");
       // system call arguments are words, an imported function's also floats
+      u32 base = callBuf.n;
       for (u32 k = imp; k < e->args.n; k++) {
         Inst* a = rval(e->args[k]);
-        av.push(a->ty == IT_F32 || a->ty == IT_F64 ? a : toWord(a));
+        callBuf.push(a->ty == IT_F32 || a->ty == IT_F64 ? a : toWord(a));
       }
       Inst* c = emit(Op::Syscall);
       if (imp) {
@@ -1566,14 +1569,15 @@ struct Lower {
       } else if (Func* g = sysFn(e->loc)) {
         // freestanding: a call of the runtime's function of word parameters,
         // missing arguments 0
-        while (av.n < g->params.n)
-          av.push(cnst(0));
-        av.resize(g->params.n);
+        while (callBuf.n - base < g->params.n)
+          callBuf.push(cnst(0));
+        callBuf.resize(base + g->params.n);
         c->op = Op::Call;
         c->imm = g->index;
       }
-      for (Inst* a : av)
-        addArg(c, a);
+      for (u32 k = base; k < callBuf.n; k++)
+        addArg(c, callBuf[k]);
+      callBuf.resize(base);
       memSync();
       mem.clear();
       return isWideTy(ity(e->ty)) ? conv(Op::Ext64, c, ity(e->ty), true) : c;
@@ -1583,18 +1587,20 @@ struct Lower {
     u32 si = e->fn ? 0 : sigOfType(ft);
     AbiSig& s = e->fn ? sigOf(e->fn) : *typeSigs[si];
     Type* ret = ft->elem;
+    u32 base = callBuf.n;
     if (!e->fn)
-      av.push(rval(e->a));
+      callBuf.push(rval(e->a));
     Inst* res = nullptr;
     if (s.sret) {
       res = slotAt(newSlot(ret));
-      av.push(res);
+      callBuf.push(res);
     }
     for (u32 k = 0; k < e->args.n; k++)
-      argPieces(e->args[k], ft->params[k], s.params[k], av);
+      argPieces(e->args[k], ft->params[k], s.params[k], callBuf);
     Inst* c = emit(e->fn ? Op::Call : Op::CallInd);
-    for (Inst* a : av)
-      addArg(c, a);
+    for (u32 k = base; k < callBuf.n; k++)
+      addArg(c, callBuf[k]);
+    callBuf.resize(base);
     c->imm = e->fn ? e->fn->index : si;
     // the callee may read and write any slot whose address escaped
     memSync();
@@ -1702,14 +1708,15 @@ struct Lower {
     Func* cf = e->fn;
     Type* ft = cf->ty;
     AbiSig& s = sigOf(cf);
-    Vec<Inst*> av;
-    av.push(dst);
+    u32 base = callBuf.n;
+    callBuf.push(dst);
     for (u32 k = 0; k < e->args.n; k++)
-      argPieces(e->args[k], ft->params[k + 1], s.params[k + 1], av);
+      argPieces(e->args[k], ft->params[k + 1], s.params[k + 1], callBuf);
     zeroRange(dst, 0, e->ty->size(), al, e->ty->anyVol());
     Inst* c = emit(Op::Call);
-    for (Inst* a : av)
-      addArg(c, a);
+    for (u32 k = base; k < callBuf.n; k++)
+      addArg(c, callBuf[k]);
+    callBuf.resize(base);
     c->imm = cf->index;
     c->ty = IT_VOID;
     memSync();

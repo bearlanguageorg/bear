@@ -44,6 +44,7 @@ struct ISel {
   u32 line = 0;
   u32 file = 0;
   u32 site = 0;
+  bool hasDbgPending = false;
   void put(const MInst& m);
 
   // Condition flags shared by the users of one compare: flagsCond's
@@ -299,6 +300,7 @@ struct ISel {
   // tree pattern selection (Aho, Ganapathi and Tjiang, TOPLAS 11(4), 1989),
   // as LLVM's SelectionDAGISel::IsLegalToFold and X86DAGToDAGISel::
   // foldLoadStoreIntoMemOperand decide it. ---
+  virtual bool hasMemOps() { return false; }
   // whether u's instruction reads its operand l from memory (target forms)
   virtual bool memSource(Inst* u, Inst* l) { return false; }
   // whether store s of u, an operation of l loaded from s's address, is one

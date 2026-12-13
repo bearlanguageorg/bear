@@ -42,6 +42,7 @@ struct Sema {
   const Target* tgt = nullptr;
 
   Sym symBuiltin[BI_COUNT];
+  Vec<u8> builtinBySym;
   Sema(Module& mod) : m(mod) {
     symMain = strtab.intern("main");
     symThis = strtab.intern("this");
@@ -77,6 +78,10 @@ struct Sema {
     static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "ctz", "popcount", "bswap", "bitrev", "umulh", "smulh", "clmul", "clmulh", "crc32", "crc32c", "prefetch", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
     for (u32 k = 0; k < BI_COUNT; k++)
       symBuiltin[k] = strtab.intern(names[k]);
+    builtinBySym.resize(strtab.size());
+    builtinBySym.fill(0);
+    for (u32 k = 1; k < BI_COUNT; k++)
+      builtinBySym[symBuiltin[k]] = (u8)k;
   }
 
   static bool bad(Type* t) { return t->isErr(); }

@@ -313,6 +313,7 @@ struct Opt {
   // --- dominator based common subexpression elimination ---
 
   Vec<Block*> rpo;
+  Vec<Block*> loopHeaders;     // natural loop headers in rpo order
   Vec<i32> order, idom;        // by block id
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
   Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree

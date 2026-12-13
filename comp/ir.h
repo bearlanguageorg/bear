@@ -281,6 +281,7 @@ struct Inst {
   };
 };
 static_assert(offsetof(Inst, bb) + sizeof(Inst::bb) <= 64, "Inst hot fields exceed 1 cache line");
+static_assert(sizeof(Inst) == 96, "Inst size");
 inline bool hasRealUser(const Inst* i) {
   for (const Inst* u : i->users)
     if (!u->dead && u->op != Op::DbgValue)

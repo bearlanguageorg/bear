@@ -1135,8 +1135,6 @@ bool ISel::condUser(Inst* u) {
 void ISel::memOperands(Block* b) {
   if (!M.level)
     return;
-  for (u32 k = 0; k < b->insts.n; k++)
-    at[b->insts[k]->id] = k;
   // store s of u = l op x (or x op l), l loaded from s's address
   for (Inst* s : b->insts) {
     if (s->op != Op::Store || s->vol)
@@ -1388,6 +1386,8 @@ void ISel::phiCopies(Block* b) {
   };
   for (u32 si = 0; si < b->succs.n; si++) {
     Block* s = b->succs[si];
+    if (!s->insts.n || s->insts[0]->op != Op::Phi)
+      continue;
     bool dup = false;
     for (u32 k = 0; k < si; k++)
       dup |= b->succs[k] == s;
@@ -1491,8 +1491,10 @@ void ISel::dbg(Inst* i) {
     } else if (a->op == Op::Func) {
       kind = DK_FUNC;
       val = a->imm;
-    } else
+    } else {
       m.r[k] = PENDING | a->id;  // resolved after selection: no vreg numbering of its own
+      hasDbgPending = true;
+    }
     setDbgKind(m, k, kind);
     if (k == 0)
       m.imm = val;
@@ -1520,12 +1522,14 @@ void ISel::run() {
   bool doFma = M.level && (M.features & (FT_FMA | FT_FMAF | FT_MADD));
   bool doNot = M.level && notForms();
   bool doBit = M.level && hasBit();
+  bool doMem = M.level && hasMemOps();
   bool doUpd = M.level && (M.addr.post | M.addr.pre);
   bool doIns = M.level && hasInsert();
   bool doFu = hasFoldsUse();
   vr.resize(f.nextId);
   folded.resize(f.nextId);
-  at.resize(f.nextId);
+  if (doMem || doUpd)
+    at.resize(f.nextId);
   if (doUpd)
     updStep.resize(f.nextId);
   if (doIns)
@@ -1538,18 +1542,24 @@ void ISel::run() {
     gCost.resize(M.globals.n);
     gReg.resize(M.globals.n);
   }
-  for (Block* b : f.blocks)
-    for (Inst* i : b->insts)
-      frameEscapes |= !i->dead && i->op == Op::Slot && escapes(i);
+  if (f.slots.n)
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        frameEscapes |= !i->dead && i->op == Op::Slot && escapes(i);
   Vec<u8> tailEnd;
-  tailEnd.resize(f.blocks.n);
-  tailEnd.fill(0);
+  bool anyTail = false;
   for (Block* b : f.blocks) {
     cb = &mf.blocks[b->id];
     flagsCond = nullptr;
     Inst* tail = sibling(b);
-    if (tail)
+    if (tail) {
+      if (!tailEnd.n) {
+        tailEnd.resize(f.blocks.n);
+        tailEnd.fill(0);
+      }
       tailEnd[b->id] = 1;
+      anyTail = true;
+    }
     if (b->id == 0) {
       line = mf.line;
       file = mf.file;
@@ -1580,7 +1590,11 @@ void ISel::run() {
       notOperands(b);
     if (doBit)
       singleBits(b);
-    memOperands(b);
+    if (doMem || doUpd)
+      for (u32 k = 0; k < b->insts.n; k++)
+        at[b->insts[k]->id] = k;
+    if (doMem)
+      memOperands(b);
     if (doUpd)
       updates(b);
     if (doIns)
@@ -1592,7 +1606,7 @@ void ISel::run() {
       line = i->loc.line;
       file = i->loc.file;
       site = i->loc.site;
-      if (i == t)
+      if (i == t && b->succs.n)
         phiCopies(b);
       if (i->op == Op::Phi)
         continue;
@@ -1656,26 +1670,28 @@ void ISel::run() {
     cb->rem = b->rem;
   }
   // a return block that only sibling calls reached is left empty
-  for (Block* r : f.blocks) {
-    bool gone = r->preds.n > 0;
-    for (Block* p : r->preds)
-      gone &= tailEnd[p->id] != 0;
-    if (gone) {
-      mf.blocks[r->id].insts.clear();
-      mf.blocks[r->id].succs.clear();
-      mf.blocks[r->id].weight.clear();
+  if (anyTail)
+    for (Block* r : f.blocks) {
+      bool gone = r->preds.n > 0;
+      for (Block* p : r->preds)
+        gone &= tailEnd[p->id] != 0;
+      if (gone) {
+        mf.blocks[r->id].insts.clear();
+        mf.blocks[r->id].succs.clear();
+        mf.blocks[r->id].weight.clear();
+      }
     }
-  }
   // a value that never got a vreg is unavailable
-  for (MBlock& mb : mf.blocks)
-    for (MInst& m : mb.insts) {
-      if (!(m.flags & MF_DBG))
-        continue;
-      for (u32 k = 0; k < dbgPieces(m); k++)
-        if (dbgKind(m, k) == DK_REG && (m.r[k] & PENDING)) {
-          m.r[k] = vr[m.r[k] & ~PENDING];
-          if (!m.r[k])
-            setDbgKind(m, k, DK_NONE);
-        }
-    }
+  if (hasDbgPending)
+    for (MBlock& mb : mf.blocks)
+      for (MInst& m : mb.insts) {
+        if (!(m.flags & MF_DBG))
+          continue;
+        for (u32 k = 0; k < dbgPieces(m); k++)
+          if (dbgKind(m, k) == DK_REG && (m.r[k] & PENDING)) {
+            m.r[k] = vr[m.r[k] & ~PENDING];
+            if (!m.r[k])
+              setDbgKind(m, k, DK_NONE);
+          }
+      }
 }

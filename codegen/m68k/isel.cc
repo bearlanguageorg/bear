@@ -348,6 +348,7 @@ struct Sel : ISel {
   }
 
   // --- memory operands: long words, floats of their format ---
+  bool hasMemOps() override { return true; }
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (isFloatTy(l->ty)) {

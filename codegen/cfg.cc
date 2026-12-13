@@ -257,12 +257,51 @@ void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>
   }
 }
 
-void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops) {
+bool hasBackEdge(const MFunc& f) {
+  u32 nb = f.blocks.n;
+  if (!nb)
+    return false;
+  static Vec<u8> state;
+  static Vec<std::pair<u32, u32>> st;
+  state.resize(nb);
+  memset(state.p, 0, nb);
+  st.clear();
+  st.push(std::make_pair(0u, 0u));
+  state[0] = 1;
+  while (st.n) {
+    auto& top = st.back();
+    const MBlock& mb = f.blocks[top.first];
+    if (top.second < mb.succs.n) {
+      u32 s = mb.succs[top.second++];
+      if (state[s] == 1)
+        return true;
+      if (!state[s]) {
+        state[s] = 1;
+        st.push(std::make_pair(s, 0u));
+      }
+    } else {
+      state[top.first] = 2;
+      st.pop();
+    }
+  }
+  return false;
+}
+
+void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
+                  const Vec<u32>* domInIn, const Vec<u32>* domOutIn) {
   u32 nb = f.blocks.n;
   if (!nb)
     return;
-  static Vec<u32> domIn, domOut, predOff, predData, fill, mark, work;
-  blockDomTour(idom, domIn, domOut);
+  static Vec<u32> domInBuf, domOutBuf, predOff, predData, fill, mark, work;
+  const Vec<u32>* domInP = domInIn;
+  const Vec<u32>* domOutP = domOutIn;
+  if (!domInP || !domOutP) {
+    blockDomTour(idom, domInBuf, domOutBuf);
+    domInP = &domInBuf;
+    domOutP = &domOutBuf;
+  }
+  const Vec<u32>& domIn = *domInP;
+  const Vec<u32>& domOut = *domOutP;
   bool any = false;
   for (u32 p = 0; p < nb && !any; p++)
     if (idom[p] >= 0)

@@ -95,14 +95,15 @@ enum Tok : u16 {
 };
 
 struct Token {
-  Tok k = T_EOF;
-  Loc loc;
   u64 ival = 0;
+  Loc loc;
   Sym sym = 0;
-  u32 len = 0;       // source length, for locations after the token
+  u32 len = 0;  // source length, for locations after the token
+  Tok k = T_EOF;
   bool bad = false;  // a lexer error was reported in or right before it
   u8 fmt = 0;        // FM_* roles the parser found, for the formatter
 };
+static_assert(sizeof(Token) == 32, "Token size");
 
 // FM_PREFIX: a unary or pointer type operator; FM_ANGLE: '<' or a closing
 // '>' ('>>', '>>>') of type parameters or arguments; FM_LIT: '{' or '[' of

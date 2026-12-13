@@ -19,7 +19,7 @@ enum Warn : u8 {
   W_COUNT
 };
 
-const Loc noLoc = {~0u, 0, 0};
+const Loc noLoc = {0, 0, (u16)~0u, 0};
 
 void verrorAt(Loc l, const char* fmt, va_list ap);
 void errorAt(Loc l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));

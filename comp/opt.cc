@@ -2861,6 +2861,13 @@ void Opt::dominators() {
       }
     }
   }
+  loopHeaders.clear();
+  for (Block* b : rpo)
+    for (Block* p : b->preds)
+      if (order[p->id] >= 0 && dominates(b, p)) {
+        loopHeaders.push(b);
+        break;
+      }
   domEpoch = f->cfgEpoch;
 }
 
@@ -4713,6 +4720,8 @@ void Opt::branchProbs() {
 // Debug markers of it that the new place does not dominate are dropped.
 void Opt::sinkFromLoops() {
   dominators();
+  if (!loopHeaders.n)
+    return;
   Vec<u32> depth;
   loopDepth(depth);
   auto lca = [&](Block* a, Block* b) {
@@ -4774,12 +4783,14 @@ void Opt::loopDepth(Vec<u32>& depth) {
   u32 nb = f->blocks.n;
   depth.resize(nb);
   depth.fill(0);
+  if (!loopHeaders.n)
+    return;
   Vec<u32> in;
   in.resize(nb);
   in.fill(0);
   u32 gen = 0;
   Vec<Block*> work;
-  for (Block* h : rpo) {
+  for (Block* h : loopHeaders) {
     bool hasBack = false;
     for (Block* p : h->preds)
       if (p != h && order[p->id] >= 0 && dominates(h, p)) {
@@ -4890,8 +4901,13 @@ void Opt::sinkCompares() {
 // that enters it from outside, for the code moved out of it after selection
 void Opt::preheaders() {
   dominators();
-  for (Block* H : rpo) {
-    Vec<Block*> latches, outside;
+  if (!loopHeaders.n)
+    return;
+  Vec<Block*>& latches = scrBlocks;
+  Vec<Block*>& outside = scrBlocks2;
+  for (Block* H : loopHeaders) {
+    latches.clear();
+    outside.clear();
     for (Block* p : H->preds)
       (order[p->id] >= 0 && dominates(H, p) ? latches : outside).push(p);
     if (latches.n && outside.n && (outside.n > 1 || outside[0]->succs.n > 1))
@@ -4907,9 +4923,9 @@ void Opt::layout() {
   // natural loops of the back edges, by header
   innermost.resize(nb);
   innermost.fill(-1);
+  u32 nLoops = 0;
   for (Vec<u32>& v : loopBlocks)
     v.clear();
-  loopBlocks.n = 0;
   loopOfHead.resize(nb);
   loopOfHead.fill(-1);
   Vec<u32>& lmark = scrU32;
@@ -4924,9 +4940,10 @@ void Opt::layout() {
         continue;
       i32 l = loopOfHead[h->id];
       if (l < 0) {
-        l = (i32)loopBlocks.n;
+        l = (i32)nLoops++;
         loopOfHead[h->id] = l;
-        loopBlocks.add();
+        if (nLoops > loopBlocks.n)
+          loopBlocks.add();
         loopHeads.push(h);
         latchHead.push(-1);
       }
@@ -4936,7 +4953,7 @@ void Opt::layout() {
         latches.push(b);
       }
     }
-  for (u32 l = 0; l < loopBlocks.n; l++) {
+  for (u32 l = 0; l < nLoops; l++) {
     if (!++lgen) {
       lmark.fill(0);
       lgen = 1;
@@ -4965,10 +4982,10 @@ void Opt::layout() {
         }
     }
   }
-  loopParent.resize(loopBlocks.n);
-  if (loopBlocks.n)
+  loopParent.resize(nLoops);
+  if (nLoops)
     loopParent.fill(-1);
-  for (u32 l = 0; l < loopBlocks.n; l++) {
+  for (u32 l = 0; l < nLoops; l++) {
     u32 sz = loopBlocks[l].n;
     for (u32 k : loopBlocks[l]) {
       if (innermost[k] < 0 || sz < loopBlocks[(u32)innermost[k]].n)
