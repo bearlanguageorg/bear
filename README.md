@@ -7,7 +7,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Goal
 
-- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~3.8 MB, ~122 KLOC of dependency-free C++17).
+- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~3.4 MB, or ~2.0 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
 - **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
@@ -27,7 +27,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 ```
 
 - **Front end (`front/`)**: C-like declarations, Rust-like precedence, `if`/`switch` expressions, RAII (`defer`, destructors, destructive `move` + local escape checking), single inheritance & virtual dispatch, monomorphized generics & variadics, inline `asm` (raw bytes/words with register constraints & clobbers), clang-style diagnostics, and a built-in formatter (`rivr --format`).
-- **Optimizer (`comp/`)**: SSA value numbering, constant/algebraic folding, TBAA (`-fstrict-aliasing`), SROA, load/store forwarding, Load PRE, dead store elimination, inlining, argument promotion, loop rotation/unswitching/LICM/IV reduction/LFTR/unrolling (including guarded unit-step countdowns), size optimization (`-Os`, `-Oz`), generic target-feature expansion & 64-bit legalization, and a loop + early-exit + SLP vectorizer.
+- **Optimizer (`comp/`)**: SSA value numbering, constant/algebraic folding, TBAA (`-fstrict-aliasing`, including read-only `TC_RO`), SROA, load/store forwarding, Load PRE, dead store elimination, inlining, argument promotion, loop rotation/unswitching/LICM/IV reduction/LFTR/unrolling (including guarded unit-step countdowns and multi-accumulator reduction splitting), bulk `MemCopy`/`MemSet` idiom lowering, size optimization (`-Os`, `-Oz`), generic target-feature expansion & 64-bit legalization, and a loop + early-exit + 2/4-wide SLP vectorizer.
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
 - **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 128 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, …).
 
@@ -52,10 +52,10 @@ frequent uses to keep loop invariants in registers.
 
 | `--target` | Architecture & Extensions | Output |
 |------------|---------------------------|--------|
-| `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT, MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
-| `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
-| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX2, AVX-512, F16C, BMI1/2, LZCNT (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
-| `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
+| `x86-64` / `x86-64-krnl` | AMD64 + SSE2; optional AVX, AVX2, AVX-512, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (`rep movs*`/`stos*`), MMX, 3DNow! | ELF64, `.o`, `.so`, JIT |
+| `x86-64-macos` | Intel macOS AMD64 + SSE2; optional AVX, AVX2, AVX-512, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (Darwin/XNU ABI & syscalls, `LC_DYLD_INFO_ONLY` PIE, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, JIT |
+| `x86-64-windows` | Windows AMD64 + SSE2; optional AVX, AVX2, AVX-512, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
+| `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MOVBE, ERMS/FSRM, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
 | `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
 | `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
 | `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
@@ -68,7 +68,7 @@ frequent uses to keep loop invariants in registers.
 | `sparc` / `sparc64` | SPARC V7/V8/V8+ (32-bit) & V9 + VIS 1/2/3, FMAF, CBcond (64-bit) | ELF32/64, `.o`, `.so` |
 | `alpha` | DEC Alpha EV56 (BWX); optional EV6 FIX/CIX/MVI | ELF64, `.o`, `.so` |
 | `hppa` / `hppa64` | PA-RISC 1.1 (32-bit, +FMA, MAX-1/2) & PA 2.0 (64-bit) | ELF32/64, `.o`, `.so` |
-| `ia64` | Itanium 2 (explicit bundles, predicated execution, multimedia SIMD) | ELF64, `.o`, `.so` |
+| `ia64` | Itanium 2 (explicit bundles, `br.ctop`/`br.wtop` software pipelining, predicated execution, multimedia SIMD) | ELF64, `.o`, `.so` |
 | `m68k` | Motorola 68020 + 68881/68882 FPU | ELF32, `.o`, `.so` |
 | `sh4` | SuperH SH-4 + FPU (`fipr` single-quad inner products) | ELF32, `.o`, `.so` |
 | `i860` | Intel i860XR (pipelined FP, dual-instruction mode, 2-lane FP SIMD) | ELF32, `.o` |
@@ -186,7 +186,13 @@ Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
 - **SciMark 2.0** (`avx512`): 8,909 MFLOPS composite (1.15× `gcc -O3 -march=native`; `FFT` 7,092 = 1.26×, `sparse` 8,765 = 1.21×)
 - **CoreMark workloads / Richards**: 67,119 iter/s (1.15×) / 17.8–18.1 ms (1.27–1.29× faster than `gcc -O3 -march=native`)
 - **Image (`avx512`) / NN16 (`avx2`/`avx512`) / UTF-8 (`avx512`)**: `blur` 25.8 / `sobel` 21.3 Gpx/s (1.27× / 1.15×) / 1.04–53.3× across all 5 kernels (`relu` 148.2 G/s) / up to 245 GB/s (up to 11.9× `gcc -O3 -march=native`)
-- **Compile time**: 5,800-line `tests/tools/sh.rv` compiles in ~40 ms at `-O0` and ~290 ms at `-O2` (64 MB RSS).
+- **Compile time & RSS**: 5,800-line `tests/tools/sh.rv` compiles in ~40 ms at `-O0` and ~290 ms at `-O2` (~40 MB RSS); `tests/tools/rurl.rv` in ~46 ms at `-O0` and ~370 ms at `-O2` (48.7 MB RSS).
+
+HP rx2660 (`Itanium 2 9140M`, `ia64`, `rivr -O2` vs `gcc 16.1`):
+
+- **SHA-256 / Dhrystone / CoreMark**: 72.9 MB/s (1.23× `gcc -O2`) / 15,320 DMIPS (2.51×) / 7,592 iter/s (1.53× `-O2`, 1.56× `-O3`)
+- **Adler-32 / UTF-8**: `bytes` 1,316 MB/s (2.50× `gcc`, 1.16× `zlib`); UTF-8 `lead` 3,904 / `latin1` 2,283 MB/s (1.56× / 1.48× `gcc -O3`)
+- **LINPACK / SciMark 2.0**: 1,043–1,165 MFLOPS (**4.11–5.37×** `gcc -O3`); SciMark composite 506 MFLOPS (**2.16×** `gcc -O3`: `LU` 1,131 = 5.09×, `FFT` 282 = 2.07×, `SOR` 708 = 1.48×)
 
 SpacemiT K3 (`spacemit,x100`, `rv64 --cpu rva23 --cpu +zfh+zvfh`, `rivr -O2` vs `gcc 16.1`):
 
