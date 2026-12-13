@@ -23,6 +23,7 @@
 // congruent ones run scalar steps up to it first. Search loops that
 // leave on lane conditions get a vector loop ahead of them (EarlyExit).
 #include "fold.h"
+#include "scev.h"
 
 #ifndef RIVR_NOINLINE
 #if defined(__GNUC__)
@@ -467,31 +468,7 @@ struct Vectorizer : VecBase {
 
   // --- recognition ---
 
-  // an index: sums and differences with +/-iv once, constants (into c) and at most
-  // one invariant term ix, in any association
-  bool terms(Inst* t, i32 sign, i32& dir, i64& c, Inst*& ix, u32 depth) {
-    if (t == iv) {
-      bool ok = !dir;
-      dir = sign;
-      return ok;
-    }
-    if (t->op == Op::Const) {
-      c = (i64)((u64)c + (u64)sign * (u64)t->imm);
-      return true;
-    }
-    if (invariant(t)) {
-      bool ok = !ix && sign > 0;
-      ix = t;
-      return ok;
-    }
-    if (!depth || (t->op != Op::Add && t->op != Op::Sub && t->op != Op::Neg) ||
-        !terms(t->args[0], t->op == Op::Neg ? -sign : sign, dir, c, ix, depth - 1) ||
-        (t->op != Op::Neg && !terms(t->args[1], t->op == Op::Sub ? -sign : sign, dir, c, ix, depth - 1)))
-      return false;
-    if (role[t->id] != 3)
-      role[t->id] = 2;
-    return true;
-  }
+  static bool invCb(Inst* x, void* ctx) { return static_cast<Vectorizer*>(ctx)->invariant(x); }
   // the index term of an address: (+/-iv + c + ix) << log2 sz, c constants
   // that add c * sz to disp
   bool index(Inst* t, i32 sign, Mem& m) {
@@ -502,15 +479,14 @@ struct Vectorizer : VecBase {
       s = t;
       t = t->args[0];
     }
-    i64 c = 0;
-    i32 dir = 0;
-    m.ix = nullptr;
-    if (!terms(t, sign, dir, c, m.ix, 4) || !dir)
+    Affine af;
+    if (!decomposeUnitIndex(t, iv, sign, invCb, this, af, &role, 4) || !af.scale)
       return false;
     if (s)
       role[s->id] = 2;
-    m.rev = dir < 0;
-    m.disp = (i64)((u64)m.disp + (u64)c * m.sz);
+    m.ix = af.base;
+    m.rev = af.scale < 0;
+    m.disp = (i64)((u64)m.disp + (u64)af.offset * m.sz);
     return true;
   }
   // address = base + ((ix +/- iv) << log2 sz) + disp, with an invariant base
@@ -535,43 +511,7 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  // the index t of a strided address as m * iv + c: sums, differences,
-  // constant products and shifts of the counter
-  bool stridedIndex(Inst* t, u64& m, u64& c, u32 depth = 8) {
-    if (t == iv) {
-      m = 1;
-      c = 0;
-      return true;
-    }
-    if (t->op == Op::Const) {
-      m = 0;
-      c = (u64)t->imm;
-      return true;
-    }
-    if (!depth || !inLoop(t) || t->ty != IT_W)
-      return false;
-    u64 m0, c0, m1, c1;
-    if (t->op == Op::Shl) {
-      if (t->args[1]->op != Op::Const || (u64)t->args[1]->imm > 8 || !stridedIndex(t->args[0], m0, c0, depth - 1))
-        return false;
-      m = m0 << t->args[1]->imm;
-      c = c0 << t->args[1]->imm;
-    } else if (t->op == Op::Add || t->op == Op::Sub || t->op == Op::Mul) {
-      if (!stridedIndex(t->args[0], m0, c0, depth - 1) || !stridedIndex(t->args[1], m1, c1, depth - 1))
-        return false;
-      if (t->op == Op::Mul && m0 && m1)
-        return false;
-      m = t->op == Op::Mul ? m0 * c1 + m1 * c0 : t->op == Op::Add ? m0 + m1
-                                                                  : m0 - m1;
-      c = t->op == Op::Mul ? c0 * c1 : t->op == Op::Add ? c0 + c1
-                                                        : c0 - c1;
-    } else {
-      return false;
-    }
-    if (role[t->id] != 3)
-      role[t->id] = 2;
-    return true;
-  }
+  static bool inLoopCb(Inst* x, void* ctx) { return static_cast<Vectorizer*>(ctx)->inLoop(x); }
   // address = base + iv * st * sz + disp, st from 1 to 8 elements
   bool strided(Inst* a, u32 sz, Inst*& base, i64& disp, u32& st) {
     disp = 0;
@@ -580,13 +520,14 @@ struct Vectorizer : VecBase {
       return false;
     for (u32 k = 0; k < 2; k++) {
       Inst *t = a->args[k], *b = a->args[1 - k];
-      u64 m, c;
-      if (!invariant(b) || !stridedIndex(t, m, c) || m % sz || m / sz < 1 || m / sz > 8)
+      Affine af;
+      if (!invariant(b) || !decomposeStridedIndex(t, iv, inLoopCb, this, af, &role) ||
+          (u64)af.scale % sz || (u64)af.scale / sz < 1 || (u64)af.scale / sz > 8)
         continue;
       role[a->id] = 2;
       base = b;
-      disp += (i64)c;
-      st = (u32)(m / sz);
+      disp += af.offset;
+      st = (u32)((u64)af.scale / sz);
       return true;
     }
     return false;
@@ -2552,58 +2493,7 @@ struct Vectorizer : VecBase {
           seen = mem[e].op->op == Op::Store && once(e, s);
         if (seen)
           continue;
-        // local slots and globals are disjoint from each other, and a local
-        // slot cannot alias any caller-passed parameter (or arithmetic on one)
-        auto noSlot = [](Inst* x) {
-          Vec<Inst*> work, seen;
-          work.push(x);
-          while (work.n) {
-            Inst* v = work.back();
-            work.pop();
-            if (v->op == Op::Slot || v->op == Op::Load || v->op == Op::VLoad || isCall(v->op) ||
-                v->op == Op::CallRes || v->op == Op::Asm)
-              return false;
-            if (v->op == Op::Const || v->op == Op::Arg || v->op == Op::Global || v->op == Op::Func)
-              continue;
-            bool dup = false;
-            for (Inst* s2 : seen)
-              dup |= s2 == v;
-            if (dup)
-              continue;
-            if (seen.n >= 64)
-              return false;
-            seen.push(v);
-            for (Inst* a : v->args)
-              work.push(a);
-          }
-          return true;
-        };
-        auto fromArg = [&](auto& self, Inst* a, u32 d) -> bool {
-          if (d >= 16)
-            return false;
-          if (a->op == Op::Arg)
-            return true;
-          // The enclosing loop can advance a caller's pointer by a constant.
-          if (a->op == Op::Phi && a->args.n == 2)
-            for (u32 k = 0; k < 2; k++) {
-              Inst* step = a->args[k];
-              if (step->op == Op::Add && step->args[0] == a && step->args[1]->op == Op::Const)
-                return self(self, a->args[1 - k], d + 1);
-            }
-          if (a->op == Op::Sub)
-            return noSlot(a->args[1]) && self(self, a->args[0], d + 1);
-          if (a->op == Op::Add && a->args[0] != a->args[1])
-            return (noSlot(a->args[1]) && self(self, a->args[0], d + 1)) ||
-                   (noSlot(a->args[0]) && self(self, a->args[1], d + 1));
-          return false;
-        };
-        Inst *oq = addrObject(q.base), *op = addrObject(p.base);
-        if (!st && readOnlyObject(M, op))
-          continue;
-        if (oq && op && (oq->op != op->op || oq->imm != op->imm))
-          continue;
-        if ((oq && oq->op == Op::Slot && fromArg(fromArg, p.base, 0)) ||
-            (op && op->op == Op::Slot && fromArg(fromArg, q.base, 0)))
+        if (!mayAliasBase(M, q.base, p.base, !st))
           continue;
         if (!emit) {
           nchecks++;
@@ -2745,15 +2635,15 @@ struct Vectorizer : VecBase {
         break;
       case Op::Neg:
       case Op::Not: a = 0 - a; break;
-      case Op::Mul: {
-        Inst* c = x->args[1]->op == Op::Const ? x->args[1] : x->args[0]->op == Op::Const ? x->args[0]
-                                                                                         : nullptr;
-        ok = c && term(x, c == x->args[1] ? 0 : 1, a);
+      case Op::Mul:
+      case Op::Shl: {
+        Inst* inner;
+        i64 fac;
+        ok = constScale(x, inner, fac, 64, true) && term(x, inner == x->args[0] ? 0 : 1, a);
         if (ok)
-          a *= (u64)c->imm;
+          a *= (u64)fac;
         break;
       }
-      case Op::Shl: a <<= x->args[1]->imm; break;
       case Op::SExt:
       case Op::ZExt: ok &= extIsLane(x); break;
       default: ok = false;
@@ -3334,8 +3224,7 @@ struct Vectorizer : VecBase {
       const Mem& q = mem[s];
       if (same(q, p))
         return true;
-      Inst *oq = addrObject(q.base), *op = addrObject(p.base);
-      if (oq && op && (oq->op != op->op || oq->imm != op->imm))
+      if (!mayAliasBase(M, q.base, p.base, true))
         continue;
       if (q.sz == p.sz && q.st == 1 && p.st == 1)
         return true;
@@ -5462,12 +5351,7 @@ struct SLP {
   Block* B = nullptr;
   Vec<u32> pos;
 
-  struct Addr {
-    Inst* base = nullptr;
-    Inst* idx = nullptr;
-    u32 sh = 0;
-    i64 off = 0;
-  };
+  using Addr = ScaledAddr;
 
   struct Pair {
     Inst* v0;
@@ -5500,10 +5384,6 @@ struct SLP {
   SLP(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
   static bool isC(Inst* x) { return x->op == Op::Const; }
-  static bool sameObj(Inst* a, Inst* b) {
-    return a == b || (a && b && a->op == b->op && (a->op == Op::Slot || a->op == Op::Global) && a->imm == b->imm);
-  }
-  static bool isObj(Inst* x) { return x && (x->op == Op::Slot || x->op == Op::Global); }
 
   void reindex() {
     pos.resize(f->nextId);
@@ -5511,151 +5391,12 @@ struct SLP {
       pos[B->insts[k]->id] = k;
   }
 
-  static Inst* peelConst(Inst* x, i64& off) {
-    for (u32 d = 0; d < 8 && x->op == Op::Add; d++)
-      if (isC(x->args[1])) {
-        off += x->args[1]->imm;
-        x = x->args[0];
-      } else if (isC(x->args[0])) {
-        off += x->args[0]->imm;
-        x = x->args[1];
-      } else
-        break;
-    return x;
-  }
-
-  static Addr decomp(Inst* a) {
-    Addr r;
-    a = peelConst(a, r.off);
-    if (a->op == Op::Add) {
-      u32 s = a->args[0]->op == Op::Shl && a->args[1]->op != Op::Shl ? 1 : 0;
-      Inst *b = a->args[s], *ix = a->args[1 - s];
-      u32 sh = 0;
-      i64 extra = 0;
-      for (u32 d = 0; d < 4; d++)
-        if (ix->op == Op::Shl && isC(ix->args[1]) && ix->args[1]->imm >= 0 && sh + ix->args[1]->imm <= 8) {
-          sh += (u32)ix->args[1]->imm;
-          i64 c = 0;
-          ix = peelConst(ix->args[0], c);
-          extra += c << sh;
-        } else
-          break;
-      if (sh) {
-        r.base = b;
-        r.idx = ix;
-        r.sh = sh;
-        r.off += extra;
-        return r;
-      }
-    }
-    r.base = a;
-    return r;
-  }
-
   static bool adjacent(const Addr& a, const Addr& b) {
-    return sameObj(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == 8;
-  }
-
-  // largest power-of-2 factor (up to 64) known to divide x
-  RIVR_NOINLINE static u64 pow2Align(Inst* x, u32 depth = 4) {
-    if (!depth)
-      return 1;
-    if (isC(x)) {
-      u64 v = (u64)x->imm;
-      return v ? (v & -v) : 64;
-    }
-    if (x->op == Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) {
-      u64 s = (u32)x->args[1]->imm >= 6 ? 64 : (1ull << (u32)x->args[1]->imm);
-      u64 sub = pow2Align(x->args[0], depth - 1);
-      u64 p = s * sub;
-      return p > 64 ? 64 : p;
-    }
-    if (x->op == Op::Mul) {
-      u64 p = pow2Align(x->args[0], depth - 1) * pow2Align(x->args[1], depth - 1);
-      return p > 64 ? 64 : p;
-    }
-    if (x->op == Op::Add || x->op == Op::Sub) {
-      u64 a = pow2Align(x->args[0], depth - 1), b = pow2Align(x->args[1], depth - 1);
-      return a < b ? a : b;
-    }
-    return 1;
-  }
-
-  // decompose p = root + align * K + modOff (mod align) for GCD non-aliasing
-  void modInfo(Inst* p, Inst*& root, i64& modOff, u64& align, u32 depth = 6) const {
-    while (depth--) {
-      p = peelConst(p, modOff);
-      if (p->op == Op::Add) {
-        u64 a0 = pow2Align(p->args[0]), a1 = pow2Align(p->args[1]);
-        if (a1 >= 16) {
-          if (a1 < align)
-            align = a1;
-          p = p->args[0];
-          continue;
-        }
-        if (a0 >= 16) {
-          if (a0 < align)
-            align = a0;
-          p = p->args[1];
-          continue;
-        }
-        // handle Add(base, Shl(Add(x, c), k)) where total alignment is >= 16
-        Addr ad = decomp(p);
-        if (ad.sh && ad.idx) {
-          u64 g = (1ull << ad.sh) * pow2Align(ad.idx);
-          if (g >= 16) {
-            if (g < align)
-              align = g;
-            modOff += ad.off;
-            p = ad.base;
-            continue;
-          }
-        }
-      }
-      if (p->op == Op::Phi && p->bb == B && p->args.n == 2) {
-        bool step = false;
-        for (u32 k = 0; k < 2; k++) {
-          Inst* arg = p->args[k];
-          if (arg->op == Op::Add && (arg->args[0] == p || arg->args[1] == p)) {
-            Inst* st = arg->args[0] == p ? arg->args[1] : arg->args[0];
-            u64 g = pow2Align(st);
-            if (g >= 16) {
-              if (g < align)
-                align = g;
-              p = p->args[1 - k];
-              step = true;
-              break;
-            }
-          }
-        }
-        if (step)
-          continue;
-      }
-      break;
-    }
-    root = p;
+    return sameObject(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == 8;
   }
 
   bool mayAlias(Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) const {
-    Addr da = decomp(a), db = decomp(b);
-    if (sameObj(da.base, db.base) && da.idx == db.idx && da.sh == db.sh)
-      return !szA || !szB || (da.off < db.off + (i64)szB && db.off < da.off + (i64)szA);
-    Inst *ra = nullptr, *rb = nullptr;
-    i64 oa = 0, ob = 0;
-    u64 ga = 64, gb = 64;
-    modInfo(a, ra, oa, ga);
-    modInfo(b, rb, ob, gb);
-    if (isObj(ra) && isObj(rb) && !sameObj(ra, rb))
-      return false;
-    u64 g = ga < gb ? ga : gb;
-    if (sameObj(ra, rb) && szA && szB && g >= (u64)szA + szB) {
-      u64 d = (u64)(oa - ob) & (g - 1);
-      if (d >= szB && d <= g - szA)
-        return false;
-    }
-    if (M.strictAlias && tcA && tcB && tcA != tcB)
-      return false;
-    return true;
+    return mayAliasBlock(M, B, a, szA, tcA, b, szB, tcB);
   }
 
   static u32 accessBytes(Inst* m) {
@@ -5691,7 +5432,7 @@ struct SLP {
     if (l0 == l1 || l0->op != Op::Load || l1->op != Op::Load || l0->dead || l1->dead || l0->vol || l1->vol ||
         l0->ty != IT_F64 || l1->ty != IT_F64 || l0->size != 8 || l1->size != 8 || l0->bb != B || l1->bb != B)
       return false;
-    if (!adjacent(decomp(l0->args[0]), decomp(l1->args[0])))
+    if (!adjacent(decomposeScaledAddr(l0->args[0]), decomposeScaledAddr(l1->args[0])))
       return false;
     u32 p0 = pos[l0->id], p1 = pos[l1->id];
     if (p0 < p1)
@@ -5705,7 +5446,7 @@ struct SLP {
     if (s0 == s1 || s0->op != Op::Store || s1->op != Op::Store || s0->dead || s1->dead || s0->vol || s1->vol ||
         s0->size != 8 || s1->size != 8 || s0->args[1]->ty != IT_F64 || s1->args[1]->ty != IT_F64)
       return false;
-    if (!adjacent(decomp(s0->args[0]), decomp(s1->args[0])))
+    if (!adjacent(decomposeScaledAddr(s0->args[0]), decomposeScaledAddr(s1->args[0])))
       return false;
     u32 p0 = pos[s0->id], p1 = pos[s1->id];
     return !memBlocked(p0 < p1 ? p0 : p1, p0 < p1 ? p1 : p0, p0 < p1 ? s0 : s1, true);

@@ -1979,98 +1979,6 @@ Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
   return c;
 }
 
-// Peel a constant Mul/Shl scale factor from e into inner * fac.
-static bool constScale(const Inst* e, Inst*& inner, i64& fac, u32 maxSh, bool commMul, bool maskSh = false) {
-  if ((e->op != Op::Shl && e->op != Op::Mul) || e->args.n != 2)
-    return false;
-  Inst *a = e->args[0], *b = e->args[1];
-  if (commMul && e->op == Op::Mul && Opt::isC(a))
-    std::swap(a, b);
-  if (!Opt::isC(b) || (!maskSh && e->op == Op::Shl && (u64)b->imm >= maxSh))
-    return false;
-  inner = a;
-  fac = e->op == Op::Shl ? 1ll << (maskSh ? b->imm & 31 : b->imm) : b->imm;
-  return true;
-}
-
-bool Opt::linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L, Vec<Sym>* sym,
-                 u32 depth) {
-  if (e == iv || e == x) {
-    m = 1;
-    k = e == x && isC(x->args[1]) ? x->args[1]->imm : 0;
-    if (e == x && !isC(x->args[1])) {
-      if (!sym)
-        return false;
-      sym->push(Sym{x->args[1], 1});
-    }
-    return true;
-  }
-  if (isC(e) && !isFloatTy(e->ty)) {
-    m = 0;
-    k = e->imm;
-    extra = true;
-    return true;
-  }
-  if (sym && e->ty == IT_W && !L->in[e->bb->id]) {
-    m = k = 0;
-    sym->push(Sym{e, 1});
-    extra = true;
-    return true;
-  }
-  i64 m1, k1, m2, k2;
-  u32 n0 = sym ? sym->n : 0;
-  if (depth > 6 || e->ty != IT_W || e->args.n != 2 || !linear(e->args[0], iv, x, m1, k1, extra, L, sym, depth + 1))
-    return false;
-  Inst* b = e->args[1];
-  u32 n1 = sym ? sym->n : 0;
-  if (e->op == Op::Add || e->op == Op::Sub) {
-    if (!linear(b, iv, x, m2, k2, extra, L, sym, depth + 1))
-      return false;
-    if (e->op == Op::Sub) {
-      m2 = (i64)(0 - (u64)m2);
-      k2 = (i64)(0 - (u64)k2);
-      for (u32 j = n1; j < (sym ? sym->n : 0); j++)
-        (*sym)[j].f = (i64)(0 - (u64)(*sym)[j].f);
-    }
-    m = (i64)((u64)m1 + (u64)m2);
-    k = (i64)((u64)k1 + (u64)k2);
-    return true;
-  }
-  Inst* inner;
-  if (constScale(e, inner, m2, 32, false)) {
-    m = (i64)((u64)m1 * (u64)m2);
-    k = (i64)((u64)k1 * (u64)m2);
-    for (u32 j = n0; j < (sym ? sym->n : 0); j++)
-      (*sym)[j].f = (i64)((u64)(*sym)[j].f * (u64)m2);
-    return true;
-  }
-  return false;
-}
-
-// an index term of iv: m * iv + k + sym with m > 0, sym sorted by value
-// with the factors of equal ones summed; plain: iv or x scaled, no
-// displacement of its own
-bool Opt::ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const Loop& L, Vec<Sym>& sym) {
-  bool extra = false;
-  sym.clear();
-  if (!linear(e, iv, x, m, k, extra, &L, &sym) || m <= 0)
-    return false;
-  plain = !extra;
-  msort(sym, [](const Sym& a, const Sym& b) { return a.v->id < b.v->id; });
-  u32 n = 0;
-  for (u32 j = 0; j < sym.n; j++)
-    if (n && sym[n - 1].v == sym[j].v)
-      sym[n - 1].f = (i64)((u64)sym[n - 1].f + (u64)sym[j].f);
-    else
-      sym[n++] = sym[j];
-  u32 z = 0;
-  for (u32 j = 0; j < n; j++)
-    if (sym[j].f)
-      sym[z++] = sym[j];
-  sym.n = z;
-  return true;
-}
-
 // the exit test of a loop with one latch: the latch's branch, or that of
 // its only predecessor before a latch of only a jump (T), continuing
 // into the loop on a compare of the step x with an invariant n: x < n
@@ -2388,10 +2296,11 @@ bool Opt::reduceIVs() {
             continue;
           for (u32 k = 0; k < 2; k++) {
             Inst* base = a->args[1 - k];
-            i64 m, d;
-            bool plain;
-            if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !ivTerm(a->args[k], iv, x, m, d, plain, L, sym))
+            Affine af;
+            if (isC(base) || (L.in[base->bb->id] && !symbolic(base)) || !decomposeIVTerm(a->args[k], iv, x, L.in, af, sym))
               continue;
+            i64 m = af.scale, d = af.offset;
+            bool plain = !af.extra;
             Group* g = nullptr;
             i64 dd;
             for (Group& e : gs)
@@ -2869,10 +2778,6 @@ bool Opt::lftr() {
     }
   }
   return any;
-}
-
-bool Opt::sameAddr(Inst* a, Inst* b) {
-  return a == b || (fixedAddr(a) && a->op == b->op && a->imm == b->imm && a->aux == b->aux && a->ty == b->ty);
 }
 
 // a copy of v (fixedAddr) before instruction j of b
@@ -3672,37 +3577,6 @@ bool Opt::sinkLoopStores() {
   return any;
 }
 
-// e as s * (B + m * iv + k), added to B, m and k
-bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i64& k, u32 depth) {
-  if (s > (1 << 24) || s < -(1 << 24) || depth > 8)
-    return false;
-  if (e == iv) {
-    m += s;
-    return true;
-  }
-  if (e->ty != IT_W)
-    return false;
-  if (isC(e)) {
-    i64 p;
-    if (__builtin_mul_overflow(s, e->imm, &p) || __builtin_add_overflow(k, p, &k))
-      return false;
-    return true;
-  }
-  if (invariant(L, e)) {
-    if (s != 1 || B)
-      return false;
-    B = e;
-    return true;
-  }
-  Inst *a = e->args.n == 2 ? e->args[0] : nullptr, *b = a ? e->args[1] : nullptr;
-  if (e->op == Op::Add || e->op == Op::Sub)
-    return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, e->op == Op::Add ? s : -s, B, m, k, depth + 1);
-  i64 fac;
-  if (constScale(e, a, fac, 16, true) && (e->op == Op::Shl || (fac > -(1 << 16) && fac < (1 << 16))))
-    return ivAffine(L, a, iv, (i64)((u64)s * (u64)fac), B, m, k, depth + 1);
-  return false;
-}
-
 // the value type of a word (or narrow integer load) or full-width float access, else IT_VOID
 u8 Opt::accessTy(Inst* i) {
   u8 ty = i->op == Op::Load ? i->ty : i->args[1]->ty;
@@ -3886,10 +3760,10 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
         continue;
       for (u32 q = 0; q < b->insts.n; q++) {
         Inst* i = b->insts[q];
-        Ref r{i, nullptr, 0, 0, order[b->id], q};
+        Affine af;
         if (!i->dead && (i->op == Op::Load || i->op == Op::Store) && accessTy(i) != IT_VOID &&
-            ivAffine(L, i->args[0], iv, 1, r.B, r.m, r.k) && r.m)
-          refs.push(r);
+            decomposeAffine(i->args[0], iv, L.in, af) && af.scale)
+          refs.push(Ref{i, af.base, af.scale, af.offset, order[b->id], q});
       }
     }
     for (u32 a = 0; a < refs.n; a++) {
@@ -3924,11 +3798,11 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
           in |= o.i == s;
         if (in)
           continue;
-        Inst* B = nullptr;
-        i64 m = 0, k = 0, dk;
-        if (ivAffine(L, s->args[0], iv, 1, B, m, k) && sameBase(B, r.B) && m == r.m && !__builtin_sub_overflow(k, r.k, &dk)) {
-          i64 am = mc < 0 ? -mc : mc, rd = (dk % am + am) % am;
-          ok &= rd >= r.i->size && am - rd >= s->size;
+        Affine sa;
+        i64 dk;
+        if (decomposeAffine(s->args[0], iv, L.in, sa) && sameBase(sa.base, r.B) && sa.scale == r.m &&
+            !__builtin_sub_overflow(sa.offset, r.k, &dk)) {
+          ok &= modDisjoint(dk, (u64)(mc < 0 ? -mc : mc), s->size, r.i->size);
           continue;
         }
         for (Ref& o : ch)
@@ -4317,37 +4191,6 @@ bool Opt::placeSteps() {
 // stream; one Prefetch per iteration and stream fetches the line
 // prefetchAhead bytes (at least a stride) beyond its leading access.
 // Strides below a quarter line would prefetch each line too often.
-i64 Opt::stride(Inst* x, Block* H, const Vec<u8>& in) {
-  i64 scale = 1;
-  Inst* t = x;
-  if (t->op == Op::Add) {
-    Inst *a = t->args[0], *b = t->args[1];
-    if (!in[a->bb->id])
-      t = b;
-    else if (!in[b->bb->id])
-      t = a;
-    else
-      return 0;
-    Inst* inner;
-    if (constScale(t, inner, scale, 32, false, true))
-      t = inner;
-    if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32)
-      t = t->args[0];
-  }
-  if (t->op != Op::Phi || t->bb != H)
-    return 0;
-  i64 step = 0;
-  for (Inst* v : t->args) {
-    if (!in[v->bb->id])
-      continue;
-    Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
-    if (s->op != Op::Add || s->args[0] != t || !isC(s->args[1]) || (step && step != s->args[1]->imm))
-      return 0;
-    step = s->args[1]->imm;
-  }
-  return step * scale;
-}
-
 bool Opt::prefetchLoops() {
   dominators();
   if (!loopHeaders.n)
@@ -4421,7 +4264,7 @@ bool Opt::prefetchLoops() {
           disp += x->args[1]->imm;
           x = x->args[0];
         }
-        i64 s = stride(x, H, in);
+        i64 s = loopStride(x, H, in);
         if (!s || (u64)(s < 0 ? -s : s) * 4 < M.prefetchLine)
           continue;
         Stream* g = nullptr;

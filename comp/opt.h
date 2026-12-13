@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "fold.h"
+#include "scev.h"
 #include "simplify.h"
 
 #ifndef RIVR_NOINLINE
@@ -634,16 +635,7 @@ struct Opt {
   static Inst* ivStepReg(const Loop& L, Inst* iv);
   static bool invOp(const Loop& L, Inst* s);
   Inst* invCopy(const Loop& L, Inst* s, Block* P, u32& j);
-  // e as m * iv + k + the invariant terms sym (f * v; with L), linear
-  // through additions, subtractions, shifts and products by constants (the
-  // step x is iv plus its constant or invariant); extra: a term other than x's
-  struct Sym {
-    Inst* v;
-    i64 f;
-  };
-  static bool linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L = nullptr, Vec<Sym>* sym = nullptr,
-                     u32 depth = 0);
-  static bool ivTerm(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& plain, const Loop& L, Vec<Sym>& sym);
+  using Sym = SymTerm;
   Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
   Inst* loopTest(const Loop& L, Block* b);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
@@ -709,9 +701,9 @@ struct Opt {
   // with LoopAccessAnalysis's run-time checks).
 
   // v is the same in every iteration of L (constant addresses also in it)
-  static bool fixedAddr(Inst* v) { return isC(v) || v->op == Op::Global || v->op == Op::Slot; }
+  static bool fixedAddr(Inst* v) { return ::fixedAddr(v); }
   static bool invariant(const Loop& L, Inst* v) { return fixedAddr(v) || !L.in[v->bb->id]; }
-  static bool sameAddr(Inst* a, Inst* b);
+  static bool sameAddr(Inst* a, Inst* b) { return ::sameAddr(a, b); }
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
   Inst* affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j);
   void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
@@ -769,8 +761,7 @@ struct Opt {
     u32 idx;
     bool before(const Ref& o) const { return blk < o.blk || (blk == o.blk && idx < o.idx); }
   };
-  bool ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i64& k, u32 depth = 0);
-  static bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a, b)); }
+  static bool sameBase(Inst* a, Inst* b) { return ::sameBase(a, b); }
   u8 accessTy(Inst* i);
   bool carryLoads(Loop& L, const Vec<Inst*>& ivs, u32 budget);
   bool replaceRefs(Loop& L, const u32* budget);
@@ -784,7 +775,6 @@ struct Opt {
   void rebaseAccess(Inst* u, Inst* from, Inst* to, i64 k);
   void moveAfter(Block* B, Inst* x, Inst* a);
   bool placeSteps();
-  i64 stride(Inst* x, Block* H, const Vec<u8>& in);
   bool prefetchLoops();
   static bool below(Inst* x, u32 b, u32 W);
   bool countedLoops();
