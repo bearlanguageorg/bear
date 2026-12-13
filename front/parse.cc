@@ -1036,7 +1036,7 @@ struct Parser {
 
   // a declarator list T a, b; parses as a Let of the Lets without e,
   // which its block or the module takes as separate declarations
-  static bool declList(Stmt* s) { return s->k == SK::Let && s->body.n && !s->e; }
+  static bool declList(Stmt* s) { return s->k == SK::Let && !s->ctor && s->body.n && !s->e; }
   void addStmt(Vec<Stmt*>& v, Stmt* s) {
     if (!declList(s))
       v.push(s);
@@ -1451,7 +1451,8 @@ struct Parser {
     w->then_ = body();
     v.push(w);
     b->body = A.slice(v);
-    b->end = w->then_->end;
+    if (w->then_->k == SK::Block)
+      b->end = w->then_->end;
     return b;
   }
 

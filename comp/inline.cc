@@ -1132,6 +1132,9 @@ struct Inliner {
         sb += s.size;
       slotBytes[fi] = sb;
     }
+    Vec<u8> preOpted;
+    preOpted.resize(M.funcs.n);
+    preOpted.fill(0);
     Vec<Inst*> calls;
     Vec<u8> atEntry;
     Vec<u8> inLoop;
@@ -1191,6 +1194,16 @@ struct Inliner {
           bool want = g->inlineHint ? costs[fi] + gc <= HINT_GROWTH : (gc <= lim || once) && costs[fi] + gc <= GROWTH;
           if (!want)
             continue;
+          if (M.level >= 2 && sites[g->index] > 1 && !preOpted[g->index] && g->blocks.n) {
+            preOpted[g->index] = 1;
+            Opt opt(M, g);
+            opt.sroa();
+            opt.promote();
+            opt.deadSlots();
+            opt.simplify();
+            if (opt.changed)
+              irCleanup(g);
+          }
           u32 oldN = f->blocks.n;
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
           u32 cc = instCost(M, call);

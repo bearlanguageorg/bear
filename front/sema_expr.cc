@@ -960,8 +960,10 @@ Type* Sema::expr(Expr* e, Type* ex) {
     // { x } for a struct: a literal of one value
     if (e->k == EK::Block && ex && ex->plain()->kind == Type::Struct && e->st->body.n == 1 && e->st->tail &&
         e->st->body[0]->k == SK::Expr) {
+      Stmt* st = e->st;
+      e->st = nullptr;
       e->k = EK::StructLit;
-      e->args = Slice<Expr*>{&e->st->body[0]->e, 1};
+      e->args = Slice<Expr*>{&st->body[0]->e, 1};
       t = structLit(e, ex);
       break;
     }
@@ -1525,7 +1527,7 @@ void Sema::checkMovesStmt(Stmt* s) {
     return;
   switch (s->k) {
   case SK::Let:
-    if (s->body.n) {
+    if (!s->ctor && s->body.n) {
       checkMovesExpr(s->e);
       for (Stmt* v : s->body)
         checkMovesStmt(v);
@@ -1732,7 +1734,7 @@ void Sema::checkMovesStmt(Stmt* s) {
     defers.resize(dmark);
     for (Stmt* b : s->body)
       if (b->k == SK::Let) {
-        if (b->body.n)
+        if (!b->ctor && b->body.n)
           for (Stmt* v : b->body)
             setMoveState(v->var, 0);
         else
@@ -1780,7 +1782,7 @@ void Sema::stmt(Stmt* s) {
   switch (s->k) {
   // several from a call: each its result's type, or the one declared
   case SK::Let:
-    if (s->body.n) {
+    if (!s->ctor && s->body.n) {
       Type *rt, *shared = nullptr;
       if (s->te) {
         // T a, b = f(): its results, or one for the last of a declarator list

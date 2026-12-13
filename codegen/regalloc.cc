@@ -261,7 +261,22 @@ struct Ranges {
     return NONE;
   }
   // first position both cover from o[cur] onward, advancing cur past ranges ending before r[0].s
-  [[gnu::noinline]] u32 intersectFrom(const Ranges& o, u32& cur) const {
+  u32 intersectFrom(const Ranges& o, u32& cur) const {
+    u32 on = o.n;
+    if (cur >= on)
+      return NONE;
+    const Range *rp = data(), *op = o.data();
+    Range b = op[cur];
+    u32 s0 = rp[0].s;
+    if (b.e >= s0) {
+      if (rp[n - 1].e < b.s)
+        return NONE;
+      if (b.s <= rp[0].e)
+        return s0 > b.s ? s0 : b.s;
+    }
+    return intersectFromSlow(o, cur);
+  }
+  [[gnu::noinline]] u32 intersectFromSlow(const Ranges& o, u32& cur) const {
     const Range *rp = data(), *op = o.data();
     u32 s0 = rp[0].s, on = o.n;
     while (cur < on && op[cur].e < s0)

@@ -2181,12 +2181,12 @@ struct Lower {
     switch (s->k) {
     case SK::Let: {
       // a declarator list sema made of T a, b = f() (f one result)
-      if (s->body.n && !s->e) {
+      if (!s->ctor && s->body.n && !s->e) {
         for (Stmt* v : s->body)
           stmt(v);
         break;
       }
-      if (s->body.n) {
+      if (!s->ctor && s->body.n) {
         // several from a call: its results in registers or its slot's
         // fields, '_' left out
         u32 tm = tempDtors.n;

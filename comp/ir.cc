@@ -575,6 +575,150 @@ void irCleanup(IRFunc* f) {
   bool cfgSame = f->cleanCfgEpoch == f->cfgEpoch && f->cleanBlocks == f->blocks.n;
   if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId)
     return;
+  if (cfgSame) {
+    bool hasPhi = false;
+    for (Block* b : f->blocks) {
+      Inst** ip = b->insts.p;
+      u32 ni = b->insts.n;
+      for (u32 idx = 0; idx < ni; idx++) {
+        Inst* i = ip[idx];
+        if (i->dead)
+          continue;
+        if (i->op == Op::Phi)
+          hasPhi = true;
+        break;
+      }
+      if (hasPhi)
+        break;
+    }
+    if (!hasPhi) {
+      auto hasRealUser = [](Inst* i) {
+        Inst** up = i->users.p;
+        u32 nu = i->users.n;
+        for (u32 k = 0; k < nu; k++) {
+          Inst* u = up[k];
+          if (!u->dead && u->op != Op::DbgValue)
+            return true;
+        }
+        return false;
+      };
+      static Vec<Inst*> deadWl;
+      deadWl.clear();
+      bool deadAny = false, slotDead = false, hasSlotEnd = false;
+      u32 alive = 0;
+      auto killDead = [&](Inst* i) {
+        if (i->op == Op::Slot)
+          slotDead = true;
+        for (Inst* u : i->users)
+          if (u->op == Op::DbgValue) {
+            for (Inst* a : u->args)
+              if (a != i && !a->dead)
+                removeUser(a, u);
+            u->args.reset();
+          }
+        i->users.reset();
+        for (Inst* a : i->args)
+          if (!a->dead) {
+            removeUser(a, i);
+            if (isPure(a->op) && !a->vol && a->op != Op::DbgValue && a->op != Op::SlotEnd && !hasRealUser(a))
+              deadWl.push(a);
+          }
+        i->args.reset();
+        i->dead = true;
+        deadAny = true;
+      };
+      for (u32 bi = f->blocks.n; bi-- > 0;) {
+        Block* b = f->blocks[bi];
+        Inst** ip = b->insts.p;
+        for (u32 idx = b->insts.n; idx-- > 0;) {
+          Inst* i = ip[idx];
+          if (i->dead) {
+            if (i->op == Op::Slot)
+              slotDead = true;
+            deadAny = true;
+            continue;
+          }
+          Op op = i->op;
+          if (op == Op::SlotEnd) {
+            hasSlotEnd = true;
+            alive++;
+            continue;
+          }
+          if (op != Op::DbgValue && isPure(op) && !i->vol && !hasRealUser(i))
+            killDead(i);
+          else
+            alive++;
+        }
+      }
+      while (deadWl.n) {
+        Inst* i = deadWl.back();
+        deadWl.pop();
+        if (!i->dead && isPure(i->op) && !i->vol && !hasRealUser(i)) {
+          killDead(i);
+          alive--;
+        }
+      }
+      trimVec(deadWl, 65536);
+      if (hasSlotEnd && slotDead && f->slots.n) {
+        static Vec<u8> used;
+        if (used.n < f->slots.n)
+          used.resize(f->slots.n);
+        memset(used.p, 0, f->slots.n);
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::Slot)
+              used.p[(u32)i->imm] = 1;
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::SlotEnd && !used.p[(u32)i->imm]) {
+              i->args.reset();
+              i->users.reset();
+              i->dead = true;
+              deadAny = true;
+              alive--;
+            }
+        trimVec(used);
+      }
+      bool renumber = f->nextId > alive + 64;
+      bool renumbered = false;
+      if (deadAny || renumber) {
+        u32 nid = 0;
+        for (Block* b : f->blocks) {
+          Inst** ip = b->insts.p;
+          u32 ni = b->insts.n, k = 0;
+          for (u32 idx = 0; idx < ni; idx++) {
+            Inst* i = ip[idx];
+            if (i->dead) {
+              i->args.reset();
+              if (!i->users.n)
+                i->users.reset();
+              continue;
+            }
+            if (renumber) {
+              if (i->id != nid) {
+                i->id = nid;
+                renumbered = true;
+              }
+              nid++;
+            }
+            ip[k++] = i;
+          }
+          b->insts.n = k;
+        }
+        if (renumber && f->nextId != nid) {
+          f->nextId = nid;
+          renumbered = true;
+        }
+      }
+      if (renumbered)
+        irEpoch++;
+      f->cleanEpoch = irEpoch;
+      f->cleanCfgEpoch = f->cfgEpoch;
+      f->cleanBlocks = f->blocks.n;
+      f->cleanNext = f->nextId;
+      return;
+    }
+  }
   if (!cfgSame) {
     if (f->blocks.n <= 1) {
       if (f->blocks.n) {

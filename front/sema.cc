@@ -775,7 +775,7 @@ Expr* Sema::varIn(Expr* e) {
   if (e->k != EK::Unary && e->k != EK::Binary && e->k != EK::Cast)
     return nullptr;
   Expr* v = varIn(e->a);
-  return v ? v : varIn(e->b);
+  return v || e->k != EK::Binary ? v : varIn(e->b);
 }
 
 // the length of an array type: a positive integer constant, evaluated once
@@ -1000,7 +1000,7 @@ bool Sema::isLit(Expr* e) {
 bool Sema::hasFloatLit(Expr* e) {
   if (e->k == EK::Float)
     return true;
-  return (e->k == EK::Unary || e->k == EK::Binary) && (hasFloatLit(e->a) || (e->b && hasFloatLit(e->b)));
+  return (e->k == EK::Unary || e->k == EK::Binary) && (hasFloatLit(e->a) || (e->k == EK::Binary && e->b && hasFloatLit(e->b)));
 }
 
 // the value read from a volatile place is not volatile

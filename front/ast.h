@@ -164,17 +164,22 @@ struct Expr {
   Sym sym = 0;
   Type* ty = nullptr;
   u64 ival = 0;  // integer value, float bit pattern after sema
-  Expr *a = nullptr, *b = nullptr;
-  Slice<Expr*> args;
-  TypeExpr* te = nullptr;
-  Var* var = nullptr;
+  Expr* a = nullptr;
+  union {
+    Expr* b = nullptr;     // Binary, Index
+    TypeExpr* te;          // Cast, SizeOf
+    Stmt* st;              // If, Block, Switch
+    StructDecl* ctorBase;  // Call: deferred base-constructor overload call
+    Var* var;              // Name, Addr
+  };
   Func* fn = nullptr;
-  StructDecl* ctorBase = nullptr;  // deferred base-constructor overload call
-  Stmt* st = nullptr;              // If and Block: the statement giving the value
-  Slice<TypeExpr*> targs;          // Name: type arguments of a generic
-  Slice<Sym> names;                // StructLit
+  Slice<Expr*> args;
+  union {
+    Slice<TypeExpr*> targs{};  // Name, Call: type arguments of a generic
+    Slice<Sym> names;          // StructLit: field designators
+  };
 };
-static_assert(sizeof(Expr) == 144, "Expr size");
+static_assert(sizeof(Expr) == 96, "Expr size");
 
 enum class SK : u8 { Let,
                      Expr,
@@ -246,22 +251,24 @@ struct Stmt {
   Sym name = 0;
   Loc end;             // closing brace of a block
   Type* ty = nullptr;  // value type of a Block or If used as a value
-  TypeExpr* te = nullptr;
   Expr *e = nullptr, *lhs = nullptr;
   Stmt *then_ = nullptr, *else_ = nullptr;
-  Slice<Stmt*> body;
-  Slice<Case> cases;  // Switch: on e, without fallthrough
-  // Let: T x(args) gives constructor arguments (ctor); after sema lhs is
-  // the constructor call and else_ the destructor call deferred
-  Slice<Expr*> cargs;
-  // several results: Return the values, Assign the targets ('_' discards);
-  // a Let of several declares body (Lets without initializers, a name of
-  // '_' discards) from the call e
-  Slice<Expr*> list;
+  union {
+    TypeExpr* te = nullptr;  // Let
+    AsmStmt* asm_;           // Asm
+  };
   Var* var = nullptr;
-  AsmStmt* asm_ = nullptr;
+  union {
+    Slice<Stmt*> body{};  // Block, Inline, multi-result Let
+    Slice<Case> cases;    // Switch, TypeSwitch: on e, without fallthrough
+    // Let: T x(args) gives constructor arguments (ctor); after sema lhs is
+    // the constructor call and else_ the destructor call deferred
+    Slice<Expr*> cargs;
+    // several results: Return the values, Assign the targets ('_' discards)
+    Slice<Expr*> list;
+  };
 };
-static_assert(sizeof(Stmt) == 168, "Stmt size");
+static_assert(sizeof(Stmt) == 112, "Stmt size");
 
 // C layout: fields at their natural alignment (a union's all at 0), size a
 // multiple of the largest

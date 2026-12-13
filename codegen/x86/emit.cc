@@ -500,16 +500,20 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     return;
   }
   clobber = false;
+  u32 dn = defs.n, un = uses.n;
+  defs.reserve(dn + m.nd + 16);
+  uses.reserve(un + m.nu + 16);
+  u32 *dp = defs.p, *up = uses.p;
   for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
+    dp[dn++] = m.r[j];
   for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
+    up[un++] = m.r[j];
   switch (m.op) {
   // aux: bits 0-5 for the integer argument registers, bits 8-15 for xmm0-xmm7
   case P_ENTRY:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        defs.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
+        dp[dn++] = k < 8 ? argRegOf(pe, k) : XMM0 + k - 8;
     break;
   case P_TAIL:
   case P_CALL:
@@ -517,78 +521,80 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case WINCALL:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k < 8 ? argRegOf(pe, k) : XMM0 + k - 8);
+        up[un++] = k < 8 ? argRegOf(pe, k) : XMM0 + k - 8;
     if (m.op == P_TAIL)
       break;
     // the result registers
     for (u32 k = 0; k < (pe ? countof(winRetRegs) : countof(retRegs)); k++)
-      defs.push(retRegOf(pe, k));
+      dp[dn++] = retRegOf(pe, k);
     for (u32 k = 0; k < (pe ? countof(winRegs) : 8); k++)
-      defs.push(XMM0 + k);
+      dp[dn++] = XMM0 + k;
     clobber = true;
     break;
   case SYSCALL: {
-    uses.push(RAX);
+    up[un++] = RAX;
     for (u32 k = 0; k < m.aux; k++)
-      uses.push(sysRegs[k]);
-    defs.push(RAX);
-    defs.push(RCX);
-    defs.push(R11);
+      up[un++] = sysRegs[k];
+    dp[dn++] = RAX;
+    dp[dn++] = RCX;
+    dp[dn++] = R11;
     break;
   }
   case SHL:
   case SHR:
   case SAR:
   case ROL:
-  case ROR: uses.push(RCX); break;
+  case ROR: up[un++] = RCX; break;
   case BLENDVPS:
   case BLENDVPD:
   case PBLENDVB:
     if (!(m.aux & X_VEX))
-      uses.push(XMM0);
+      up[un++] = XMM0;
     break;
   case CQO:
-    uses.push(RAX);
-    defs.push(RDX);
+    up[un++] = RAX;
+    dp[dn++] = RDX;
     break;
   case IDIV:
   case DIV:
-    uses.push(RAX);
-    uses.push(RDX);
-    defs.push(RAX);
-    defs.push(RDX);
+    up[un++] = RAX;
+    up[un++] = RDX;
+    dp[dn++] = RAX;
+    dp[dn++] = RDX;
     break;
   case MULW:
   case IMULW:
-    uses.push(RAX);
-    defs.push(RAX);
-    defs.push(RDX);
+    up[un++] = RAX;
+    dp[dn++] = RAX;
+    dp[dn++] = RDX;
     break;
   case REPMOVSB:
   case REPMOVSW:
-    uses.push(RDI);
-    uses.push(RSI);
-    uses.push(RCX);
-    defs.push(RDI);
-    defs.push(RSI);
-    defs.push(RCX);
+    up[un++] = RDI;
+    up[un++] = RSI;
+    up[un++] = RCX;
+    dp[dn++] = RDI;
+    dp[dn++] = RSI;
+    dp[dn++] = RCX;
     break;
   case REPSTOSB:
   case REPSTOSW:
-    uses.push(RDI);
-    uses.push(RAX);
-    uses.push(RCX);
-    defs.push(RDI);
-    defs.push(RCX);
+    up[un++] = RDI;
+    up[un++] = RAX;
+    up[un++] = RCX;
+    dp[dn++] = RDI;
+    dp[dn++] = RCX;
     break;
   // integer result k at bit 2k, float result k at bit 2k + 1
   case P_RET:
     for (u32 k = 0; k < 16; k++)
       if (m.aux >> k & 1)
-        uses.push(k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2));
+        up[un++] = k & 1 ? XMM0 + k / 2 : retRegOf(pe, k / 2);
     break;
   default: break;
   }
+  defs.n = dn;
+  uses.n = un;
 }
 
 // EFLAGS as the scheduler's implicit resource; AVX-512 masks, transfers,
