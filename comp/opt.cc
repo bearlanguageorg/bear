@@ -3129,6 +3129,7 @@ void Opt::hoistCommon() {
 }
 
 void Opt::sinkCommon() {
+  dominators();
   Vec<u32> idx;
   Vec<Inst*> cand;
   for (Block* J : f->blocks) {
@@ -3138,7 +3139,7 @@ void Opt::sinkCommon() {
     bool allBr = true;
     for (Block* P : J->preds) {
       Inst* t = P->term();
-      if (P == J || !t || t->op != Op::Br || t->tgt[0] != J) {
+      if (P == J || dominates(J, P) || !t || t->op != Op::Br || t->tgt[0] != J) {
         allBr = false;
         break;
       }
