@@ -320,6 +320,50 @@ struct Arena {
   }
 };
 
+// typed chunked arena: destroys objects directly on reset without a Dtor list
+template <class T, u32 InitCap = 16, u32 MaxCap = 512>
+struct Slab {
+  struct alignas(alignof(T) > 16 ? alignof(T) : 16) Chunk {
+    Chunk* next;
+    u32 n, cap;
+  };
+  Chunk* head = nullptr;
+
+  Slab() = default;
+  Slab(const Slab&) = delete;
+  Slab& operator=(const Slab&) = delete;
+  ~Slab() { reset(); }
+
+  void reset() {
+    while (head) {
+      Chunk* c = head;
+      head = c->next;
+      if (!std::is_trivially_destructible<T>::value) {
+        T* p = (T*)(c + 1);
+        for (u32 i = 0; i < c->n; i++)
+          p[i].~T();
+      }
+      free(c);
+    }
+  }
+  template <class... A>
+  T* make(A&&... a) {
+    if (!head || head->n == head->cap) {
+      u32 cap = head ? head->cap * 2 : InitCap;
+      if (cap > MaxCap)
+        cap = MaxCap;
+      Chunk* c = (Chunk*)malloc(sizeof(Chunk) + (size_t)cap * sizeof(T));
+      if (!c)
+        fatal("out of memory");
+      c->next = head;
+      c->n = 0;
+      c->cap = cap;
+      head = c;
+    }
+    return new ((T*)(head + 1) + head->n++) T(std::forward<A>(a)...);
+  }
+};
+
 // stable merge sort for trivially copyable T
 void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const void*, void*), void* ctx);
 template <class T, class L>

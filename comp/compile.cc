@@ -246,10 +246,9 @@ static bool inlineHelper(IRModule& M, u32 fn) {
 // a program reaches the functions main calls, an object those its pub
 // functions call, both those whose addresses are in data; helpers: and the
 // builtin ones
-static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
+static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Vec<u32>& work) {
   live.resize(M.funcs.n);
   live.fill(0);
-  Vec<u32> work;
   // the runtime function of main's arguments, where main takes them (Target::argsFn)
   IRFunc* argsFn = nullptr;
   if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
@@ -268,6 +267,11 @@ static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
         live[r.index] = 1;
         work.push(r.index);
       }
+}
+
+static void reach(IRModule& M, bool object, bool helpers, Vec<u8>& live) {
+  Vec<u32> work;
+  reachRoots(M, object, helpers, live, work);
   while (work.n) {
     IRFunc* f = M.funcs[work.back()];
     work.pop();
@@ -305,29 +309,33 @@ static void noFloats(IRModule& M, Target& T, const Vec<u8>& live, Vec<u8>& done)
 
 // build_error: its message where its operand folded to a constant in code
 // that runs, at the outermost call it was inlined from; then it goes
+static void buildErrorsFunc(IRModule& M, IRFunc* f, bool active) {
+  for (Block* b : f->blocks) {
+    u32 n = 0;
+    for (Inst* i : b->insts) {
+      if (i->dead || i->op != Op::BuildError) {
+        b->insts[n++] = i;
+        continue;
+      }
+      if (active && i->args[0]->op == Op::Const) {
+        Loc l = i->loc;
+        while (l.site)
+          l = f->sites[l.site - 1].call;
+        errorAt(l, "%s", S((Sym)i->imm));
+        if (i->loc.site)
+          noteAt(i->loc, "build_error in the inlined '%s'", S(M.funcs[f->sites[i->loc.site - 1].callee]->name));
+      }
+      removeUser(i->args[0], i);
+      i->args.clear();
+      i->dead = true;
+    }
+    b->insts.resize(n);
+  }
+}
+
 static void buildErrors(IRModule& M, const Vec<u8>& done) {
   for (IRFunc* f : M.funcs)
-    for (Block* b : f->blocks) {
-      u32 n = 0;
-      for (Inst* i : b->insts) {
-        if (i->dead || i->op != Op::BuildError) {
-          b->insts[n++] = i;
-          continue;
-        }
-        if (done[f->index] && M.reach[f->index] && i->args[0]->op == Op::Const) {
-          Loc l = i->loc;
-          while (l.site)
-            l = f->sites[l.site - 1].call;
-          errorAt(l, "%s", S((Sym)i->imm));
-          if (i->loc.site)
-            noteAt(i->loc, "build_error in the inlined '%s'", S(M.funcs[f->sites[i->loc.site - 1].callee]->name));
-        }
-        removeUser(i->args[0], i);
-        i->args.clear();
-        i->dead = true;
-      }
-      b->insts.resize(n);
-    }
+    buildErrorsFunc(M, f, done[f->index] && M.reach[f->index]);
   exitOnErrors();
 }
 
@@ -620,39 +628,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         legalize(M, f);
     verify("legalize", &done);
   }
-  for (IRFunc* f : M.funcs)
-    if (done[f->index])
-      optimize(M, f, opt.optLevel);
-  verify("opt", &done);
-  reach(M, lib, false, M.reach);
-  buildErrors(M, done);
-  for (IRFunc* f : M.funcs)
-    if (done[f->index]) {
-      expand(M, f);
-      tidyExpanded(M, f, opt.optLevel);
-      if (opt.optLevel)
-        shrinkConstants(M, f);
-      formCarries(M, f);
-    }
-  verify("expand", &done);
-  if (opt.dumpIr)
-    irPrint(M, stdout, &done);
-  reach(M, lib, false, live);
-  if (M.cc == CC_I386 && opt.optLevel)
-    i386Regparm(M);
-
-  o.ir = &M;
-  for (Sym s : M.imports)
-    o.imports.push(s);
-  o.funcs.resize(M.funcs.n);
-  if (opt.startStub && M.hasMain)
-    T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
-  for (IRFunc* f : M.funcs)
-    if (!live[f->index])
-      releaseBody(f);
-  for (IRFunc* f : M.funcs) {
-    if (!live[f->index])
-      continue;
+  auto codegenFunc = [&](IRFunc* f) {
     splitCriticalEdges(M, f);
     MFunc mf;
     mf.asms = &M.asms;
@@ -714,6 +690,106 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     }
     T.emit(mf, o);
     o.funcs[f->index].local = !f->exported;
+  };
+
+  // Fuse optimize -> expand -> isel -> releaseBody -> emit per function so
+  // each function's IR arena is freed before the next function expands it.
+  bool fuse = !opt.dumpIr && M.cc != CC_I386 && (M.features & FT_DIV);
+  if (fuse) {
+    if (M.hasMain) {
+      M.mainCalled = 0;
+      for (IRFunc* g : M.funcs)
+        if (done[g->index])
+          for (Block* b : g->blocks)
+            for (Inst* i : b->insts)
+              if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm == M.mainIdx) {
+                M.mainCalled = 1;
+                break;
+              }
+    }
+    o.ir = &M;
+    for (Sym s : M.imports)
+      o.imports.push(s);
+    o.funcs.resize(M.funcs.n);
+    if (opt.startStub && M.hasMain)
+      T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
+    Vec<u32> fnWork;
+    reachRoots(M, lib, false, live, fnWork);
+    while (fnWork.n) {
+      u32 idx = fnWork.back();
+      fnWork.pop();
+      IRFunc* f = M.funcs[idx];
+      if (!done[idx])
+        continue;
+      optimize(M, f, opt.optLevel);
+      if (opt.verifyIr)
+        irVerify(M, f, "opt");
+      buildErrorsFunc(M, f, true);
+      expand(M, f);
+      tidyExpanded(M, f, opt.optLevel);
+      if (opt.optLevel)
+        shrinkConstants(M, f);
+      formCarries(M, f);
+      if (opt.verifyIr)
+        irVerify(M, f, "expand");
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && !live[i->imm] &&
+              !(i->op == Op::Call && inlineHelper(M, (u32)i->imm))) {
+            live[i->imm] = 1;
+            fnWork.push((u32)i->imm);
+          }
+      if (!f->exported && !f->noCapture.n && f->nparams && f->blocks.n) {
+        f->noCapture.resize(f->nparams);
+        for (Inst* a : f->blocks[0]->insts)
+          if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
+            u32 j = (u32)a->imm;
+            f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+          }
+        for (u8& v : f->noCapture)
+          if (!v)
+            v = 2;
+      }
+      codegenFunc(f);
+    }
+    exitOnErrors();
+    for (IRFunc* f : M.funcs)
+      if (!live[f->index])
+        releaseBody(f);
+  } else {
+    for (IRFunc* f : M.funcs)
+      if (done[f->index])
+        optimize(M, f, opt.optLevel);
+    verify("opt", &done);
+    reach(M, lib, false, M.reach);
+    buildErrors(M, done);
+    for (IRFunc* f : M.funcs)
+      if (done[f->index]) {
+        expand(M, f);
+        tidyExpanded(M, f, opt.optLevel);
+        if (opt.optLevel)
+          shrinkConstants(M, f);
+        formCarries(M, f);
+      }
+    verify("expand", &done);
+    if (opt.dumpIr)
+      irPrint(M, stdout, &done);
+    reach(M, lib, false, live);
+    if (M.cc == CC_I386 && opt.optLevel)
+      i386Regparm(M);
+
+    o.ir = &M;
+    for (Sym s : M.imports)
+      o.imports.push(s);
+    o.funcs.resize(M.funcs.n);
+    if (opt.startStub && M.hasMain)
+      T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
+    for (IRFunc* f : M.funcs)
+      if (!live[f->index])
+        releaseBody(f);
+    for (IRFunc* f : M.funcs)
+      if (live[f->index])
+        codegenFunc(f);
   }
   T.finishText(o);
   // the data neither the code nor the data kept refers to is left out

@@ -401,6 +401,24 @@ enum CallConv : u8 { CC_SYSV_X64,
                      CC_BFIN,
                      CC_MS_X64 };
 
+struct FuncArena {
+  Slab<Inst, 16, 512> insts;
+  Slab<Block, 8, 256> blocks;
+  void reset() {
+    insts.reset();
+    blocks.reset();
+  }
+  template <class T, class... A>
+  T* make(A&&... a) {
+    if constexpr (std::is_same<T, Inst>::value)
+      return insts.make(std::forward<A>(a)...);
+    else {
+      static_assert(std::is_same<T, Block>::value, "FuncArena only allocates Inst and Block");
+      return blocks.make(std::forward<A>(a)...);
+    }
+  }
+};
+
 struct IRFunc {
   Sym name = 0;
   Loc loc;
@@ -415,7 +433,7 @@ struct IRFunc {
   i32 dbgRet = -1;      // DbgType of the result
   Vec<Block*> blocks;
   Vec<Slot> slots;
-  Arena A;  // owns this function's Inst and Block nodes
+  FuncArena A;  // owns this function's Inst and Block nodes
   u32 nextId = 0;
   // irCleanup's state at its end: the IR epoch, CFG epoch, blocks and ids
   u64 cfgEpoch = 1, cleanCfgEpoch = 0;
@@ -763,6 +781,7 @@ struct IRModule {
   bool regStack = false;            // IA-64 register stack or SPARC windows: Op::Bsp flushes them
   bool balance = false;             // sums as balanced trees (wide in-order issue)
   u8 unroll = 0;                    // runtime unrolling of small loops by up to this factor (--unroll)
+  i8 mainCalled = -1;               // -1 unknown, 0 main never called/addressed, 1 called/addressed
 };
 
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
@@ -811,6 +830,28 @@ inline void clearDbg(Inst* u) {
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
+// counts changes to memory ops, calls, or address expressions, for Opt::loads()
+extern u64 memEpoch;
+inline bool isMemOrAddrOp(Op o) {
+  switch (o) {
+  case Op::Load:
+  case Op::Store:
+  case Op::VLoad:
+  case Op::VStore:
+  case Op::Call:
+  case Op::CallInd:
+  case Op::Syscall:
+  case Op::Asm:
+  case Op::Slot:
+  case Op::Global:
+  case Op::Add:
+  case Op::Sub:
+  case Op::Phi:
+  case Op::Select:
+    return true;
+  default: return false;
+  }
+}
 u32 markReachable(IRFunc* f);
 void irCleanup(IRFunc* f);
 // unreachable blocks lose their edges out (also cycles of them), so walks

@@ -28,8 +28,9 @@ struct OptEpochs {
   bool changed = false;
   bool postVec = false;
   bool expanded = false;
-  bool stale = false;    // unrollLoops: the CFG changed since its analyses
-  bool wKeep = false;    // inside simplify(): value-preserving rules keep widths sound
+  bool stale = false;  // unrollLoops: the CFG changed since its analyses
+  bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
+  bool simpActive = false;
   i32 threadBudget = 0;  // copied operations for decisions by known ranges, -1: not yet counted
   Block* evalP = nullptr;
   const Vec<Block*>* evalLoop = nullptr;
@@ -90,6 +91,9 @@ struct Opt : OptEpochs {
   bool foldUAddSat(Inst* i);
   bool foldAbsMinMax(Inst* i);
   bool simplifyInst(Inst* i);
+  Vec<Inst*> simpWl;
+  Vec<u8> simpIn;
+  void simpPush(Inst* x);
   void simplify();
 
   // --- reassociation by rank (Briggs and Cooper, "Effective partial

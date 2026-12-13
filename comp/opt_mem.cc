@@ -189,17 +189,19 @@ void Opt::sroa() {
       setArg(a[k].u, 0, ns2);
     }
     // markers of the old slot's address describe nothing now
-    for (Block* b : f->blocks)
-      for (Inst* i : b->insts)
-        if (!i->dead && i->op == Op::DbgValue)
-          for (Inst* x : i->args)
-            if (x->op == Op::Slot && x->imm == (i64)s) {
-              kill(i);
-              break;
-            }
-    for (DbgVar& v : f->dbgVars)
-      if (v.slot == (i32)s)
-        v.slot = -1;
+    if (M.debug) {
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::DbgValue)
+            for (Inst* x : i->args)
+              if (x->op == Op::Slot && x->imm == (i64)s) {
+                kill(i);
+                break;
+              }
+      for (DbgVar& v : f->dbgVars)
+        if (v.slot == (i32)s)
+          v.slot = -1;
+    }
     f->slots[s].size = 0;
     f->slots[s].align = 1;
     changed = true;
@@ -462,6 +464,7 @@ void Opt::narrowLoads() {
         i->size = (u8)n;
         i->sign = false;
         irEpoch++;
+        memEpoch++;
         changed = true;
       }
       if (i->sign && i->lowBits <= i->size * 8u) {
@@ -471,6 +474,7 @@ void Opt::narrowLoads() {
         if (!ext) {
           i->sign = false;
           irEpoch++;
+          memEpoch++;
           changed = true;
         }
       } else if (!i->sign && !i->vol && i->size * 8u < M.wordBits && i->lowBits <= i->size * 8u) {
@@ -485,6 +489,7 @@ void Opt::narrowLoads() {
           i->sign = true;
           i->zeroAbove = 0;
           irEpoch++;
+          memEpoch++;
           changed = true;
         }
       }
@@ -562,7 +567,7 @@ void Opt::slotEscapeAnalysis() {
         return false;
       IRFunc* g = M.funcs[(u32)u->imm];
       // Legalization can expand an argument into several words.
-      if (g->exported || !g->blocks.n || g->nparams != u->args.n)
+      if (g->exported || (!g->blocks.n && !g->noCapture.n) || g->nparams != u->args.n)
         return false;
       auto& nc = g->noCapture;
       if (!nc.n)
@@ -572,9 +577,10 @@ void Opt::slotEscapeAnalysis() {
         Inst* o = addrObj(u->args[j]);
         if (o && o->op == Op::Slot && (u32)o->imm == s) {
           if (!nc[j]) {
-            for (Inst* a : g->blocks[0]->insts)
-              if (!a->dead && a->op == Op::Arg && a->imm == j)
-                nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+            if (g->blocks.n)
+              for (Inst* a : g->blocks[0]->insts)
+                if (!a->dead && a->op == Op::Arg && a->imm == j)
+                  nc[j] = !nc[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
             if (!nc[j])
               nc[j] = 2;
           }
@@ -1401,12 +1407,12 @@ void Opt::ensureBlkMem() {
 }
 
 bool Opt::loads() {
-  if (loadsEpoch == irEpoch && loadsCfgEpoch == f->cfgEpoch)
+  if (loadsEpoch == memEpoch && loadsCfgEpoch == f->cfgEpoch)
     return loadsStable;
-  u64 e0 = irEpoch, c0 = f->cfgEpoch;
+  u64 e0 = irEpoch, m0 = memEpoch, c0 = f->cfgEpoch;
   bool haveSum = blkMemEpoch == e0 && blkMemCfgEpoch == c0;
   if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f)) {
-    loadsEpoch = e0;
+    loadsEpoch = m0;
     loadsCfgEpoch = c0;
     loadsStable = false;
     return false;
@@ -1425,8 +1431,8 @@ bool Opt::loads() {
     av.n = w;
     transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
   }
-  if (irEpoch == e0 && f->cfgEpoch == c0) {
-    loadsEpoch = e0;
+  if (memEpoch == m0 && f->cfgEpoch == c0) {
+    loadsEpoch = m0;
     loadsCfgEpoch = c0;
     loadsStable = stable;
   }

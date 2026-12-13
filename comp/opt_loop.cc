@@ -460,6 +460,8 @@ Opt::EVal Opt::evalInst(Inst* i, const Vec<u32>& inMark, u32 inGen, const Vec<EV
 bool Opt::isMainEntry() {
   if (!M.hasMain || f->index != M.mainIdx)
     return false;
+  if (M.mainCalled >= 0)
+    return !M.mainCalled;
   if (mainCalled < 0) {
     mainCalled = 0;
     for (IRFunc* g : M.funcs)

@@ -386,15 +386,20 @@ bool readOnlyObject(const IRModule& m, Inst* obj) {
 }
 
 u64 irEpoch = 1;
+u64 memEpoch = 1;
 
 void addArg(Inst* i, Inst* a) {
   irEpoch++;
+  if (isMemOrAddrOp(i->op))
+    memEpoch++;
   i->args.push(a);
   a->users.push(i);
 }
 
 void removeUser(Inst* v, Inst* user) {
   irEpoch++;
+  if (isMemOrAddrOp(user->op) || v->op == Op::Slot || v->op == Op::Global)
+    memEpoch++;
   for (u32 k = 0; k < v->users.n; k++)
     if (v->users[k] == user) {
       if (user->op == Op::DbgValue) {
@@ -418,12 +423,17 @@ void replaceAllUses(Inst* old, Inst* nw) {
   if (old == nw)
     return;
   irEpoch++;
-  for (Inst* u : old->users)
+  bool mem = isMemOrAddrOp(old->op) || isMemOrAddrOp(nw->op);
+  for (Inst* u : old->users) {
+    mem |= isMemOrAddrOp(u->op);
     for (Inst*& a : u->args)
       if (a == old) {
         a = nw;
         nw->users.push(u);
       }
+  }
+  if (mem)
+    memEpoch++;
   old->users.clear();
 }
 
@@ -504,6 +514,8 @@ static void removePred(Block* s, Block* p) {
 
 void killInst(Inst* i) {
   irEpoch++;
+  if (isMemOrAddrOp(i->op))
+    memEpoch++;
   for (Inst* a : i->args)
     removeUser(a, i);
   i->args.clear();

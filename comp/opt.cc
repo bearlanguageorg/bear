@@ -4,20 +4,51 @@
 #include "opt.h"
 
 void Opt::kill(Inst* i) {
-  killInst(i);
+  if (simpActive) {
+    SmallVec<Inst*, 2> oldArgs;
+    for (Inst* a : i->args)
+      oldArgs.push(a);
+    killInst(i);
+    for (Inst* a : oldArgs)
+      if (!a->dead && a->users.n <= 2)
+        for (Inst* u : a->users)
+          simpPush(u);
+  } else {
+    killInst(i);
+  }
   changed = true;
 }
 
 void Opt::replace(Inst* i, Inst* by) {
+  if (simpActive) {
+    simpPush(by);
+    for (Inst* u : i->users)
+      simpPush(u);
+  }
   replaceAllUses(i, by);
   kill(i);
 }
 
 // turns i into a constant in place, keeping its users and position
 void Opt::toConst(Inst* i, i64 v, u8 ty) {
-  for (Inst* a : i->args)
-    removeUser(a, i);
-  i->args.clear();
+  if (isMemOrAddrOp(i->op))
+    memEpoch++;
+  if (simpActive) {
+    SmallVec<Inst*, 2> oldArgs;
+    for (Inst* a : i->args)
+      oldArgs.push(a);
+    for (Inst* a : i->args)
+      removeUser(a, i);
+    i->args.clear();
+    for (Inst* a : oldArgs)
+      if (!a->dead && a->users.n <= 2)
+        for (Inst* u : a->users)
+          simpPush(u);
+  } else {
+    for (Inst* a : i->args)
+      removeUser(a, i);
+    i->args.clear();
+  }
   i->op = Op::Const;
   i->ty = ty;
   i->imm = ty == IT_W ? canonW(v, M.wordBits) : v;
@@ -146,29 +177,9 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 namespace {
-struct BoundsTabCtx {
-  const Opt::ValBounds* tab;
-  u32 n, W;
-};
-Opt::ValBounds boundsTabArg(Inst* a, void* ctx) {
-  auto* c = (const BoundsTabCtx*)ctx;
-  if (a->ty == IT_W && a->id < c->n)
-    return c->tab[a->id];
-  return Opt::ValBounds{(u8)c->W, (u8)c->W};
-}
-struct BoundsDepthCtx {
-  Opt* o;
-  u32 depth;
-};
-Opt::ValBounds boundsToArg(Inst* a, void* ctx) {
-  auto* c = (const BoundsDepthCtx*)ctx;
-  return c->o->boundsTo(a, c->depth);
-}
-}  // namespace
-
-Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  u32 W = M.wordBits;
-  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : ValBounds{(u8)W, (u8)W}; };
+template <class Arg>
+Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Arg argFn) {
+  auto arg = [&](u32 k) { return argFn(x->args[k]); };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
@@ -181,45 +192,45 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     break;
   }
   case Op::ZExt: {
-    ValBounds a = arg(0);
+    Opt::ValBounds a = arg(0);
     u = min2(a.u, (u32)x->imm);
     break;
   }
   case Op::SExt: {
-    ValBounds a = arg(0);
+    Opt::ValBounds a = arg(0);
     u = a.u < x->imm ? (u32)a.u : W;
     s = min2(a.s, (u32)x->imm);
     break;
   }
   case Op::And: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = min2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::Or:
   case Op::Xor: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = max2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::Select: {
-    ValBounds a = arg(1), b = arg(2);
+    Opt::ValBounds a = arg(1), b = arg(2);
     u = max2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::Add: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = max2(a.u, b.u) + 1;
     s = max2(a.s, b.s) + 1;
     break;
   }
   case Op::Sub: {  // c - x of an x at most c is at most c
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     Inst* c = x->args[0];
-    if (isC(c) && c->imm >= 0 && b.u < W && (u64)c->imm >= lowMask(b.u))
+    if (Opt::isC(c) && c->imm >= 0 && b.u < W && (u64)c->imm >= Opt::lowMask(b.u))
       u = bitsOf((u64)c->imm);
     s = max2(a.s, b.s) + 1;
     break;
@@ -233,12 +244,12 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     break;
   }
   case Op::UAddSat: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = min2(max2(a.u, b.u) + 1, (u32)x->imm);
     break;
   }
   case Op::Abs: {
-    ValBounds a = arg(0);
+    Opt::ValBounds a = arg(0);
     // |x| of k signed bits fits in k unsigned bits when k < W
     u = min2(a.u, a.s);
     s = (u32)a.s + 1;
@@ -258,40 +269,40 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
   case Op::Popcnt: u = bitsOf((u64)x->imm); break;
   case Op::Crc32: u = 32; break;
   case Op::UMin: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = min2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::UMax: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = max2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::SMin:
   case Op::SMax: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     if (a.u < W && b.u < W)
       u = x->op == Op::SMin ? min2(a.u, b.u) : max2(a.u, b.u);
     s = max2(a.s, b.s);
     break;
   }
   case Op::Mul: {
-    ValBounds a = arg(0), b = arg(1);
+    Opt::ValBounds a = arg(0), b = arg(1);
     u = (u32)a.u + b.u;
     s = (u32)a.s + b.s;
     break;
   }
   case Op::ShrL:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+    if (Opt::isC(x->args[1]) && (u64)x->args[1]->imm < W) {
       u32 a = arg(0).u, c = (u32)x->args[1]->imm;
       u = a > c ? a - c : 0;
     }
     break;
   case Op::ShrA:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      ValBounds a = arg(0);
+    if (Opt::isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      Opt::ValBounds a = arg(0);
       u32 c = (u32)x->args[1]->imm;
       if (a.u < W)
         u = a.u > c ? a.u - c : 0;
@@ -299,8 +310,8 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     }
     break;
   case Op::Shl:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      ValBounds a = arg(0);
+    if (Opt::isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      Opt::ValBounds a = arg(0);
       u32 c = (u32)x->args[1]->imm;
       u = (u32)a.u + c;
       s = (u32)a.s + c;
@@ -318,9 +329,9 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     break;
   case Op::RemU: {
     u32 r = x->imm ? (u32)x->imm : W, a = arg(0).u, b = arg(1).u;
-    if (isC(x->args[1])) {
+    if (Opt::isC(x->args[1])) {
       u32 w = x->imm ? (u32)x->imm : W;
-      u64 dv = (u64)x->args[1]->imm & lowMask(w);
+      u64 dv = (u64)x->args[1]->imm & Opt::lowMask(w);
       if (dv > 0) {
         u32 bw = bitsOf(dv - 1);
         if (bw < r)
@@ -349,7 +360,7 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     s = 0;
     for (u32 k = 0; k < x->args.n; k++)
       if (x->args[k] != x) {
-        ValBounds a = arg(k);
+        Opt::ValBounds a = arg(k);
         u = max2(u, a.u);
         s = max2(s, a.s);
       }
@@ -366,7 +377,13 @@ Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ct
     s = u + 1;
   if (s > W)
     s = W;
-  return ValBounds{(u8)u, (u8)s};
+  return Opt::ValBounds{(u8)u, (u8)s};
+}
+}  // namespace
+
+Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  u32 W = M.wordBits;
+  return boundsOfImpl(W, x, [&](Inst* a) { return argFn ? argFn(a, ctx) : ValBounds{(u8)W, (u8)W}; });
 }
 
 void Opt::computeBounds() {
@@ -383,9 +400,13 @@ void Opt::computeBounds() {
   Vec<Inst*>& wl = scrWl;
   wl.clear();
   u32 W = M.wordBits;
-  BoundsTabCtx ctx{btabP, n, W};
+  auto tabArg = [btabP, n, W](Inst* a) -> ValBounds {
+    if (a->ty == IT_W && a->id < n)
+      return btabP[a->id];
+    return ValBounds{(u8)W, (u8)W};
+  };
   auto eval = [&](Inst* x) {
-    ValBounds b = boundsOf(x, boundsTabArg, &ctx);
+    ValBounds b = boundsOfImpl(W, x, tabArg);
     if (x->op == Op::Phi) {
       u32 iw = inductionWidth(x);
       if (iw < b.u) {
@@ -465,8 +486,7 @@ Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
   }
   if (!depth)
     return ValBounds{W, W};
-  BoundsDepthCtx ctx{this, depth - 1};
-  return boundsOf(x, boundsToArg, &ctx);
+  return boundsOfImpl(W, x, [&](Inst* a) { return boundsTo(a, depth - 1); });
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -1690,36 +1710,75 @@ bool Opt::simplifyInst(Inst* i) {
   return false;
 }
 
+static bool simplifiableOp(Op op) {
+  switch (op) {
+  case Op::Const:
+  case Op::Arg:
+  case Op::Slot:
+  case Op::Global:
+  case Op::Func:
+  case Op::Br:
+  case Op::Ret:
+  case Op::Store:
+  case Op::DbgValue:
+  case Op::SlotEnd:
+    return false;
+  default: return true;
+  }
+}
+
+void Opt::simpPush(Inst* x) {
+  if (!x || x->dead || !simplifiableOp(x->op))
+    return;
+  if (x->id >= simpIn.n)
+    simpIn.resize(f->nextId);
+  if (!simpIn[x->id]) {
+    simpIn[x->id] = 1;
+    simpWl.push(x);
+  }
+}
+
 // the known widths stay true while the rules keep every value
 void Opt::simplify() {
   if (wEpoch != irEpoch)
     wEpoch = 0;
   wKeep = true;
-  for (bool again = true; again;) {
-    again = false;
-    for (Block* b : f->blocks)
-      for (u32 k = 0; k < b->insts.n; k++) {
-        Inst* i = b->insts[k];
-        if (i->dead)
-          continue;
-        switch (i->op) {
-        case Op::Const:
-        case Op::Arg:
-        case Op::Slot:
-        case Op::Global:
-        case Op::Func:
-        case Op::Br:
-        case Op::Ret:
-        case Op::Store:
-        case Op::DbgValue:
-        case Op::SlotEnd:
-          continue;
-        default: break;
-        }
-        if (simplifyInst(i))
-          again = true;
-      }
+  simpWl.clear();
+  simpIn.resize(f->nextId);
+  if (simpIn.n)
+    memset(simpIn.p, 0, simpIn.n);
+  simpActive = true;
+  auto notify = [&](Inst* i, u32 id0) {
+    if (!i->dead) {
+      simpPush(i);
+      for (Inst* u : i->users)
+        simpPush(u);
+      if (f->nextId > id0)
+        for (Inst* a : i->args)
+          if (a->id >= id0)
+            simpPush(a);
+    }
+  };
+  for (Block* b : f->blocks)
+    for (u32 k = 0; k < b->insts.n; k++) {
+      Inst* i = b->insts[k];
+      if (i->dead || !simplifiableOp(i->op))
+        continue;
+      u32 id0 = f->nextId;
+      if (simplifyInst(i))
+        notify(i, id0);
+    }
+  while (simpWl.n) {
+    Inst* i = simpWl.back();
+    simpWl.pop();
+    simpIn[i->id] = 0;
+    if (i->dead || !simplifiableOp(i->op))
+      continue;
+    u32 id0 = f->nextId;
+    if (simplifyInst(i))
+      notify(i, id0);
   }
+  simpActive = false;
   wKeep = false;
 }
 
@@ -3233,6 +3292,8 @@ bool Opt::sameOp(Inst* x, Inst* y) {
 }
 
 void Opt::moveToEnd(Inst* i, Block* B) {
+  if (isMemOrAddrOp(i->op))
+    memEpoch++;
   i->bb = B;
   B->insts.insert(B->insts.n - 1, i);
 }
@@ -6494,10 +6555,12 @@ void Opt::fixpoint(bool late) {
     }
     thread();
     clean();
+    u64 c4 = f->cfgEpoch;
     boundedIncrements();
     mergeConditions();
     ifConvert();
-    clean();
+    if (f->cfgEpoch != c4)
+      clean();
     narrow(false);
     narrowLoads();
     clean();
@@ -6883,8 +6946,8 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     return;
   Opt& o = getOpt(m, f);
   o.expanded = true;
-  o.tidy();
   irCleanup(f);
+  o.tidy();
   if (level >= 2) {
     o.preheaders();
     if (o.hoistInvariants())
@@ -6892,17 +6955,14 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     if (o.reduceIVs()) {
       irCleanup(f);
       o.tidy();
-      irCleanup(f);
     }
     if ((m.features & FT_CLOOP) && o.countedLoops()) {
       irCleanup(f);
       o.tidy();
-      irCleanup(f);
     }
     if (o.lftr()) {
       irCleanup(f);
       o.tidy();
-      irCleanup(f);
     }
     if (m.balance && !m.size && o.balanceSums())
       irCleanup(f);
