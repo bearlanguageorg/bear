@@ -24,6 +24,14 @@
 // leave on lane conditions get a vector loop ahead of them (EarlyExit).
 #include "fold.h"
 
+#ifndef RIVR_NOINLINE
+#if defined(__GNUC__)
+#define RIVR_NOINLINE __attribute__((noinline))
+#else
+#define RIVR_NOINLINE
+#endif
+#endif
+
 namespace {
 
 constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
@@ -658,7 +666,7 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  Range rangeOf(Inst* x, u32 depth) {
+  RIVR_NOINLINE Range rangeOf(Inst* x, u32 depth) {
     u32 W = M.wordBits;
     i64 wmin = W >= 64 ? INT64_MIN : -(1ll << (W - 1)), wmax = W >= 64 ? INT64_MAX : (1ll << (W - 1)) - 1;
     // an empty interval (a loop that never runs: i0 >= n) is unknown, as the rules below take lo <= hi
@@ -5568,7 +5576,7 @@ struct SLP {
   }
 
   // largest power-of-2 factor (up to 64) known to divide x
-  static u64 pow2Align(Inst* x, u32 depth = 4) {
+  RIVR_NOINLINE static u64 pow2Align(Inst* x, u32 depth = 4) {
     if (!depth)
       return 1;
     if (isC(x)) {
@@ -5594,52 +5602,55 @@ struct SLP {
 
   // decompose p = root + align * K + modOff (mod align) for GCD non-aliasing
   void modInfo(Inst* p, Inst*& root, i64& modOff, u64& align, u32 depth = 6) const {
-    if (!depth) {
-      root = p;
-      return;
-    }
-    p = peelConst(p, modOff);
-    if (p->op == Op::Add) {
-      u64 a0 = pow2Align(p->args[0]), a1 = pow2Align(p->args[1]);
-      if (a1 >= 16) {
-        if (a1 < align)
-          align = a1;
-        modInfo(p->args[0], root, modOff, align, depth - 1);
-        return;
-      }
-      if (a0 >= 16) {
-        if (a0 < align)
-          align = a0;
-        modInfo(p->args[1], root, modOff, align, depth - 1);
-        return;
-      }
-      // handle Add(base, Shl(Add(x, c), k)) where total alignment is >= 16
-      Addr ad = decomp(p);
-      if (ad.sh && ad.idx) {
-        u64 g = (1ull << ad.sh) * pow2Align(ad.idx);
-        if (g >= 16) {
-          if (g < align)
-            align = g;
-          modOff += ad.off;
-          modInfo(ad.base, root, modOff, align, depth - 1);
-          return;
+    while (depth--) {
+      p = peelConst(p, modOff);
+      if (p->op == Op::Add) {
+        u64 a0 = pow2Align(p->args[0]), a1 = pow2Align(p->args[1]);
+        if (a1 >= 16) {
+          if (a1 < align)
+            align = a1;
+          p = p->args[0];
+          continue;
         }
-      }
-    }
-    if (p->op == Op::Phi && p->bb == B && p->args.n == 2) {
-      for (u32 k = 0; k < 2; k++) {
-        Inst* arg = p->args[k];
-        if (arg->op == Op::Add && (arg->args[0] == p || arg->args[1] == p)) {
-          Inst* st = arg->args[0] == p ? arg->args[1] : arg->args[0];
-          u64 g = pow2Align(st);
+        if (a0 >= 16) {
+          if (a0 < align)
+            align = a0;
+          p = p->args[1];
+          continue;
+        }
+        // handle Add(base, Shl(Add(x, c), k)) where total alignment is >= 16
+        Addr ad = decomp(p);
+        if (ad.sh && ad.idx) {
+          u64 g = (1ull << ad.sh) * pow2Align(ad.idx);
           if (g >= 16) {
             if (g < align)
               align = g;
-            modInfo(p->args[1 - k], root, modOff, align, depth - 1);
-            return;
+            modOff += ad.off;
+            p = ad.base;
+            continue;
           }
         }
       }
+      if (p->op == Op::Phi && p->bb == B && p->args.n == 2) {
+        bool step = false;
+        for (u32 k = 0; k < 2; k++) {
+          Inst* arg = p->args[k];
+          if (arg->op == Op::Add && (arg->args[0] == p || arg->args[1] == p)) {
+            Inst* st = arg->args[0] == p ? arg->args[1] : arg->args[0];
+            u64 g = pow2Align(st);
+            if (g >= 16) {
+              if (g < align)
+                align = g;
+              p = p->args[1 - k];
+              step = true;
+              break;
+            }
+          }
+        }
+        if (step)
+          continue;
+      }
+      break;
     }
     root = p;
   }

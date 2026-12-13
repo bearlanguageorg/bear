@@ -103,7 +103,7 @@ u32 Opt::inductionWidth(Inst* p) {
   u32 W = M.wordBits;
   if (p->args.n != 2 || p->bb->preds.n != 2)
     return W;
-  auto bound = [&](Inst* v) { return widthOf(v, [&](u32) { return W; }); };
+  auto bound = [&](Inst* v) { return widthOf(v, nullptr, nullptr); };
   for (u32 k = 0; k < 2; k++) {
     u32 room = W;
     auto peel = [&](Inst* v) {

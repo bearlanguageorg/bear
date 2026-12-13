@@ -145,6 +145,213 @@ bool Opt::foldLoad(Inst* i) {
   return true;
 }
 
+namespace {
+struct WidthTabCtx {
+  const u8* tab;
+  u32 n, W;
+};
+u32 widthTabArg(Inst* a, void* ctx) {
+  auto* c = (const WidthTabCtx*)ctx;
+  return a->ty == IT_W && a->id < c->n ? (u32)c->tab[a->id] : c->W;
+}
+struct WidthDepthCtx {
+  Opt* o;
+  u32 depth;
+};
+u32 widthToArg(Inst* a, void* ctx) {
+  auto* c = (const WidthDepthCtx*)ctx;
+  return c->o->widthTo(a, c->depth);
+}
+u32 signWidthToArg(Inst* a, void* ctx) {
+  auto* c = (const WidthDepthCtx*)ctx;
+  return c->o->signWidthTo(a, c->depth);
+}
+}  // namespace
+
+u32 Opt::widthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx) {
+  u32 W = M.wordBits;
+  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : W; };
+  auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
+  auto cap = [&](u32 n) { return n < W ? n : W; };
+  switch (x->op) {
+  case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
+  case Op::ZExt: {
+    u32 a = arg(0);
+    return a < x->imm ? a : (u32)x->imm;
+  }
+  case Op::SExt: {
+    u32 a = arg(0);
+    return a < x->imm ? a : W;
+  }
+  case Op::And: {
+    u32 a = arg(0), b = arg(1);
+    return a < b ? a : b;
+  }
+  case Op::Or:
+  case Op::Xor:
+  case Op::Select: {
+    u32 a = arg(x->op == Op::Select ? 1 : 0), b = arg(x->op == Op::Select ? 2 : 1);
+    return a > b ? a : b;
+  }
+  case Op::Add: {
+    u32 a = arg(0), b = arg(1);
+    return cap((a > b ? a : b) + 1);
+  }
+  case Op::Sub: {  // c - x of an x at most c is at most c
+    u32 b = arg(1);
+    Inst* c = x->args[0];
+    return isC(c) && c->imm >= 0 && b < W && (u64)c->imm >= lowMask(b) ? bitsOf((u64)c->imm) : W;
+  }
+  case Op::UAddSat: {
+    u32 a = arg(0), b = arg(1), n = (a > b ? a : b) + 1;
+    return cap(n < (u32)x->imm ? n : (u32)x->imm);
+  }
+  case Op::Abs: return arg(0);
+  case Op::Bswap:
+  case Op::BitRev:
+  case Op::Clmul:
+  case Op::ClmulH: return (u32)x->imm < W ? (u32)x->imm : W;
+  case Op::RotL:
+  case Op::RotR: return (u32)x->imm && (u32)x->imm < W ? (u32)x->imm : W;
+  case Op::Clz:
+  case Op::Ctz:
+  case Op::Popcnt: return bitsOf((u64)x->imm);
+  case Op::Crc32: return 32;
+  case Op::UMin: {
+    u32 a = arg(0), b = arg(1);
+    return a < b ? a : b;
+  }
+  case Op::UMax: {
+    u32 a = arg(0), b = arg(1);
+    return a > b ? a : b;
+  }
+  case Op::SMin:
+  case Op::SMax: {
+    u32 a = arg(0), b = arg(1);
+    if (a >= W || b >= W)
+      return W;
+    return x->op == Op::SMin ? (a < b ? a : b) : (a > b ? a : b);
+  }
+  case Op::Mul: return cap(arg(0) + arg(1));
+  case Op::ShrL:
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      u32 a = arg(0), c = (u32)x->args[1]->imm;
+      return a > c ? a - c : 0;
+    }
+    return W;
+  case Op::ShrA:
+    if (arg(0) < W && isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      u32 a = arg(0), c = (u32)x->args[1]->imm;
+      return a > c ? a - c : 0;
+    }
+    return W;
+  case Op::Shl:
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
+      return cap(arg(0) + (u32)x->args[1]->imm);
+    return W;
+  case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
+  case Op::RemU: {
+    u32 r = x->imm ? (u32)x->imm : W, a = arg(0), b = arg(1);
+    if (isC(x->args[1])) {
+      u32 w = x->imm ? (u32)x->imm : W;
+      u64 dv = (u64)x->args[1]->imm & (w >= 64 ? ~0ull : (1ull << w) - 1);
+      if (dv > 0) {
+        u64 m = dv - 1;
+        u32 bw = m ? 64u - (u32)__builtin_clzll(m) : 0u;
+        if (bw < r)
+          r = bw;
+      }
+    }
+    if (a < r)
+      r = a;
+    if (b < r)
+      r = b;
+    return r;
+  }
+  case Op::Bitcast: {
+    u8 st = x->args[0]->ty;
+    return st == IT_F32 ? (32 < W ? 32 : W) : st == IT_F16 ? (16 < W ? 16 : W)
+                                                           : W;
+  }
+  case Op::Load:
+  case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
+  case Op::Phi: {
+    u32 n = 0;
+    for (u32 k = 0; k < x->args.n; k++)
+      if (x->args[k] != x) {
+        u32 w = arg(k);
+        if (w > n)
+          n = w;
+      }
+    return n;
+  }
+  default: return isCmp(x->op) || isFCmp(x->op) ? 1 : W;
+  }
+}
+
+u32 Opt::signWidthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx, u32 u) {
+  u32 W = M.wordBits;
+  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : W; };
+  auto max = [](u32 a, u32 b) { return a > b ? a : b; };
+  u32 n = W;
+  switch (x->op) {
+  case Op::Const: {
+    u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+    n = v ? 65u - (u32)__builtin_clzll(v) : 1u;
+    break;
+  }
+  case Op::SExt: {
+    u32 a = arg(0);
+    n = a < x->imm ? a : (u32)x->imm;
+    break;
+  }
+  case Op::Load:
+  case Op::Arg:
+    if (x->size && x->size * 8u < W)
+      n = x->size * 8u + !x->sign;
+    break;
+  case Op::Add:
+  case Op::Sub: n = max(arg(0), arg(1)) + 1; break;
+  case Op::Neg:
+  case Op::Abs: n = arg(0) + 1; break;
+  case Op::Not: n = arg(0); break;
+  case Op::Mul: n = arg(0) + arg(1); break;
+  case Op::DivS:
+  case Op::RemS:
+    if (x->imm == 32)
+      n = 32;
+    break;
+  case Op::And:
+  case Op::Or:
+  case Op::Xor:
+  case Op::SMin:
+  case Op::SMax:
+  case Op::UMin:
+  case Op::UMax: n = max(arg(0), arg(1)); break;
+  case Op::Shl:
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
+      n = arg(0) + (u32)x->args[1]->imm;
+    break;
+  case Op::ShrA:
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      u32 a = arg(0), sh = (u32)x->args[1]->imm;
+      n = a > sh ? a - sh : 1;
+    }
+    break;
+  case Op::Select: n = max(arg(1), arg(2)); break;
+  case Op::Phi:
+    n = 0;
+    for (u32 k = 0; k < x->args.n; k++)
+      if (x->args[k] != x)
+        n = max(n, arg(k));
+    break;
+  default: break;
+  }
+  if (u < W && u + 1 < n)
+    n = u + 1;
+  return n < W ? n : W;
+}
+
 void Opt::knownWidths() {
   const Vec<Block*>& po = irRPO(f);
   u32 n = f->nextId;
@@ -159,12 +366,9 @@ void Opt::knownWidths() {
   Vec<Inst*>& wl = scrWl;
   wl.clear();
   u32 W = M.wordBits;
+  WidthTabCtx ctx{wtabP, n, W};
   auto eval = [&](Inst* x) {
-    u32 w = widthOf(x, [&](u32 k) {
-      Inst* a = x->args[k];
-      return a->ty != IT_W ? W : a->id < n ? (u32)wtabP[a->id]
-                                           : W;
-    });
+    u32 w = widthOf(x, widthTabArg, &ctx);
     return x->op == Op::Phi ? std::min(w, inductionWidth(x)) : w;
   };
   for (Block* b : po)
@@ -220,7 +424,8 @@ u32 Opt::widthTo(Inst* x, u32 depth) {
     return wtab[x->id];
   if (!depth)
     return M.wordBits;
-  return widthOf(x, [&](u32 k) { return widthTo(x->args[k], depth - 1); });
+  WidthDepthCtx ctx{this, depth - 1};
+  return widthOf(x, widthToArg, &ctx);
 }
 
 void Opt::signWidths() {
@@ -241,16 +446,10 @@ void Opt::signWidths() {
   u32 wtabN = wtab.n;
   Vec<Inst*>& wl = scrWl;
   wl.clear();
+  WidthTabCtx ctx{stabP, n, W};
   auto eval = [&](Inst* x) {
     u32 u = x->id < wtabN ? (u32)wtabP[x->id] : W;
-    return signWidthOf(
-        x,
-        [&](u32 k) {
-          Inst* a = x->args[k];
-          return a->ty != IT_W ? W : a->id < n ? (u32)stabP[a->id]
-                                               : W;
-        },
-        u);
+    return signWidthOf(x, widthTabArg, &ctx, u);
   };
   for (Block* b : po)
     for (Inst* x : b->insts) {
@@ -305,7 +504,8 @@ u32 Opt::signWidthTo(Inst* x, u32 depth) {
     return stab[x->id] ? stab[x->id] : M.wordBits;
   if (!depth)
     return M.wordBits;
-  return signWidthOf(x, [&](u32 k) { return signWidthTo(x->args[k], depth - 1); }, width(x));
+  WidthDepthCtx ctx{this, depth - 1};
+  return signWidthOf(x, signWidthToArg, &ctx, width(x));
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -3319,6 +3519,151 @@ void Opt::sinkCommon() {
   }
 }
 
+void Opt::Repair::reset(u8 t) {
+  ty = t;
+  none = nullptr;
+  dead = nullptr;
+  u32 n = o.f->blocks.n;
+  if (!numbered) {
+    for (u32 k = 0; k < n; k++)
+      o.f->blocks[k]->id = k;
+    numbered = true;
+  }
+  if (end.n < n) {
+    end.resize(n);
+    phi.resize(n);
+    endGen.resize(n);
+    phiGen.resize(n);
+    defGen.resize(n);
+  }
+  if (!++gen) {
+    endGen.fill(0);
+    phiGen.fill(0);
+    defGen.fill(0);
+    gen = 1;
+  }
+}
+
+Inst* Opt::Repair::atEntry(Block* b) {
+  u32 base = chain.n;
+  Inst* v = nullptr;
+  Block* at = b;
+  while (at->preds.n == 1) {
+    Block* p = at->preds[0];
+    if (Inst* e = getEnd(p->id)) {
+      v = e;
+      break;
+    }
+    if (p == b || chain.n - base >= o.f->blocks.n) {
+      if (dead)
+        v = dead;
+      else if (!none)
+        fatal("internal: SSA repair without a reaching definition");
+      else
+        v = none;
+      break;
+    }
+    chain.push(p);
+    at = p;
+  }
+  if (!v && !at->preds.n) {
+    if (dead && at != o.f->blocks[0])
+      v = dead;
+    else if (!none)
+      fatal("internal: SSA repair without a reaching definition");
+    else
+      v = none;
+  }
+  if (!v) {
+    Inst* ph = getPhi(at->id);
+    if (!ph) {
+      Inst* x = o.f->A.make<Inst>();
+      x->op = Op::Phi;
+      x->ty = ty;
+      x->id = o.f->nextId++;
+      x->bb = at;
+      x->loc = at->insts.n ? at->insts[0]->loc : Loc();
+      at->insts.insert(0, x);
+      setPhi(at->id, x);
+      if (!isDef(at->id))
+        setEnd(at->id, x);
+      for (Block* p : at->preds)
+        addArg(x, atEnd(p));
+      ph = x;
+    }
+    v = ph;
+  }
+  for (u32 k = base; k < chain.n; k++)
+    setEnd(chain[k]->id, v);
+  chain.n = base;
+  if (at != b && !isDef(b->id) && b->preds.n == 1)
+    setEnd(b->id, v);
+  return v;
+}
+
+void Opt::Repair::rewrite(Inst* v, const Vec<u8>* skip) {
+  us.clear();
+  if (seen.n < o.f->nextId)
+    seen.resize(o.f->nextId);
+  if (!++seenGen) {
+    seen.fill(0);
+    seenGen = 1;
+  }
+  for (Inst* u : v->users)
+    if ((!skip || u->bb->id >= skip->n || !(*skip)[u->bb->id]) && seen[u->id] != seenGen) {
+      seen[u->id] = seenGen;
+      us.push(u);
+    }
+  if (v->op == Op::Const) {
+    if (v->bb == o.f->blocks[0])
+      return;
+    Inst* c = nullptr;
+    auto entryConst = [&]() -> Inst* {
+      if (!c) {
+        Block* e = o.f->blocks[0];
+        u32 at = 0;
+        while (at < e->insts.n && (e->insts[at]->op == Op::Arg || e->insts[at]->op == Op::Slot))
+          at++;
+        c = o.insertAt(e, at, Op::Const, v->ty, v->loc);
+        c->imm = v->imm;
+      }
+      return c;
+    };
+    for (Inst* u : us) {
+      if (u->dead)
+        continue;
+      if (u->op == Op::Phi) {
+        for (u32 k = 0; k < u->args.n; k++)
+          if (u->args[k] == v)
+            o.setArg(u, k, entryConst());
+      } else if (!isDef(u->bb->id)) {
+        o.swapArg(u, v, entryConst());
+      }
+    }
+    return;
+  }
+  for (Inst* u : us) {
+    if (u->dead || u->op == Op::Phi)
+      continue;
+    if (isDef(u->bb->id))
+      continue;
+    Inst* r = atEntry(u->bb);
+    if (r != v)
+      o.swapArg(u, v, r);
+  }
+  for (Inst* u : us) {
+    if (u->dead || u->op != Op::Phi || getPhi(u->bb->id) == u)
+      continue;
+    for (u32 k = 0; k < u->args.n; k++) {
+      if (u->args[k] != v)
+        continue;
+      Inst* r = atEnd(u->bb->preds[k]);
+      if (r != v)
+        o.setArg(u, k, r);
+    }
+  }
+}
+
 // every operand v of u becomes r
 void Opt::swapArg(Inst* u, Inst* v, Inst* r) {
   for (u32 k = 0; k < u->args.n; k++)
@@ -3786,6 +4131,105 @@ void Opt::dominatingConditions() {
   }
 }
 
+void Opt::thread() {
+  if (threadBudget < 0) {
+    threadBudget = 0;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts)
+        threadBudget += !i->dead && i->op != Op::DbgValue;
+    threadBudget = 16 + threadBudget / 8;
+  }
+  bool domDirty = true;
+  auto needDom = [&]() {
+    if (domDirty) {
+      dominators();
+      domDirty = false;
+    }
+  };
+  struct ThreadPlan {
+    Block *T, *p, *S;
+  };
+  Vec<ThreadPlan> plans;
+  for (u32 bi = 0; bi < f->blocks.n; bi++) {
+    Block* T = f->blocks[bi];
+    Inst* t = T->term();
+    if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || T == f->blocks[0])
+      continue;
+    bool ok = true;
+    u32 ops = 0, maxOps = M.size >= 2 ? 0 : M.size ? 1
+                                                   : 4;
+    for (Inst* i : T->insts) {
+      if (i->dead || i == t || i->op == Op::Phi || i->op == Op::DbgValue)
+        continue;
+      if (!numberable(i) || ++ops > maxOps) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok)
+      continue;
+    bool headerChecked = false;
+    auto isHeader = [&]() {
+      if (!headerChecked) {
+        needDom();
+        headerChecked = true;
+        for (Block* p : T->preds)
+          if (order[p->id] >= 0 && dominates(T, p))
+            return true;
+      }
+      return false;
+    };
+    for (u32 k = T->preds.n; k-- > 0;) {
+      Block* p = T->preds[k];
+      Inst* pt = p->term();
+      if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+        continue;
+      i64 v;
+      bool exact;
+      if (!edgeValue(T, k, t->args[0], v, exact, 0)) {
+        if (threadBudget < (i32)ops || t->args[0]->args.n != 2)
+          continue;
+        if (isHeader())
+          break;
+        needDom();
+        if (!edgeDecides(T, k, t->args[0], v))
+          continue;
+        threadBudget -= (i32)ops + 1;
+      } else if (isHeader())
+        break;
+      plans.push(ThreadPlan{T, p, t->tgt[v ? 0 : 1]});
+    }
+  }
+  bool threaded = false;
+  for (ThreadPlan& pl : plans) {
+    Block *T = pl.T, *p = pl.p, *S = pl.S;
+    u32 k = UINT32_MAX;
+    for (u32 i = 0; i < T->preds.n; i++)
+      if (T->preds[i] == p) {
+        k = i;
+        break;
+      }
+    if (k == UINT32_MAX)
+      continue;
+    Inst* pt = p->term();
+    if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+      continue;
+    bool hasTS = false;
+    for (Block* sp : S->preds)
+      if (sp == T) {
+        hasTS = true;
+        break;
+      }
+    if (!hasTS)
+      continue;
+    threadEdge(T, k, S);
+    threaded = true;
+    changed = true;
+  }
+  if (threaded)
+    domDirty = true;
+}
+
 void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Block* p = T->preds[k];
   Block* Tp = f->A.make<Block>();
@@ -4119,6 +4563,135 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     }
 }
 
+bool Opt::dfaThread() {
+  Vec<Block*> switches;
+  for (Block* X : f->blocks) {
+    Inst* t = X->term();
+    if (t && t->op == Op::Switch && t->args[0]->op == Op::Phi)
+      switches.push(X);
+  }
+  if (!switches.n)
+    return false;
+  u32 grown = 0, ops = 0;
+  bool any = false;
+  dfaMade.resize(f->blocks.n);
+  dfaMade.fill(0);
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts)
+      ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
+  const u32 budget = ops * 2;
+  DfaPath d(*this);
+  auto clearOn = [&]() {
+    for (Block* blk : d.blocks)
+      d.on[blk->id] = 0;
+  };
+  auto clearKnown = [&]() {
+    d.blocks.clear();
+    for (Inst* x : d.setVals)
+      d.known[x->id] = 0;
+    d.setVals.clear();
+    d.insts = 0;
+    d.target = nullptr;
+    d.state = nullptr;
+    d.stateV = 0;
+    d.stateGone = false;
+    d.self = false;
+  };
+  for (bool again = true; again && grown < budget;) {
+    again = false;
+    for (u32 k = 0; k < f->blocks.n; k++)
+      f->blocks[k]->id = k;
+    if (d.on.n < f->blocks.n)
+      d.on.resize(f->blocks.n);
+    if (d.canReachX.n < f->blocks.n)
+      d.canReachX.resize(f->blocks.n);
+    if (d.val.n < f->nextId)
+      d.val.resize(f->nextId);
+    if (d.known.n < f->nextId)
+      d.known.resize(f->nextId);
+    for (u32 si = 0; si < switches.n && !again; si++) {
+      Block* X = switches[si];
+      Inst* t = X->term();
+      if (!t || t->op != Op::Switch || t->args[0]->op != Op::Phi)
+        continue;
+      // the state's phis, and the constants on edges into them
+      Vec<Inst*> web;
+      web.push(t->args[0]);
+      for (u32 w = 0; w < web.n && web.n < 64; w++)
+        for (Inst* a : web[w]->args)
+          if (a->op == Op::Phi && a->ty == IT_W) {
+            bool seen = false;
+            for (Inst* x : web)
+              seen |= x == a;
+            if (!seen)
+              web.push(a);
+          }
+      bool haveReach = false;
+      // a case edge whose path keeps the state: the case's own loop
+      for (u32 k = 1; k < t->args.n && !again; k++) {
+        Block* T = X->succs[k];
+        u32 edges = 0;
+        for (Block* x : X->succs)
+          edges += x == T;
+        if (edges != 1 || T == X || dfaMade[T->id])
+          continue;
+        if (!haveReach) {
+          // backward BFS from X to prune self-loops that cannot reach X
+          if (!++d.reachGen) {
+            d.canReachX.fill(0);
+            d.reachGen = 1;
+          }
+          Vec<Block*>& bfs = scrBlocks;
+          bfs.clear();
+          d.canReachX[X->id] = d.reachGen;
+          bfs.push(X);
+          for (u32 q = 0; q < bfs.n; q++)
+            for (Block* p : bfs[q]->preds)
+              if (d.canReachX[p->id] != d.reachGen) {
+                d.canReachX[p->id] = d.reachGen;
+                bfs.push(p);
+              }
+          haveReach = true;
+        }
+        d.state = t->args[0];
+        d.stateV = t->args[k]->imm;
+        d.self = true;
+        bool found = dfaSearch(d, X, T, X);
+        clearOn();
+        if (found && grown + d.insts <= budget) {
+          grown += d.insts;
+          dfaClone(X, d);
+          again = any = changed = true;
+        }
+        clearKnown();
+      }
+      for (u32 w = 0; w < web.n && !again; w++) {
+        Inst* phi = web[w];
+        Block* B = phi->bb;
+        for (u32 k = 0; k < phi->args.n && !again; k++) {
+          if (!isC(phi->args[k]))
+            continue;
+          Block* P = B->preds[k];
+          Inst* pt = P->term();
+          if (P == B || !pt || (pt->op == Op::CondBr && pt->tgt[0] == pt->tgt[1]) || pt->op == Op::Switch)
+            continue;
+          d.on[P->id] = 1;
+          bool found = dfaSearch(d, P, B, X);
+          d.on[P->id] = 0;
+          clearOn();
+          if (found && grown + d.insts <= budget) {
+            grown += d.insts;
+            dfaClone(P, d);
+            again = any = changed = true;
+          }
+          clearKnown();
+        }
+      }
+    }
+  }
+  return any;
+}
+
 // --- demanded bits ---
 
 // low bits of operand k that user u needs, given its own demand du
@@ -4227,15 +4800,13 @@ void Opt::setZeroAbove() {
     if (ub.n)
       memset(ub.p, (u8)W, ub.n);
     u8* ubP = ub.p;
+    WidthTabCtx ubCtx{ubP, ub.n, W};
     bool allReach = po.n == f->blocks.n;
     for (Block* bb : po)
       for (Inst* i : bb->insts) {
         if (i->dead || i->ty != IT_W)
           continue;
-        u32 wd = widthOf(i, [&](u32 k) {
-          Inst* a = i->args[k];
-          return a->ty == IT_W && a->id < ub.n ? (u32)ubP[a->id] : W;
-        });
+        u32 wd = widthOf(i, widthTabArg, &ubCtx);
         if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
           wd = stabP[i->args[0]->id];
         u8 uwd = (u8)(wd < W ? wd : W);
