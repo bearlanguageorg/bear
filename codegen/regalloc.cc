@@ -1676,20 +1676,23 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
   Vec<u32> impUses, impDefs;
   Vec<u32> splitVregs, liveSplits;
-  Vec<i32> callSlot;
   for (u32 x = 0; x < nv; x++)
-    if (callSplit[x] && assign[x] >= 0) {
-      if (!callSlot.n) {
-        callSlot.resize(nv);
-        callSlot.fill(-1);
-      }
-      if (!remat[x]) {
-        u8 c = f.vclass[x];
-        f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
-        callSlot[x] = (i32)f.slots.n - 1;
-      }
+    if (callSplit[x] && assign[x] >= 0)
       splitVregs.push(x);
+
+  // Call saves live only from the store to the reload around one call.
+  // Classes of equal size and alignment share a pool, sized by peak demand.
+  Vec<u32> callSlot, pool[RC_COUNT];
+  u8 group[RC_COUNT];
+  if (splitVregs.n) {
+    callSlot.resize(nv);
+    for (u8 c = 0; c < RC_COUNT; c++) {
+      u8 g = 0;
+      while (g < c && (T.spillSize(g) != T.spillSize(c) || T.spillAlign(g) != T.spillAlign(c)))
+        g++;
+      group[c] = g;
     }
+  }
   auto mapDbg = [&](MInst& d, const Vec<u32>* preSplits) -> bool {
     bool changed = false;
     for (u32 p = 0; p < dbgPieces(d); p++) {
@@ -1705,7 +1708,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
           }
         if (inSplit && !remat[x]) {
           setDbgKind(d, p, DK_SPILL);
-          d.r[p] = (u32)callSlot[x];
+          d.r[p] = callSlot[x];
           changed = true;
           continue;
         }
@@ -1856,9 +1859,19 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       liveSplits.clear();
       if (splitVregs.n && csIdx < callSites.n && callSites[csIdx].idx == curIdx) {
         const CallSite& cs = callSites[csIdx++];
+        u32 used[RC_COUNT] = {};
         for (u32 x : splitVregs)
-          if (live[x].covers(cs.pu) && live[x].covers(cs.pd))
+          if (live[x].covers(cs.pu) && live[x].covers(cs.pd)) {
             liveSplits.push(x);
+            if (remat[x])
+              continue;
+            u8 c = f.vclass[x], g = group[c];
+            if (used[g] == pool[g].n) {
+              pool[g].push(f.slots.n);
+              f.slots.push(MSlot{T.spillSize(c), T.spillAlign(c), 0});
+            }
+            callSlot[x] = pool[g][used[g]++];
+          }
       }
       // spill code of a home slot again on the register (or scratch) of its vreg
       if (m.flags & MF_FRAME && m.sym < sp.isHome.n && sp.isHome[m.sym] && isAccess(f, T, m)) {
@@ -1900,7 +1913,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       for (u32 x : liveSplits) {
         if (remat[x])
           continue;
-        MInst st = T.spillStore((u32)assign[x], (u32)callSlot[x], f.vclass[x]);
+        MInst st = T.spillStore((u32)assign[x], callSlot[x], f.vclass[x]);
         st.line = m.line;
         st.file = m.file;
         st.site = m.site;
@@ -2165,7 +2178,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         out.push(ld);
       }
       for (u32 x : liveSplits) {
-        MInst ld = remat[x] ? rematDefs[(u32)rdefIdx[x]] : T.spillLoad((u32)assign[x], (u32)callSlot[x], f.vclass[x]);
+        MInst ld = remat[x] ? rematDefs[(u32)rdefIdx[x]] : T.spillLoad((u32)assign[x], callSlot[x], f.vclass[x]);
         if (remat[x])
           ld.r[0] = (u32)assign[x];
         ld.line = m.line;

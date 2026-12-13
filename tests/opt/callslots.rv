@@ -1,0 +1,46 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// Two accumulators cross each call. The two loops share their pair of
+// slots, alongside five saved integer registers on x86-64.
+// ir-target: x86-64
+// asm: phases:	# frame 56
+// asm-count: 2 <- rsp, 8
+// modes: jit ext
+// exit: 0
+
+isize hits;
+
+fn visit(isize i) {
+    hits += i;
+}
+
+pub fn f64 phases(*f64 a, isize n, fn (isize) cb) {
+    f64 sum = 0.0, squares = 0.0;
+    for (isize i = 0; i < n; i += 1) {
+        sum += a[i];
+        squares += a[i] * a[i];
+        if ((i & 15) == 15)
+            cb(i);
+    }
+    a[0] = sum + squares;
+
+    f64 lo = 1.0, hi = 2.0;
+    for (isize j = 1; j < n; j += 1) {
+        lo += a[j];
+        hi -= a[j] * 2.0;
+        if ((j & 7) == 7)
+            cb(j);
+    }
+    lo + hi
+}
+
+fn f64(*f64, isize, fn (isize)) compute = phases;
+
+fn isize main() {
+    const isize N = 32;
+    [N]f64 a;
+    for (isize i = 0; i < N; i += 1)
+        a[i] = i as f64;
+    f64 result = compute(&a[0], N, visit);
+    if (result == -493.0 && a[0] == 10912.0 && hits == 122) 0 else 1
+}
