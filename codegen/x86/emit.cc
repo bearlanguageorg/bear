@@ -306,6 +306,8 @@ static const char* names[] = {
     "inc",
     "dec",
     "prefetch",
+    "movbe.ld",
+    "movbe.st",
     "mov",
     "la",
     "jmp",
@@ -723,6 +725,8 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case STI64: mem(OC_STORE, false, true, 0, m.op == STI64 && m32 ? 4 : 1 << (m.op - STI8)); break;
   case LDF: mem(OC_FLOAD, true, false, 1, m.aux & 1 ? 8 : 4); break;
   case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
+  case MOVBE_LD: mem(OC_LOAD, true, false, 1, m.msize); break;
+  case MOVBE_ST: mem(OC_STORE, false, true, 0, m.msize); break;
   case STF: mem(OC_STORE, false, true, 0, m.aux & 1 ? 8 : 4); break;
   case MOVQ_ST: mem(OC_STORE, false, true, 0, 8); break;
   case FADD:
@@ -1261,11 +1265,12 @@ bool X86::fullCopy(const MInst& m) {
 // (MMX with f32 pairs, no division)
 bool X86::enableExt(std::string_view name) {
   // BMI1 (andn, blsr, blsi, blsmsk, tzcnt), BMI2 (bzhi, shlx, shrx, sarx, rorx),
-  // LZCNT (ABM), POPCNT and PCLMULQDQ beside the vector units, all in "all"
+  // LZCNT (ABM), POPCNT, MOVBE and PCLMULQDQ beside the vector units, all in "all"
   u32 sc = (name == "bmi" || name == "bmi1") ? EXT_BMI
            : name == "bmi2"                  ? EXT_BMI2
            : name == "lzcnt"                 ? EXT_LZCNT
            : name == "popcnt"                ? EXT_POPCNT
+           : name == "movbe"                 ? EXT_MOVBE
            : (!m32 && name == "pclmul")      ? EXT_PCLMUL
            : name == "all"                   ? (EXT_SCALAR | (!m32 ? EXT_PCLMUL : 0u))
                                              : 0;
@@ -2423,7 +2428,7 @@ struct X64Emitter : Emitter {
     dataSym = m.sym;
     tail = 0;
     // a store to a global keeps its value in r[0]
-    if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF || m.op == MOVQ_ST)) {
+    if (data && ((m.op >= ST8 && m.op <= ST64) || m.op == STF || m.op == MOVQ_ST || m.op == MOVBE_ST)) {
       r1 = r0;
       r0 = 0;
     }
@@ -2668,6 +2673,8 @@ struct X64Emitter : Emitter {
       break;
     case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
     case PREFETCH: rm(0, false, {0x0F, (u8)(m.aux & 8 ? 0x0D : 0x18)}, m.aux & 7, r0, m.imm); break;
+    case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF0}, r0, r1, m.imm); break;
+    case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF1}, r1, r0, m.imm); break;
     case LEAB:
       rex(true, r0, 0);
       b8(0x8D);

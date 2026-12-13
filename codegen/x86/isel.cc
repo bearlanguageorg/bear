@@ -3955,6 +3955,26 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Bswap: {
+      if (unit & EXT_MOVBE) {
+        if (swapLoad(i)) {
+          u32 sz = (u32)i->imm / 8;
+          bool ext16 = sz == 2 && (!i->lowBits || i->lowBits > 16);
+          u32 dst = ext16 ? newV() : v(i);
+          MInst m = mLd(MOVBE_LD, dst, 0, 0);
+          m.msize = (u8)sz;
+          if (dataAddr(a->args[0], m, sz, true)) {
+            m.nu = 0;
+            addIndex(m);
+          } else
+            addrMode(a->args[0], m, 1, sz);
+          put(m);
+          if (ext16)
+            put(mRR(MOVZX16R, v(i), dst));
+          break;
+        }
+        if (swapStores(i))
+          break;
+      }
       // 16 bits: the swapped word shifted down
       put(mMV(v(i), reg(a)));
       MInst m;
@@ -4185,8 +4205,30 @@ struct Sel : ISel {
       break;
     case ::Op::SExt: ext(i, true); break;
     case ::Op::ZExt: ext(i, false); break;
-    case ::Op::Load: load(i); break;
-    case ::Op::Store: store(i); break;
+    case ::Op::Load:
+      if (unit & EXT_MOVBE)
+        if (Inst* u = realUser(i); u && u->op == ::Op::Bswap && swapLoad(u))
+          break;
+      load(i);
+      break;
+    case ::Op::Store:
+      if ((unit & EXT_MOVBE) && b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
+        MInst m = mSt(MOVBE_ST, 0, 0, 0);
+        m.msize = i->size;
+        u32 rv = reg(b->args[0]);
+        if (dataAddr(a, m, i->size, true)) {
+          m.r[0] = rv;
+          m.nu = 1;
+          addIndex(m);
+        } else {
+          m.r[1] = rv;
+          addrMode(a, m, 0, i->size);
+        }
+        put(m);
+        break;
+      }
+      store(i);
+      break;
     case ::Op::Prefetch: {
       MInst m = mSt(PREFETCH, 0, 0, 0);
       m.nu = 1;

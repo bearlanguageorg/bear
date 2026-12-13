@@ -79,9 +79,9 @@ enum Ext32 : u32 { EXT_SSE = 1u << 7,
 const u32 EXT_SSE3 = 1u << 15;
 // F16C half precision conversions (with AVX: Ivy Bridge, Bulldozer)
 const u32 EXT_F16C = 1u << 10;
-// scalar extensions beside the vector units: BMI1, BMI2, LZCNT (ABM), POPCNT
-const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_POPCNT = 1u << 17;
-const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT;
+// scalar extensions beside the vector units: BMI1, BMI2, LZCNT (ABM), POPCNT, MOVBE
+const u32 EXT_BMI = 1u << 11, EXT_BMI2 = 1u << 12, EXT_LZCNT = 1u << 13, EXT_POPCNT = 1u << 17, EXT_MOVBE = 1u << 19;
+const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT | EXT_MOVBE;
 const u32 EXT_SSE42 = 1u << 16;
 const u32 EXT_PCLMUL = 1u << 18;
 
@@ -414,6 +414,8 @@ enum Op : u16 {
   // base, disp; MF_DATA: disp: aux the ModRM reg field, 8 + it for 0F 0D
   // (3DNow! prefetch /0, prefetchw /1) instead of 0F 18 (SSE prefetcht0 /1)
   PREFETCH,
+  MOVBE_LD,
+  MOVBE_ST,  // d, mem / mem, val (msize = 2, 4, 8); MF_DATA: val
   P_MV,
   P_LA,
   P_J,

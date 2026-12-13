@@ -1064,7 +1064,7 @@ static const OpCost i860c[OC_COUNT] = {
 // cmov, no MMX (that came with the Pentium II);
 // k6 is the K6: out of order, two x86 instructions decoded per clock (AMD
 // 21924C), MMX, no cmov (K6-2, K6-III: +3dnow); the Pentium Pro's costs, unmeasured
-// Atom (Bonnell) has MMX to SSSE3 (no LZCNT, BMI1 or BMI2: the Z550's CPUID);
+// Atom (Bonnell) has MMX to SSSE3 and MOVBE (no LZCNT, BMI1 or BMI2: the Z550's CPUID);
 // Bulldozer to AVX, no AVX2 and no 3DNow! (Agner Fog, microarchitecture,
 // 21.9), LZCNT without BMI1 and BMI2 (AMD's Family 15h guide, 47414 rev.
 // 3.08, 2.1: BMI from models 10h, the Piledriver; 9.7: LZCNT), and software
@@ -1073,7 +1073,7 @@ static const OpCost i860c[OC_COUNT] = {
 // Zvbb mandatory (RVA23 Profiles 1.0).
 // x86-64-v2, v3 and v4 are the System V x86-64 psABI's microarchitecture
 // levels as far as rivr has their extensions: v2 SSE4.1 and SSSE3, v3 AVX2
-// (with FMA), F16C, BMI1, BMI2, LZCNT, v4 AVX-512 (F, BW, DQ) and those;
+// (with FMA), F16C, BMI1, BMI2, LZCNT, MOVBE, v4 AVX-512 (F, BW, DQ) and those;
 // no prefetching and no loop alignment, as plain x86-64.
 // POWER4 has fsqrt (POWER4 Redbook 2.3.9; 970FX User's Manual 2.2.1.2), no
 // AltiVec or isel; the e5500 isel, no fsqrt or ISA 2.06 conversions (table
@@ -1099,13 +1099,13 @@ static const CpuModel models[] = {
     {"i586", "i386 i386-krnl i386-windows", "", false, 2, 1, false, p5, 0, 0, 0, false, false, 0, 0, 0, 0, 0, true, 0, false, 0, 0, 0, 0, true},
     {"i686", "i386 i386-krnl i386-windows", "cmov", true, 3, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
     {"k6", "i386 i386-krnl i386-windows", "mmx", true, 2, 0, false, p6, 16, 7, 0, false, false, 0, 0, 0, 0, 0, true},
-    {"atom", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
-    {"atom", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "ssse3,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"atom", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,ssse3,movbe,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
+    {"atom", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "ssse3,movbe,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"bulldozer", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"bulldozer", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
     {"x86-64-v2", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v3", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx2,f16c,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
-    {"x86-64-v4", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx512,bmi,bmi2,lzcnt,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v3", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx2,f16c,bmi,bmi2,lzcnt,movbe,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
+    {"x86-64-v4", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx512,bmi,bmi2,lzcnt,movbe,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"603", "ppc ppc-krnl", "", false, 2, 0, false, g2, 0, 0, 0, false, false, 0},
     {"7400", "ppc ppc-krnl", "altivec", false, 2, 0, false, g4, 0, 0, 0, false, false, 0},
     // POWER4 and 970 fetch aligned 8-word blocks (970FX User's Manual 1.7, 6.1 and

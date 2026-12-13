@@ -1,0 +1,168 @@
+// byte-swapped load and store fusion (x86 MOVBE, PowerPC l*brx/st*brx,
+// SPARC V9 ASI_PRIMARY_LITTLE)
+// modes: soft ext cpu
+
+u16 g16;
+u32 g32;
+u64 g64;
+[4]u16 a16;
+[4]u32 a32;
+[4]u64 a64;
+
+pub fn u16 ntohs_ptr(*u16 p) return bswap(*p);
+pub fn u32 ntohl_ptr(*u32 p) return bswap(*p);
+pub fn u64 ntohll_ptr(*u64 p) return bswap(*p);
+
+pub fn u64 load16_zext(*u16 p, u64 dirty) {
+    u16 x = bswap(*p);
+    (x as u64) ^ (dirty & 0)
+}
+
+pub fn u64 load32_zext(*u32 p, u64 dirty) {
+    u32 x = bswap(*p);
+    (x as u64) ^ (dirty & 0)
+}
+
+pub fn i16 load16_sext(*i16 p) return bswap(*p);
+pub fn i32 load32_sext(*i32 p) return bswap(*p);
+
+pub fn htons_ptr(*u16 p, u16 v) {
+    *p = bswap(v);
+}
+
+pub fn htonl_ptr(*u32 p, u32 v) {
+    *p = bswap(v);
+}
+
+pub fn htonll_ptr(*u64 p, u64 v) {
+    *p = bswap(v);
+}
+
+pub fn u16 load16_idx(*u16 p, usize i) return bswap(p[i]);
+pub fn u32 load32_idx(*u32 p, usize i) return bswap(p[i]);
+pub fn u64 load64_idx(*u64 p, usize i) return bswap(p[i]);
+
+pub fn store16_idx(*u16 p, usize i, u16 v) {
+    p[i] = bswap(v);
+}
+
+pub fn store32_idx(*u32 p, usize i, u32 v) {
+    p[i] = bswap(v);
+}
+
+pub fn store64_idx(*u64 p, usize i, u64 v) {
+    p[i] = bswap(v);
+}
+
+pub fn u16 load16_glob() return bswap(g16);
+pub fn u32 load32_glob() return bswap(g32);
+pub fn u64 load64_glob() return bswap(g64);
+
+pub fn store16_glob(u16 v) {
+    g16 = bswap(v);
+}
+
+pub fn store32_glob(u32 v) {
+    g32 = bswap(v);
+}
+
+pub fn store64_glob(u64 v) {
+    g64 = bswap(v);
+}
+
+pub fn swap_copy16(*u16 dst, *u16 src) {
+    *dst = bswap(*src);
+}
+
+pub fn swap_copy32(*u32 dst, *u32 src) {
+    *dst = bswap(*src);
+}
+
+pub fn swap_copy64(*u64 dst, *u64 src) {
+    *dst = bswap(*src);
+}
+
+pub fn isize main() {
+    // pointer loads/stores and zero/sign extension with edge values
+    u16 s16 = 0;
+    htons_ptr(&s16, 0x0102);
+    if (s16 != 0x0201)
+        return 1;
+    if (ntohs_ptr(&s16) != 0x0102)
+        return 2;
+    if (load16_zext(&s16, 0xdeadbeefcafebabe) != 0x0102)
+        return 3;
+
+    htons_ptr(&s16, 0x8001);
+    if (s16 != 0x0180)
+        return 4;
+    if (load16_zext(&s16, 0xffffffffffffffff) != 0x8001)
+        return 5;
+    if (load16_sext(&s16 as *i16) != -32767)
+        return 6;
+
+    u32 s32 = 0;
+    htonl_ptr(&s32, 0x01020304);
+    if (s32 != 0x04030201)
+        return 7;
+    if (ntohl_ptr(&s32) != 0x01020304)
+        return 8;
+    if (load32_zext(&s32, 0xdeadbeefcafebabe) != 0x01020304)
+        return 9;
+
+    htonl_ptr(&s32, 0x80000001);
+    if (s32 != 0x01000080)
+        return 10;
+    if (load32_zext(&s32, 0xffffffffffffffff) != 0x80000001)
+        return 11;
+    if (load32_sext(&s32 as *i32) != -2147483647)
+        return 12;
+
+    u64 s64 = 0;
+    htonll_ptr(&s64, 0x0102030405060708);
+    if (s64 != 0x0807060504030201)
+        return 13;
+    if (ntohll_ptr(&s64) != 0x0102030405060708)
+        return 14;
+
+    // indexed array loads and stores
+    store16_idx(&a16[0], 2, 0x8001);
+    if (a16[2] != 0x0180 || load16_idx(&a16[0], 2) != 0x8001)
+        return 15;
+
+    store32_idx(&a32[0], 3, 0x01020304);
+    if (a32[3] != 0x04030201 || load32_idx(&a32[0], 3) != 0x01020304)
+        return 16;
+
+    store64_idx(&a64[0], 1, 0x0102030405060708);
+    if (a64[1] != 0x0807060504030201 || load64_idx(&a64[0], 1) != 0x0102030405060708)
+        return 17;
+
+    // global (RIP-relative / absolute / data-folded) loads and stores
+    store16_glob(0x8001);
+    if (g16 != 0x0180 || load16_glob() != 0x8001)
+        return 18;
+
+    store32_glob(0x01020304);
+    if (g32 != 0x04030201 || load32_glob() != 0x01020304)
+        return 19;
+
+    store64_glob(0x0102030405060708);
+    if (g64 != 0x0807060504030201 || load64_glob() != 0x0102030405060708)
+        return 20;
+
+    // bswap(load) stored directly (must swap once, not twice)
+    u16 d16 = 0;
+    u32 d32 = 0;
+    u64 d64 = 0;
+    s16 = 0x0102;
+    s32 = 0x01020304;
+    s64 = 0x0102030405060708;
+    swap_copy16(&d16, &s16);
+    swap_copy32(&d32, &s32);
+    swap_copy64(&d64, &s64);
+    if (d16 != 0x0201 || d32 != 0x04030201 || d64 != 0x0807060504030201)
+        return 21;
+
+    0
+}

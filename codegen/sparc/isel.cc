@@ -515,9 +515,9 @@ struct Sel : ISel {
     else if (i->size == 1)
       op = i->sign ? LDSB : LDUB;
     else if (i->size == 2)
-      op = i->sign ? LDSH : LDUH;
+      op = !rev && i->sign ? LDSH : LDUH;
     else if (i->size == 4)
-      op = v9 && i->sign ? LDSW : LDUW;
+      op = v9 && !rev && i->sign ? LDSW : LDUW;
     else
       op = LDX;
     MInst m = mI(op, dst ? dst : v(i), 0, 0);

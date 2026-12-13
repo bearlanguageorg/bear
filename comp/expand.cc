@@ -1200,7 +1200,7 @@ static Inst* nonDbgUser(Inst* i, u32& n) {
 bool swapLoad(Inst* s) {
   Inst* a = s->args[0];
   u32 n;
-  if (a->op != Op::Load || a->sign || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb)
+  if (a->op != Op::Load || a->vol || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb)
     return false;
   if (nonDbgUser(a, n) != s || n != 1)
     return false;
@@ -1222,7 +1222,7 @@ bool swapStores(Inst* s) {
   for (Inst* u : s->users) {
     if (u->op == Op::DbgValue)
       continue;
-    if (u->op != Op::Store || u->args[1] != s || u->args[0] == s || u->size * 8u != s->imm)
+    if (u->op != Op::Store || u->vol || u->args[1] != s || u->args[0] == s || u->size * 8u != s->imm)
       return false;
     any = true;
   }

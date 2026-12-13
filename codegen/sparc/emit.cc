@@ -258,7 +258,7 @@ bool SPARC::enableExt(std::string_view name) {
   bool isa9 = all || v1 || name == "cbcond" || name == "fmaf" || name == "v8plus";
   if (!v9 && isa9 && !v8plus) {
     v8plus = true;
-    features |= FT_SELECT | FT_MULDIV64 | FT_UADDSAT;
+    features |= FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
     // 32-bit tasks (signal32.c), window spills store words (ttable.h)
     for (u32 r = 0; r < 6; r++)
