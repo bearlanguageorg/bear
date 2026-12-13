@@ -739,16 +739,26 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
             live[i->imm] = 1;
             fnWork.push((u32)i->imm);
           }
-      if (!f->exported && !f->noCapture.n && f->nparams && f->blocks.n) {
-        f->noCapture.resize(f->nparams);
-        for (Inst* a : f->blocks[0]->insts)
-          if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
-            u32 j = (u32)a->imm;
-            f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
-          }
-        for (u8& v : f->noCapture)
-          if (!v)
-            v = 2;
+      if (!f->exported && f->nparams && f->blocks.n) {
+        if (f->noCapture.n < f->nparams)
+          f->noCapture.resize(f->nparams);
+        bool need = false;
+        for (u8 v : f->noCapture)
+          need |= !v;
+        if (need) {
+          SmallVec<u8, 16> prev;
+          for (u8 v : f->noCapture)
+            prev.push(v);
+          for (Inst* a : f->blocks[0]->insts)
+            if (!a->dead && a->op == Op::Arg && (u32)a->imm < f->nparams) {
+              u32 j = (u32)a->imm;
+              if (!prev[j])
+                f->noCapture[j] = !f->noCapture[j] && !a->aux && a->ty == IT_W && !addressEscapes(a) ? 1 : 2;
+            }
+          for (u8& v : f->noCapture)
+            if (!v)
+              v = 2;
+        }
       }
       codegenFunc(f);
     }

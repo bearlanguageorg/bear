@@ -31,7 +31,10 @@ void Opt::replace(Inst* i, Inst* by) {
 
 // turns i into a constant in place, keeping its users and position
 void Opt::toConst(Inst* i, i64 v, u8 ty) {
-  if (isMemOrAddrOp(i->op))
+  bool mem = isMemOrAddrOp(i->op);
+  for (Inst* u : i->users)
+    mem |= isMemOrAddrOp(u->op);
+  if (mem)
     memEpoch++;
   if (simpActive) {
     SmallVec<Inst*, 2> oldArgs;

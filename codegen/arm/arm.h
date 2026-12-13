@@ -419,6 +419,7 @@ struct ARM : Target {
   u32 spillAlign(u8 cls) override { return cls == RC_VEC ? 16 : 8; }
   bool vecSpills() override { return true; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool earlyDef(const MInst& m) override { return (m.aux & 3) && m.op >= STRB && m.op <= STRX; }
   bool remat(const MInst& m) override {
     if ((m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF) &&
         m.nd == 1 && m.nu == 0)

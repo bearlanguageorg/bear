@@ -1603,6 +1603,9 @@ Inst* Opt::hoistExpr(const Loop& L, Inst* x, Block* P) {
     }
   P->insts.insert(P->insts.n - 1, x);
   x->bb = P;
+  irEpoch++;
+  if (isMemOrAddrOp(x->op))
+    memEpoch++;
   changed = true;
   for (Inst* y : P->insts)
     if (y != x && !y->dead && (numberable(y) || (M.vec.bytes && (y->op == Op::VSplat || y->op == Op::VPack))) &&

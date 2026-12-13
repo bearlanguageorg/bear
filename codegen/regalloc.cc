@@ -2904,7 +2904,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   auto propUses = [&](MInst& m, const Vec<u32>& defs, bool clobber) {
     if (!activeN || clobber || m.op == OP_ASM || m.op == OP_TABLE || (m.flags & MF_DBG))
       return;
-    bool early = T.earlyDef(m);
+    bool early = T.earlyDef(m) || (m.flags & MF_SIDE);
     for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
       u32 u = m.r[k];
       if (u >= NPHYS || copy[u] < 0 || !copyFull[u])

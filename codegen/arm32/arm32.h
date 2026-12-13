@@ -266,6 +266,7 @@ struct ARM32 : Target {
     return true;
   }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
+  bool earlyDef(const MInst& m) override { return (m.aux & (AUX_POST | AUX_PRE)) && m.op >= STR && m.op <= STRH; }
   bool remat(const MInst& m) override { return (m.op == P_LI || m.op == P_LA || m.op == P_LAF) && m.nd == 1; }
   // constants, addresses, float constants from integer registers
   bool invariant(const MInst& m) override {
