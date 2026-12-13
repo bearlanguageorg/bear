@@ -6694,6 +6694,8 @@ bool Opt::factorAddShifts() {
 // -Os and -O1 leave out what copies code for speed: vector loops (with their
 // scalar remainders), unrolling that grows, rotation, DFA path copies
 void Opt::run() {
+  if (!f->blocks.n)
+    return;
   fixpoint();
   i32 unswitchBudget = -1;
   if (!lean()) {

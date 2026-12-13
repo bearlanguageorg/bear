@@ -586,7 +586,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   reach(M, lib, true, live);
   done.resize(M.funcs.n);
   if (opt.dumpIr)
-    done.fill(1);
+    for (u32 k = 0; k < M.funcs.n; k++)
+      done[k] = M.funcs[k]->blocks.n ? 1 : 0;
   else
     for (u32 k = 0; k < live.n; k++) {
       done[k] = live[k];

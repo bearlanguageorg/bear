@@ -1830,7 +1830,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
         add(c, r, HUGE_VAL);
     u32 h = L.body[l][0];
     for (u32 y = 0; y < nv; y++) {
-      if (assign[y] < 0 || !live[y].n || live[y].intersect(span) == NONE)
+      if (assign[y] < 0 || split[y] || !live[y].n || live[y].intersect(span) == NONE)
         continue;
       double yw = weight[y] == HUGE_VAL ? HUGE_VAL : raw[y];
       if (allowSplit && L.pre[l] >= 0 && !sp.temp[y] && !remat[y] && !sc.pinned[y] &&
@@ -1857,7 +1857,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   auto ltReady = [&](u32 l, u32 r, bool& hasLt) {
     hasLt = false;
     for (const LiveThruSpec& lc : ltList[l]) {
-      if (!overlaps((u32)assign[lc.y], r))
+      if (!overlaps((u32)assign[lc.y], r) || split[lc.y])
         continue;
       hasLt = true;
       for (u32 o : ltDone[lc.y])
@@ -1868,7 +1868,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   };
   auto commitLt = [&](u32 l, u32 r) {
     for (const LiveThruSpec& lc : ltList[l]) {
-      if (!overlaps((u32)assign[lc.y], r))
+      if (!overlaps((u32)assign[lc.y], r) || split[lc.y])
         continue;
       ltDone[lc.y].push(l);
       LiveThruSpec& ls = ltSplits.add();
@@ -1898,8 +1898,10 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
       // Price one avoided reload over the header for the remaining scans.
       i32 l0 = L.inner[b];
       if (rebuild.n && l0 >= 0 && rebuild[l0].n && L.body[l0][0] == b && !defd[l0] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
+        while (rebuild[l0].n && ltDone[addresses[rebuild[l0].back()].x].n)
+          rebuild[l0].pop();
         double reload = sc.bfreq[b] / (first[b + 1] - first[b] + bias);
-        if (reload > weight[x]) {
+        if (rebuild[l0].n && reload > weight[x]) {
           const AddrCand& ac = addresses[rebuild[l0].back()];
           rebuild[l0].pop();
           u32 y = ac.x;
