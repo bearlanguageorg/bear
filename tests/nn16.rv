@@ -1,0 +1,29 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// flags: lib/math.rv lib/nn16.rv -fassociative-math
+// modes: cpu
+// 16 + 4 + 3 terms exercise the unrolled NEON loop and both tails.
+const isize N = 23;
+[N * N]f16 a, bt, c;
+[N]f16 y, z;
+
+fn isize main() {
+    for (isize i = 0; i < countof(a); i += 1) {
+        a[i] = (i % 7 - 3) as f16;
+        bt[i] = (i % 11 - 5) as f16;
+    }
+    matmul(&c[0], &a[0], &bt[0], N);
+    for (isize j = 0; j < N; j += 1) {
+        matvec(&y[0], &a[0], &bt[j * N], N, N);
+        relu(&z[0], &y[0], N);
+        for (isize i = 0; i < N; i += 1) {
+            isize s = 0;
+            for (isize k = 0; k < N; k += 1)
+                s += (a[i * N + k] as isize) * (bt[j * N + k] as isize);
+            if (c[i * N + j] != s as f16 || y[i] != s as f16 || z[i] != max(s, 0) as f16)
+                return 1;
+        }
+    }
+    0
+}

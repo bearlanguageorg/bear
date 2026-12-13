@@ -1030,6 +1030,8 @@ struct A64Emitter : Emitter {
   // loops start a 32-byte fetch block
   u32 loopAlign() override { return 32; }
   u32 loopPad() override { return 28; }
+  // Keep short loops wholly inside one fetch block (Cortex-A76 guide, 4.9).
+  u32 loopLine() override { return f.fetchBlock; }
   void nops(u32 bytes) override {
     for (u32 k = 0; k < bytes; k += 4)
       b32(0xD503201F);
