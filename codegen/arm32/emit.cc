@@ -1318,6 +1318,88 @@ struct A32Emitter : Emitter {
     // an update form's store: the value after the base
     if ((m.aux & (AUX_POST | AUX_PRE)) && (m.op == STR || m.op == STRB || m.op == STRH || m.op == VSTRS || m.op == VSTRD))
       a = m.r[2];
+    enum : u8 { EF_MUL = 1,
+                EF_UN,
+                EF_VDP,
+                EF_VDP1,
+                EF_NQ,
+                EF_NQ_SZ,
+                EF_NQ1,
+                EF_NQ1_SZ,
+                EF_NWIDE };
+    static constexpr EncTable<OP_COUNT> encTab = {
+        {MUL, 0x00000090, EF_MUL},
+        {SDIV, 0x0710F010, EF_MUL},
+        {UDIV, 0x0730F010, EF_MUL},
+        {SXTB, 0x06AF0070, EF_UN},
+        {SXTH, 0x06BF0070, EF_UN},
+        {UXTB, 0x06EF0070, EF_UN},
+        {UXTH, 0x06FF0070, EF_UN},
+        {REV, 0x06BF0F30, EF_UN},
+        {CLZ, 0x016F0F10, EF_UN},
+        {RBIT, 0x06FF0F30, EF_UN},
+        {VADD, 0x0E300A00, EF_VDP},
+        {VSUB, 0x0E300A40, EF_VDP},
+        {VMUL, 0x0E200A00, EF_VDP},
+        {VDIV, 0x0E800A00, EF_VDP},
+        {VFMA, 0x0EA00A00, EF_VDP},
+        {VMLA, 0x0E000A00, EF_VDP},
+        {VMLS, 0x0E000A40, EF_VDP},
+        {VNMLS, 0x0E100A00, EF_VDP},
+        {VNEG, 0x0EB10A40, EF_VDP1},
+        {VABS, 0x0EB00AC0, EF_VDP1},
+        {VSQRT, 0x0EB10AC0, EF_VDP1},
+        {NADD, 0xF2000800, EF_NQ_SZ},
+        {NSUB, 0xF3000800, EF_NQ_SZ},
+        {NMUL, 0xF2000910, EF_NQ_SZ},
+        {NCEQ, 0xF3000810, EF_NQ_SZ},
+        {NCGT, 0xF2000300, EF_NQ_SZ},
+        {NAND, 0xF2000110, EF_NQ},
+        {NORR, 0xF2200110, EF_NQ},
+        {NEOR, 0xF3000110, EF_NQ},
+        {NFADD, 0xF2000D00, EF_NQ},
+        {NFSUB, 0xF2200D00, EF_NQ},
+        {NFMUL, 0xF3000D10, EF_NQ},
+        {NMLA, 0xF2000900, EF_NQ_SZ},
+        {NMLS, 0xF3000900, EF_NQ_SZ},
+        {NFMLA, 0xF2000D10, EF_NQ},
+        {NFMLS, 0xF2200D10, EF_NQ},
+        {NMVN, 0xF3B00580, EF_NQ1},
+        {NNEG, 0xF3B10380, EF_NQ1_SZ},
+        {NABS, 0xF3B10300, EF_NQ1_SZ},
+        {NFNEG, 0xF3B90780, EF_NQ1},
+        {NFABS, 0xF3B90700, EF_NQ1},
+        {NMIN, 0xF2000610, EF_NQ_SZ},
+        {NMAX, 0xF2000600, EF_NQ_SZ},
+        {NMINU, 0xF3000610, EF_NQ_SZ},
+        {NMAXU, 0xF3000600, EF_NQ_SZ},
+        {NCEQZ, 0xF3B10100, EF_NQ1_SZ},
+        {NCLTZ, 0xF3B10200, EF_NQ1_SZ},
+        {NMULL, 0xF2800C00, EF_NWIDE},
+        {NMLAL, 0xF2800800, EF_NWIDE},
+        {NMLSL, 0xF2800A00, EF_NWIDE},
+        {NADDL, 0xF2800000, EF_NWIDE},
+        {NADDW, 0xF2800100, EF_NWIDE},
+        {NSUBL, 0xF2800200, EF_NWIDE},
+        {NSUBW, 0xF2800300, EF_NWIDE},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 base = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_MUL: w(cc, base | d << 16 | b << 8 | a); break;
+      case EF_UN: w(cc, base | d << 12 | a); break;
+      case EF_VDP: vdp(base, m.imm, d, a, b, cc); break;
+      case EF_VDP1: vdp(base, m.imm, d, D0, a, cc); break;
+      case EF_NQ: nq(base, d, a, b); break;
+      case EF_NQ_SZ: nq(base | (u32)m.imm << 20, d, a, b); break;
+      case EF_NQ1: nq(base, d, Q0, a); break;
+      case EF_NQ1_SZ: nq(base | (u32)m.imm << 18, d, Q0, a); break;
+      case EF_NWIDE:
+        b32(base | ((u32)m.imm >> 2 & 1) << 24 | ((u32)m.imm & 3) << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
+        break;
+      }
+      return;
+    }
     switch (m.op) {
     case ANDR:
     case EORR:
@@ -1347,35 +1429,10 @@ struct A32Emitter : Emitter {
     case CMPR: dpr(DP_CMP, 0, d, a, (u32)m.imm, AL, 1); break;
     case CMPI: dpi(DP_CMP, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
     case CMNI: dpi(DP_CMN, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
-    case MUL:
-    case SDIV:
-    case UDIV: {
-      static const u32 base[] = {0x00000090, 0x0710F010, 0x0730F010};
-      w(cc, base[m.op == MUL ? 0 : m.op == SDIV ? 1
-                                                : 2] |
-                d << 16 | b << 8 | a);
-      break;
-    }
     // umull into a scratch low word: r12, else lr (r12 is the result only as spill scratch, in a frame)
     case MULHU: w(cc, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
     case MLA:
     case MLS: w(cc, (m.op == MLA ? 0x00200090 : 0x00600090) | d << 16 | m.r[3] << 12 | b << 8 | a); break;
-    case SXTB:
-    case SXTH:
-    case UXTB:
-    case UXTH:
-    case REV:
-    case CLZ:
-    case RBIT: {
-      u32 base = m.op == SXTB ? 0x06AF0070 : m.op == SXTH ? 0x06BF0070
-                                         : m.op == UXTB   ? 0x06EF0070
-                                         : m.op == UXTH   ? 0x06FF0070
-                                         : m.op == REV    ? 0x06BF0F30
-                                         : m.op == CLZ    ? 0x016F0F10
-                                                          : 0x06FF0F30;
-      w(cc, base | d << 12 | a);
-      break;
-    }
     case UBFX:
     case SBFX: w(cc, (m.op == UBFX ? 0x07E00050 : 0x07A00050) | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
     // msb = lsb + width - 1; bfc is bfi from r15
@@ -1409,22 +1466,6 @@ struct A32Emitter : Emitter {
       } else
         memV(m, 0x100 | dd(a), d, m.imm, cc);
       break;
-    case VADD:
-    case VSUB:
-    case VMUL:
-    case VDIV:
-    case VFMA:
-    case VMLA:
-    case VMLS:
-    case VNMLS: {
-      static const u32 bits[] = {0x0E300A00, 0x0E300A40, 0x0E200A00, 0x0E800A00,
-                                 0x0EA00A00, 0x0E000A00, 0x0E000A40, 0x0E100A00};
-      vdp(bits[m.op - VADD], m.imm, d, a, b, cc);
-      break;
-    }
-    case VNEG: vdp(0x0EB10A40, m.imm, d, D0, a, cc); break;
-    case VABS: vdp(0x0EB00AC0, m.imm, d, D0, a, cc); break;
-    case VSQRT: vdp(0x0EB10AC0, m.imm, d, D0, a, cc); break;
     case VCMP:
       vdp(0x0EB40A40, m.imm, d, D0, a);
       w(AL, 0x0EF1FA10);  // vmrs APSR_nzcv, fpscr
@@ -1458,57 +1499,6 @@ struct A32Emitter : Emitter {
         w(cc, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
       break;
     }
-    case NADD:
-    case NSUB:
-    case NMUL:
-    case NCEQ: {
-      static const u32 base[] = {0xF2000800, 0xF3000800, 0xF2000910, 0xF3000810};
-      nq(base[m.op == NCEQ ? 3 : m.op - NADD] | (u32)m.imm << 20, d, a, b);
-      break;
-    }
-    case NCGT: nq(0xF2000300 | (u32)m.imm << 20, d, a, b); break;
-    case NAND: nq(0xF2000110, d, a, b); break;
-    case NORR: nq(0xF2200110, d, a, b); break;
-    case NEOR: nq(0xF3000110, d, a, b); break;
-    case NFADD: nq(0xF2000D00, d, a, b); break;
-    case NFSUB: nq(0xF2200D00, d, a, b); break;
-    case NFMUL: nq(0xF3000D10, d, a, b); break;
-    case NMLA:
-    case NMLS: nq((m.op == NMLA ? 0xF2000900 : 0xF3000900) | (u32)m.imm << 20, d, a, b); break;
-    case NMULL:
-    case NMLAL:
-    case NMLSL: {
-      static const u32 base[] = {0xF2800C00, 0xF2800800, 0xF2800A00};
-      u32 sz = (u32)m.imm & 3, uns = (u32)m.imm >> 2 & 1;
-      b32(base[m.op - NMULL] | uns << 24 | sz << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
-      break;
-    }
-    case NADDL:
-    case NADDW:
-    case NSUBL:
-    case NSUBW: {
-      static const u32 base[] = {0xF2800000, 0xF2800100, 0xF2800200, 0xF2800300};
-      u32 sz = (u32)m.imm & 3, uns = (u32)m.imm >> 2 & 1;
-      b32(base[m.op - NADDL] | uns << 24 | sz << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
-      break;
-    }
-    case NFMLA: nq(0xF2000D10, d, a, b); break;
-    case NFMLS: nq(0xF2200D10, d, a, b); break;
-    case NMVN: nq(0xF3B00580, d, Q0, a); break;
-    case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
-    case NABS: nq(0xF3B10300 | (u32)m.imm << 18, d, Q0, a); break;
-    case NFNEG: nq(0xF3B90780, d, Q0, a); break;
-    case NFABS: nq(0xF3B90700, d, Q0, a); break;
-    case NMIN:
-    case NMAX:
-    case NMINU:
-    case NMAXU:
-      nq(0xF2000600 | ((m.op == NMINU || m.op == NMAXU) ? 1u << 24 : 0u) |
-             ((m.op == NMIN || m.op == NMINU) ? 0x10u : 0u) | (u32)m.imm << 20,
-         d, a, b);
-      break;
-    case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
-    case NCLTZ: nq(0xF3B10200 | (u32)m.imm << 18, d, Q0, a); break;
     case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;
     case NSHRU:
     case NSHRS: nshift(m.op == NSHRU ? 0xF3800010 : 0xF2800010, d, a, 2 * m.aux - (u32)m.imm); break;

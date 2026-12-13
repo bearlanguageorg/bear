@@ -42,6 +42,39 @@ VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz) 
   return m;
 }
 
+void smallVecGrowRaw(VecRaw* v, const void* inl, u32 c, size_t sz) {
+  VecMem m = smallVecGrow(v->p, inl, v->n, v->cap, c, sz);
+  v->p = m.p;
+  v->cap = m.cap;
+}
+
+void smallVecPush4(VecRaw* v, const void* inl, u32 val) {
+  if (v->n == v->cap)
+    smallVecGrowRaw(v, inl, v->n + 1, 4);
+  ((u32*)v->p)[v->n++] = val;
+}
+
+void smallVecPush8(VecRaw* v, const void* inl, u64 val) {
+  if (v->n == v->cap)
+    smallVecGrowRaw(v, inl, v->n + 1, 8);
+  ((u64*)v->p)[v->n++] = val;
+}
+
+void smallVecPushBytes(VecRaw* v, const void* inl, const void* elem, size_t sz) {
+  if (v->n == v->cap) {
+    const u8* e = (const u8*)elem;
+    const u8* base = (const u8*)v->p;
+    bool inside = base && e >= base && e < base + (size_t)v->n * sz;
+    size_t off = inside ? (size_t)(e - base) : 0;
+    smallVecGrowRaw(v, inl, v->n + 1, sz);
+    memcpy((u8*)v->p + (size_t)v->n * sz, inside ? (const u8*)v->p + off : e, sz);
+    v->n++;
+    return;
+  }
+  memcpy((u8*)v->p + (size_t)v->n * sz, elem, sz);
+  v->n++;
+}
+
 void vecGrowRaw(VecRaw* v, u32 c, size_t sz) {
   VecMem m = vecGrow(v->p, v->cap, c, sz);
   v->p = m.p;
@@ -150,6 +183,29 @@ void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
   if (m > v->n)
     memset((u8*)v->p + (size_t)v->n * sz, 0, (size_t)(m - v->n) * sz);
   v->n = m;
+}
+
+void vecFill1(VecRaw* v, u8 val) {
+  if (v->n)
+    memset(v->p, val, v->n);
+}
+
+void vecFill2(VecRaw* v, u16 val) {
+  u16* p = (u16*)v->p;
+  for (u32 i = 0; i < v->n; i++)
+    p[i] = val;
+}
+
+void vecFill4(VecRaw* v, u32 val) {
+  u32* p = (u32*)v->p;
+  for (u32 i = 0; i < v->n; i++)
+    p[i] = val;
+}
+
+void vecFill8(VecRaw* v, u64 val) {
+  u64* p = (u64*)v->p;
+  for (u32 i = 0; i < v->n; i++)
+    p[i] = val;
 }
 
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz) {

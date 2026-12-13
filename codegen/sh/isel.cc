@@ -19,9 +19,8 @@ struct Sel : ISel {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)(single || isFO(d) || isFO(s)) : 0);
   }
   void li(u32 d, i64 v) {
-    MInst m = mI(P_LI, d, 0, (i32)(u32)v);
+    MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
     m.nu = 0;
-    put(m);
   }
   void fconst(u32 d, Inst* c) {
     bool single = c->ty == IT_F32;
@@ -31,9 +30,8 @@ struct Sel : ISel {
     put(m);
   }
   void fbits(u32 d, u64 bits) {
-    MInst m = mI(P_FLI, d, 0, (i64)bits);
+    MInst& m = putI(P_FLI, d, 0, (i64)bits);
     m.nu = 0;
-    put(m);
   }
 
   RIVR_NOINLINE u32 reg(Inst* i) {
@@ -60,11 +58,10 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: {
       u32 t = newV();
-      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
+      MInst& m = putP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     default: return v(i);
@@ -94,9 +91,8 @@ struct Sel : ISel {
   // clrt and addc or subc setting T for the AddC or SubC after them (kept
   // though nothing else reads them)
   void carry(u16 op, Inst* i, Inst* a, Inst* b) {
-    MInst c = mP(CLRT);
+    MInst& c = putP(CLRT);
     c.flags |= MF_VOL;
-    put(c);
     two(op, i, a, b, op == ADDC);
     cb->insts.back().flags |= MF_VOL;
   }
@@ -348,9 +344,8 @@ struct Sel : ISel {
     const Vec<ArgLoc>& al = g.locs;
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) {
-        MInst s = mS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
+        MInst& s = putS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
         s.flags = MF_INARG;
-        put(s);
       }
     MInst c = mP(P_TAIL);
     Vec<u32> regs;
@@ -392,9 +387,7 @@ struct Sel : ISel {
     b.imm = test(t->args[0]);
     b.sym = t->tgt[0]->id;
     put(b);
-    MInst j = mP(P_J);
-    j.sym = t->tgt[1]->id;
-    put(j);
+    putBr(P_J, t->tgt[1]->id);
   }
 
   // the table holds the targets' offsets from its start
@@ -407,15 +400,13 @@ struct Sel : ISel {
     put(l);
     copyTo(s, i->args[0]);
     put2i(SHLI, s, 2);
-    MInst ld = mR(LDL, e, t, s);
+    MInst& ld = putR(LDL, e, t, s);
     ld.base = 1;
     ld.index = 2;
-    put(ld);
     putR(ADD, q, t, e);
-    MInst j = mP(P_JR);
+    MInst& j = putP(P_JR);
     j.nu = 1;
     j.r[0] = q;
-    put(j);
   }
 
   bool dot(Inst* x) { return x->op == ::Op::VDot && x->id < dotQ.n && dotQ[x->id]; }
@@ -458,10 +449,9 @@ struct Sel : ISel {
       u32 ra = reg(a), ry = reg(y);
       copyTo(v(i), c);
       putMov(D0, ra, true);
-      MInst m = mR(FMAC, v(i), v(i), D0);
+      MInst& m = putR(FMAC, v(i), v(i), D0);
       m.nu = 3;
       m.r[3] = ry;
-      put(m);
       break;
     }
     case ::Op::FNeg:
@@ -552,9 +542,8 @@ struct Sel : ISel {
       if (argDone[i->id])
         break;
       const ArgLoc& l = paramLoc(i);
-      MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
+      MInst& m = putI(stackOp(i->ty, true), v(i), SP, l.off);
       m.flags = MF_INARG;
-      put(m);
       break;
     }
     case ::Op::CallRes: break;  // copied at the call
@@ -679,9 +668,7 @@ struct Sel : ISel {
       bool f = isFloatTy(i->ty);
       u32 rx = reg(b), ry = reg(i->args[2]);
       u32 s = test(a);
-      MInst m = mR(f ? FSEL : SEL, v(i), rx, ry);
-      m.imm = s | (i->ty == IT_F64 ? 2 : 0);
-      put(m);
+      putRI(f ? FSEL : SEL, v(i), rx, ry, s | (i->ty == IT_F64 ? 2 : 0));
       break;
     }
     case ::Op::SExt:
@@ -747,9 +734,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -775,12 +760,9 @@ struct Sel : ISel {
 
   // the register parameters copied at once, before any instruction that
   // may take the spill scratch registers
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= argBit(l);
-    put(e);
+    stdEntry(P_ENTRY);
     argDone.resize(f.nextId);
     dotQ.resize(f.nextId);
     dotQ.fill(0);

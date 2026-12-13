@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "opt.h"
 
+Opt::Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+Opt::~Opt() = default;
+
 void Opt::kill(Inst* i) {
   if (simpActive) {
     SmallVec<Inst*, 2> oldArgs;

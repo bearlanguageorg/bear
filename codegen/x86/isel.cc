@@ -1867,7 +1867,7 @@ struct Sel : ISel {
         k.nu = 1;
         k.r[0] = reg(x->args[1]);
         put(k);
-        put(mP(KORTESTQ));
+        putP(KORTESTQ);
         return CE;
       }
       bool nx = x->op == ::Op::Not;

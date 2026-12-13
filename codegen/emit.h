@@ -41,8 +41,8 @@ struct Emitter {
   u32 base = 0;
   bool be;
 
-  Emitter(MFunc& fn, Obj& ob, bool bigEndian = false) : f(fn), o(ob), be(bigEndian) {}
-  virtual ~Emitter() {}
+  Emitter(MFunc& fn, Obj& ob, bool bigEndian = false);
+  virtual ~Emitter();
 
   virtual bool isJump(const MInst& m) = 0;
   virtual bool isCondBr(const MInst& m) = 0;
@@ -117,5 +117,22 @@ struct CmpFold {
   virtual bool isBarrier(u16 op) = 0;
   // returns 1 if folded (kills k), -1 to stop scanning, 0 to continue
   virtual int tryFold(MBlock& mb, const Vec<u8>& kill, u32 j, u32 k, bool defsFlags) = 0;
+};
+
+struct EncPair {
+  u16 op;
+  u32 base;
+  u8 fmt;
+};
+template <u32 N>
+struct EncTable {
+  u32 base[N] = {};
+  u8 fmt[N] = {};
+  constexpr EncTable(std::initializer_list<EncPair> init) {
+    for (EncPair p : init) {
+      base[p.op] = p.base;
+      fmt[p.op] = p.fmt;
+    }
+  }
 };
 void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);

@@ -53,6 +53,10 @@ struct VecRaw {
 };
 VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) __attribute__((cold));
 VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz) __attribute__((cold));
+void smallVecGrowRaw(VecRaw* v, const void* inl, u32 c, size_t sz) __attribute__((cold));
+void smallVecPush4(VecRaw* v, const void* inl, u32 val);
+void smallVecPush8(VecRaw* v, const void* inl, u64 val);
+void smallVecPushBytes(VecRaw* v, const void* inl, const void* elem, size_t sz);
 void vecGrowRaw(VecRaw* v, u32 c, size_t sz) __attribute__((cold));
 void vecReserveRaw(VecRaw* v, u32 c, size_t sz);
 void vecPushRaw(VecRaw* v, const void* elem, size_t sz) __attribute__((cold));
@@ -66,6 +70,10 @@ void vecClearVecRaw(VecRaw* v);
 void vecResetVecRaw(VecRaw* v);
 void vecResizeVecRaw(VecRaw* v, u32 m);
 void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz);
+void vecFill1(VecRaw* v, u8 val);
+void vecFill2(VecRaw* v, u16 val);
+void vecFill4(VecRaw* v, u32 val);
+void vecFill8(VecRaw* v, u64 val);
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
 void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
 
@@ -232,8 +240,26 @@ struct Vec {
       resizeObj(m);
   }
   void fill(const T& v) {
-    for (u32 i = 0; i < n; i++)
-      p[i] = v;
+    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
+      u8 b;
+      memcpy(&b, &v, 1);
+      vecFill1(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
+      u16 b;
+      memcpy(&b, &v, 2);
+      vecFill2(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
+      u32 b;
+      memcpy(&b, &v, 4);
+      vecFill4(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
+      u64 b;
+      memcpy(&b, &v, 8);
+      vecFill8(raw(), b);
+    } else {
+      for (u32 i = 0; i < n; i++)
+        p[i] = v;
+    }
   }
   void insert(u32 i, const T& v) {
     if constexpr (std::is_trivially_copyable<T>::value) {
@@ -323,22 +349,23 @@ struct SmallVec {
     }
     n = 0;
   }
-  void grow(u32 c) {
-    VecMem m = smallVecGrow((void*)p, (const void*)inl, n, cap, c, sizeof(T));
-    p = (T*)m.p;
-    cap = m.cap;
-  }
+  void grow(u32 c) { smallVecGrowRaw(raw(), (const void*)inl, c, sizeof(T)); }
   void reserve(u32 c) {
     if (c > cap)
       grow(c);
   }
   void push(const T& v) {
-    if (n == cap) {
-      T tmp = v;
-      grow(n + 1);
-      p[n++] = tmp;
-    } else
-      p[n++] = v;
+    if constexpr (sizeof(T) == 4) {
+      u32 b;
+      memcpy(&b, &v, 4);
+      smallVecPush4(raw(), (const void*)inl, b);
+    } else if constexpr (sizeof(T) == 8) {
+      u64 b;
+      memcpy(&b, &v, 8);
+      smallVecPush8(raw(), (const void*)inl, b);
+    } else {
+      smallVecPushBytes(raw(), (const void*)inl, &v, sizeof(T));
+    }
   }
   T& add() {
     reserve(n + 1);
@@ -355,9 +382,28 @@ struct SmallVec {
       p[i] = T();
     n = m;
   }
+  VecRaw* raw() { return (VecRaw*)this; }
   void fill(const T& v) {
-    for (u32 i = 0; i < n; i++)
-      p[i] = v;
+    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
+      u8 b;
+      memcpy(&b, &v, 1);
+      vecFill1(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
+      u16 b;
+      memcpy(&b, &v, 2);
+      vecFill2(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
+      u32 b;
+      memcpy(&b, &v, 4);
+      vecFill4(raw(), b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
+      u64 b;
+      memcpy(&b, &v, 8);
+      vecFill8(raw(), b);
+    } else {
+      for (u32 i = 0; i < n; i++)
+        p[i] = v;
+    }
   }
   void insert(u32 i, const T& v) {
     T tmp = v;

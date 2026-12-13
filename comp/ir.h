@@ -470,6 +470,7 @@ struct IRFunc {
   bool sret = false;      // the result through memory, the first argument its address
   Vec<InlineSite> sites;  // Loc::site - 1
 
+  ~IRFunc();
   Inst* newInst(Op op, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {},
                 Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
   Inst* newConst(i64 v, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {});

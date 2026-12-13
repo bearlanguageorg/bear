@@ -315,105 +315,66 @@ void BFIN::finalize(MFunc& f) {
   f.frameSize = frameSize;
   f.cfaFromSP = frameSize;
 
+  Vec<u8> need;
+  if (frameSize > 0) {
+    computeFrameNeedRegs(f, SP, saved, nullptr, need);
+    for (u32 b = 0; b < f.blocks.n; b++)
+      for (const MInst& m : f.blocks[b].insts)
+        if (m.op == LC0_BR)
+          need[b] = 1;
+  }
+
   // Resolve MF_FRAME and MF_INARG offsets
   patchFrame(f, frameSize, ~(u32)(MF_FRAME | MF_INARG));
 
-  auto emitPrologue = [&](Vec<MInst>& out) {
-    i64 cfa = 0;
-    if (f.hasCalls) {
-      MInst p = mP(PUSH);
-      p.aux = 0x27;  // RETS (grp=4, reg=7)
-      cfa += 4;
-      out.push(cfiDef(p, cfa));
-      out.push(cfiSave(mP(P_CFI), DWARF_RETS, -cfa));
-    }
-    for (u32 r : saved) {
-      MInst p = mP(PUSH);
-      p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
-      cfa += 4;
-      out.push(cfiDef(p, cfa));
-      out.push(cfiSave(mP(P_CFI), r, -cfa));
-    }
-    if (localSize > 0) {
-      MInst a = mP(SPADD);
-      a.imm = -localSize;
-      cfa += localSize;
-      a = cfiDef(a, cfa);
-      out.push(a);
-    }
-  };
+  if (!frameSize)
+    return;
 
-  auto emitEpilogue = [&](Vec<MInst>& out, MInst ret) {
-    i64 cfa = frameSize;
-    if (localSize > 0) {
-      MInst a = mP(SPADD);
-      a.imm = localSize;
-      cfa -= localSize;
-      a = cfiDef(a, cfa);
-      out.push(a);
-    }
-    for (i32 k = (i32)saved.n - 1; k >= 0; k--) {
-      u32 r = saved[k];
-      MInst p = mP(POP);
-      p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
-      cfa -= 4;
-      p = cfiDef(p, cfa);
-      p = cfiRestore(p, r);
-      out.push(p);
-    }
-    if (f.hasCalls) {
-      MInst p = mP(POP);
-      p.aux = 0x27;  // RETS
-      cfa -= 4;
-      p = cfiDef(p, cfa);
-      p = cfiRestore(p, DWARF_RETS);
-      out.push(p);
-    }
-    out.push(ret);
-  };
+  Vec<MInst> pro, epi;
+  i64 cfa = 0;
+  if (f.hasCalls) {
+    MInst p = mP(PUSH);
+    p.aux = 0x27;  // RETS (grp=4, reg=7)
+    cfa += 4;
+    pro.push(cfiDef(p, cfa));
+    pro.push(cfiSave(mP(P_CFI), DWARF_RETS, -cfa));
+  }
+  for (u32 r : saved) {
+    MInst p = mP(PUSH);
+    p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
+    cfa += 4;
+    pro.push(cfiDef(p, cfa));
+    pro.push(cfiSave(mP(P_CFI), r, -cfa));
+  }
+  if (localSize > 0) {
+    MInst a = mP(SPADD);
+    a.imm = -localSize;
+    cfa += localSize;
+    pro.push(cfiDef(a, cfa));
+  }
 
-  // Insert prologue at entry and epilogue before every P_RET
-  Vec<MInst> pro;
-  emitPrologue(pro);
-  if (pro.n && f.blocks.n) {
-    Vec<MInst> nb;
-    for (MInst& m : pro)
-      nb.push(m);
-    for (MInst& m : f.blocks[0].insts)
-      nb.push(m);
-    f.blocks[0].insts.clear();
-    for (MInst& m : nb)
-      f.blocks[0].insts.push(m);
+  cfa = frameSize;
+  if (localSize > 0) {
+    MInst a = mP(SPADD);
+    a.imm = localSize;
+    cfa -= localSize;
+    epi.push(cfiDef(a, cfa));
   }
-  for (MBlock& b : f.blocks) {
-    bool hasRet = false;
-    for (MInst& m : b.insts)
-      if (m.op == P_RET)
-        hasRet = true;
-    if (!hasRet)
-      continue;
-    Vec<MInst> nb;
-    for (MInst& m : b.insts) {
-      if (m.op == P_RET) {
-        if (frameSize > 0) {
-          MInst rem = mP(P_CFI);
-          rem.cfi = CFI_REMEMBER;
-          nb.push(rem);
-        }
-        emitEpilogue(nb, m);
-        if (frameSize > 0) {
-          MInst res = mP(P_CFI);
-          res.cfi = CFI_RESTATE;
-          nb.push(res);
-        }
-      } else {
-        nb.push(m);
-      }
-    }
-    b.insts.clear();
-    for (MInst& m : nb)
-      b.insts.push(m);
+  for (i32 k = (i32)saved.n - 1; k >= 0; k--) {
+    u32 r = saved[k];
+    MInst p = mP(POP);
+    p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
+    cfa -= 4;
+    epi.push(cfiRestore(cfiDef(p, cfa), r));
   }
+  if (f.hasCalls) {
+    MInst p = mP(POP);
+    p.aux = 0x27;  // RETS
+    cfa -= 4;
+    epi.push(cfiRestore(cfiDef(p, cfa), DWARF_RETS));
+  }
+
+  insertFrame(f, pro, epi, P_RET, (u16)~0u, need);
 }
 
 namespace {

@@ -5,6 +5,9 @@
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
+Emitter::Emitter(MFunc& fn, Obj& ob, bool bigEndian) : f(fn), o(ob), be(bigEndian) {}
+Emitter::~Emitter() = default;
+
 bool Target::enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll) {
   bool all = allowAll && name == "all", hit = false;
   for (u32 i = 0; i < n; i++)

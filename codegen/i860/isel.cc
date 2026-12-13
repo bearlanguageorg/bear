@@ -37,9 +37,8 @@ struct Sel : ISel {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
   void li(u32 d, i64 v) {
-    MInst m = mI(LI, d, 0, (i32)v);
+    MInst& m = putI(LI, d, 0, (i32)v);
     m.nu = 0;
-    put(m);
   }
   u32 word(u32 v) {
     if (!v)
@@ -75,10 +74,9 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      MInst m = mI(ADDI, t, SP, 0);
+      MInst& m = putI(ADDI, t, SP, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     case ::Op::Global:
@@ -86,11 +84,10 @@ struct Sel : ISel {
       if (u32 s = dataReg(i))
         return s;
       u32 t = newV();
-      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
+      MInst& m = putP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
-      put(m);
       dataDef(i, t);
       return t;
     }
@@ -185,9 +182,7 @@ struct Sel : ISel {
     }
     m.sym = t->tgt[0]->id;
     put(m);
-    MInst j = mP(P_J);
-    j.sym = t->tgt[1]->id;
-    put(j);
+    putBr(P_J, t->tgt[1]->id);
   }
   void setcc(Inst* i) {
     MInst m = mP(SETCC);
@@ -324,9 +319,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putMov(R16 + k - 1, av[k], false);
     putMov(R28, av[0], false);
-    MInst c = mP(SYSCALL);
+    MInst& c = putP(SYSCALL);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putMov(v(i), R16, false);
   }
@@ -341,10 +335,9 @@ struct Sel : ISel {
     putI(SHLI, s, reg(i->args[0]), 2);
     putR(LDLX, e, t, s);
     putR(ADDU, q, t, e);
-    MInst j = mP(P_JR);
+    MInst& j = putP(P_JR);
     j.nu = 1;
     j.r[0] = q;
-    put(j);
   }
 
   // --- integer multiplication in the FP multiplier: fmlow.dd gives the low
@@ -413,9 +406,7 @@ struct Sel : ISel {
     case ::Op::FMul: {
       static const u16 ops[] = {FADD, FSUB, FMUL};
       u32 ra = reg(a), rb = reg(b);
-      MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
-      m.imm = single;
-      put(m);
+      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, single);
       break;
     }
     case ::Op::FNeg: putI(FNEG, v(i), reg(a), single); break;
@@ -498,9 +489,7 @@ struct Sel : ISel {
       u32 x = reg(a);
       if (fl) {
         putI(VSPLATF, v(i), x, 0);
-        MInst hi = mR(VSPLATF, v(i), x, v(i));
-        hi.imm = 1;
-        put(hi);
+        putRI(VSPLATF, v(i), x, v(i), 1);
         break;
       }
       if (i->ty == IT_V16) {
@@ -521,9 +510,8 @@ struct Sel : ISel {
       return;
     }
     if (prime && i == i->bb->term()) {
-      MInst m = mR(BLAP, cnt, step, cnt);
+      MInst& m = putR(BLAP, cnt, step, cnt);
       m.flags |= MF_SIDE;
-      put(m);
       prime = false;
     }
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -539,9 +527,8 @@ struct Sel : ISel {
         putMov(v(i), argReg(l), i->ty == IT_F32);
         break;
       }
-      MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
+      MInst& m = putI(stackOp(i->ty, true), v(i), SP, l.off);
       m.flags = MF_INARG;
-      put(m);
       break;
     }
     case ::Op::CallRes: putMov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32); break;
@@ -687,9 +674,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -706,13 +691,10 @@ struct Sel : ISel {
       prime = true;
       break;
     case ::Op::CountBr: {
-      MInst m = mR(BLA, cnt, step, cnt);
+      MInst& m = putR(BLA, cnt, step, cnt);
       m.sym = i->tgt[0]->id;
       m.flags |= MF_SIDE;
-      put(m);
-      MInst j = mP(P_J);
-      j.sym = i->tgt[1]->id;
-      put(j);
+      putBr(P_J, i->tgt[1]->id);
       break;
     }
     case ::Op::Ret: stdRet(i, P_RET); break;

@@ -7,7 +7,6 @@
 #include "codegen/dwarf.h"
 #include "codegen/x86/x86.h"
 #include <sys/stat.h>
-#include <vector>
 
 namespace {
 
@@ -355,60 +354,66 @@ void putDylibCmd(Vec<u8>& b, u32 cmd, const char* name, u32 curVer, u32 compatVe
 
 // Prefix trie for LC_DYLD_EXPORTS_TRIE (sorted exports)
 struct ExportSym {
-  std::string name;
+  u32 nameOff, nameLen;
   u64 off;
 };
 
+struct TrieEdge {
+  u32 off, len, child;
+};
+
 struct TrieNode {
+  static constexpr bool relocatable = true;
   bool terminal = false;
   u64 off = 0;
-  std::vector<std::pair<std::string, u32>> edges;  // label -> child index
+  Vec<TrieEdge> edges;
   u32 fileOff = 0;
 };
 
-void buildExportsTrie(Vec<u8>& out, const std::vector<ExportSym>& syms) {
-  if (syms.empty()) {
+void buildExportsTrie(Vec<u8>& out, const Vec<u8>& names, const Vec<ExportSym>& syms) {
+  if (!syms.n) {
     for (int i = 0; i < 8; i++)
       out.push((u8)0);
     return;
   }
-  std::vector<TrieNode> nodes(1);
+  Vec<TrieNode> nodes;
+  nodes.add();
   for (const ExportSym& s : syms) {
-    u32 cur = 0;
-    std::string rem = s.name;
-    while (!rem.empty()) {
+    u32 cur = 0, remOff = s.nameOff, remLen = s.nameLen;
+    while (remLen) {
       bool matched = false;
-      for (size_t ei = 0; ei < nodes[cur].edges.size(); ei++) {
-        const std::string& lbl = nodes[cur].edges[ei].first;
-        size_t p = 0;
-        while (p < lbl.size() && p < rem.size() && lbl[p] == rem[p])
+      for (u32 ei = 0; ei < nodes[cur].edges.n; ei++) {
+        TrieEdge orig = nodes[cur].edges[ei];
+        u32 p = 0;
+        while (p < orig.len && p < remLen && names[orig.off + p] == names[remOff + p])
           p++;
         if (p == 0)
           continue;
-        if (p == lbl.size()) {
-          cur = nodes[cur].edges[ei].second;
-          rem = rem.substr(p);
+        if (p == orig.len) {
+          cur = orig.child;
+          remOff += p;
+          remLen -= p;
           matched = true;
           break;
         }
         // split edge at p
-        u32 mid = (u32)nodes.size();
-        nodes.push_back(TrieNode{});
-        auto& e = nodes[cur].edges[ei];
-        nodes[mid].edges.push_back({e.first.substr(p), e.second});
-        e.first = e.first.substr(0, p);
-        e.second = mid;
+        u32 mid = nodes.n;
+        nodes.add();
+        nodes[mid].edges.push(TrieEdge{orig.off + p, orig.len - p, orig.child});
+        nodes[cur].edges[ei].len = p;
+        nodes[cur].edges[ei].child = mid;
         cur = mid;
-        rem = rem.substr(p);
+        remOff += p;
+        remLen -= p;
         matched = true;
         break;
       }
       if (!matched) {
-        u32 nxt = (u32)nodes.size();
-        nodes.push_back(TrieNode{});
-        nodes[cur].edges.push_back({rem, nxt});
+        u32 nxt = nodes.n;
+        nodes.add();
+        nodes[cur].edges.push(TrieEdge{remOff, remLen, nxt});
         cur = nxt;
-        rem.clear();
+        remLen = 0;
       }
     }
     nodes[cur].terminal = true;
@@ -419,7 +424,7 @@ void buildExportsTrie(Vec<u8>& out, const std::vector<ExportSym>& syms) {
   for (int iter = 0; iter < 16; iter++) {
     bool changed = false;
     buf.clear();
-    for (u32 i = 0; i < nodes.size(); i++) {
+    for (u32 i = 0; i < nodes.n; i++) {
       if (nodes[i].fileOff != buf.n) {
         nodes[i].fileOff = buf.n;
         changed = true;
@@ -433,10 +438,11 @@ void buildExportsTrie(Vec<u8>& out, const std::vector<ExportSym>& syms) {
       } else {
         buf.push((u8)0);
       }
-      buf.push((u8)nodes[i].edges.size());
-      for (const auto& e : nodes[i].edges) {
-        appendBytes(buf, (const u8*)e.first.c_str(), (u32)e.first.size() + 1);
-        putUleb(buf, nodes[e.second].fileOff);
+      buf.push((u8)nodes[i].edges.n);
+      for (const TrieEdge& e : nodes[i].edges) {
+        appendBytes(buf, names.p + e.off, e.len);
+        buf.push((u8)0);
+        putUleb(buf, nodes[e.child].fileOff);
       }
     }
     if (!changed)
@@ -462,10 +468,11 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   msort(fixes, [](const Fix& a, const Fix& b) { return a.segOff < b.segOff; });
 
   const u32 page = 0x4000;
-  std::vector<u16> pageStarts;
+  Vec<u16> pageStarts;
   if (fixes.n) {
     u32 maxPage = (u32)(fixes.back().segOff / page);
-    pageStarts.assign(maxPage + 1, 0xffff);
+    pageStarts.resize(maxPage + 1);
+    pageStarts.fill((u16)0xffff);
     for (u32 i = 0; i < fixes.n; i++) {
       u32 pg = (u32)(fixes[i].segOff / page);
       u32 inPg = (u32)(fixes[i].segOff % page);
@@ -487,7 +494,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   u32 startsOff = 32;
   u32 segHeaderSz = (u32)alignUp(4 + segCount * 4, 4);
   u32 segInfoOff = !fixes.n ? 0 : segHeaderSz;
-  u32 segInfoSz = !fixes.n ? 0 : (u32)alignUp(22 + pageStarts.size() * 2, 4);
+  u32 segInfoSz = !fixes.n ? 0 : (u32)alignUp(22 + pageStarts.n * 2, 4);
   u32 importsOff = (u32)alignUp(startsOff + segHeaderSz + segInfoSz, 4);
   u32 symbolsOff = importsOff;
 
@@ -512,7 +519,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
     put16le(out, 6);  // DYLD_CHAINED_PTR_64_OFFSET
     put64le(out, L.relroVA - base);
     put32le(out, 0);  // max_valid_pointer
-    put16le(out, (u16)pageStarts.size());
+    put16le(out, (u16)pageStarts.n);
     for (u16 ps : pageStarts)
       put16le(out, ps);
     while (out.n % 4)
@@ -715,16 +722,21 @@ bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isEx
   else
     buildChainedFixups(fixups, dataBuf, o, L, base, segCount, dataSegIdx);
 
-  std::vector<ExportSym> expSyms;
+  Vec<u8> expNames;
+  Vec<ExportSym> expSyms;
   if (!isExec) {
     for (u32 i = 0; i < o.funcs.n; i++)
-      if (o.funcs[i].emitted && !o.funcs[i].local)
-        expSyms.push_back({mName(T, S(o.funcs[i].name)), L.textVA + o.funcs[i].off - base});
+      if (o.funcs[i].emitted && !o.funcs[i].local) {
+        u32 o0 = addMName(expNames, T, S(o.funcs[i].name));
+        expSyms.push(ExportSym{o0, expNames.n - 1 - o0, L.textVA + o.funcs[i].off - base});
+      }
     for (u32 i = 0; i < o.dataSec.n; i++)
-      if (o.dataExport[i] && o.dataName[i] && o.dataSec[i] != Global::NONE)
-        expSyms.push_back({mName(T, S(o.dataName[i])), sectAddr(L, o.dataSec[i]) + o.dataOff[i] - base});
+      if (o.dataExport[i] && o.dataName[i] && o.dataSec[i] != Global::NONE) {
+        u32 o0 = addMName(expNames, T, S(o.dataName[i]));
+        expSyms.push(ExportSym{o0, expNames.n - 1 - o0, sectAddr(L, o.dataSec[i]) + o.dataOff[i] - base});
+      }
   }
-  buildExportsTrie(exports, expSyms);
+  buildExportsTrie(exports, expNames, expSyms);
 
   // Build symbol table (locals first, then extdefs)
   Vec<u8> strtab;

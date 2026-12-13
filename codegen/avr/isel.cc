@@ -35,11 +35,10 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: {
       u32 t = newV();
-      MInst m = mP(i->op == ::Op::Func ? LAF : LA);
+      MInst& m = putP(i->op == ::Op::Func ? LAF : LA);
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     default: return v(i);
@@ -205,9 +204,7 @@ struct Sel : ISel {
       j.imm = CNE;
     }
     put(j);
-    MInst jj = mP(P_J);
-    jj.sym = t->tgt[1]->id;
-    put(jj);
+    putBr(P_J, t->tgt[1]->id);
   }
 
   // --- calls: avr-gcc's registers from r25 down, the stack arguments at
@@ -322,9 +319,7 @@ struct Sel : ISel {
     case ::Op::Call:
     case ::Op::CallInd: call(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;

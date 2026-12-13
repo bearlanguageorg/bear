@@ -46,7 +46,8 @@ struct Opt : OptEpochs {
   IRModule& M;
   IRFunc* f;
 
-  Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
+  Opt(IRModule& m, IRFunc* fn);
+  ~Opt();
   void resetEpochs() { static_cast<OptEpochs&>(*this) = {}; }
   // -Os and -O1: no transformations that copy code
   bool lean() const { return M.size || M.level < 2; }

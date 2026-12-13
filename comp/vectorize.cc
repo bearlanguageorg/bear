@@ -119,7 +119,7 @@ struct VecBase {
   static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
                                            : sz == 4   ? 2
                                                        : 3; }
-  static void edge(Block* a, Block* b) {
+  [[gnu::noinline]] static void edge(Block* a, Block* b) {
     a->succs.push(b);
     b->preds.push(a);
   }
@@ -131,7 +131,7 @@ struct VecBase {
   virtual bool fitsVal(Inst* x, u32 bits, bool sign) { return fitsBits(x, bits, sign); }
 
   // whether word x is known to fit in b bits (signed or unsigned)
-  static bool fitsBits(Inst* x, u32 b, bool sign) {
+  [[gnu::noinline]] static bool fitsBits(Inst* x, u32 b, bool sign) {
     if (b >= 64)
       return true;
     if (x->op == Op::Const)
@@ -194,13 +194,13 @@ struct VecBase {
     edge(a, t);
     edge(a, e);
   }
-  Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, lg(sz))); }
-  Inst* splatKAt(Block* b, Inst*& s, i64 v) {
+  [[gnu::noinline]] Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, lg(sz))); }
+  [[gnu::noinline]] Inst* splatKAt(Block* b, Inst*& s, i64 v) {
     if (!s)
       s = make(b, Op::VSplat, lane, k(b, v));
     return s;
   }
-  Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : make(b, Op::Not, lane, m); }
+  [[gnu::noinline]] Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : make(b, Op::Not, lane, m); }
   // integer compare as a lane mask (Eq/Ne/LtS/LeS/LtU/LeU); unsigned without
   // VC_LTU flips the sign bits unless both operands fit below them
   [[gnu::noinline]] Inst* emitIntCmpMask(Block* b, Block* hoistB, Inst* x, bool hoistXor) {

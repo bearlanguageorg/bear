@@ -4,6 +4,9 @@
 #include "codegen/frame.h"
 #include "codegen/target.h"
 
+Target::Target() = default;
+Target::~Target() = default;
+
 template <class T>
 static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
   if ((size_t)v.cap * sizeof(T) > maxBytes)

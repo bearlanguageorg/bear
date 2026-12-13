@@ -513,12 +513,11 @@ struct Sel : ISel {
     }
     if (folded[c->id] && (c->op == ::Op::Or || c->op == ::Op::And) && parTree(c, c->op, c->bb)) {
       bool isAnd = c->op == ::Op::And;
-      MInst init = mP(CMP);
+      MInst& init = putP(CMP);
       init.nu = 2;
       init.r[0] = R0;
       init.r[1] = R0;
       init.aux = CMP_EQ | (isAnd ? 0u : (u32)CMP_NOT);
-      put(init);
       emitParTree(c, c->op, isAnd ? CMP_PAR_AND : CMP_PAR_OR, isAnd);
       return;
     }
@@ -570,14 +569,11 @@ struct Sel : ISel {
 
   void branch(Inst* t) {
     cond(t->args[0]);
-    MInst b = mP(BRC);
+    MInst& b = putP(BRC);
     b.imm = 6;
     b.sym = t->tgt[0]->id;
     b.aux = t->aux;
-    put(b);
-    MInst j = mP(P_J);
-    j.sym = t->tgt[1]->id;
-    put(j);
+    putBr(P_J, t->tgt[1]->id);
   }
 
   // the table holds the targets' offsets from its start
@@ -588,16 +584,13 @@ struct Sel : ISel {
     l.r[0] = t;
     l.sym = table(i->bb);
     put(l);
-    MInst s = mR(SHLADD, e, reg(i->args[0]), t);
-    s.imm = 2;
-    put(s);
+    putRI(SHLADD, e, reg(i->args[0]), t, 2);
     putI(LD4, x, e, 0);
     putI(EXTR, x, x, 32 << 8);
     putR(ADD, q, t, x);
-    MInst j = mP(P_JR);
+    MInst& j = putP(P_JR);
     j.nu = 1;
     j.r[0] = q;
-    put(j);
   }
 
   void syscall(Inst* i) {
@@ -607,9 +600,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putMov(OUT0 + k - 1, av[k]);
     putMov(R15, av[0]);
-    MInst c = mP(SYSCALL);
+    MInst& c = putP(SYSCALL);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putMov(v(i), R8);
   }
@@ -678,9 +670,7 @@ struct Sel : ISel {
       u32 rb = reg(b);
       if (!u16)
         putI(EXTRU, bh, rb, 16 | 16 << 8);
-      MInst m = mR(DEP, bb, rb, rb);
-      m.imm = 16 | 16 << 8;
-      put(m);
+      putRI(DEP, bb, rb, rb, 16 | 16 << 8);
     }
     u32 hi = newV(), lo = newV(), sh = newV();
     putR(PMPYU16, hi, ra, bb);
@@ -838,9 +828,7 @@ struct Sel : ISel {
         putMov(v(i), ra);
         return;
       }
-      MInst m = mR(SHRP, v(i), ra, ra);
-      m.imm = s;
-      put(m);
+      putRI(SHRP, v(i), ra, ra, s);
       return;
     }
     // x << s | x >> (64 - s): a count of 64 shifts all bits out
@@ -894,11 +882,8 @@ struct Sel : ISel {
           putI(DEPZ, w, ra, 32 | 32 << 8);
           if (fitsU32(a))
             putR(OR, d, w, ra);
-          else {
-            MInst m = mR(SHRP, d, ra, w);
-            m.imm = 32;
-            put(m);
-          }
+          else
+            putRI(SHRP, d, ra, w, 32);
           remember(4, ra, 0, d);
         }
       }
@@ -915,9 +900,7 @@ struct Sel : ISel {
     // the word doubled by dep.z and shrp, shifted by the count
     u32 w = newV(), t = newV();
     putI(DEPZ, w, ra, 32 | 32 << 8);
-    MInst m = mR(SHRP, t, ra, w);
-    m.imm = 32;
-    put(m);
+    putRI(SHRP, t, ra, w, 32);
     u32 c = newV(), u = newV();
     putI(ANDI, c, reg(b), 31);
     if (!right) {
@@ -1082,14 +1065,10 @@ struct Sel : ISel {
       u32 lb = laneBytes(i->ty), sz = i->size, part = (u32)i->imm, src = reg(a);
       auto unp = [&](u32 dst, u32 hi, u32 uk, u32 s) {
         if (!i->sign) {
-          MInst u = mR(hi ? UNPACKH : UNPACKL, dst, R0, s);
-          u.imm = uk;
-          put(u);
+          putRI(hi ? UNPACKH : UNPACKL, dst, R0, s, uk);
         } else {
           u32 u2 = newV();
-          MInst u = mR(hi ? UNPACKH : UNPACKL, u2, s, R0);
-          u.imm = uk;
-          put(u);
+          putRI(hi ? UNPACKH : UNPACKL, u2, s, R0, uk);
           putI(PSHRI, dst, u2, (8 << uk) | (uk + 1) << 8);
         }
       };
@@ -1100,20 +1079,12 @@ struct Sel : ISel {
       } else {
         u32 t1 = newV();
         if (!i->sign) {
-          MInst u1 = mR((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, R0, src);
-          u1.imm = 0;
-          put(u1);
-          MInst u2 = mR(part & 1 ? UNPACKH : UNPACKL, v(i), R0, t1);
-          u2.imm = 1;
-          put(u2);
+          putRI((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, R0, src, 0);
+          putRI(part & 1 ? UNPACKH : UNPACKL, v(i), R0, t1, 1);
         } else {
           u32 t2 = newV();
-          MInst u1 = mR((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, src, R0);
-          u1.imm = 0;
-          put(u1);
-          MInst u2 = mR(part & 1 ? UNPACKH : UNPACKL, t2, t1, R0);
-          u2.imm = 1;
-          put(u2);
+          putRI((part >> 1) & 1 ? UNPACKH : UNPACKL, t1, src, R0, 0);
+          putRI(part & 1 ? UNPACKH : UNPACKL, t2, t1, R0, 1);
           putI(PSHRI, v(i), t2, 24 | 2 << 8);
         }
       }
@@ -1129,45 +1100,29 @@ struct Sel : ISel {
         put(m);
         if (sz == 1 && lb == 2) {
           if (!i->sign) {
-            MInst u = mR(UNPACKL, v(i), R0, t);
-            u.imm = 0;
-            put(u);
+            putRI(UNPACKL, v(i), R0, t, 0);
           } else {
             u32 u2 = newV();
-            MInst u = mR(UNPACKL, u2, t, R0);
-            u.imm = 0;
-            put(u);
+            putRI(UNPACKL, u2, t, R0, 0);
             putI(PSHRI, v(i), u2, 8 | 1 << 8);
           }
         } else if (sz == 2 && lb == 4) {
           if (!i->sign) {
-            MInst u = mR(UNPACKL, v(i), R0, t);
-            u.imm = 1;
-            put(u);
+            putRI(UNPACKL, v(i), R0, t, 1);
           } else {
             u32 u2 = newV();
-            MInst u = mR(UNPACKL, u2, t, R0);
-            u.imm = 1;
-            put(u);
+            putRI(UNPACKL, u2, t, R0, 1);
             putI(PSHRI, v(i), u2, 16 | 2 << 8);
           }
         } else {
           u32 t1 = newV();
           if (!i->sign) {
-            MInst u1 = mR(UNPACKL, t1, R0, t);
-            u1.imm = 0;
-            put(u1);
-            MInst u2 = mR(UNPACKL, v(i), R0, t1);
-            u2.imm = 1;
-            put(u2);
+            putRI(UNPACKL, t1, R0, t, 0);
+            putRI(UNPACKL, v(i), R0, t1, 1);
           } else {
             u32 t2 = newV();
-            MInst u1 = mR(UNPACKL, t1, t, R0);
-            u1.imm = 0;
-            put(u1);
-            MInst u2 = mR(UNPACKL, t2, t1, R0);
-            u2.imm = 1;
-            put(u2);
+            putRI(UNPACKL, t1, t, R0, 0);
+            putRI(UNPACKL, t2, t1, R0, 1);
             putI(PSHRI, v(i), t2, 24 | 2 << 8);
           }
         }
@@ -1187,12 +1142,8 @@ struct Sel : ISel {
         if (laneBytes(b->ty) == 4) {
           u32 v1 = reg(lo->args[1]), v2 = reg(b);
           u32 u1 = newV(), u2 = newV(), c = newV(), mask = newV(), cm = newV(), p = newV();
-          MInst mh = mR(UNPACKH, u1, v2, v1);
-          mh.imm = 2;
-          put(mh);
-          MInst ml = mR(UNPACKL, u2, v2, v1);
-          ml.imm = 2;
-          put(ml);
+          putRI(UNPACKH, u1, v2, v1, 2);
+          putRI(UNPACKL, u2, v2, v1, 2);
           putR(MIX2R, c, u1, u2);
           li(mask, 0x00ff00ff00ff00ffll);
           putR(AND, cm, c, mask);
@@ -1282,30 +1233,24 @@ struct Sel : ISel {
       putR(PMPYU16, hi, ra, rb);
       putR(PMPY2, cr, ra, bs);
       putI(PSHRUI, cd, cr, 16 | 2 << 8);
-      MInst m1 = mR(PADD, s, hi, cr);
-      m1.imm = 1;
-      put(m1);
-      MInst m2 = mR(PADD, t, s, cd);
-      m2.imm = 1;
-      put(m2);
+      putRI(PADD, s, hi, cr, 1);
+      putRI(PADD, t, s, cd, 1);
       putR(MIX2R, v(i), t, lo);
       break;
     }
     case ::Op::FAdd:
     case ::Op::FSub: {
       u32 ra = reg(a), rb = reg(b), o = fpOnes();
-      MInst m = mR(i->op == ::Op::FAdd ? FPMA : FPMS, v(i), ra, o);
+      MInst& m = putR(i->op == ::Op::FAdd ? FPMA : FPMS, v(i), ra, o);
       m.nu = 3;
       m.r[3] = rb;
-      put(m);
       break;
     }
     case ::Op::FMul: {
       u32 ra = reg(a), rb = reg(b);
-      MInst m = mR(FPMA, v(i), ra, rb);
+      MInst& m = putR(FPMA, v(i), ra, rb);
       m.nu = 3;
       m.r[3] = F0;
-      put(m);
       break;
     }
     default: fatal("internal: no IA-64 form of vector '%s'", opName(i->op));
@@ -1331,9 +1276,7 @@ struct Sel : ISel {
         putI(EXTRU, t, s, r->off | r->width << 8);
         s = t;
       }
-      MInst m = mR(DEP, v(i), s, reg(r->x));
-      m.imm = r->lsb | r->width << 8;
-      put(m);
+      putRI(DEP, v(i), s, reg(r->x), r->lsb | r->width << 8);
       return;
     }
     switch (i->op) {
@@ -1347,9 +1290,8 @@ struct Sel : ISel {
         putMov(v(i), argReg(l, false));
         break;
       }
-      MInst m = mI(stackOp(i->ty, true), v(i), SP, 16 + l.off);
+      MInst& m = putI(stackOp(i->ty, true), v(i), SP, 16 + l.off);
       m.flags = MF_INARG;
-      put(m);
       break;
     }
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
@@ -1398,9 +1340,7 @@ struct Sel : ISel {
         Inst *x = k ? b : a, *y = k ? a : b;
         if (x->op == ::Op::Shl && isC(x->args[1]) && x->args[1]->imm >= 1 && x->args[1]->imm <= 4 && realUsers(x) == 1 && x->bb == i->bb) {
           u32 rx = reg(x->args[0]), ry = reg(y);
-          MInst m = mR(SHLADD, v(i), rx, ry);
-          m.imm = x->args[1]->imm;
-          put(m);
+          putRI(SHLADD, v(i), rx, ry, x->args[1]->imm);
           return;
         }
       }
@@ -1469,9 +1409,7 @@ struct Sel : ISel {
         }
         // by 1-4 on the six A-units (shladd with r0) instead of the two I-units
         if (s <= 4) {
-          MInst m = mR(SHLADD, v(i), reg(a), R0);
-          m.imm = s;
-          put(m);
+          putRI(SHLADD, v(i), reg(a), R0, s);
           break;
         }
         putI(DEPZ, v(i), reg(a), s | (64 - s) << 8);
@@ -1539,9 +1477,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -1554,12 +1490,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CountBr: {
-      MInst c = mP(CLOOP);
-      c.sym = i->tgt[0]->id;
-      put(c);
-      MInst j = mP(P_J);
-      j.sym = i->tgt[1]->id;
-      put(j);
+      putBr(CLOOP, i->tgt[0]->id);
+      putBr(P_J, i->tgt[1]->id);
       break;
     }
     case ::Op::Ret: stdRet(i, P_RET); break;

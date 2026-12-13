@@ -69,10 +69,10 @@ enum { DT_MIPS_RLD_VERSION = 0x70000001,
 struct Out {
   Vec<u8> b;
   bool be, is64;
-  void u8_(u64 v) { b.push((u8)v); }
-  void u16_(u64 v) { putN(b, v, 2, be); }
-  void u32_(u64 v) { putN(b, v, 4, be); }
-  void word(u64 v) { putN(b, v, is64 ? 8 : 4, be); }
+  RIVR_NOINLINE void u8_(u64 v) { b.push((u8)v); }
+  RIVR_NOINLINE void u16_(u64 v) { putN(b, v, 2, be); }
+  RIVR_NOINLINE void u32_(u64 v) { putN(b, v, 4, be); }
+  RIVR_NOINLINE void word(u64 v) { putN(b, v, is64 ? 8 : 4, be); }
 };
 
 u32 addStr(Vec<u8>& tab, const char* s) {

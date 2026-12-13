@@ -3,6 +3,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/isel.h"
 
+ISel::ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) { folded.resize(fn.nextId); }
+ISel::~ISel() = default;
+
+bool ISel::flagsHold(Inst* c, u8& cc) {
+  if (!c || flagsCond != c)
+    return false;
+  if (flagsIdx < cb->insts.n && cb->insts[flagsIdx].nd)
+    cb->insts[flagsIdx].flags |= MF_VOL;  // kept for its flags
+  cc = flagsCc;
+  return true;
+}
+
+void ISel::flagsSet(Inst* c, u8 cc) {
+  if (!tgt || !tgt->flagsRes())
+    return;
+  flagsCond = c;
+  flagsCc = cc;
+  flagsIdx = cb->insts.n ? cb->insts.n - 1 : ~0u;
+}
+
 MInst mP(u16 op) {
   MInst m;
   m.op = op;
@@ -108,6 +128,18 @@ MInst& ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
   return put(m);
 }
 
+MInst& ISel::putIA(u16 op, u32 d, u32 a, i64 imm, u32 aux) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  m.aux = aux;
+  return put(m);
+}
+
 MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;
   m.op = op;
@@ -116,6 +148,30 @@ MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) {
   m.r[0] = d;
   m.r[1] = a;
   m.r[2] = b;
+  return put(m);
+}
+
+MInst& ISel::putRA(u16 op, u32 d, u32 a, u32 b, u32 aux) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  m.aux = aux;
+  return put(m);
+}
+
+MInst& ISel::putRI(u16 op, u32 d, u32 a, u32 b, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  m.imm = imm;
   return put(m);
 }
 

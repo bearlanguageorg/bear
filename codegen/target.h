@@ -77,7 +77,8 @@ struct Target : TargetCost, ObjTarget {
   const char* argsFn = nullptr;
   // --- register file and codegen hooks ---
   RegInfo ri;
-  virtual ~Target() {}
+  Target();
+  virtual ~Target();
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }

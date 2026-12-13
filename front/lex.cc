@@ -106,6 +106,7 @@ static int digitVal(char c) {
   return -1;
 }
 
+namespace {
 struct Lexer {
   u32 fid;
   const char* s;
@@ -533,6 +534,7 @@ struct Lexer {
     }
   }
 };
+}  // namespace
 
 void lexFile(u32 file, Vec<Token>& out) {
   Lexer L;

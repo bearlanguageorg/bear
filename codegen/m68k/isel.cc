@@ -185,11 +185,10 @@ struct Sel : ISel {
     case ::Op::Global:
     case ::Op::Func: {
       u32 t = newV(RC_ADDR);
-      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
+      MInst& m = putP(i->op == ::Op::Func ? P_LAF : P_LA);
       m.nd = 1;
       m.r[0] = t;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     default: return v(i);
@@ -603,9 +602,7 @@ struct Sel : ISel {
       j.imm = CNE;
     }
     put(j);
-    MInst jj = mP(P_J);
-    jj.sym = t->tgt[1]->id;
-    put(jj);
+    putBr(P_J, t->tgt[1]->id);
   }
 
   // --- 68881: registers are extended precision; with the FPCR at double
@@ -770,32 +767,18 @@ struct Sel : ISel {
       putMov(v(i), retReg(g.rets[0]));
   }
 
+  u32 abiArgBit(const ArgLoc&) override { return B_A1; }
+  u32 abiReg(Inst* x) override { return reg(x); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
+    u16 op = isFloatTy(ty) ? (ty == IT_F32 ? FSTS : FSTD) : ST32;
+    MInst& s = putS(op, SP, val, (tail ? 4 : 0) + l.off);
+    if (tail)
+      s.flags = MF_INARG;
+  }
+  void abiMoveArg(const ArgLoc&, u32 val, u8, bool) override { putI(P_MV, A1, val); }
   bool tailOk(Inst*) override { return true; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++) {
-      const ArgLoc& l = g.locs[k];
-      if (!l.stack)
-        continue;
-      u16 op = isFloatTy(i->args[k]->ty) ? (i->args[k]->ty == IT_F32 ? FSTS : FSTD) : ST32;
-      MInst s = mSt(op, SP, av[k], 4 + l.off);
-      s.flags = MF_INARG;
-      put(s);
-    }
-    for (u32 k = 0; k < av.n; k++) {
-      if (g.locs[k].stack)
-        continue;
-      putI(P_MV, A1, av[k]);
-      c.aux |= B_A1;
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   void syscall(Inst* i) {
     Vec<u32> av;
@@ -804,9 +787,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, sysRegs[k - 1], av[k]);
     putI(P_MV, D0, av[0]);
-    MInst c = mP(TRAP);
+    MInst& c = putP(TRAP);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), D0);
   }
@@ -1015,9 +997,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -1035,11 +1015,10 @@ struct Sel : ISel {
       ld.index = 2;
       ld.shift = 2;
       put(ld);
-      MInst j = mP(JMPX);
+      MInst& j = putP(JMPX);
       j.nu = 2;
       j.r[0] = t;
       j.r[1] = e;
-      put(j);
       break;
     }
     case ::Op::Ret: {
@@ -1062,13 +1041,7 @@ struct Sel : ISel {
     }
   }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (ArgLoc& l : f.abi.locs)
-      if (!l.stack)
-        e.aux |= B_A1;
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 };
 
 }  // namespace

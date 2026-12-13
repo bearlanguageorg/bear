@@ -44,6 +44,7 @@ static u32 width(std::string_view s) {
   return w;
 }
 
+namespace {
 // the statement structure: Run tokens [a, b) (b past ';' unless tail),
 // Block '{' a, '}' b, If/Loop/Switch the header [a, b) (Loop: a label,
 // 'while', 'for (...)', 'inline for (...)' or 'defer') and the condition
@@ -856,6 +857,7 @@ struct Fmt {
     return o;
   }
 };
+}  // namespace
 
 // rivr --format [-i | -w | --check] FILE...: each file formatted to
 // stdout, rewritten, or named when its formatting differs (exit 1)

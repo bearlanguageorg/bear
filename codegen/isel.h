@@ -17,8 +17,8 @@ struct ISel {
   MBlock* cb = nullptr;
 
   // address() reads folded, also from a backend's analysis before run()
-  ISel(IRModule& m, IRFunc& fn, MFunc& out) : M(m), f(fn), mf(out) { folded.resize(fn.nextId); }
-  virtual ~ISel() {}
+  ISel(IRModule& m, IRFunc& fn, MFunc& out);
+  virtual ~ISel();
 
   // folded[] codes: 1 a condition its branch or selects compute, 2 an
   // extension its operand's 32-bit form computes (or a step its access's
@@ -50,7 +50,10 @@ struct ISel {
   MInst& put(const MInst& m);
   MInst& putP(u16 op);
   MInst& putI(u16 op, u32 d, u32 a, i64 imm = 0);
+  MInst& putIA(u16 op, u32 d, u32 a, i64 imm, u32 aux);
   MInst& putR(u16 op, u32 d, u32 a, u32 b);
+  MInst& putRA(u16 op, u32 d, u32 a, u32 b, u32 aux);
+  MInst& putRI(u16 op, u32 d, u32 a, u32 b, i64 imm);
   MInst& putS(u16 op, u32 base, u32 val, i64 imm = 0);
   MInst& putU(u16 op, u32 d, i64 imm);
   MInst& putR3(u16 op, u32 d, u32 a, u32 b, u32 c);
@@ -75,21 +78,8 @@ struct ISel {
   SchedInfo flagsSi;
   Vec<u32> flagsUses, flagsDefs;
   bool writesFlags(const MInst& m);
-  bool flagsHold(Inst* c, u8& cc) {
-    if (!c || flagsCond != c)
-      return false;
-    if (flagsIdx < cb->insts.n && cb->insts[flagsIdx].nd)
-      cb->insts[flagsIdx].flags |= MF_VOL;  // kept for its flags
-    cc = flagsCc;
-    return true;
-  }
-  void flagsSet(Inst* c, u8 cc) {
-    if (!tgt || !tgt->flagsRes())
-      return;
-    flagsCond = c;
-    flagsCc = cc;
-    flagsIdx = cb->insts.n ? cb->insts.n - 1 : ~0u;
-  }
+  bool flagsHold(Inst* c, u8& cc);
+  void flagsSet(Inst* c, u8 cc);
   // the register class of a value; vectors in RC_VEC unless the target
   // keeps them in its integer or float registers (IA-64)
   virtual u8 cls(Inst* i) { return isVecTy(i->ty) ? RC_VEC : isFloatTy(i->ty) ? RC_FP

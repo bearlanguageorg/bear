@@ -158,7 +158,7 @@ struct Ranges {
     ext.push(x);
     n = ext.n;
   }
-  void finish() {
+  [[gnu::noinline]] void finish() {
     if (n <= 1)
       return;
     if (!ext.n) {
@@ -197,7 +197,7 @@ struct Ranges {
   }
   u32 start() const { return data()[0].s; }
   u32 end() const { return data()[n - 1].e; }
-  bool covers(u32 p) const {
+  [[gnu::noinline]] bool covers(u32 p) const {
     const Range* rp = data();
     u32 lo = 0, hi = n;
     while (lo < hi) {
@@ -2796,6 +2796,7 @@ static i32 spillStoreReg(Target& T, const MInst& m) {
 // by register: the spill slot whose value it holds, -1 none; within a block,
 // from spill loads and stores until the register or the slot is written again
 // or a call clobbers (spill slots are not addressed otherwise)
+namespace {
 struct Holds {
   const MFunc& f;
   Target& T;
@@ -2803,28 +2804,28 @@ struct Holds {
   Vec<u32>& uses;
   Vec<u32>& defs;
   Holds(const MFunc& fn, Target& t) : f(fn), T(t), uses(rsc.us), defs(rsc.ds) {}
-  void reset() {
+  RIVR_NOINLINE void reset() {
     for (u32 r = 0; r < NPHYS; r++)
       slot[r] = -1;
   }
-  void clobberCall() {
+  RIVR_NOINLINE void clobberCall() {
     for (u32 r = 0; r < NPHYS; r++)
       if (slot[r] >= 0 && (!T.ri.calleeSaved.has(r) || T.ri.vecClobbered.has(r)))
         forget(r);
   }
-  void forget(u32 r) {
+  RIVR_NOINLINE void forget(u32 r) {
     slot[r] = -1;
     for (u32 a : T.ri.alias[r])
       slot[a] = -1;
   }
-  void written(i32 s) {
+  RIVR_NOINLINE void written(i32 s) {
     for (u32 r = 0; r < NPHYS; r++)
       if (slot[r] == s)
         slot[r] = -1;
   }
   // after m, an access of spill slot s (-1 none) that is no exact load or
   // store: a memory operand the scheduler's view tells read only keeps it
-  void after(const MInst& m, i32 s) {
+  RIVR_NOINLINE void after(const MInst& m, i32 s) {
     if (m.flags & MF_DBG)
       return;
     if (s >= 0) {
@@ -2844,6 +2845,7 @@ struct Holds {
         forget(d);
   }
 };
+}  // namespace
 
 // spill slot coalescing: Chaitin's coalescing (Chaitin 1982) on the spill
 // slots, with their liveness from the spill code after the allocation. A

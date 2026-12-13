@@ -162,10 +162,9 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      MInst m = mI(LDA, t, SP, 0);
+      MInst& m = putI(LDA, t, SP, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     case ::Op::Global:
@@ -173,9 +172,8 @@ struct Sel : ISel {
       if (u32 s = dataReg(i))
         return s;
       u32 t = newV();
-      MInst m = mI(i->op == ::Op::Func ? P_LAF : P_LA, t, gp(), 0);
+      MInst& m = putI(i->op == ::Op::Func ? P_LAF : P_LA, t, gp(), 0);
       m.sym = (u32)i->imm;
-      put(m);
       dataDef(i, t);
       return t;
     }
@@ -350,17 +348,13 @@ struct Sel : ISel {
         putI(AND, l, x, 1);
         putR(BIS, hl, h, l);
         putI(P_MV, y, x);
-        MInst c = mR(CMOVLT, y, x, hl);
+        MInst& c = putR(CMOVLT, y, x, hl);
         c.nu = 3;
         c.r[3] = y;
-        put(c);
       }
       putR(sg ? CVTQS : CVTQT, v(i), FZERO, toFloat(y));
-      if (!i->sign) {
-        MInst u = mR(P_UFLOAT, v(i), x, v(i));
-        u.imm = sg;
-        put(u);
-      }
+      if (!i->sign)
+        putRI(P_UFLOAT, v(i), x, v(i), sg);
       break;
     }
     // cvttq keeps the low 64 bits of the integer: unsigned ones from 2^63 too
@@ -522,9 +516,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, A0 + k - 1, av[k]);
     putI(P_MV, V0, av[0]);
-    MInst c = mP(P_SYS);
+    MInst& c = putP(P_SYS);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), V0);
   }
@@ -554,9 +547,7 @@ struct Sel : ISel {
     } else {
       putBr1(BNE, reg(c), tb);
     }
-    MInst j = mP(P_J);
-    j.sym = fb;
-    put(j);
+    putBr(P_J, fb);
   }
 
   // the longword forms sign extend their 32-bit result
@@ -912,9 +903,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -929,10 +918,9 @@ struct Sel : ISel {
       putR(S4ADDQ, p, reg(a), t);
       putI(LDL, e, p, 0);
       putR(ADDQ, q, t, e);
-      MInst j = mP(P_JR);
+      MInst& j = putP(P_JR);
       j.nu = 1;
       j.r[0] = q;
-      put(j);
       break;
     }
     case ::Op::Ret: stdRet(i, P_RET); break;

@@ -54,9 +54,8 @@ struct Sel : ISel {
   // a constant operand as the word it is
   i64 cval(Inst* c) { return w64 ? c->imm : (i32)c->imm; }
   RIVR_NOINLINE void li(u32 d, i64 v) {
-    MInst m = mI(LI, d, 0, w64 ? v : (i32)v);
+    MInst& m = putI(LI, d, 0, w64 ? v : (i32)v);
     m.nu = 0;
-    put(m);
   }
   // the compare of a Cond: doublewords on hppa64 unless of the low 32 bits
   u32 dw(Inst* c) { return w64 && c->imm != 32 ? C_DW : 0; }
@@ -139,10 +138,9 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      MInst m = mI(LDO, t, SP, 0);
+      MInst& m = putI(LDO, t, SP, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     case ::Op::Global:
@@ -364,9 +362,8 @@ struct Sel : ISel {
         if (w64) {
           putS(stOp(i->args[k]->ty), ap, av[k], al[k].off - 64);
         } else {
-          MInst s = mS(stOp(i->args[k]->ty), SP, av[k], al[k].off);
+          MInst& s = putS(stOp(i->args[k]->ty), SP, av[k], al[k].off);
           s.flags = MF_INARG;
-          put(s);
         }
         stack = true;
       }
@@ -494,9 +491,7 @@ struct Sel : ISel {
     case ::Op::FDiv: {
       static const u16 ops[] = {FADD, FSUB, FMPY, FDIV};
       u32 ra = reg(a), rb = reg(b);
-      MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
-      m.imm = dbl;
-      put(m);
+      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, dbl);
       break;
     }
     // PA 1.1 has no fneg: a product with -1 flips the sign of zeros too
@@ -507,18 +502,15 @@ struct Sel : ISel {
       }
       u32 ra = reg(a), m1 = newV(RC_FP);
       fconst(m1, dbl ? 0xbff0000000000000ull : 0xbf800000ull, !dbl);
-      MInst m = mR(FMPY, v(i), ra, m1);
-      m.imm = dbl;
-      put(m);
+      putRI(FMPY, v(i), ra, m1, dbl);
       break;
     }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
-      MInst m = mR(neg ? FMPYNFADD : FMPYFADD, v(i), ra, rb);
+      MInst& m = putR(neg ? FMPYNFADD : FMPYFADD, v(i), ra, rb);
       m.nu = 3;
       m.r[3] = rc;
       m.imm = dbl;
-      put(m);
       break;
     }
     case ::Op::FAbs: putI(FABS, v(i), reg(a), dbl); break;
@@ -581,9 +573,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, 26 - (k - 1), av[k]);
     putI(P_MV, R20, av[0]);
-    MInst c = mP(P_SC);
+    MInst& c = putP(P_SC);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), RET0);
   }
@@ -715,9 +706,7 @@ struct Sel : ISel {
       m.sym = tb;
       put(m);
     }
-    MInst j = mP(P_J);
-    j.sym = t->tgt[1]->id;
-    put(j);
+    putBr(P_J, t->tgt[1]->id);
   }
 
   // the table's address PC-relative, its entries the targets' offsets from
@@ -734,10 +723,9 @@ struct Sel : ISel {
     if (w64)
       putI(EXTRS, e, e, 63 | 32 << 8);
     putR(ADD, q, t, e);
-    MInst j = mP(P_JR);
+    MInst& j = putP(P_JR);
     j.nu = 1;
     j.r[0] = q;
-    put(j);
   }
 
   // x << 1..3 used only by the sum
@@ -868,9 +856,8 @@ struct Sel : ISel {
         putI(ldOp(i->ty), v(i), ap, l.off - 64);
         break;
       }
-      MInst m = mI(ldOp(i->ty), v(i), SP, l.off);
+      MInst& m = putI(ldOp(i->ty), v(i), SP, l.off);
       m.flags = MF_INARG;
-      put(m);
       break;
     }
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
@@ -989,9 +976,7 @@ struct Sel : ISel {
           putI((u16)(SHLI + k), v(i), reg(a), s);
       } else {
         u32 ra = reg(a), rb = reg(b);
-        MInst m = mR((u16)(SHLV + k), v(i), ra, rb);
-        m.aux = w64;
-        put(m);
+        putRA((u16)(SHLV + k), v(i), ra, rb, w64);
       }
       break;
     }
@@ -1008,9 +993,7 @@ struct Sel : ISel {
           putI(ROTRI, v(i), reg(a), s | (wb == 64 ? 64 << 8 : 0));
       } else {
         u32 ra = reg(a), rb = reg(b);
-        MInst m = mR(i->op == ::Op::RotL ? ROTLV : ROTRV, v(i), ra, rb);
-        m.aux = wb == 64;
-        put(m);
+        putRA(i->op == ::Op::RotL ? ROTLV : ROTRV, v(i), ra, rb, wb == 64);
       }
       break;
     }
@@ -1074,9 +1057,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;
@@ -1092,9 +1073,7 @@ struct Sel : ISel {
       m.aux = C_NE;
       m.sym = i->tgt[0]->id;
       put(m);
-      MInst j = mP(P_J);
-      j.sym = i->tgt[1]->id;
-      put(j);
+      putBr(P_J, i->tgt[1]->id);
       break;
     }
     case ::Op::JumpTable: jumpTable(i); break;

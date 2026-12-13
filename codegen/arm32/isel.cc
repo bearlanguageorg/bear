@@ -306,9 +306,8 @@ struct Sel : ISel {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
   RIVR_NOINLINE void li(u32 d, i64 v) {
-    MInst m = mI(P_LI, d, 0, (i32)(u32)v);
+    MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
     m.nu = 0;
-    put(m);
   }
 
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
@@ -316,9 +315,8 @@ struct Sel : ISel {
     u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
     i32 e = c->ty == IT_F16 || (T.ext & EXT_V6) ? -1 : vfpImm(bits, dbl);
     if (e >= 0) {
-      MInst m = mI(VMOVI, d, 0, e | (dbl ? 0x100 : 0));
+      MInst& m = putI(VMOVI, d, 0, e | (dbl ? 0x100 : 0));
       m.nu = 0;
-      put(m);
       return;
     }
     u32 lo = newV();
@@ -467,10 +465,9 @@ struct Sel : ISel {
       return false;
     Inst* o = m == d->args[1] ? d->args[0] : d->args[1];
     u32 rn = reg(m->args[0]), rm = reg(m->args[1]), ro = reg(o);
-    MInst x = mR(d->op == ::Op::Sub ? MLS : MLA, v(d), rn, rm);
+    MInst& x = putR(d->op == ::Op::Sub ? MLS : MLA, v(d), rn, rm);
     x.nu = 3;
     x.r[3] = ro;
-    put(x);
     return true;
   }
 
@@ -631,9 +628,7 @@ struct Sel : ISel {
       // the halfword forms take no shift
       if (form == FH && sh) {
         u32 t = newV();
-        MInst ad = mR(ADDR, t, base, x);
-        ad.imm = LSL | sh << 2;
-        put(ad);
+        putRI(ADDR, t, base, x, LSL | sh << 2);
         base = t;
         x = 0;
       }
@@ -818,10 +813,9 @@ struct Sel : ISel {
         if (!isCmp(c1->op))
           std::swap(c1, c2);
         Cond cc = emitCmp(c1, last);
-        MInst b1 = mP(BCC);
+        MInst& b1 = putP(BCC);
         b1.imm = isOr ? cc : (Cond)(cc ^ 1);
         b1.sym = isOr ? tBlk : fBlk;
-        put(b1);
         c = c2;
       }
       MInst b = mP(BCC);
@@ -834,25 +828,21 @@ struct Sel : ISel {
       b.sym = tBlk;
       put(b);
     }
-    MInst j = mP(P_J);
-    j.sym = fBlk;
-    put(j);
+    putBr(P_J, fBlk);
   }
 
   // the table holds the targets' offsets from its start
   void jumpTable(Inst* i) {
     u32 t = newV(), e = newV(), q = newV();
     putSym(P_LAB, t, table(i->bb));
-    MInst ld = mR(LDR, e, t, reg(i->args[0]));
+    MInst& ld = putR(LDR, e, t, reg(i->args[0]));
     ld.base = 1;
     ld.index = 2;
     ld.shift = 2;
-    put(ld);
     putR(ADDR, q, t, e);
-    MInst j = mP(P_JR);
+    MInst& j = putP(P_JR);
     j.nu = 1;
     j.r[0] = q;
-    put(j);
   }
 
   void fop(Inst* i) {
@@ -868,9 +858,7 @@ struct Sel : ISel {
     case ::Op::FDiv: {
       static const u16 ops[] = {VADD, VSUB, VMUL, VDIV};
       u32 ra = reg(a), rb = reg(b);
-      MInst m = mR(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb);
-      m.imm = dbl;
-      put(m);
+      putRI(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, dbl);
       break;
     }
     case ::Op::FNeg: putI(VNEG, v(i), reg(a), dbl); break;
@@ -887,15 +875,12 @@ struct Sel : ISel {
     case ::Op::FMin:
     case ::Op::FMax: {
       u32 ra = reg(a), rb = reg(b);
-      MInst c = mP(VCMP);
+      MInst& c = putP(VCMP);
       c.nu = 2;
       c.r[0] = ra;
       c.r[1] = rb;
       c.imm = dbl;
-      put(c);
-      MInst s = mR(FSEL, v(i), ra, rb);
-      s.imm = (i->op == ::Op::FMin ? MI : GT) | dbl << 4;
-      put(s);
+      putRI(FSEL, v(i), ra, rb, (i->op == ::Op::FMin ? MI : GT) | dbl << 4);
       break;
     }
     case ::Op::FEq:
@@ -960,13 +945,12 @@ struct Sel : ISel {
   }
   // the core register pair of q register x's low half
   void movrrd(u32 lo, u32 hi, u32 x) {
-    MInst m = mP(VMOVRRD);
+    MInst& m = putP(VMOVRRD);
     m.nd = 2;
     m.nu = 1;
     m.r[0] = lo;
     m.r[1] = hi;
     m.r[2] = x;
-    put(m);
   }
   // a not of a lane mask that only VAll or VFirst takes: its zero lanes are
   // the mask's set ones
@@ -998,10 +982,9 @@ struct Sel : ISel {
     putI(NFOLD, h, z, 0);
     movrrd(lo, hi, h);
     putR(ORRR, o, lo, hi);
-    MInst m = mP(CMPI);
+    MInst& m = putP(CMPI);
     m.nu = 1;
     m.r[0] = o;
-    put(m);
     return EQ;
   }
   void vinst(Inst* i) {
@@ -1031,9 +1014,7 @@ struct Sel : ISel {
       return;
     }
     if (wshl.n && wshl[i->id]) {
-      MInst x = mI(NMOVL, v(i), reg(i->args[0]), lanes(i->ty) - 1);
-      x.aux = (wshl[i->id] == 2 ? 1u : 0u) | (u32)i->args[1]->imm << 1;
-      put(x);
+      putIA(NMOVL, v(i), reg(i->args[0]), lanes(i->ty) - 1, (wshl[i->id] == 2 ? 1u : 0u) | (u32)i->args[1]->imm << 1);
       return;
     }
     if (invMask.n && invMask[i->id] && i->op == ::Op::And) {
@@ -1050,14 +1031,10 @@ struct Sel : ISel {
     case ::Op::VLoad: {
       u32 s = (u32)__builtin_ctz(i->size), L = lanes(t), end = vnarrow.n && vnarrow[i->id] ? L - 1 : L;
       u32 cur = s < end ? newV(RC_VEC) : v(i);
-      MInst m = mI(NLD1, cur, reg(a), 0);
-      m.aux = 16u >> (L - s);
-      put(m);
+      putIA(NLD1, cur, reg(a), 0, 16u >> (L - s));
       for (u32 w = s; w < end; w++) {
         u32 d = w + 1 == end ? v(i) : newV(RC_VEC);
-        MInst x = mI(NMOVL, d, cur, w);
-        x.aux = i->sign;
-        put(x);
+        putIA(NMOVL, d, cur, w, i->sign);
         cur = d;
       }
       break;
@@ -1069,15 +1046,12 @@ struct Sel : ISel {
       u32 s = (u32)__builtin_ctz(i->size), L = lanes(t);
       for (u32 w = L; w > s; w--) {
         u32 d = newV(RC_VEC);
-        if (w == L && sh.sat) {
+        if (w == L && sh.sat)
           putI(NQMOVUN, d, rv, w - 1);
-        } else if (w == L && sh.shift) {
-          MInst x = mI(NSHRN, d, rv, sh.shift);
-          x.aux = (4u << L) | (u32)sh.round << 6;
-          put(x);
-        } else {
+        else if (w == L && sh.shift)
+          putIA(NSHRN, d, rv, sh.shift, (4u << L) | (u32)sh.round << 6);
+        else
           putI(NMOVN, d, rv, w - 1);
-        }
         rv = d;
       }
       MInst m = mS(NST1, ra, rv, 0);
@@ -1120,22 +1094,17 @@ struct Sel : ISel {
     case ::Op::VFirst: {
       u32 z = zeroLanes(a), n = newV(RC_VEC), lo = newV(), hi = newV(), rl = newV(), cl = newV(), rh = newV(), ch = newV();
       u32 c = newV(), s = newV();
-      MInst sh = mI(NSHRN, n, z, 4);
-      sh.aux = 8;
-      put(sh);
+      putIA(NSHRN, n, z, 4, 8);
       movrrd(lo, hi, n);
       putI(RBIT, rl, lo, 0);
       putI(CLZ, cl, rl, 0);
       putI(RBIT, rh, hi, 0);
       putI(CLZ, ch, rh, 0);
       putI(ADDI, c, ch, 32);
-      MInst m = mP(CMPI);
+      MInst& m = putP(CMPI);
       m.nu = 1;
       m.r[0] = lo;
-      put(m);
-      MInst sel = mR(SEL, s, c, cl);
-      sel.imm = EQ;
-      put(sel);
+      putRI(SEL, s, c, cl, EQ);
       putI(LSRI, v(i), s, 2 + lanes(t));
       break;
     }
@@ -1146,9 +1115,7 @@ struct Sel : ISel {
       if (i->op == ::Op::RotR)
         l = (bits - l) & (bits - 1);
       u32 ra = reg(a);
-      MInst s = mI(NSHL, v(i), ra, l);
-      s.aux = bits;
-      put(s);
+      putIA(NSHL, v(i), ra, l, bits);
       MInst r = mR(NSRI, v(i), v(i), ra);
       r.imm = bits - l;
       r.aux = bits;
@@ -1205,9 +1172,8 @@ struct Sel : ISel {
         putMov(v(i), argReg(l), i->ty != IT_F64);
         break;
       }
-      MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
+      MInst& m = putI(stackOp(i->ty, true), v(i), SP, l.off);
       m.flags = MF_INARG;
-      put(m);
       break;
     }
     case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty != IT_F64); break;
@@ -1289,9 +1255,7 @@ struct Sel : ISel {
         u32 s = 0, ra = reg(a);
         while ((1u << s) != c - 1)
           s++;
-        MInst m = mR(ADDR, v(i), ra, ra);
-        m.imm = LSL | s << 2;
-        put(m);
+        putRI(ADDR, v(i), ra, ra, LSL | s << 2);
         break;
       }
       if (c == ~0u) {
@@ -1302,9 +1266,7 @@ struct Sel : ISel {
         u32 s = 0, ra = reg(a);
         while ((1u << s) != c + 1)
           s++;
-        MInst m = mR(RSBR, v(i), ra, ra);
-        m.imm = LSL | s << 2;
-        put(m);
+        putRI(RSBR, v(i), ra, ra, LSL | s << 2);
         break;
       }
       u32 ra = reg(a), rb = reg(b);
@@ -1461,9 +1423,7 @@ struct Sel : ISel {
     case ::Op::Select: {
       u32 rx = reg(b), ry = reg(i->args[2]);
       Cond cc = test(a);
-      MInst m = mR(SEL, v(i), rx, ry);
-      m.imm = cc;
-      put(m);
+      putRI(SEL, v(i), rx, ry, cc);
       break;
     }
     case ::Op::SExt:
@@ -1490,9 +1450,7 @@ struct Sel : ISel {
     case ::Op::CallInd: call(i); break;
     case ::Op::Syscall: syscall(i); break;
     case ::Op::Br: {
-      MInst j = mP(P_J);
-      j.sym = i->tgt[0]->id;
-      put(j);
+      putBr(P_J, i->tgt[0]->id);
       break;
     }
     case ::Op::CondBr: branch(i); break;

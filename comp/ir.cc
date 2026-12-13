@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
 
+IRFunc::~IRFunc() = default;
+
 template <class T>
 static inline void trimVec(Vec<T>& v, u32 maxBytes = 65536) {
   if ((size_t)v.cap * sizeof(T) > maxBytes)

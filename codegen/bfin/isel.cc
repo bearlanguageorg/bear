@@ -128,28 +128,19 @@ struct Sel : ISel {
 
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
 
-  void entry() override {
-    MInst e = mP(P_ENTRY);
-    for (u32 k = 0; k < f.abi.locs.n; k++)
-      if (!f.abi.locs[k].stack)
-        e.aux |= 1u << f.abi.locs[k].reg;
-    put(e);
-  }
+  void entry() override { stdEntry(P_ENTRY); }
 
   void emitJump(u32 b) {
-    MInst j = mP(P_J);
-    j.sym = b;
-    put(j);
+    putBr(P_J, b);
   }
 
   void emitFrameAddr(u32 d, u32 slot, i64 disp, bool inarg = false) {
-    MInst m = mP(LEA);
+    MInst& m = putP(LEA);
     m.nd = 1;
     m.r[0] = d;
     m.sym = slot;
     m.imm = disp;
     m.flags = inarg ? MF_INARG : MF_FRAME;
-    put(m);
   }
 
   // [Preg++]: the step and its operand in pointer registers; a store of the
@@ -235,12 +226,11 @@ struct Sel : ISel {
       bool ok = uns ? ((u32)k <= 7) : (k >= -4 && k <= 3);
       if (ok) {
         u32 ra = isC(a) ? toR(a) : v(a);
-        MInst m = mP(CMPI);
+        MInst& m = putP(CMPI);
         m.nu = 1;
         m.r[0] = ra;
         m.aux = cc;
         m.imm = k;
-        put(m);
         return sense;
       }
     }
@@ -248,12 +238,11 @@ struct Sel : ISel {
     bool useP = !isC(a) && !isC(b) && rc(v(a)) == RC_ADDR && rc(v(b)) == RC_ADDR;
     u32 ra = useP ? toP(a) : toR(a);
     u32 rb = useP ? toP(b) : toR(b);
-    MInst m = mP(CMP);
+    MInst& m = putP(CMP);
     m.nu = 2;
     m.r[0] = ra;
     m.r[1] = rb;
     m.imm = cc;
-    put(m);
     return sense;
   }
 
@@ -261,21 +250,19 @@ struct Sel : ISel {
     if (isCmp(c->op))
       return emitCmp(c);
     u32 r = isC(c) ? toR(c) : v(c);
-    MInst m = mP(CMPI);
+    MInst& m = putP(CMPI);
     m.nu = 1;
     m.r[0] = r;
     m.aux = CC_EQ;
     m.imm = 0;
-    put(m);
     return 0;  // IF !CC (i.e. != 0)
   }
 
   // the product of two halves (bit 0 of hi: a's high half, bit 1: b's)
   void mul16(u32 d, u32 a, u32 b, u32 hi, bool sgn) {
-    MInst m = mR(MUL16, d, a, b);
+    MInst& m = putR(MUL16, d, a, b);
     m.imm = hi;
     m.aux = sgn;
-    put(m);
   }
 
   // x is the extension of its low 16 bits (zero, or sign with sgn)
@@ -442,11 +429,10 @@ struct Sel : ISel {
     }
     u32 lo = newV(), z = newV();
     putI(ZEXTW, lo, c);
-    MInst m = mP(CMPI);
+    MInst& m = putP(CMPI);
     m.nu = 1;
     m.r[0] = x;
     m.aux = CC_EQ;
-    put(m);
     m = mP(CC2D);
     m.nd = 1;
     m.r[0] = z;
@@ -475,8 +461,12 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (i->op == ::Op::Phi || i->op == ::Op::CallRes || i->op == ::Op::SlotEnd)
+    if (i->op == ::Op::Phi || i->op == ::Op::SlotEnd)
       return;
+    if (i->op == ::Op::CallRes) {
+      putI(P_MV, v(i), R0 + callSig(i->args[0]).rets[(u32)i->imm].reg);
+      return;
+    }
     if (folded[i->id] == F_COND)
       return;
     Inst* a = i->args.n ? i->args[0] : nullptr;
@@ -685,63 +675,16 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Call:
-    case ::Op::CallInd: {
-      const CallSig& sig = callSig(i);
-      bool ind = i->op == ::Op::CallInd;
-      u32 first = ind ? 1 : 0;
-      u32 target = ind ? toP(a) : 0;
-      if (sig.argStack > mf.outArgs)
-        mf.outArgs = sig.argStack;
-      mf.hasCalls = true;
-      u32 mask = 0;
-      // Store stack args first, then copy register args
-      for (u32 k = first; k < i->args.n; k++) {
-        const ArgLoc& l = sig.locs[k - first];
-        if (!l.stack)
-          continue;
-        MInst st;
-        st.op = ST32;
-        st.nu = 2;
-        st.r[0] = SP;
-        st.r[1] = isC(i->args[k]) ? toR(i->args[k]) : v(i->args[k]);
-        st.imm = l.off;
-        put(st);
-      }
-      for (u32 k = first; k < i->args.n; k++) {
-        const ArgLoc& l = sig.locs[k - first];
-        if (l.stack)
-          continue;
-        copyTo(argRegs[l.reg], i->args[k]);
-        mask |= 1u << l.reg;
-      }
-      MInst c = mP(ind ? CALLR : CALL);
-      if (ind) {
-        c.nu = 1;
-        c.r[0] = target;
-      } else {
-        c.sym = (u32)i->imm;
-      }
-      c.aux = mask;
-      put(c);
-      if (i->ty != IT_VOID) {
-        u32 rr = sig.rets.n ? R0 + sig.rets[0].reg : R0;
-        putI(P_MV, v(i), rr);
-      }
-      for (Inst* u : i->users)
-        if (u->op == ::Op::CallRes && !u->dead) {
-          u32 rr = R0 + sig.rets[u->imm].reg;
-          putI(P_MV, v(u), rr);
-        }
+    case ::Op::CallInd:
+      stdCall(i, CALL, CALLR);
       break;
-    }
     case ::Op::Syscall: {
       u32 nargs = i->args.n - 1;
       for (u32 k = 0; k < nargs; k++)
         copyTo(sysRegs[k], i->args[k + 1]);
       copyTo(P0, a);
-      MInst m = mP(EXCPT);
+      MInst& m = putP(EXCPT);
       m.aux = nargs;
-      put(m);
       if (i->ty != IT_VOID)
         putI(P_MV, v(i), R0);
       break;
@@ -751,22 +694,20 @@ struct Sel : ISel {
       break;
     case ::Op::CondBr: {
       u8 sense = emitCond(a);
-      MInst br = mP(BRCC);
+      MInst& br = putP(BRCC);
       br.imm = sense;
       br.aux = i->aux;
       br.sym = i->tgt[0]->id;
-      put(br);
       emitJump(i->tgt[1]->id);
       break;
     }
     case ::Op::JumpTable: {
       u32 tb = table(i->bb);
       u32 pTab = newV(RC_ADDR);
-      MInst la = mP(LAB);
+      MInst& la = putP(LAB);
       la.nd = 1;
       la.r[0] = pTab;
       la.sym = tb;
-      put(la);
       u32 pEntry = newV(RC_ADDR);
       putR(PADD2, pEntry, pTab, toP(a));
       u32 pOff = newV(RC_ADDR);
@@ -779,10 +720,9 @@ struct Sel : ISel {
       put(ld);
       u32 pDest = newV(RC_ADDR);
       putR(PADD, pDest, pTab, pOff);
-      MInst j = mP(JMPX);
+      MInst& j = putP(JMPX);
       j.nu = 1;
       j.r[0] = pDest;
-      put(j);
       break;
     }
     case ::Op::CountSet: {
@@ -793,9 +733,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CountBr: {
-      MInst br = mP(LC0_BR);
-      br.sym = i->tgt[0]->id;
-      put(br);
+      putBr(LC0_BR, i->tgt[0]->id);
       emitJump(i->tgt[1]->id);
       break;
     }
@@ -835,8 +773,21 @@ struct Sel : ISel {
     }
   }
 
+  u32 abiArgBit(const ArgLoc& l) override { return 1u << l.reg; }
+  u32 abiReg(Inst* x) override { return isC(x) ? toR(x) : v(x); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { putS(ST32, SP, val, l.off); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putI(P_MV, argRegs[l.reg], val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putI(P_MV, dst, R0 + l.reg); }
+  void abiCallInd(MInst& c, u32 tgt) override {
+    if (rc(tgt) != RC_ADDR) {
+      u32 p = newV(RC_ADDR);
+      putI(P_MV, p, tgt);
+      tgt = p;
+    }
+    c.nu = 1;
+    c.r[0] = tgt;
+  }
   u32 abiRetReg(const ArgLoc& l) override { return R0 + l.reg; }
-  u32 abiRetBit(const ArgLoc& l) override { return 1u << l.reg; }
   void run() {
     classify();
     ISel::run();
