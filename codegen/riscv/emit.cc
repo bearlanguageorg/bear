@@ -206,6 +206,7 @@ const OpInfo info[] = {
     {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
     {"vfmacc.vf", F_V, 0x57, 5, 0x2C},
     {"vfwmacc.vv", F_V, 0x57, 1, 0x3C},
+    {"vfwmul.vv", F_V, 0x57, 1, 0x38},
     {"vmacc.vv", F_V, 0x57, 2, 0x2D},
     {"vmacc.vx", F_V, 0x57, 6, 0x2D},
     {"vnmsac.vv", F_V, 0x57, 2, 0x2F},
@@ -250,6 +251,7 @@ const OpInfo info[] = {
     {"vfwcvt.f.f.v", F_VM, 0x57, 1, 0x12, 12},
     {"vfncvt.f.f.w", F_VM, 0x57, 1, 0x12, 20},
     {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
+    {"vnsrl.wx", F_V, 0x57, 4, 0x2C},
     {"vnclipu.wi", F_V, 0x57, 3, 0x2E},
     {"vmslt.vv", F_V, 0x57, 0, 0x1B},
     {"vmslt.vx", F_V, 0x57, 4, 0x1B},
@@ -280,6 +282,8 @@ const OpInfo info[] = {
     {"vmv.s.x", F_VU, 0x57, 6, 0x10},
     {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
     {"vfredusum.vs", F_V, 0x57, 1, 0x01},
+    {"vfredosum.vs", F_V, 0x57, 1, 0x03},
+    {"vfmv.s.f", F_VU, 0x57, 5, 0x10},
     {"vfmv.f.s", F_VM, 0x57, 1, 0x10, 0},
     {"vlse8.v", F_VLS, 0x07, 0, 0},
     {"vlse16.v", F_VLS, 0x07, 5, 0},
@@ -434,7 +438,7 @@ bool RISCV::enableExt(std::string_view name) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
-                                (ext & EXT_XTHEADVECTOR ? 0u : (u32)VC_CVT);
+                                (ext & EXT_XTHEADVECTOR ? 0u : (u32)(VC_CVT | VC_OREDF));
   }
   // vector rotates
   if (all || name == "zvbb") {
@@ -727,6 +731,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VREDXOR_VS:
   case VWREDSUMU_VS:
   case VFREDUSUM_VS:
+  case VFREDOSUM_VS:
   case VCPOP_M:
   case VMV_X_S: s.cls = OC_VMUL; break;
   case VFADD_VV:
@@ -745,7 +750,9 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VFMACC_VV:
   case VFMACC_VF:
   case VFWMACC_VV:
+  case VFWMUL_VV:
   case VFMV_V_F:
+  case VFMV_S_F:
   case VFWCVT_F_F:
   case VFNCVT_F_F:
   case VFCVT_F_X:

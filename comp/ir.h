@@ -128,8 +128,10 @@ enum class Op : u8 {
   // zero lane (only defined when there is one; on partial units, lanes are
   // the active ones, and without a zero lane VFirst is their number);
   // VLanes is the lanes of imm bytes of a whole vector (units with exact);
-  // VRed(v, vl) the reduction of v's vl lanes by the operation imm (Add,
-  // Xor, Or, And) into a word, modulo the lanes' width (units with VC_RED;
+  // VRed(v, vl[, acc]) the reduction of v's vl lanes by the operation imm (Add,
+  // Xor, Or, And, FAdd) into a word or float, modulo the lanes' width (units
+  // with VC_RED; aux 1: exact wider sum; aux 2: ordered float sum onto acc,
+  // units with VC_OREDF)
   // aux 1: an Add of the lanes zero-extended, exact); VLen of a constant of
   // at least 2^17 is all the lanes;
   // VDot(a, b) the sum of the products of a's and b's lanes in the float
@@ -262,7 +264,7 @@ struct Inst {
   bool sign = false;
   bool dead = false;
   bool vol = false;  // Load, Store: volatile, kept as written and ordered with all memory accesses
-  bool ptr = false;  // Eq, Ne: of pointers; VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
+  bool ptr = false;  // Eq, Ne: of pointers; Add: inbounds pointer offset; VLoad, VStore: alias-guarded loop (distinct bases disjoint across copies)
   u8 tc = TC_ANY;    // Load, Store: TypeClass of the source access
   u32 id = 0;
   u8 lowBits = 0;    // -O1: users read only this many low bits, 0 if unknown
@@ -583,6 +585,7 @@ enum VecCap : u32 {
   VC_LTU = 1u << 26,     // unsigned less-than lane masks
   VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
   VC_FSQRT = 1u << 28,   // exact IEEE-754 FSqrt of float lanes
+  VC_OREDF = 1u << 29,   // ordered IEEE-754 float sum reduction (VRed aux 2 with scalar acc)
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

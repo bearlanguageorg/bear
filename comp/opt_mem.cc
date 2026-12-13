@@ -731,17 +731,22 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
       }
     }
     // peel a shared addend (e.g. (a + idx) vs (b + idx))
+    bool inb = false;
     for (u32 depth = 0; depth < 4 && ps->op == Op::Add && pl->op == Op::Add; depth++)
       if (ps->args[1] == pl->args[1]) {
+        inb |= ps->ptr && pl->ptr;
         ps = ps->args[0];
         pl = pl->args[0];
       } else if (ps->args[0] == pl->args[0]) {
+        inb |= ps->ptr && pl->ptr;
         ps = ps->args[1];
         pl = pl->args[1];
       } else if (ps->args[0] == pl->args[1]) {
+        inb |= ps->ptr && pl->ptr;
         ps = ps->args[1];
         pl = pl->args[0];
       } else if (ps->args[1] == pl->args[0]) {
+        inb |= ps->ptr && pl->ptr;
         ps = ps->args[0];
         pl = pl->args[1];
       } else
@@ -774,10 +779,15 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         db = tbl;
       }
     }
-    if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl))
+    if (ps == pl)
+      return da < db + (i64)nb && db < da + (i64)na;
+    Inst* diffAdd = nullptr;
+    if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl)) {
       diff = ps->args[0] == pl ? ps->args[1] : ps->args[0];
-    else if (pl->op == Op::Add && (pl->args[0] == ps || pl->args[1] == ps)) {
+      diffAdd = ps;
+    } else if (pl->op == Op::Add && (pl->args[0] == ps || pl->args[1] == ps)) {
       diff = pl->args[0] == ps ? pl->args[1] : pl->args[0];
+      diffAdd = pl;
       std::swap(da, db);
       std::swap(na, nb);
     }
@@ -915,6 +925,8 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         if (pos) {
           clampMin(maxK, (1ull << (W - 1)) - 1);
           clampMin(maxK, upperBound(k, true));
+          if (pow2Shift && (inb || (diffAdd && diffAdd->ptr)))
+            clampMin(maxK, ((1ull << (W - 1)) - 1) / stride);
           if ((__int128)maxK * stride + da + na - db <= ((__int128)1 << W))
             return false;
         }
@@ -2268,6 +2280,29 @@ bool Opt::carried(Inst* i, Inst* c) {
     }
   }
   if (p->op != Op::Phi)
+    return false;
+  // only suppress FMA in tight innermost loops (direct or empty-latch backedge)
+  bool tight = false;
+  for (Block* s : i->bb->succs) {
+    if (s == p->bb) {
+      tight = true;
+      break;
+    }
+    Inst* st = s->term();
+    if (s->preds.n == 1 && st && st->op == Op::Br && st->tgt[0] == p->bb) {
+      bool empty = true;
+      for (Inst* x : s->insts)
+        if (!x->dead && x != st && x->op != Op::DbgValue) {
+          empty = false;
+          break;
+        }
+      if (empty) {
+        tight = true;
+        break;
+      }
+    }
+  }
+  if (!tight)
     return false;
   Inst* cur = i;
   for (u32 step = 0; step < 32; step++) {

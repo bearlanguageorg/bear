@@ -1376,6 +1376,8 @@ bool Opt::balanceSums() {
           next.push(fuse[q]);
         std::swap(items, next);
       }
+      if (r->ptr && items[0]->op == Op::Add)
+        items[0]->ptr = true;
       replace(r, items[0]);
       k = j;
       any = true;
@@ -2359,13 +2361,24 @@ bool Opt::reduceIVs() {
             P->insts.pop();
             putAt(P, j++, b);
           }
+          bool inb = g.uses.n > 0;
+          for (Inst* a : g.uses)
+            inb &= a->ptr;
           Inst* st = b;
-          for (Sym& t : g.sym)
+          for (Sym& t : g.sym) {
+            Inst* prev = st;
             st = t.f < 0 && t.f != INT64_MIN ? op2(Op::Sub, st, scaleK(t.v, -t.f, P, j, loc), P, j, loc)
                                              : op2(Op::Add, st, scaleK(t.v, t.f, P, j, loc), P, j, loc);
+            if (inb && st != prev && st->op == Op::Add)
+              st->ptr = true;
+          }
           bool rwg = bestRw && !rwQ && rwMode[k];
           Inst* base = rwg ? addK(st, g.d0, P, j, loc) : nullptr;
-          st = addK(op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc), g.d0, P, j, loc);
+          Inst* prev = st;
+          st = op2(Op::Add, st, scaleK(i0, g.m, P, j, loc), P, j, loc);
+          if (inb && st != prev && st->op == Op::Add)
+            st->ptr = true;
+          st = addK(st, g.d0, P, j, loc);
           Inst* rs = sr ? scaleK(sr, g.m, P, j, loc) : nullptr;
           // a pre form of a register step: the step before the first address, which the addresses take
           Inst* first = nullptr;
@@ -2419,6 +2432,9 @@ bool Opt::reduceIVs() {
           ms.push(g.m);
           scaled.push(j0);
         }
+        bool inb = g.uses.n > 0;
+        for (Inst* a : g.uses)
+          inb &= a->ptr;
         Inst* t = nullptr;
         if (one) {
           u32 j = indexOf(B, g.uses[0]);
@@ -2426,11 +2442,15 @@ bool Opt::reduceIVs() {
             if (indexOf(B, a) < j)
               j = indexOf(B, a);
           t = op2(Op::Add, g.b, sc ? j0 : scaleK(iv, g.m, B, j, loc), B, j, loc);
+          if (inb && t != g.b && t->op == Op::Add)
+            t->ptr = true;
         }
         for (u32 u = 0; u < g.uses.n; u++) {
           Inst* a = g.uses[u];
           u32 ja = indexOf(a->bb, a);
           Inst* ta = t ? t : op2(Op::Add, g.b, j0, a->bb, ja, a->loc);
+          if (!t && a->ptr && ta != g.b && ta->op == Op::Add)
+            ta->ptr = true;
           replace(a, addK(ta, g.ks[u], a->bb, ja, a->loc));
         }
         did = true;

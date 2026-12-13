@@ -1685,8 +1685,11 @@ bool Opt::reassociateByRank() {
           liveLeaves(sorted, b, lo, k, true) > liveLeaves(ls, b, lo, k, false))
         continue;
       Inst* acc = sorted[0];
-      for (u32 p = 1; p < sorted.n; p++)
+      for (u32 p = 1; p < sorted.n; p++) {
         acc = emit(r->op, acc, sorted[p], b, j, r->loc);
+        if (r->op == Op::Add && r->ptr)
+          acc->ptr = true;
+      }
       replace(r, acc);
       place(b, lo, k, j);
       k = j;
@@ -1812,10 +1815,23 @@ void Opt::ifConvert() {
   };
   auto retSide = [&](Block* s, Block* B, u32& cost, bool& hoistIt, Inst*& val) -> bool {
     Inst* t = s->term();
-    if (!t || t->op != Op::Ret || t->imm == RET_NEVER || t->args.n != 1 ||
+    if (!t)
+      return false;
+    Block* pred = B;
+    if (t->op == Op::Br && s->preds.n == 1 && s->preds[0] == B) {
+      for (Inst* i : s->insts)
+        if (!i->dead && i != t && i->op != Op::DbgValue)
+          return false;
+      pred = s;
+      s = t->tgt[0];
+      t = s->term();
+      if (!t)
+        return false;
+    }
+    if (t->op != Op::Ret || t->imm == RET_NEVER || t->args.n != 1 ||
         (t->args[0]->ty != IT_W && t->args[0]->ty != IT_F32 && t->args[0]->ty != IT_F64))
       return false;
-    if (s->preds.n == 1 && s->preds[0] == B) {
+    if (pred == B && s->preds.n == 1 && s->preds[0] == B) {
       for (Inst* i : s->insts) {
         if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
           continue;
@@ -1828,7 +1844,7 @@ void Opt::ifConvert() {
       return true;
     }
     u32 k = 0;
-    while (k < s->preds.n && s->preds[k] != B)
+    while (k < s->preds.n && s->preds[k] != pred)
       k++;
     if (k == s->preds.n)
       return false;
@@ -1851,42 +1867,42 @@ void Opt::ifConvert() {
     u32 cost = 0, cost1 = 0;
     bool h0 = false, h1 = false;
     Inst *j0 = s0->term(), *j1 = s1->term(), *st0 = nullptr, *st1 = nullptr;
-    if (j0 && j1 && j0->op == Op::Ret && j1->op == Op::Ret) {
-      Inst *v0 = nullptr, *v1 = nullptr;
-      if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1) && v0->ty == v1->ty) {
-        Inst* c = t->args[0];
-        bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
-                     ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
-        if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm)) {
-          if (h0)
-            hoist(s0, B);
-          if (h1)
-            hoist(s1, B);
-          Inst* r = v0;
-          if (v0 != v1) {
-            if (isFmm) {
-              r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc);
-              addArg(r, c->args[0]);
-              addArg(r, c->args[1]);
-            } else {
-              r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
-              addArg(r, c);
-              addArg(r, v0);
-              addArg(r, v1);
-            }
+    Inst *v0 = nullptr, *v1 = nullptr;
+    if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1) && v0->ty == v1->ty) {
+      Inst* c = t->args[0];
+      bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
+                   ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
+      if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm)) {
+        if (h0)
+          hoist(s0, B);
+        if (h1)
+          hoist(s1, B);
+        Inst* r = v0;
+        if (v0 != v1) {
+          if (isFmm) {
+            r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc);
+            addArg(r, c->args[0]);
+            addArg(r, c->args[1]);
+          } else {
+            r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+            addArg(r, c);
+            addArg(r, v0);
+            addArg(r, v1);
           }
-          while (B->succs.n)
-            removeEdge(f, B, B->succs[0]);
-          removeUser(c, t);
-          t->args.clear();
-          t->op = Op::Ret;
-          t->tgt[0] = t->tgt[1] = nullptr;
-          addArg(t, r);
-          changed = true;
         }
+        while (B->succs.n)
+          removeEdge(f, B, B->succs[0]);
+        removeUser(c, t);
+        t->args.clear();
+        t->op = Op::Ret;
+        t->tgt[0] = t->tgt[1] = nullptr;
+        addArg(t, r);
+        changed = true;
+        continue;
       }
-      continue;
     }
+    cost = cost1 = 0;
+    h0 = h1 = false;
     if (j0 && j1 && j0->op == Op::Br && j1->op == Op::Br && j0->tgt[0] == j1->tgt[0]) {
       J = j0->tgt[0];
       h0 = h1 = true;

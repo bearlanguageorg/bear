@@ -1520,10 +1520,11 @@ struct Vectorizer : VecBase {
     Inst* src;
     bool pre;
   };
-  // float sums (FAdd, FSub) only where they may be reassociated (GCC's
-  // -fassociative-math, LLVM's reassoc reductions): partial sums in lanes
+  // float sums (FAdd, FSub): partial sums in lanes when associative, or
+  // ordered IEEE-754 sum onto a scalar accumulator when the unit has VC_OREDF
   bool reduction(Inst* r, const Vec<DepCand>& deps) {
-    bool fl = (r->ty == IT_F32 || r->ty == IT_F64) && M.assoc;
+    bool fl = (r->ty == IT_F32 || r->ty == IT_F64) &&
+              (M.assoc || (U.caps[(r->ty == IT_F32 ? IT_VF32 : IT_VF64) - IT_V8] & VC_OREDF));
     if (r->ty != IT_W && !fl)
       return false;
     auto isDepUse = [&](Inst* v, Inst* y) {
@@ -1582,6 +1583,9 @@ struct Vectorizer : VecBase {
     }
     if (!red.op || role[u->id] != 5)
       return false;
+    // ordered IEEE-754 float sum: a single op directly on the phi (no reassociation)
+    if (fl && !M.assoc && (u != red.op || (u->args[0] != r && u->args[1] != r)))
+      return false;
     // phis and selects of chain nodes only (not a select's condition);
     // operations of one chain operand (Sub: the minuend) and an x outside
     // it; in reverse order, whether every path to root passes an extension
@@ -1636,7 +1640,14 @@ struct Vectorizer : VecBase {
       u32 c = caps(), bits = 8 * S;
       bool add = r.op->op == Op::Add || r.op->op == Op::Sub;
       if (isFloat(r)) {
-        if (!isVecFloat(lane) || laneTy(lane) != r.phi->ty || (!(c & VC_FADD) && !dotSum(q)) || (!U.bytes && !(c & VC_RED)))
+        if (!isVecFloat(lane) || laneTy(lane) != r.phi->ty)
+          return false;
+        if (!M.assoc) {
+          if (U.bytes || !(c & VC_OREDF))
+            return false;
+          continue;
+        }
+        if ((!(c & VC_FADD) && !dotSum(q)) || (!U.bytes && !(c & VC_RED)))
           return false;
         continue;
       }
@@ -3125,6 +3136,15 @@ struct Vectorizer : VecBase {
       d.acc = make(b, Op::Add, IT_W, make(b, Op::Add, IT_W, d.acc, make(b, Op::Mul, IT_W, curVl, r.acc)), wt);
     }
     u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
+    if (isFloat(r) && !M.assoc) {
+      if (op == Op::FSub)
+        v = make(b, Op::FNeg, lane, v);
+      Inst* s = make(b, Op::VRed, ty, v, curVl, r.acc);
+      s->imm = (i64)Op::FAdd;
+      s->aux = 2;
+      r.acc = s;
+      return;
+    }
     Inst* s = make(b, Op::VRed, ty, v, curVl);
     s->imm = (i64)comb(r);
     s->aux = flushAt ? 1 : 0;
@@ -4043,7 +4063,7 @@ struct Vectorizer : VecBase {
     // the initial word (scalable units, which reduce each vector)
     bool dep = hasDep();
     for (Red& r : reds) {
-      r.acc = U.bytes || flushAt || isFloat(r) || dep ? ident(r) : use(r.phi->args[1 - pb], G);
+      r.acc = U.bytes || flushAt || (isFloat(r) && M.assoc) || dep ? ident(r) : use(r.phi->args[1 - pb], G);
       r.wide = pl ? r.phi : use(r.phi->args[1 - pb], cur);
     }
     if (inds.n)
@@ -4052,7 +4072,7 @@ struct Vectorizer : VecBase {
     // vectors per step, then one, then a partial vector or the scalar loop
     bool fsum = false;
     for (Red& r : reds)
-      fsum |= isFloat(r);
+      fsum |= isFloat(r) && M.assoc;
     if (!U.bytes) {
       if (flushAt || fsum || dep)
         loop(cur, i, 1, true);

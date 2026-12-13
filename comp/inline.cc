@@ -21,6 +21,50 @@ const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
 const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
+bool isTailCall(Inst* call) {
+  Block* b = call->bb;
+  bool seen = false;
+  Inst* t = nullptr;
+  for (Inst* i : b->insts) {
+    if (i->dead || i->op == Op::DbgValue || i->op == Op::SlotEnd)
+      continue;
+    if (i == call) {
+      seen = true;
+      continue;
+    }
+    if (!seen)
+      continue;
+    t = i;
+    break;
+  }
+  if (!t)
+    return false;
+  if (t->op == Op::Br) {
+    Block* j = t->tgt[0];
+    t = j->term();
+    if (!t || t->op != Op::Ret || t->imm == RET_NEVER)
+      return false;
+    for (Inst* i : j->insts)
+      if (!i->dead && i != t && i->op != Op::Phi && i->op != Op::DbgValue)
+        return false;
+    if (t->args.n == 0)
+      return call->ty == IT_VOID;
+    if (t->args.n != 1)
+      return false;
+    Inst* r = t->args[0];
+    if (r == call)
+      return true;
+    if (r->op == Op::Phi && r->bb == j)
+      for (u32 k = 0; k < j->preds.n; k++)
+        if (j->preds[k] == b)
+          return r->args[k] == call;
+    return false;
+  }
+  if (t->op != Op::Ret || t->imm == RET_NEVER)
+    return false;
+  return t->args.n == 0 ? call->ty == IT_VOID : t->args.n == 1 && t->args[0] == call;
+}
+
 bool isRodataAddr(const IRModule& M, Inst* p) {
   if (p->op == Op::Add && p->args[1]->op == Op::Const)
     p = p->args[0];
@@ -758,8 +802,11 @@ struct Inliner {
             }
             hot = inLoop[call->bb->id];
           }
+          bool tailLeaf = !M.size && M.level >= 2 && M.level < 3 && !g->inlineHint && !once && !hot &&
+                          isLeaf[g->index] && gc <= 3 * SMALL / 2 && isTailCall(call);
           u32 lim = M.size >= 2 ? TINY_SMALL : M.size            ? SIZE_SMALL
                                            : M.level >= 3 || hot ? 2 * SMALL
+                                           : tailLeaf            ? 3 * SMALL / 2
                                                                  : SMALL;
           // a single-block callee passed a stack slot (e.g. a small constructor)
           // lets SROA remove the slot, its zeroing, address and reload

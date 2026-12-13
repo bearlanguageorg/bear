@@ -1746,7 +1746,10 @@ struct Lower {
       idx = toWord(idx);
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
-      return bin(Op::Add, base, off);
+      Inst* p = bin(Op::Add, base, off);
+      if (p->op == Op::Add)
+        p->ptr = true;
+      return p;
     }
     // a struct literal in a temporary
     case EK::StructLit: {

@@ -909,6 +909,7 @@ struct Sel : ISel {
 
   // --- V: register groups of lmul registers (vtype code), vl from VLen ---
   u32 lmul = 0;
+  bool wideSeg = false;
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1
                                                  : bytes == 4   ? 2
                                                                 : 3; }
@@ -1061,6 +1062,14 @@ struct Sel : ISel {
            (fa == fb ? fa->users.n == 2 && fa->users[0] == fma && fa->users[1] == fma
                      : fa->users.n == 1 && fb->users.n == 1);
   }
+  bool widenFmul(Inst* m) {
+    if (!(exts & EXT_ZVFH) || m->op != ::Op::FMul || m->ty != IT_VF32)
+      return false;
+    Inst *fa = m->args[0], *fb = m->args[1];
+    return isF16Load(fa) && isF16Load(fb) && fa->bb == m->bb && fb->bb == m->bb &&
+           (fa == fb ? fa->users.n == 2 && fa->users[0] == m && fa->users[1] == m
+                     : fa->users.n == 1 && fb->users.n == 1);
+  }
   // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/ma and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
   i64 vtype(u32 sew, i32 l, bool ta = true) const {
     if (xthead())
@@ -1089,7 +1098,58 @@ struct Sel : ISel {
     return t;
   }
   void segLoad(Inst* i) {
-    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), stride = 0;
+    u32 L = lg(laneBytes(i->ty)), s = lg(i->size), bytes = (u32)i->imm * i->size;
+    // unit-stride load + shift/mask for power-of-2 interleaved unsigned structures
+    // of 2, 4 or 8 bytes when W = lg(bytes) is L or L + 1 (0 vsetvli switches)
+    if (!xthead() && (bytes == 2 || bytes == 4 || bytes == 8)) {
+      u32 W = lg(bytes);
+      bool allU = true;
+      for (Inst* f : i->users)
+        if (f->op == ::Op::VField && f->sign)
+          allU = false;
+      if (allU && (W == L || (W == L + 1 && wideSeg))) {
+        u32 vw = newV(RC_VEC), mask = 0;
+        put(mI((u16)(VLE8 + W), vw, reg(i->args[0]), 0));
+        u32 bits = 8u * i->size, loadBits = 8u << W;
+        for (Inst* f : i->users) {
+          if (f->op != ::Op::VField)
+            continue;
+          u32 k = (u32)f->imm, sh = k * bits, vd = v(f);
+          bool needMask = loadBits - sh > bits;
+          u32 src = vw;
+          if (W == L + 1) {
+            if (sh < 32) {
+              put(mI(VNSRL_WI, vd, vw, (i64)sh));
+            } else {
+              u32 rs = newV();
+              put(mI(ADDI, rs, ZERO, (i64)sh));
+              put(mR(VNSRL_WX, vd, vw, rs));
+            }
+            src = vd;
+          } else if (sh) {
+            if (sh < 32) {
+              put(mI(VSRL_VI, vd, vw, (i64)sh));
+            } else {
+              u32 rs = newV();
+              put(mI(ADDI, rs, ZERO, (i64)sh));
+              put(mR(VSRL_VX, vd, vw, rs));
+            }
+            src = vd;
+          }
+          if (needMask) {
+            if (!mask) {
+              mask = newV();
+              li(cb->insts, mask, (i64)((1ull << bits) - 1), zbs(), zba());
+            }
+            put(mR(VAND_VX, vd, src, mask));
+          } else if (src == vw) {
+            put(mI(VMV1R_V, vd, vw, (1 << lmul) - 1));
+          }
+        }
+        return;
+      }
+    }
+    u32 stride = 0;
     for (Inst* f : i->users) {
       if (f->op != ::Op::VField)
         continue;
@@ -1266,6 +1326,13 @@ struct Sel : ISel {
       put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
       return;
     }
+    if (widenFmul(i)) {
+      u32 ra = reg(a), rb = reg(b);
+      put(mI(VSETVLI, ZERO, ZERO, vtype(1, (i32)lmul - 1)));
+      put(mR(VFWMUL_VV, v(i), ra, rb));
+      put(mI(VSETVLI, ZERO, ZERO, vtype(2, (i32)lmul)));
+      return;
+    }
     // a not tested by VAll or compared again by VAll and VFirst, or a shift/clip fused into narrowing VStore
     Inst* clipDummy = nullptr;
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
@@ -1298,7 +1365,8 @@ struct Sel : ISel {
       // narrower elements (EEW of the load, EMUL a fraction) extended;
       // f16 loads feeding Zvfh vfwmacc.vv stay narrow
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
-      if (s == L || (vloadNarrow.n && vloadNarrow[i->id]) || (isF16Load(i) && i->users.n > 0 && widenFma(i->users[0]))) {
+      if (s == L || (vloadNarrow.n && vloadNarrow[i->id]) ||
+          (isF16Load(i) && i->users.n > 0 && (widenFma(i->users[0]) || widenFmul(i->users[0])))) {
         put(mI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0));
         break;
       }
@@ -1329,11 +1397,16 @@ struct Sel : ISel {
         exactSum(i, lg(laneBytes(t)));
         break;
       }
-      // float sums: vfredusum.vs onto +0.0 (RVV 1.0 14.3, any order)
+      // float sums: vfredosum.vs onto acc (aux 2, ordered IEEE-754) or vfredusum.vs onto +0.0
       if (isVecFloat(t)) {
         u32 x = reg(a), z = newV(RC_VEC), r = newV(RC_VEC);
-        put(mI(VMV_S_X, z, ZERO, 0));
-        put(mR(VFREDUSUM_VS, r, x, z));
+        if (i->aux == 2) {
+          put(mI(VFMV_S_F, z, reg(i->args[2]), 0));
+          put(mR(VFREDOSUM_VS, r, x, z));
+        } else {
+          put(mI(VMV_S_X, z, ZERO, 0));
+          put(mR(VFREDUSUM_VS, r, x, z));
+        }
         put(mI(VFMV_F_S, v(i), r, 0));
         break;
       }
@@ -2181,7 +2254,8 @@ static u32 vecMaxLive(IRFunc& f) {
       } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {
         extra = 1;
       }
-      bool overlap = i->op == ::Op::FMA || (i->op == ::Op::VLoad && i->imm >= 2);
+      bool overlap = i->op == ::Op::FMA || (i->op == ::Op::VLoad && i->imm >= 2) ||
+                     (i->op == ::Op::FMul && i->ty == IT_VF32);
       u32 cur = 0;
       if (overlap) {
         for (u32 w = 0; w < W; w++)
@@ -2217,6 +2291,7 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     // cap LMUL where high register-group width hurts non-renamed RVV pipes:
     // narrow strided loads/stores (m2) and 64-bit float loops (m4)
     u32 cap = l;
+    bool wideSeg = false;
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->dead)
@@ -2225,13 +2300,34 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
           u8 vt = i->op == ::Op::VLoad ? i->ty : i->args[1]->ty;
           if (laneBytes(vt) <= 2 && cap > 1)
             cap = 1;
+          if (!s.xthead() && i->op == ::Op::VLoad) {
+            u32 bytes = (u32)i->imm * i->size;
+            if ((bytes == 2 || bytes == 4 || bytes == 8) && Sel::lg(bytes) == Sel::lg(laneBytes(vt)) + 1) {
+              bool allU = true;
+              for (Inst* u : i->users)
+                if (u->op == ::Op::VField && u->sign)
+                  allU = false;
+              if (allU)
+                wideSeg = true;
+            }
+          }
         }
         if (i->ty == IT_VF64 && cap > 2)
           cap = 2;
       }
+    if (wideSeg && need <= 15) {
+      if (cap > 2)
+        cap = 2;
+      while (cap && groups[cap + 1] < need)
+        cap--;
+    } else {
+      wideSeg = false;
+    }
     l = cap;
     s.lmul = l;
-    for (u32 r = 1u << l; r < 32; r += 1u << l)
+    s.wideSeg = wideSeg;
+    u32 step = 1u << (l + (wideSeg ? 1u : 0u));
+    for (u32 r = step; r < 32; r += step)
       mf.order[RC_VEC].push(V0 + r);
   }
   s.run();

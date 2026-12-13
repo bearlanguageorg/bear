@@ -1,0 +1,49 @@
+// exit: 0
+// unit-stride RVV deinterleaving for power-of-2 unsigned structures (vle32.v + vnsrl.wi + vand.vx)
+// ir-target: rv64
+// ir-flags: --cpu rva23
+// asm: vle32.v
+// asm: vnsrl.wi
+// asm-not: vlse8.v
+// modes: ext
+
+pub fn rgba_y(*u8 dst, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        isize p = i * 4;
+        dst[i] = ((src[p] as u32 * 77 + src[p + 1] as u32 * 150 + src[p + 2] as u32 * 29 + 128) >>
+            8) as u8;
+    }
+}
+
+pub fn pair_sum(*u16 dst, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        isize p = i * 2;
+        dst[i] = (src[p] as u16) * 3 + (src[p + 1] as u16) * 5;
+    }
+}
+
+fn isize main() {
+    const isize N = 67;
+    [N * 4 + 4]u8 src;
+    [N]u8 y;
+    [N]u16 ps;
+    for (isize i = 0; i < countof(src); i += 1)
+        src[i] = ((i * 37 + 11) & 255) as u8;
+    isize bad = 0;
+    for (isize off = 0; off < 4; off += 1) {
+        for (isize n = 0; n < N; n += 11) {
+            rgba_y(&y[0], &src[off], n);
+            pair_sum(&ps[0], &src[off], n);
+            for (isize i = 0; i < n; i += 1) {
+                isize p = off + i * 4;
+                u8 ey = ((src[p] as u32 * 77 + src[p + 1] as u32 * 150 + src[p + 2] as u32 * 29 +
+                    128) >> 8) as u8;
+                bad += (y[i] != ey) as isize;
+                isize q = off + i * 2;
+                u16 ep = (src[q] as u16) * 3 + (src[q + 1] as u16) * 5;
+                bad += (ps[i] != ep) as isize;
+            }
+        }
+    }
+    bad
+}
