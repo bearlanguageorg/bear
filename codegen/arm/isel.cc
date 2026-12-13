@@ -463,7 +463,7 @@ struct Sel : ISel {
               open[k] = open[--open.n];
           }
         } else if (i->op == ::Op::Load || i->op == ::Op::Store || i->op == ::Op::Call ||
-                   i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+                   i->op == ::Op::CallInd || i->op == ::Op::Syscall || isMemOp(i->op) || i->op == ::Op::Asm) {
           open.clear();
         }
       }
@@ -521,7 +521,7 @@ struct Sel : ISel {
               qopen.push(QOpen{base, i, off, isSt, i->ptr});
           }
         } else if (i->op == ::Op::VLoad || i->op == ::Op::VStore || i->op == ::Op::Load || i->op == ::Op::Store ||
-                   i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall) {
+                   i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall || isMemOp(i->op) || i->op == ::Op::Asm) {
           qopen.clear();
         }
       }
@@ -2924,6 +2924,22 @@ struct Sel : ISel {
       break;
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
+    case ::Op::MemCopy: {
+      u32 rd = reg(i->args[0]), rs = reg(i->args[1]), rn = reg(i->args[2]);
+      put(mMV(X0 + 9, rd));
+      put(mMV(X0 + 10, rs));
+      put(mMV(X0 + 11, rn));
+      putP(MOPSCOPY);
+      break;
+    }
+    case ::Op::MemSet: {
+      u32 rd = reg(i->args[0]), rv = reg(i->args[1]), rn = reg(i->args[2]);
+      put(mMV(X0 + 9, rd));
+      put(mMV(X0 + 10, rv));
+      put(mMV(X0 + 11, rn));
+      putP(MOPSSET);
+      break;
+    }
     case ::Op::Prefetch: {
       MInst m = mS(PRFM, 0, 0, 0);
       m.nu = 1;

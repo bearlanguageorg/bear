@@ -236,6 +236,8 @@ static const char* names[] = {
     "adr",
     "br",
     "prfm",
+    "mops.cpy",
+    "mops.set",
     "blr",
     "laf",
     "mov",
@@ -420,6 +422,21 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       if (m.op != VLDSEG && m.op != ZLDSEG)
         uses.push(V0 + 28 + k);
     }
+    break;
+  case MOPSCOPY:
+    uses.push(X0 + 9);
+    uses.push(X0 + 10);
+    uses.push(X0 + 11);
+    defs.push(X0 + 9);
+    defs.push(X0 + 10);
+    defs.push(X0 + 11);
+    break;
+  case MOPSSET:
+    uses.push(X0 + 9);
+    uses.push(X0 + 10);
+    uses.push(X0 + 11);
+    defs.push(X0 + 9);
+    defs.push(X0 + 11);
     break;
   case SVC:
     for (u32 k = 0; k < m.aux; k++)
@@ -857,6 +874,13 @@ bool ARM::enableExt(std::string_view name) {
   if (name == "all" || name == "fhm")
     ext |= EXT_FHM;
   if (name == "fhm")
+    return true;
+  // ARMv8.8-A standardized memory operations (Arm ARM, FEAT_MOPS: cpyfp/cpyfm/cpyfe, setp/setm/sete)
+  if (name == "all" || name == "mops") {
+    features |= FT_REP_MEM | FT_ERMS;
+    ext |= EXT_MOPS;
+  }
+  if (name == "mops")
     return true;
   bool sve2 = name == "all" || name == "sve2";
   if (!sve2 && name != "sve")
@@ -1876,6 +1900,14 @@ struct A64Emitter : Emitter {
     }
     case BRR: b32(0xD61F0000 | E(m.r[0]) << 5); break;
     case PRFM: ldst(m, 0xF9800000, 8, true, true); break;
+    case MOPSCOPY:
+      for (u32 s = 0; s < 3; s++)
+        b32(0x19000400 | (s << 22) | (10u << 16) | (11u << 5) | 9u);
+      break;
+    case MOPSSET:
+      for (u32 s = 0; s < 3; s++)
+        b32(0x19C00400 | (s << 14) | (10u << 16) | (11u << 5) | 9u);
+      break;
     case P_CALL:
       reloc(REL_CALL26, RS_FUNC, m.sym);
       b32(0x94000000);

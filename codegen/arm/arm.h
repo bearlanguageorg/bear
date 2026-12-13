@@ -269,8 +269,10 @@ enum Op : u16 {
   TBNZ,   // rn, imm = bit, sym = block
   FMOVI,  // rd, imm = imm8 | type << 8: fmov of a float immediate
   ADRB,
-  BRR,   // d = address of block sym / br to n
-  PRFM,  // base, imm as the stores' (no update forms); aux = prfop (0 pldl1keep, 16 pstl1keep)
+  BRR,       // d = address of block sym / br to n
+  PRFM,      // base, imm as the stores' (no update forms); aux = prfop (0 pldl1keep, 16 pstl1keep)
+  MOPSCOPY,  // FEAT_MOPS: cpyfp/cpyfm/cpyfe [x9]!, [x10]!, x11!
+  MOPSSET,   // FEAT_MOPS: setp/setm/sete [x9]!, x11!, x10
   P_CALLR,
   P_LAF,  // blr n / d = address of function sym
   P_MV,
@@ -288,7 +290,8 @@ enum Op : u16 {
 enum Ext : u32 { EXT_SVE = 1u << 0,
                  EXT_SVE2 = 1u << 1,
                  EXT_FP16 = 1u << 2,
-                 EXT_FHM = 1u << 3 };
+                 EXT_FHM = 1u << 3,
+                 EXT_MOPS = 1u << 4 };
 
 enum Cond : u8 { EQ = 0,
                  NE = 1,

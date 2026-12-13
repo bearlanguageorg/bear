@@ -57,8 +57,8 @@ frequent uses to keep loop invariants in registers.
 | `x86-64-windows` | Windows AMD64 + SSE2; optional AVX, AVX2, AVX-512, F16C, BMI1/2, LZCNT, MOVBE, ERMS/FSRM (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32+ `.exe`, `.dll`, COFF `.obj`, JIT |
 | `i386` / `i386-krnl` | 32-bit x86 (i486 + x87 stackifier); optional cmov, MOVBE, ERMS/FSRM, MMX, 3DNow!, SSE/SSE2/SSE3 | ELF32, `.o`, `.so`, JIT |
 | `i386-windows` | 32-bit Windows x86 (i486 + x87 stackifier); optional cmov, MMX, 3DNow!, SSE/SSE2/SSE3 (system calls by name import DLL functions, `kernel32.dll` runtime, `-g` DWARF) | PE32 `.exe`, `.dll`, COFF `.obj`, JIT |
-| `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
-| `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
+| `arm64` / `arm64-krnl` | AArch64 + NEON; optional FP16, FHM, MOPS (`cpyfp`/`setp`), SVE, SVE2 | ELF64, `.o`, `.so`, JIT |
+| `arm64-macos` | Apple Silicon AArch64 + NEON; optional FP16, FHM, MOPS (Darwin/XNU ABI & syscalls, ad-hoc SHA-256 signing, `-g` `__DWARF`) | Mach-O 64, `.o`, `.dylib`, `MAP_JIT` |
 | `arm` | ARMv7-A (A32) + VFPv3-D16 (`gnueabihf`); optional idiv, VFPv4 (FMA and native f16 ↔ f32 conversions), NEON | ELF32, `.o`, `.so`, JIT |
 | `rv64` / `rv64-krnl` | RISC-V 64 (RV64GC); optional Zba/Zbb/Zbs, Zicond, Zfa, Zfh, V, Zvbb, Zvfh | ELF64, `.o`, `.so`, JIT |
 | `ppc64` / `ppc64be` | PowerPC 64 LE/BE (POWER4 baseline); optional AltiVec, POWER8 VSX, POWER10 ISA 3.0 | ELF64 (ELFv2), `.o`, `.so`, JIT |
