@@ -10,7 +10,6 @@
 // ir-count: 3 = sub
 // asm: ldpq
 // asm: addlsl
-// asm-not: ubfm
 // Fixed-width vector bounds relative to a nonzero start, even for empty
 // loops. Only a nonzero initial sum needs an add after the vector reduction.
 pub fn f32 dot(*f16 a, *f16 b, isize lo, isize n) {

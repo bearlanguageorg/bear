@@ -422,6 +422,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   vec.regs = 16;
   vec.splatLocal = true;
   vec.slp = true;
+  vec.earlyUnroll = true;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_USAT | VC_UMIN | VC_RED;
   vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_USAT | VC_SMIN | VC_RED;
   vec.caps[2] = VC_INT | VC_MUL | VC_CMP | VC_RED;
@@ -1445,6 +1446,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.cvtBits = name == "mmx" ? 0 : CVT_3DNOW;
     vec.perm = 0;
     vec.slp = false;
+    vec.earlyUnroll = false;
     return true;
   }
   return false;

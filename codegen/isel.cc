@@ -1355,7 +1355,7 @@ void ISel::fmaOperands(Block* b) {
     bool all = realUsers(i) > 0;
     for (Inst* u : i->users)
       if (!u->dead && u->op != Op::DbgValue) {
-        u32 n = u->bb == b && u->op == Op::FMA ? fmaNegs(u->ty) : 0;
+        u32 n = u->op == Op::FMA ? fmaNegs(u->ty) : 0;
         if (!n)
           all = false;
         for (u32 k = 0; all && k < 3; k++)
@@ -1722,6 +1722,9 @@ void ISel::run() {
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
         frameEscapes |= !i->dead && i->op == Op::Slot && escapes(i);
+  if (doFma)
+    for (Block* b : f.blocks)
+      fmaOperands(b);
   Vec<u8> tailEnd;
   bool anyTail = false;
   for (Block* b : f.blocks) {
@@ -1760,8 +1763,6 @@ void ISel::run() {
             break;
           }
     }
-    if (doFma)
-      fmaOperands(b);
     if (doNot)
       notOperands(b);
     if (doBit)

@@ -4519,6 +4519,7 @@ struct Vectorizer : VecBase {
         Inst* gb = make(GC, Op::CondBr, IT_VOID, any);
         gb->tgt[0] = H;
         gb->tgt[1] = G;
+        gb->aux = 1 + 50;
         GC->succs.push(G);
       } else {
         Inst* gb = make(GC, Op::CondBr, IT_VOID, lt);
@@ -4532,6 +4533,7 @@ struct Vectorizer : VecBase {
       Inst* gb = make(G, Op::CondBr, IT_VOID, any);
       gb->tgt[0] = H;
       gb->tgt[1] = start;
+      gb->aux = 1 + 50;
       G->succs.push(start);
       start->preds.push(G);
     } else {
@@ -4993,7 +4995,7 @@ struct EarlyExit : VecBase {
     edge(L, E);
     Inst* ei = make(E, Op::Phi, IT_W);
     addArg(ei, inc);
-    auto misalign = [&](Block* b, Inst* i) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, U.bytes - 1)); };
+    auto misalign = [&](Block* b, Inst* i, u32 bytes) { return make(b, Op::And, IT_W, elem(b, mem[(u32)al], i), k(b, bytes - 1)); };
     // amortize vector-to-core transfers and loop checks across 4 vectors
     auto unrollOf = [&](bool aligned) -> u32 {
       return (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
@@ -5039,7 +5041,7 @@ struct EarlyExit : VecBase {
         if (ff && mem[j].op->bb == H)
           continue;
         const Mem& a = mem[aligned ? (u32)al : j];
-        bool seen = aligned && unroll == 1 && a.base == mem[j].base && mem[j].disp == a.disp;
+        bool seen = aligned && a.base == mem[j].base && mem[j].disp == a.disp;
         for (u32 e = 0; e < j; e++)
           seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
         if (seen)
@@ -5056,7 +5058,25 @@ struct EarlyExit : VecBase {
         Inst* a1 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, lanes)), got);
         Inst* a2 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, 2 * lanes)), got);
         Inst* a3 = body(VB, make(VB, Op::Add, IT_W, vi, k(VB, 3 * lanes)), got);
-        all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
+        u64 half = 1ull << (8 * S - 1);
+        auto nonNeg = [&](Inst* m) -> Inst* {
+          if (m->op == Op::LtS && m->args[0]->op == Op::VSplat && m->args[0]->args[0]->op == Op::Const &&
+              m->args[0]->args[0]->imm == -1)
+            return m->args[1];
+          if (m->op == Op::LtU && m->args[1]->op == Op::VSplat && m->args[1]->args[0]->op == Op::Const &&
+              (u64)m->args[1]->args[0]->imm == half)
+            return m->args[0];
+          return nullptr;
+        };
+        Inst *v0 = nonNeg(all), *v1 = nonNeg(a1), *v2 = nonNeg(a2), *v3 = nonNeg(a3);
+        if (v0 && v1 && v2 && v3 && !all->users.n && !a1->users.n && !a2->users.n && !a3->users.n) {
+          Inst* neg1 = all->op == Op::LtS ? all->args[0] : make(P, Op::VSplat, lane, k(P, -1));
+          Inst* o01 = make(VB, Op::Or, lane, v0, v1);
+          Inst* o23 = make(VB, Op::Or, lane, v2, v3);
+          all = make(VB, Op::LtS, lane, neg1, make(VB, Op::Or, lane, o01, o23));
+        } else {
+          all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
+        }
       }
       Inst* go = make(VB, Op::VAll, IT_W, all);
       // down to the aligned index (at least one element on) only when continuing;
@@ -5066,7 +5086,7 @@ struct EarlyExit : VecBase {
       Inst* vn = make(VNext, Op::Add, IT_W, vi, got ? got : k(VNext, step));
       if (VC) {
         if (!aligned) {
-          Inst* m = misalign(VC, vn);
+          Inst* m = misalign(VC, vn, U.bytes);
           vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, lg(S))));
         }
         br(VC, back);
@@ -5102,7 +5122,8 @@ struct EarlyExit : VecBase {
       return;
     }
     Block *VAP = blockAfter(E), *VU = blockAfter(VAP);
-    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei), k(E, 0)), VAP, VU);
+    u32 alignBytes = unrollOf(true) * U.bytes;
+    condbr(E, make(E, Op::Eq, IT_W, misalign(E, ei, alignBytes), k(E, 0)), VAP, VU);
     // check i < n and n - i >= step once before the aligned loop so its header
     // only compares vi against the hoisted limit lim = n - step
     Block* cur = VAP;

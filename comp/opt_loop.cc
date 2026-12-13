@@ -1737,7 +1737,7 @@ bool Opt::liftable(const Loop& L, Inst* x, u32 depth) {
   return true;
 }
 
-bool Opt::hoistInvariants() {
+bool Opt::hoistInvariants(bool pureOnly) {
   bool any = false;
   Loop L;
   // delete single-exit finite counted loops with no side effects and no live-out uses
@@ -2001,7 +2001,7 @@ bool Opt::hoistInvariants() {
         if (invariantOp(L, x)) {
           hoistExpr(L, x, L.P);
           any = true;
-        } else if (x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
+        } else if (!pureOnly && x->op == Op::Load && canHoistLoad(x, uncondBlock && !trapped)) {
           hoistExpr(L, x, L.P);
           hoistedLoads++;
           any = true;
@@ -2097,14 +2097,29 @@ Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
 // into the loop on a compare of the step x with an invariant n: x < n
 // for a step of +1, n < x for -1 (down); its compare, nullptr if none
 Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
+  bool reg = !isC(x->args[1]);
+  if (reg && !multi)
+    return nullptr;
+  i64 step = reg ? 0 : x->args[1]->imm;
   for (Block* b : L.blocks) {
-    Inst* c = loopTest(L, b);
+    Inst* c = loopTest(L, b, multi && !reg);
     if (!c || realUsers(c) != 1)
       continue;
-    i64 step = x->args[1]->imm;
-    down = c->args[1] == x;
+    if (c->op == Op::Ne) {
+      if (step <= 0 || (c->args[0] != x && c->args[1] != x))
+        continue;
+      down = false;
+      n = c->args[c->args[0] == x ? 1 : 0];
+      if (!L.in[n->bb->id]) {
+        T = b;
+        return c;
+      }
+      continue;
+    }
+    down = !reg && c->args[1] == x;
     n = c->args[!down];
-    bool stepOk = multi ? (down ? step < 0 : step > 0) : step == (down ? -1 : 1);
+    bool stepOk = reg ? !down : multi ? (down ? step < 0 : step > 0)
+                                      : step == (down ? -1 : 1);
     if (c->args[down] == x && !L.in[n->bb->id] && stepOk) {
       T = b;
       return c;
@@ -2114,13 +2129,13 @@ Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, boo
 }
 
 // the compare of b's branch on each iteration's path (b dominates the
-// only latch) that stays in the loop on a < b and leaves it otherwise
-Inst* Opt::loopTest(const Loop& L, Block* b) {
+// only latch) that stays in the loop on a < b (or a != b) and leaves it otherwise
+Inst* Opt::loopTest(const Loop& L, Block* b, bool allowNe) {
   Inst* t = L.in[b->id] && L.latches.n == 1 && dominates(b, L.latches[0]) ? b->term() : nullptr;
   if (!t || t->op != Op::CondBr || !L.in[t->tgt[0]->id] || L.in[t->tgt[1]->id])
     return nullptr;
   Inst* c = t->args[0];
-  return c->op == Op::LtS || c->op == Op::LtU ? c : nullptr;
+  return c->op == Op::LtS || c->op == Op::LtU || (allowNe && c->op == Op::Ne) ? c : nullptr;
 }
 
 // the exit test compares words: a 32-bit compare of i0 and n extended
@@ -2353,10 +2368,10 @@ bool Opt::testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, 
     bool p = mask >> k & 1;
     if (!p && !(sc && g.shift && !g.sym.n))
       continue;
-    u64 a = (u64)(c < 0 ? -c : c) * (u64)(g.m < 0 ? -g.m : g.m);
+    u64 a = (u64)(g.m < 0 ? -g.m : g.m);
     if (!a || (a & (a - 1)) || !dominates(p ? g.at : x->bb, T))
       continue;
-    if (a == 1)
+    if (c && a == 1)
       return true;
     for (Inst* u : g.uses) {
       bool all = true;
@@ -2439,10 +2454,17 @@ bool Opt::reduceIVs() {
         continue;
       // the exit: a counted loop's register (FT_CLOOP), or a test of
       // another induction variable (linear function test replacement)
+      auto posRegStep = [](Inst* s) {
+        if (s->op == Op::VLen)
+          return true;
+        if (s->op == Op::Shl && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm < 16)
+          return true;
+        return s->op == Op::Mul && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm <= 64;
+      };
       Inst* n = nullptr;
       bool down = false;
       Block* T = nullptr;
-      Inst* cmp = sr ? nullptr : exitTest(L, x, n, down, T);
+      Inst* cmp = (!sr || posRegStep(sr)) ? exitTest(L, x, n, down, T, true) : nullptr;
       for (Group& g : gs)
         costs(g, L, c, sr, x->bb, gs, T);
       // exit values (LLVM IndVarSimplify's rewriteLoopExitValues): the
@@ -2451,9 +2473,9 @@ bool Opt::reduceIVs() {
       // of the loop, so iv may die
       bool exitRw = !sr;
       Inst* i0 = iv->args[L.pk];
-      bool counted = cmp && !down && countable(L);
-      bool exitBound = cmp && wordTest(cmp, i0, n) && guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
-      bool exitOk = cmp && (counted || exitBound);
+      bool counted = cmp && !sr && !down && cmp->op != Op::Ne && countable(L);
+      bool exitBound = cmp && cmp->op != Op::Ne && wordTest(cmp, i0, n) && guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
+      bool exitOk = cmp && (counted || exitBound || (cmp->op == Op::Ne && !sr && wordTest(cmp, i0, n)));
       // 0: cannot rewrite exit values, 1: exact or ShrL, 2: ShrA
       auto fitsBits = [&](Inst* v, u32 b, bool sign) {
         if (!b)
@@ -2795,7 +2817,17 @@ bool Opt::lftr() {
     for (Inst* iv : H->insts) {
       if (iv->op != Op::Phi)
         break;
-      Inst* x = ivStep(L, iv);
+      Inst* x = ivStepReg(L, iv);
+      Inst* sr = x && !isC(x->args[1]) ? x->args[1] : nullptr;
+      auto posRegStep = [](Inst* s) {
+        if (s->op == Op::VLen)
+          return true;
+        if (s->op == Op::Shl && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm < 16)
+          return true;
+        return s->op == Op::Mul && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm <= 64;
+      };
+      if (sr && !posRegStep(sr))
+        continue;
       Inst* n = nullptr;
       bool down = false;
       Block* T = nullptr;
@@ -2808,9 +2840,10 @@ bool Opt::lftr() {
       for (Inst* u : x->users)
         only &= u == iv || u == cmp || u->op == Op::DbgValue;
       Inst* i0 = iv->args[L.pk];
-      if (!only || !wordTest(cmp, i0, n) || !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true))
+      if (!only || !wordTest(cmp, i0, n) ||
+          (cmp->op != Op::Ne && !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true)))
         continue;
-      i64 step = x->args[1]->imm;
+      i64 step = sr ? 0 : x->args[1]->imm;
       u64 astep = step < 0 ? 0 - (u64)step : (u64)step;
       u64 wmask = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
       auto isMult = [&](Inst* y, u64 s) {
@@ -2841,29 +2874,44 @@ bool Opt::lftr() {
           return true;
         return isC(b) && !b->imm && isMult(a, s);
       };
-      if (!diffMult(down ? i0 : n, down ? n : i0, astep))
+      if (!sr && cmp->op != Op::Ne && !diffMult(down ? i0 : n, down ? n : i0, astep))
         continue;
       Inst *q = nullptr, *y = nullptr;
       u32 k = 64;
       for (Inst* p : H->insts) {
         if (p->op != Op::Phi)
           break;
-        Inst* s = p == iv ? nullptr : ivStep(L, p);
+        Inst* s = p == iv ? nullptr : (sr ? ivStepReg(L, p) : ivStep(L, p));
         if (!s || !dominates(s->bb, T))
           continue;
-        i64 st = s->args[1]->imm;
-        u64 a = st < 0 ? 0 - (u64)st : (u64)st;
-        if (!a || a % astep)
-          continue;
-        a /= astep;
-        u32 e = 0;
-        while (e < 63 && (1ull << e) < a)
-          e++;
-        Inst *lo = down ? n : i0, *hi = down ? i0 : n;
-        bool fits = isC(lo) && !lo->imm && hi->op == Op::ShrL && isC(hi->args[1]) &&
-                    hi->args[1]->imm >= (i64)e && hi->args[1]->imm < M.wordBits;
-        if (e >= 63 || (1ull << e) != a || e >= k || (e && !fits && !everyIteration(L, p) && !everyIteration(L, s)))
-          continue;
+        u32 e = 64;
+        if (sr) {
+          if (isC(s->args[1]))
+            continue;
+          Inst* st = s->args[1];
+          if (st == sr)
+            e = 0;
+          else if (st->op == Op::Shl && st->args[0] == sr && isC(st->args[1]) && st->args[1]->imm > 0 && st->args[1]->imm < 63)
+            e = (u32)st->args[1]->imm;
+          else if (st->op == Op::Mul && st->args[0] == sr && isC(st->args[1]))
+            e = log2of(st->args[1]->imm);
+          if (e >= 63 || e >= k || (!everyIteration(L, p) && !everyIteration(L, s)))
+            continue;
+        } else {
+          i64 st = s->args[1]->imm;
+          u64 a = st < 0 ? 0 - (u64)st : (u64)st;
+          if (!a || a % astep)
+            continue;
+          a /= astep;
+          e = 0;
+          while (e < 63 && (1ull << e) < a)
+            e++;
+          Inst *lo = down ? n : i0, *hi = down ? i0 : n;
+          bool fits = cmp->op != Op::Ne && isC(lo) && !lo->imm && hi->op == Op::ShrL && isC(hi->args[1]) &&
+                      hi->args[1]->imm >= (i64)e && hi->args[1]->imm < M.wordBits;
+          if (e >= 63 || (1ull << e) != a || e >= k || (e && !fits && !everyIteration(L, p) && !everyIteration(L, s)))
+            continue;
+        }
         q = p;
         y = s;
         k = e;
@@ -2873,20 +2921,26 @@ bool Opt::lftr() {
       Loc loc = cmp->loc;
       Block* P = L.P;
       u32 j = P->insts.n - 1;
-      Inst* span;
-      if (!down && k && isC(i0) && !i0->imm && n->op == Op::ShrL && isC(n->args[1]) && n->args[1]->imm == (i64)k &&
-          dominates(n->args[0]->bb, P)) {
-        Inst* mask = make(Op::Const, nullptr, nullptr, P, loc);
-        mask->imm = -(i64)(1ull << k);
-        putAt(P, j++, mask);
-        span = op2(Op::And, n->args[0], mask, P, j, loc);
-      } else
-        span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
-      bool up = (y->args[1]->imm > 0) == !down;
-      Inst* end = op2(up ? Op::Add : Op::Sub, q->args[L.pk], span, P, j, loc);
+      Inst* q0 = q->args[L.pk];
+      bool up = sr ? true : (y->args[1]->imm > 0) == !down;
+      Inst* end;
+      if (up && !down && k && q0->op == Op::Shl && q0->args[0] == i0 && isC(q0->args[1]) && q0->args[1]->imm == (i64)k) {
+        end = scaleK(n, (i64)(1ull << k), P, j, loc);
+      } else {
+        Inst* span;
+        if (!sr && !down && k && isC(i0) && !i0->imm && n->op == Op::ShrL && isC(n->args[1]) && n->args[1]->imm == (i64)k &&
+            dominates(n->args[0]->bb, P)) {
+          Inst* mask = make(Op::Const, nullptr, nullptr, P, loc);
+          mask->imm = -(i64)(1ull << k);
+          putAt(P, j++, mask);
+          span = op2(Op::And, n->args[0], mask, P, j, loc);
+        } else
+          span = scaleK(op2(Op::Sub, n, i0, P, j, loc), (i64)(1ull << k), P, j, loc);
+        end = op2(up ? Op::Add : Op::Sub, q0, span, P, j, loc);
+      }
       Inst* t = T->term();
       u32 jt = T->insts.n - 1;
-      Inst* ne = op2(Op::Ne, y, end, T, jt, loc);
+      Inst* ne = op2(sr ? Op::LtU : Op::Ne, y, end, T, jt, loc);
       setArg(t, 0, ne);
       any = true;
       break;

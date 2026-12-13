@@ -7,7 +7,7 @@
 // bits the 2 and 3 copies of sum3 and isum2 stay as they are (cost model)
 // ir-target: rv64
 // ir-flags: --cpu rva23 -fassociative-math
-// ir-count: 38 vstore
+// ir-count: 36 vstore
 // ir-count: 8 :f64 = vred
 // ir-count: 9 = vred
 // modes: ext

@@ -335,6 +335,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.splatLocal = true;
   vec.unpack = true;
   vec.slp = true;
+  vec.earlyUnroll = true;
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
@@ -867,6 +868,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.reverse = false;
   vec.unpack = false;
   vec.slp = false;
+  vec.earlyUnroll = false;
   vec.partial = true;
   vec.ff = true;
   vec.exact = true;

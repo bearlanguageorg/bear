@@ -6,7 +6,7 @@
 // vector loop each), two loops in an outer loop
 // ir-target: x86-64
 // ir-count: 63 vstore
-// ir-count: 8 vall
+// ir-count: 12 vall
 // modes: ext
 fn two(*u8 a, *u8 b, isize n) {
     for (isize i = 0; i < n; i += 1)

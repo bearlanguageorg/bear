@@ -5463,6 +5463,10 @@ void Opt::postDominators() {
 double Opt::branchProb(Block* b) {
   const double LBH = 0.88, PH = 0.60, CH = 0.78, OH = 0.84, LEH = 0.80, RH = 0.72, SH = 0.55, LHH = 0.75, GH = 0.62;
   Inst* t = b->term();
+  if (t->aux) {
+    double q = (t->aux - 1) / 1000.0;
+    return b->succs[0] == t->tgt[0] ? q : 1 - q;
+  }
   Block *s = through(b->succs[0]), *o = through(b->succs[1]);
   bool st = throws(s), ot = throws(o);
   if (st != ot)
@@ -6824,6 +6828,10 @@ void Opt::run() {
     }
     if (changed)
       irCleanup(f);
+    if (hoistInvariants(true)) {
+      irCleanup(f);
+      tidy();
+    }
   }
   if ((M.features & FT_REP_MEM) && (M.size || (M.level >= 2 && (M.features & (FT_ERMS | FT_FSRM)))) && recognizeMemLoops()) {
     irCleanup(f);

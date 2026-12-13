@@ -1858,6 +1858,22 @@ struct Sel : ISel {
   }
   // VAll: the byte sign bits of the mask, ZF when all are set (a compare,
   // no register result the allocator could find dead)
+  // VAll(LtS(VSplat(-1), y)) on i8 lanes: every byte sign bit is 0
+  static bool isSignZero(Inst* x) {
+    return x->op == ::Op::LtS && x->ty == IT_V8 && x->args[0]->op == ::Op::VSplat &&
+           x->args[0]->args[0]->op == ::Op::Const && x->args[0]->args[0]->imm == -1;
+  }
+  static bool vAllOnly(Inst* x) {
+    bool any = false;
+    for (Inst* u : x->users) {
+      if (u->op == ::Op::DbgValue)
+        continue;
+      if (u->op != ::Op::VAll)
+        return false;
+      any = true;
+    }
+    return any;
+  }
   // VAll: the flags and the condition that holds when every lane is set
   u8 allLanes(Inst* c, u32 g) {
     Inst* x = c->args[0];
@@ -1866,6 +1882,14 @@ struct Sel : ISel {
     // AVX-512: the mask's bytes into k2, all set (CF), or ~x's none (ZF);
     // the lanes of a compare only this tests directly
     if (evex()) {
+      if (isSignZero(x)) {
+        MInst k = mP(VPMOVB2M);
+        k.nu = 1;
+        k.r[0] = reg(x->args[1]);
+        put(k);
+        put(mP(KORTESTQ));
+        return CE;
+      }
       bool nx = x->op == ::Op::Not;
       Inst* y = nx ? x->args[0] : x;
       if (fusedEq(y)) {
@@ -1879,6 +1903,15 @@ struct Sel : ISel {
       put(k);
       putP(KORTESTQ);
       return nx ? CE : CB;
+    }
+    if (!mmx() && isSignZero(x)) {
+      put(vm(mRR(PMOVMSKB, g, reg(x->args[1]))));
+      MInst m = mP(TEST);
+      m.nu = 1;
+      m.r[0] = g;
+      m.aux = 1;
+      put(m);
+      return CE;
     }
     // SSE4.1: every lane of ~x set is x zero, ZF of ptest x, x
     if (sse41() && x->op == ::Op::Not) {
@@ -3148,7 +3181,7 @@ struct Sel : ISel {
       vshuf2(f64 ? CMPPD : CMPPS, v(i), ra, rb, cc, vaux());
       return;
     }
-    if (fusedEq(i))
+    if (fusedEq(i) || (!mmx() && isSignZero(i) && vAllOnly(i)))
       return;
     if (evex() && !fl) {
       u32 kr = kreg++ & 3;

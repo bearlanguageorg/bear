@@ -1118,7 +1118,7 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
   u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
-    double freq = pow8(depth[b]);
+    double freq = bfreq[b];
     opened.clear();
     for (u32 w = 0; w < W; w++)
       for (u64 m = lout[b * W + w]; m; m &= m - 1) {

@@ -667,7 +667,7 @@ struct Opt : OptEpochs {
   bool invariantOp(const Loop& L, Inst* x);
   Inst* hoistExpr(const Loop& L, Inst* x, Block* P);
   bool liftable(const Loop& L, Inst* x, u32 depth = 0);
-  bool hoistInvariants();
+  bool hoistInvariants(bool pureOnly = false);
   bool countable(const Loop& L);
   static Inst* ivStep(const Loop& L, Inst* iv);
   static Inst* ivStepReg(const Loop& L, Inst* iv);
@@ -675,7 +675,7 @@ struct Opt : OptEpochs {
   Inst* invCopy(const Loop& L, Inst* s, Block* P, u32& j);
   using Sym = SymTerm;
   Inst* exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi = false);
-  Inst* loopTest(const Loop& L, Block* b);
+  Inst* loopTest(const Loop& L, Block* b, bool allowNe = false);
   bool wordTest(Inst* c, Inst* i0, Inst* n);
   bool guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to = nullptr, bool ranges = false);
   bool everyIteration(const Loop& L, Inst* p);

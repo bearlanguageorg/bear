@@ -7,6 +7,85 @@
 static bool isC(Inst* i) { return i->op == Op::Const; }
 static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm == v; }
 
+static u32 trailingOnes(u64 m) { return ~m ? (u32)__builtin_ctzll(~m) : 64; }
+
+// conservative mask of bits known to be zero in integer value i
+static u64 knownZeroBits(Inst* i, u32 wordBits, u32 depth = 0) {
+  if (!i || depth >= 6)
+    return 0;
+  u64 wmask = wordBits >= 64 ? ~0ull : (1ull << wordBits) - 1;
+  switch (i->op) {
+  case Op::Const:
+    return ~(u64)i->imm & wmask;
+  case Op::And:
+    return (knownZeroBits(i->args[0], wordBits, depth + 1) | knownZeroBits(i->args[1], wordBits, depth + 1)) & wmask;
+  case Op::Or:
+  case Op::Xor:
+    return knownZeroBits(i->args[0], wordBits, depth + 1) & knownZeroBits(i->args[1], wordBits, depth + 1);
+  case Op::Shl:
+    if (isC(i->args[1]) && (u64)i->args[1]->imm < wordBits) {
+      u32 c = (u32)i->args[1]->imm;
+      u64 lo = c ? (1ull << c) - 1 : 0;
+      return ((knownZeroBits(i->args[0], wordBits, depth + 1) << c) | lo) & wmask;
+    }
+    return 0;
+  case Op::ShrL:
+    if (isC(i->args[1]) && (u64)i->args[1]->imm < wordBits) {
+      u32 c = (u32)i->args[1]->imm;
+      u64 hi = c ? (~0ull << (wordBits - c)) & wmask : 0;
+      return ((knownZeroBits(i->args[0], wordBits, depth + 1) >> c) | hi) & wmask;
+    }
+    return 0;
+  case Op::ZExt: {
+    u64 hi = (u64)i->imm < wordBits ? (~0ull << (u32)i->imm) & wmask : 0;
+    return (knownZeroBits(i->args[0], wordBits, depth + 1) | hi) & wmask;
+  }
+  case Op::Mul: {
+    u32 z = trailingOnes(knownZeroBits(i->args[0], wordBits, depth + 1)) +
+            trailingOnes(knownZeroBits(i->args[1], wordBits, depth + 1));
+    return z >= wordBits ? wmask : z ? (1ull << z) - 1
+                                     : 0;
+  }
+  case Op::Sub: {
+    Inst *a = i->args[0], *b = i->args[1];
+    // a - (a & (k - 1)) or a - (a % k) clears the low log2(k) bits
+    if (b->op == Op::And && b->args.n == 2) {
+      Inst* mc = b->args[0] == a ? b->args[1] : b->args[1] == a ? b->args[0]
+                                                                : nullptr;
+      if (mc && isC(mc)) {
+        u64 m = (u64)mc->imm & wmask;
+        if (m && (m & (m + 1)) == 0)
+          return m;
+      }
+    }
+    if ((b->op == Op::RemU || b->op == Op::RemS) && b->args[0] == a && isC(b->args[1]) && b->args[1]->imm > 0) {
+      u64 k = (u64)b->args[1]->imm;
+      if ((k & (k - 1)) == 0)
+        return (k - 1) & wmask;
+    }
+    u32 z = trailingOnes(knownZeroBits(a, wordBits, depth + 1) & knownZeroBits(b, wordBits, depth + 1));
+    return z >= wordBits ? wmask : z ? (1ull << z) - 1
+                                     : 0;
+  }
+  case Op::Add: {
+    u32 z = trailingOnes(knownZeroBits(i->args[0], wordBits, depth + 1) & knownZeroBits(i->args[1], wordBits, depth + 1));
+    return z >= wordBits ? wmask : z ? (1ull << z) - 1
+                                     : 0;
+  }
+  case Op::Select:
+    return knownZeroBits(i->args[1], wordBits, depth + 1) & knownZeroBits(i->args[2], wordBits, depth + 1);
+  case Op::Phi: {
+    if (!i->args.n)
+      return 0;
+    u64 z = wmask;
+    for (Inst* a : i->args)
+      z &= knownZeroBits(a, wordBits, depth + 1);
+    return z;
+  }
+  default: return 0;
+  }
+}
+
 bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 imm) {
   if (op == Op::RotL || op == Op::RotR) {
     if (isC(a) && isC(b)) {
@@ -129,6 +208,28 @@ bool simplifyBinary(Op op, Inst* a, Inst* b, u32 wordBits, Simplified& s, u32 im
   }
   if (op == Op::Or && a == b)
     v = a;
+  // ((x - 1) | (k - 1)) + 1 -> x when k is a power of two and x is a multiple of k
+  if (op == Op::Add && !v) {
+    Inst* o = isK(b, 1) ? a : isK(a, 1) ? b
+                                        : nullptr;
+    if (o && o->op == Op::Or && o->args.n == 2) {
+      Inst* d = isC(o->args[1]) ? o->args[0] : isC(o->args[0]) ? o->args[1]
+                                                               : nullptr;
+      Inst* mc = d ? (d == o->args[0] ? o->args[1] : o->args[0]) : nullptr;
+      u64 m = mc ? (u64)mc->imm : 0;
+      if (d && m > 0 && (m & (m + 1)) == 0) {
+        Inst* x = nullptr;
+        if (d->op == Op::Sub && isK(d->args[1], 1))
+          x = d->args[0];
+        else if (d->op == Op::Add && isK(d->args[1], -1))
+          x = d->args[0];
+        else if (d->op == Op::Add && isK(d->args[0], -1))
+          x = d->args[1];
+        if (x && (knownZeroBits(x, wordBits) & m) == m)
+          v = x;
+      }
+    }
+  }
   if (v) {
     s.value = v;
     return true;
