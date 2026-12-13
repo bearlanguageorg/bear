@@ -128,6 +128,7 @@ enum Op : u16 {
   IDIV,
   DIV,
   MULW,   // mulw: rdx:rax = rax * s
+  IMULW,  // imulw: rdx:rax = rax * s (signed)
   MOVRI,  // d, imm
   LD8U,
   LD8S,

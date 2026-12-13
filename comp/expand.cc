@@ -396,10 +396,10 @@ struct Expander {
     u32 d = 0;
     for (u32 j = mark; j < out.n; j++) {
       Op o = out[j]->op;
-      u32 in = 0, lat = o == Op::Const                                   ? 0
-                        : o == Op::Mul || o == Op::MulHU                 ? M.latMul
-                        : o == Op::Shl || o == Op::ShrL || o == Op::ShrA ? M.latShift
-                                                                         : M.latAlu;
+      u32 in = 0, lat = o == Op::Const                                     ? 0
+                        : o == Op::Mul || o == Op::MulHU || o == Op::MulHS ? M.latMul
+                        : o == Op::Shl || o == Op::ShrL || o == Op::ShrA   ? M.latShift
+                                                                           : M.latAlu;
       for (Inst* y : out[j]->args)
         for (u32 t = mark; t < j; t++)
           if (out[t] == y && depth[t - mark] > in)
@@ -856,7 +856,13 @@ struct Expander {
     } else {
       m = chooseMultiplier(ad, W, W - 1, sh);
       Inst* mk = k((i64)m.lo);
-      Inst* hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
+      Inst* hs;
+      if (has(FT_MULHS)) {
+        hs = w(Op::MulHS, n, mk);
+        if (m.lo >> (W - 1))
+          hs = w(Op::Add, hs, n);
+      } else
+        hs = w(Op::Sub, w(Op::MulHU, n, mk), w(Op::And, neg, mk));
       q = w(Op::Sub, sh ? w(Op::ShrA, hs, k(sh)) : hs, neg);
     }
     return d < 0 ? w(Op::Neg, q) : q;
@@ -1082,7 +1088,7 @@ struct Expander {
     }
     // without selects: branch-free mask arithmetic; simplify when an arm is 0
     case Op::Select: {
-      if (has(FT_SELECT))
+      if (i->ty != IT_W || has(FT_SELECT))
         return nullptr;
       Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
       Inst *t = i->args[1], *e = i->args[2];

@@ -48,6 +48,7 @@ static const char* names[] = {
     "idiv",
     "div",
     "mul",
+    "imulw",
     "movi",
     "ld8u",
     "ld8s",
@@ -390,7 +391,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS | FT_MULHS | FT_FSELECT;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -533,6 +534,7 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     defs.push(RDX);
     break;
   case MULW:
+  case IMULW:
     uses.push(RAX);
     defs.push(RAX);
     defs.push(RDX);
@@ -640,6 +642,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case IMUL:
   case IMUL3:
   case MULW:
+  case IMULW:
     s.cls = w32 ? OC_MUL : OC_MUL64;
     s.defs.push(FLAGS);
     break;
@@ -2608,6 +2611,7 @@ struct X64Emitter : Emitter {
     case IDIV: rr(0, !m.aux, {0xF7}, 7, r0); break;
     case DIV: rr(0, !m.aux, {0xF7}, 6, r0); break;
     case MULW: rr(0, true, {0xF7}, 4, r0); break;
+    case IMULW: rr(0, true, {0xF7}, 5, r0); break;
     case MOVRI: movImm(r0, m.imm); break;
     case LD8U: rm(0, false, {0x0F, 0xB6}, r0, r1, m.imm); break;
     case LD8S: rm(0, true, {0x0F, 0xBE}, r0, r1, m.imm); break;

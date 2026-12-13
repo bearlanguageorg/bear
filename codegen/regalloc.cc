@@ -2821,11 +2821,14 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     over.resize(f.slots.n);
   i16 copy[NPHYS];
   u16 copyOp[NPHYS], active[NPHYS];
-  u8 copyAux[NPHYS];
+  u8 copyAux[NPHYS], copyFull[NPHYS];
   i64 copyImm[NPHYS];
   for (u32 i = 0; i < NPHYS; i++)
     copy[i] = -1;
   u32 activeN = 0;
+  auto isFullCopy = [&](u32 cd, const MInst& m) {
+    return (T.ri.cls[cd] == RC_INT && !m.aux && !m.imm) || T.fullCopy(m);
+  };
   auto resetCopy = [&]() {
     for (u32 i = 0; i < activeN; i++)
       copy[active[i]] = -1;
@@ -2851,6 +2854,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     copyOp[cd] = m.op;
     copyAux[cd] = m.aux;
     copyImm[cd] = m.imm;
+    copyFull[cd] = isFullCopy(cd, m);
   };
   auto killOne = [&](u32 r) {
     if (!activeN)
@@ -2882,14 +2886,107 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         return true;
     return false;
   };
+  auto chainCopy = [&](MInst& m, u32 cd, u32& cs) {
+    if (copy[cs] < 0 || copyOp[cs] != m.op || copyAux[cs] != m.aux || copyImm[cs] != m.imm)
+      return;
+    u32 r1 = (u32)copy[cs];
+    if (r1 == cd || r1 >= NPHYS || T.ri.cls[r1] != T.ri.cls[cs] || !T.ri.allocatable.has(r1) || aliases(cd, r1))
+      return;
+    if (m.nd != 1 || !m.nu || m.r[0] != cd)
+      return;
+    for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++)
+      if (m.r[k] != cs)
+        return;
+    for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++)
+      m.r[k] = r1;
+    cs = r1;
+  };
+  auto propUses = [&](MInst& m, const Vec<u32>& defs, bool clobber) {
+    if (!activeN || clobber || m.op == OP_ASM || m.op == OP_TABLE || (m.flags & MF_DBG))
+      return;
+    bool early = T.earlyDef(m);
+    for (u32 k = m.nd; k < (u32)m.nd + m.nu; k++) {
+      u32 u = m.r[k];
+      if (u >= NPHYS || copy[u] < 0 || !copyFull[u])
+        continue;
+      u32 src = (u32)copy[u];
+      if (src >= NPHYS || !T.ri.allocatable.has(u) || !T.ri.allocatable.has(src) || T.ri.cls[src] != T.ri.cls[u])
+        continue;
+      bool ok = true;
+      for (u32 s = 0; s < countof(T.ri.sub); s++)
+        if (T.ri.sub[s].has(u) && !T.ri.sub[s].has(src)) {
+          ok = false;
+          break;
+        }
+      if (!ok)
+        continue;
+      for (u32 d : defs)
+        if (aliases(d, u) || (early && aliases(d, src))) {
+          ok = false;
+          break;
+        }
+      if (ok)
+        m.r[k] = src;
+    }
+  };
   Vec<u32>&uses = h.uses, &defs = h.defs;
+  auto sweepDead = [&](Vec<MInst>& v, bool spills) {
+    if (spills)
+      over.fill(0);
+    RegSet dead;
+    u32 keep = v.n;
+    for (u32 k = v.n; k-- > 0;) {
+      const MInst& m = v[k];
+      bool drop = false;
+      if (spills) {
+        i32 s = slotOf(f, m, first);
+        if (s >= 0 && spillStoreReg(T, m) >= 0) {
+          drop = over[(u32)s];
+          over[(u32)s] = 1;
+        } else if (s >= 0)
+          over[(u32)s] = 0;
+        if (s >= 0 && isSpillLoad(T, m) && dead.has(m.r[0]))
+          drop = true;
+      }
+      u32 cd, cs;
+      if (!drop && !(m.flags & MF_DBG) && !m.pred && !m.cfi && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+          T.ri.allocatable.has(cd) && isFullCopy(cd, m) && dead.has(cd))
+        drop = true;
+      if (!drop && !(m.flags & MF_DBG)) {
+        bool clobber = false;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, m, uses, defs, clobber);
+        // a predicated instruction may leave its defs as they were;
+        // defining a sub-register does not kill an aliased super-register
+        for (u32 d : defs)
+          if (!m.pred && d < NPHYS)
+            dead.set(d);
+        for (u32 u : uses) {
+          if (u >= NPHYS)
+            continue;
+          dead.clr(u);
+          for (u32 a : T.ri.alias[u])
+            dead.clr(a);
+        }
+      }
+      if (!drop)
+        v[--keep] = m;
+    }
+    if (keep) {
+      u32 n = v.n - keep;
+      for (u32 k = 0; k < n; k++)
+        v[k] = v[keep + k];
+      v.n = n;
+    }
+  };
   for (MBlock& mb : f.blocks) {
     resetCopy();
     if (!hasSpills) {
       bool dropped = false;
       u32 w = 0, ni = mb.insts.n;
       for (u32 idx = 0; idx < ni; idx++) {
-        const MInst& m = mb.insts[idx];
+        MInst m = mb.insts[idx];
         u32 cd, cs;
         if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
             T.ri.cls[cd] == T.ri.cls[cs]) {
@@ -2899,12 +2996,11 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
             dropped = true;
             continue;
           }
+          chainCopy(m, cd, cs);
           killCopy(cd);
           if (!aliases(cd, cs))
             setCopy(cd, cs, m);
-          if (dropped)
-            mb.insts[w] = m;
-          w++;
+          mb.insts[w++] = m;
           continue;
         }
         if (!(m.flags & MF_DBG) && activeN) {
@@ -2912,24 +3008,24 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
           uses.clear();
           defs.clear();
           instOperands(T, f, m, uses, defs, clobber);
+          propUses(m, defs, clobber);
           if (clobber)
             clobberCallCopy();
           for (u32 d : defs)
             if (d < NPHYS)
               killCopy(d);
         }
-        if (dropped)
-          mb.insts[w] = m;
-        w++;
+        mb.insts[w++] = m;
       }
       if (dropped)
         mb.insts.n = w;
+      sweepDead(mb.insts, false);
       continue;
     }
     h.reset();
     out.clear();
     out.reserve(mb.insts.n);
-    for (const MInst& m : mb.insts) {
+    for (MInst m : mb.insts) {
       i32 s = slotOf(f, m, first);
       i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
       if (s >= 0 && isSpillLoad(T, m)) {
@@ -2965,6 +3061,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
                     (copy[cs] == (i16)cd && copyOp[cs] == m.op && copyAux[cs] == m.aux && copyImm[cs] == m.imm);
         if (same)
           continue;
+        chainCopy(m, cd, cs);
         i32 srcSlot = h.slot[cs];
         h.after(m, s);
         if (srcSlot >= 0 &&
@@ -2989,6 +3086,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         uses.clear();
         defs.clear();
         instOperands(T, f, m, uses, defs, clobber);
+        propUses(m, defs, clobber);
         if (clobber) {
           h.clobberCall();
           if (activeN)
@@ -3003,43 +3101,9 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       out.push(m);
     }
-    over.fill(0);
-    RegSet dead;
-    u32 keep = out.n;
-    for (u32 k = out.n; k-- > 0;) {
-      const MInst& m = out[k];
-      i32 s = slotOf(f, m, first);
-      bool drop = false;
-      if (s >= 0 && spillStoreReg(T, m) >= 0) {
-        drop = over[(u32)s];
-        over[(u32)s] = 1;
-      } else if (s >= 0)
-        over[(u32)s] = 0;
-      if (s >= 0 && isSpillLoad(T, m) && dead.has(m.r[0]))
-        drop = true;
-      if (!drop && !(m.flags & MF_DBG)) {
-        bool clobber = false;
-        uses.clear();
-        defs.clear();
-        instOperands(T, f, m, uses, defs, clobber);
-        // a predicated instruction may leave its defs as they were;
-        // defining a sub-register does not kill an aliased super-register
-        for (u32 d : defs)
-          if (!m.pred && d < NPHYS)
-            dead.set(d);
-        for (u32 u : uses) {
-          if (u >= NPHYS)
-            continue;
-          dead.clr(u);
-          for (u32 a : T.ri.alias[u])
-            dead.clr(a);
-        }
-      }
-      if (!drop)
-        out[--keep] = m;
-    }
+    sweepDead(out, true);
     mb.insts.clear();
-    for (u32 k = keep; k < out.n; k++)
+    for (u32 k = 0; k < out.n; k++)
       mb.insts.push(out[k]);
   }
 }

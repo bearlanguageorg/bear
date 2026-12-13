@@ -88,10 +88,12 @@ static const char* names[] = {
     "modsw",
     "moduw",
     "mulhwu",
+    "mulhw",
     "slw",
     "srw",
     "sraw",
     "mulhdu",
+    "mulhd",
     "slwi",
     "srwi",
     "srawi",
@@ -284,7 +286,7 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   // 64-bit rotates of 32-bit PowerPC become word pairs in legalization;
   // isel, fsqrt and direct moves are extensions (enableExt); fmadd on all
   features = FT_MUL | FT_DIV | FT_ROT32 | (w32 ? 0u : (u32)(FT_ROT64 | FT_CMP32 | FT_DIV32)) | FT_BSWAP_MEM | FT_MISALIGNED | FT_FMA |
-             FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | (w32 ? (u64)FT_CARRY : 0ull);
+             FT_FDIV | FT_INDEXED | FT_CLOOP | FT_CLZ | FT_MULHS | (w32 ? (u64)FT_CARRY : 0ull);
   // X-form indexed accesses: the index unscaled
   addr.index(1);
   // update forms (lwzu, stfdu): pre-increments by 16 bits or a register
@@ -425,7 +427,9 @@ static bool ppcRecordable(u16 op) {
   case MULLD:
   case MULLW:
   case MULHWU:
+  case MULHW:
   case MULHDU:
+  case MULHD:
   case AND:
   case OR:
   case XOR:
@@ -595,9 +599,11 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case MULLI: s.cls = OC_MULI; break;
   case MULLW:
-  case MULHWU: s.cls = OC_MUL; break;
+  case MULHWU:
+  case MULHW: s.cls = OC_MUL; break;
   case MULLD:
-  case MULHDU: s.cls = OC_MUL64; break;
+  case MULHDU:
+  case MULHD: s.cls = OC_MUL64; break;
   case DIVW:
   case DIVWU:
   case MODSW:
@@ -1319,7 +1325,9 @@ struct PpcEmitter : Emitter {
     case MODSW: b32(xform(d, a, b, 779)); break;
     case MODUW: b32(xform(d, a, b, 267)); break;
     case MULHWU: b32(xform(d, a, b, 11) | rc); break;
+    case MULHW: b32(xform(d, a, b, 75) | rc); break;
     case MULHDU: b32(xform(d, a, b, 9) | rc); break;
+    case MULHD: b32(xform(d, a, b, 73) | rc); break;
     case SLW: b32(xform(a, d, b, 24) | rc); break;
     case SRW: b32(xform(a, d, b, 536) | rc); break;
     case SRAW: b32(xform(a, d, b, 792) | rc); break;

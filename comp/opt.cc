@@ -49,7 +49,7 @@ void Opt::setArg(Inst* i, u32 n, Inst* v) {
 
 bool Opt::binary(Op o) {
   return (o >= Op::Add && o <= Op::RotR) || isCmp(o) || (o >= Op::FAdd && o <= Op::FDiv) || isFCmp(o) ||
-         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU || o == Op::Clmul || o == Op::ClmulH;
+         o == Op::UAddSat || (o >= Op::SMin && o <= Op::UMax) || o == Op::MulHU || o == Op::MulHS || o == Op::Clmul || o == Op::ClmulH;
 }
 
 bool Opt::unary(Op o) {
@@ -1950,7 +1950,7 @@ bool Opt::reassociateByRank() {
         std::swap(ls[p], ls[q]);
       if (ls.n < 2 || (ls.n == 2 && !distributes(ls[0]->op, r->op)))
         continue;
-      bool phi = false, hasPhi = !fa && b->insts.n && b->insts[0]->op == Op::Phi;
+      bool phi = false, hasPhi = b->insts.n && b->insts[0]->op == Op::Phi;
       for (Inst* x : ls)
         phi |= x->op == Op::Phi;
       if (phi || hasPhi)
@@ -2031,7 +2031,7 @@ bool Opt::reassociateByRank() {
       // at once (a factored tree is already rewritten in place)
       bool rec = false, loopRec = false;
       for (Inst* x : ls)
-        rec |= x->op == Op::Phi && fedAt[x->id] == stamp;
+        rec |= isFed(x);
       if (hasPhi && !rec)
         for (Inst* p : b->insts) {
           if (p->op != Op::Phi)
@@ -2234,7 +2234,8 @@ void Opt::ifConvert() {
       Inst* c = t->args[0];
       bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
                    ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
-      if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm)) {
+      bool isFSel = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FSELECT);
+      if (v0->ty == IT_W ? (M.features & FT_SELECT) : (v0 == v1 || isFmm || isFSel)) {
         if (h0)
           hoist(s0, B);
         if (h1)
@@ -2246,7 +2247,7 @@ void Opt::ifConvert() {
             addArg(r, v0);
             addArg(r, v1);
           } else {
-            r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+            r = insertAt(B, B->insts.n - 1, Op::Select, v0->ty, t->loc);
             addArg(r, c);
             addArg(r, v0);
             addArg(r, v1);
@@ -2329,10 +2330,13 @@ void Opt::ifConvert() {
       return (p->ty == IT_F32 || p->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
              ((a0 == c->args[0] && a1 == c->args[1]) || (a0 == c->args[1] && a1 == c->args[0]));
     };
+    auto fsel = [&](Inst* p) {
+      return (p->ty == IT_F32 || p->ty == IT_F64) && (M.features & FT_FSELECT) && (postVec || lean());
+    };
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
-        ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]);
+        ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]) || fsel(p);
         Inst* q[8] = {p};
         u32 qh = 0, qt = 1;
         while (qh < qt && ok) {
@@ -2419,7 +2423,7 @@ void Opt::ifConvert() {
           addArg(sel, a0);
           addArg(sel, a1);
         } else {
-          sel = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
+          sel = insertAt(B, B->insts.n - 1, Op::Select, p->ty, t->loc);
           addArg(sel, c);
           addArg(sel, a0);
           addArg(sel, a1);
@@ -6715,6 +6719,15 @@ void Opt::run() {
       irCleanup(f);
   }
   bool dirty = !lean() && vectorize(M, f);
+  postVec = true;
+  if (!lean() && (M.features & FT_FSELECT)) {
+    changed = false;
+    ifConvert();
+    if (changed) {
+      irCleanup(f);
+      dirty = true;
+    }
+  }
   if (((M.features & (FT_CRC32 | FT_CRC32C)) || (!lean() && M.level >= 2)) && recognizeCrc32()) {
     irCleanup(f);
     fixpoint();

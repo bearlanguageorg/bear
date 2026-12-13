@@ -104,10 +104,12 @@ enum Op : u16 {
   MODSW,
   MODUW,
   MULHWU,
+  MULHW,
   SLW,
   SRW,
   SRAW,    // d, a, b
   MULHDU,  // d, a, b
+  MULHD,   // d, a, b
   SLWI,
   SRWI,
   SRAWI,

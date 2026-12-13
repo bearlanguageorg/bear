@@ -141,6 +141,7 @@ static bool foldN(Op op, i64 a, i64 b, u32 n, i64& r) {
   case Op::UMin: v = ua < ub ? ua : ub; break;
   case Op::UMax: v = ua > ub ? ua : ub; break;
   case Op::MulHU: v = n < 64 ? (ua * ub) >> n : mulHi64(ua, ub); break;
+  case Op::MulHS: v = n < 64 ? (u64)((sa * sb) >> n) : mulHi64(ua, ub) - (sa < 0 ? ub : 0) - (sb < 0 ? ua : 0); break;
   default: return false;
   }
   r = extConst((i64)v, n, true);
@@ -154,6 +155,7 @@ static bool fold64(Op op, i64 a, i64 b, i64& r) {
   case Op::Sub: r = (i64)(ua - ub); return true;
   case Op::Mul: r = (i64)(ua * ub); return true;
   case Op::MulHU: r = (i64)mulHi64(ua, ub); return true;
+  case Op::MulHS: r = (i64)(mulHi64(ua, ub) - (a < 0 ? ub : 0) - (b < 0 ? ua : 0)); return true;
   case Op::DivS:
     if (!b)
       return false;

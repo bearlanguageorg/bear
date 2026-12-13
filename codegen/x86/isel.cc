@@ -2172,7 +2172,13 @@ struct Sel : ISel {
     u64 mask = lb == 8 ? ~0ull : (1ull << (8 * lb)) - 1;
     return (val & mask) == 0;
   }
-  bool splatPoolOk(Inst* x) const { return sse2Legacy() && x->op == ::Op::VSplat && x->args[0]->op == ::Op::Const && !splatZero(x); }
+  bool splatPoolOk(Inst* x, const Block* bb = nullptr) const {
+    if (!sse2Legacy() || x->op != ::Op::VSplat || x->args[0]->op != ::Op::Const || splatZero(x))
+      return false;
+    if (!m32 && (realUsers(x) != 1 || (bb && x->bb != bb)))
+      return false;
+    return true;
+  }
   u32 splatPool(Inst* x) {
     u8 d[16];
     u32 lb = laneBytes(x->ty);
@@ -2188,6 +2194,8 @@ struct Sel : ISel {
     for (Inst* u : x->users) {
       if (u->op == ::Op::DbgValue)
         continue;
+      if (!m32 && x->bb != u->bb)
+        return false;
       if (u->args.n < 2 || u->args[0] == u->args[1])
         return false;
       Inst *a = u->args[0], *b = u->args[1];
@@ -2198,14 +2206,14 @@ struct Sel : ISel {
       if (u->op == ::Op::Mul && u->ty == IT_V32 && !evex() && !mmx() && (!sse41() || mul16(u, a, b))) {
         if (!mul16(u, a, b))
           return false;
-        if (x == a && splatPoolOk(b))
+        if (x == a && splatPoolOk(b, u->bb))
           return false;
         continue;
       }
       const VecForm* f = vecOf(u->op, u->ty);
       if (!f || f->shape != VS_BIN || !X86::vecFold(f->mop))
         return false;
-      if (x == a && (!vecCommut(u->op) || splatPoolOk(b)))
+      if (x == a && (!vecCommut(u->op) || splatPoolOk(b, u->bb)))
         return false;
     }
     return true;
@@ -2226,7 +2234,7 @@ struct Sel : ISel {
       return;
     }
     if (f.shape == VS_BIN && sse2Legacy() && X86::vecFold(m.op) && i->args[0] != i->args[1]) {
-      Inst* sp = splatPoolOk(i->args[1]) ? i->args[1] : (vecCommut(i->op) && splatPoolOk(i->args[0]) ? i->args[0] : nullptr);
+      Inst* sp = splatPoolOk(i->args[1], i->bb) ? i->args[1] : (vecCommut(i->op) && splatPoolOk(i->args[0], i->bb) ? i->args[0] : nullptr);
       if (sp) {
         u32 other = sp == i->args[0] ? m.r[2] : m.r[1];
         vcopy(m.r[0], other);
@@ -3593,10 +3601,11 @@ struct Sel : ISel {
         alu(IMUL, OP_COUNT, i, a, b, true);
       break;
     case ::Op::DivS: divide(i, true, false); break;
-    case ::Op::MulHU: {
+    case ::Op::MulHU:
+    case ::Op::MulHS: {
       u32 ra = reg(a), rb = reg(b);
       put(mMV(RAX, ra));
-      MInst m = mP(MULW);
+      MInst m = mP(i->op == ::Op::MulHS ? IMULW : MULW);
       m.nu = 1;
       m.r[0] = rb;
       put(m);
@@ -3923,6 +3932,60 @@ struct Sel : ISel {
     // compare, or of the value tested); operands come first, so no
     // constant's move is between the flags and the cmov
     case ::Op::Select: {
+      if (isFloatTy(i->ty)) {
+        u32 rx = reg(b), ry = reg(i->args[2]), c;
+        if (folded[a->id] && isFCmp(a->op)) {
+          u8 cc = fcmp(a);
+          bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
+          c = newV(RC_INT);
+          u32 o = newV(RC_INT);
+          put(mRI(c, eq ? -1 : 0));
+          put(mRI(o, eq ? 0 : -1));
+          for (u8 k : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
+            if (k == 0xff)
+              break;
+            MInst cm = m2(CMOVCC, c, o);
+            cm.imm = k;
+            put(cm);
+          }
+        } else {
+          u8 cc = CNE;
+          if (!flagsHold(a, cc)) {
+            if (folded[a->id]) {
+              cc = cmp(a, true);
+            } else {
+              MInst m = mP(TEST);
+              m.nu = 1;
+              m.r[0] = reg(a);
+              put(m);
+            }
+            flagsSet(a, cc);
+          }
+          c = flag(cc);
+          put(mRR(NEG, c, c));
+        }
+        u32 mask = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP);
+        put(mRR(MOVQ_FX, mask, c));
+        if (vexScalar()) {
+          MInst m1 = mR(PAND, t1, mask, rx);
+          m1.aux = X_VEX | X_V128;
+          put(m1);
+          MInst m2_ = mR(PANDN, t2, mask, ry);
+          m2_.aux = X_VEX | X_V128;
+          put(m2_);
+          MInst m3 = mR(POR, v(i), t1, t2);
+          m3.aux = X_VEX | X_V128;
+          put(m3);
+        } else {
+          put(mRR(P_FMV, t1, mask));
+          put(m2(PAND, t1, rx));
+          put(mRR(P_FMV, t2, mask));
+          put(m2(PANDN, t2, ry));
+          put(mRR(P_FMV, v(i), t1));
+          put(m2(POR, v(i), t2));
+        }
+        break;
+      }
       if (maskSelect(i) || incSelect(i) || decWrapSelect(i))
         break;
       u32 rx = reg(b), ry = reg(i->args[2]);

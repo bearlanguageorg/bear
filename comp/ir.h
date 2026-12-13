@@ -105,6 +105,7 @@ enum class Op : u8 {
   Ext64,
   Trunc64,  // integer to a wider IR integer type ty (sign), and to a narrower one
   MulHU,    // high word of the unsigned word product
+  MulHS,    // high word of the signed word product
   Select,   // args[0] nonzero ? args[1] : args[2], words
   CallRes,  // result piece imm (1 and up) of the preceding call
   // debug info: the variable imm now has the value of args (its words, low first),
@@ -521,12 +522,14 @@ enum Feature : u64 {
   // with FT_DIV: the divide gives the remainder itself (x86 edx, MIPS hi,
   // RISC-V rem), not by a product and difference after it
   FT_REM = 1ull << 32,
-  FT_CRC32C = 1ull << 33,  // hardware CRC-32C (x86 SSE4.2 crc32, ARMv8 crc32c*)
-  FT_CRC32 = 1ull << 34,   // hardware IEEE CRC-32 (ARMv8 crc32*)
-  FT_CTZ = 1ull << 35,     // trailing zero counts (Ctz)
-  FT_POPCNT = 1ull << 36,  // population counts (Popcnt)
-  FT_BITREV = 1ull << 37,  // bit reversal (BitRev)
-  FT_CLMUL = 1ull << 38,   // carry-less multiplication (Clmul, ClmulH)
+  FT_CRC32C = 1ull << 33,   // hardware CRC-32C (x86 SSE4.2 crc32, ARMv8 crc32c*)
+  FT_CRC32 = 1ull << 34,    // hardware IEEE CRC-32 (ARMv8 crc32*)
+  FT_CTZ = 1ull << 35,      // trailing zero counts (Ctz)
+  FT_POPCNT = 1ull << 36,   // population counts (Popcnt)
+  FT_BITREV = 1ull << 37,   // bit reversal (BitRev)
+  FT_CLMUL = 1ull << 38,    // carry-less multiplication (Clmul, ClmulH)
+  FT_MULHS = 1ull << 39,    // signed high-word multiply (MulHS)
+  FT_FSELECT = 1ull << 40,  // hardware scalar float select (Select of f32/f64)
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }

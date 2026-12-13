@@ -26,6 +26,7 @@ struct OptEpochs {
   u64 blkMemEpoch = 0, blkMemCfgEpoch = 0;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool changed = false;
+  bool postVec = false;
   bool expanded = false;
   bool stale = false;    // unrollLoops: the CFG changed since its analyses
   bool wKeep = false;    // inside simplify(): value-preserving rules keep widths sound

@@ -2106,6 +2106,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
+    case ::Op::MulHS: rr(w32 ? MULHW : MULHD, i, a, b); break;
     case ::Op::And:
       if (folded[i->id] == F_COND || notOperand(i))
         break;

@@ -25,6 +25,7 @@ static const char* names[] = {
     "rorv",
     "rorvw",
     "umulh",
+    "smulh",
     "addi",
     "subi",
     "andi",
@@ -313,7 +314,7 @@ ARM::ARM(bool macos, bool krnl) {
   cc = CC_AAPCS64;
   shAdd = ~1ull;  // add with a shifted register
   features = FT_MUL | FT_DIV | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMA | FT_FMOVE | FT_FROUND |
-             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT | FT_ABS;
+             FT_FMINMAX | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_F16CVT | FT_BITREV | FT_CTZ | FT_POPCNT | FT_ABS | FT_MULHS | FT_FSELECT;
   // [xn, xm{, lsl #log2(size)}], ldur from -256, ldr up to 4095 (scaled)
   addr.index(1, true);
   addr.dispLo = -256;
@@ -511,7 +512,8 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case MUL:
   case MADD:
   case MSUB: s.cls = m.aux ? OC_MUL : OC_MUL64; break;
-  case UMULH: s.cls = OC_MUL64; break;
+  case UMULH:
+  case SMULH: s.cls = OC_MUL64; break;
   case CRC32: s.cls = OC_MUL; break;
   case SDIV:
   case UDIV: s.cls = m.aux ? OC_DIV : OC_DIV64; break;
@@ -1073,60 +1075,115 @@ void ARM::finalize(MFunc& f) {
     default: return false;
     }
   };
+  Vec<u32> uses, defs;
+  Vec<u8> consumed;
   for (MBlock& b : f.blocks) {
     Vec<MInst> out;
     out.reserve(b.insts.n);
+    consumed.resize(b.insts.n);
+    consumed.fill(0);
     for (u32 j = 0; j < b.insts.n; j++) {
+      if (consumed[j])
+        continue;
       const MInst& a = b.insts[j];
       u16 pop;
       i64 sz;
       bool st;
-      if (pairInfo(a.op, pop, sz, st)) {
-        u32 k = j + 1;
-        while (k < b.insts.n && (b.insts[k].flags & MF_DBG))
-          k++;
-        if (k < b.insts.n && b.insts[k].op == a.op) {
-          const MInst& c = b.insts[k];
-          bool ok = !a.index && !c.index && !(a.aux & 3) && !(c.aux & 3) && !a.cfi && !c.cfi &&
-                    !((a.flags | c.flags) & (MF_DATA | MF_VOL));
-          u32 ba = st ? a.r[0] : a.r[1], bc = st ? c.r[0] : c.r[1];
-          u32 ra = st ? a.r[1] : a.r[0], rc = st ? c.r[1] : c.r[0];
-          i64 lo = a.imm < c.imm ? a.imm : c.imm;
-          if (ok && ba == bc && (a.imm - c.imm == sz || c.imm - a.imm == sz) && !(lo & (sz - 1)) &&
-              lo >= -64 * sz && lo <= 63 * sz && (st || (E(ra) != E(rc) && ra != ba))) {
-            u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
-            MInst p = mP(pop);
-            if (st) {
-              p.nu = 3;
-              p.r[0] = ba;
-              p.r[1] = r1;
-              p.r[2] = r2;
-            } else {
-              p.nd = 2;
-              p.nu = 1;
-              p.r[0] = r1;
-              p.r[1] = r2;
-              p.r[2] = ba;
-            }
-            p.imm = lo;
-            p.line = a.line;
-            p.file = a.file;
-            p.site = a.site;
-            if (st) {
-              for (u32 d = j + 1; d < k; d++)
-                out.push(b.insts[d]);
-              out.push(p);
-            } else {
-              out.push(p);
-              for (u32 d = j + 1; d < k; d++)
-                out.push(b.insts[d]);
-            }
-            j = k;
+      bool paired = false;
+      if (pairInfo(a.op, pop, sz, st) && !a.index && !(a.aux & 3) && !a.cfi && !(a.flags & (MF_DATA | MF_VOL))) {
+        u32 ba = st ? a.r[0] : a.r[1], ra = st ? a.r[1] : a.r[0];
+        RegSet usedOrDef;
+        i64 stOff[8];
+        u8 stSz[8];
+        u32 nSt = 0, scanned = 0;
+        const u32 WIN = 8;
+        for (u32 k = j + 1; k < b.insts.n && scanned < WIN; k++) {
+          if (consumed[k] || (b.insts[k].flags & MF_DBG))
             continue;
+          const MInst& c = b.insts[k];
+          if (c.op == a.op && !c.index && !(c.aux & 3) && !c.cfi && !(c.flags & (MF_DATA | MF_VOL))) {
+            u32 bc = st ? c.r[0] : c.r[1], rc = st ? c.r[1] : c.r[0];
+            i64 lo = a.imm < c.imm ? a.imm : c.imm;
+            bool ok = ba == bc && (a.imm - c.imm == sz || c.imm - a.imm == sz) && !(lo & (sz - 1)) &&
+                      lo >= -64 * sz && lo <= 63 * sz && (st || (E(ra) != E(rc) && ra != ba && !usedOrDef.has(rc)));
+            if (ok && !st)
+              for (u32 s = 0; s < nSt; s++)
+                if (!(stOff[s] + stSz[s] <= c.imm || c.imm + sz <= stOff[s])) {
+                  ok = false;
+                  break;
+                }
+            if (ok) {
+              u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
+              MInst p = mP(pop);
+              if (st) {
+                p.nu = 3;
+                p.r[0] = ba;
+                p.r[1] = r1;
+                p.r[2] = r2;
+              } else {
+                p.nd = 2;
+                p.nu = 1;
+                p.r[0] = r1;
+                p.r[1] = r2;
+                p.r[2] = ba;
+              }
+              p.imm = lo;
+              p.line = a.line;
+              p.file = a.file;
+              p.site = a.site;
+              if (st) {
+                b.insts[k] = p;
+              } else {
+                out.push(p);
+                consumed[k] = 1;
+              }
+              paired = true;
+              break;
+            }
+          }
+          scanned++;
+          bool clob = false;
+          uses.clear();
+          defs.clear();
+          instOperands(*this, f, c, uses, defs, clob);
+          SchedInfo si;
+          schedInfo(c, si);
+          if (c.op == OP_ASM || c.op == OP_TABLE || clob || (c.flags & MF_VOL) || si.cls == OC_NONE || si.cls == OC_BRANCH)
+            break;
+          bool stop = false;
+          for (u32 d : defs)
+            if (d == ba || (st && d == ra))
+              stop = true;
+          if (stop)
+            break;
+          if (st) {
+            if (si.load || si.store) {
+              bool disjoint = si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
+                              si.bytes && (c.imm + si.bytes <= a.imm || a.imm + sz <= c.imm);
+              if (!disjoint)
+                break;
+            }
+          } else {
+            for (u32 u : uses)
+              if (u < NPHYS)
+                usedOrDef.set(u);
+            for (u32 d : defs)
+              if (d < NPHYS)
+                usedOrDef.set(d);
+            if (si.store) {
+              if (si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
+                  si.bytes && nSt < countof(stOff)) {
+                stOff[nSt] = c.imm;
+                stSz[nSt] = si.bytes;
+                nSt++;
+              } else
+                break;
+            }
           }
         }
       }
-      out.push(a);
+      if (!paired)
+        out.push(a);
     }
     b.insts = std::move(out);
   }
@@ -1291,6 +1348,7 @@ struct A64Emitter : Emitter {
       b32((rOps[m.op] & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case UMULH: b32(0x9BC07C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case SMULH: b32(0x9B407C00u | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case CRC32: {
       u32 sz = m.aux & 3, c = m.aux >> 2 & 1;
       b32((sz == 3 ? 1u << 31 : 0u) | 0x1AC04000u | E(m.r[2]) << 16 | c << 12 | sz << 10 | E(m.r[1]) << 5 | E(m.r[0]));

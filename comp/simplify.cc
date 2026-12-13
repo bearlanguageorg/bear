@@ -191,7 +191,7 @@ bool numberable(Inst* i) {
   if (!i->args.n)
     return false;
   return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::Bitcast) || o == Op::Ext64 ||
-         o == Op::Trunc64 || o == Op::MulHU;
+         o == Op::Trunc64 || o == Op::MulHU || o == Op::MulHS;
 }
 
 bool commutative(Op o) {
@@ -209,6 +209,7 @@ bool commutative(Op o) {
   case Op::UMin:
   case Op::UMax:
   case Op::MulHU:
+  case Op::MulHS:
   case Op::Clmul:
   case Op::ClmulH:
   case Op::FAdd:

@@ -2163,10 +2163,26 @@ Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
   return i;
 }
 
-// an or-tree of shifted byte loads from consecutive addresses is one wide
-// load, byte swapped when its order is not the target's; it may be
-// misaligned (aux 1), which the generic expansion handles
+// an or-tree of shifted 1/2/4-byte loads from consecutive addresses is one wide
+// load, byte swapped when byte order is not the target's (multi-byte elements
+// require native order); it may be misaligned (aux 1), which expansion handles
 void Opt::combineLoads(Block* b) {
+  auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
+    u32 seen = 0, le = 1, be = 2;
+    for (u32 k = 0; k < n; k++) {
+      if (d[k] < 0 || d[k] % (i64)es != 0)
+        return 0;
+      i64 idx = d[k] / (i64)es;
+      if (idx >= (i64)n || (seen >> idx & 1))
+        return 0;
+      seen |= 1u << idx;
+      if (sh[k] != 8 * es * (u32)idx)
+        le = 0;
+      if (sh[k] != 8 * es * (n - 1 - (u32)idx))
+        be = 0;
+    }
+    return le | be;
+  };
   Vec<Inst*>&leaves = scrInsts, &stack = scrInsts2;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* r = b->insts[j];
@@ -2192,10 +2208,10 @@ void Opt::combineLoads(Block* b) {
       continue;
     Inst *ld[WIDE_BYTES], *base = nullptr;
     i64 off[WIDE_BYTES], o0 = INT64_MAX;
-    u32 sh[WIDE_BYTES];
+    u32 sh[WIDE_BYTES], es = 0;
     bool ok = true;
     for (u32 k = 0; k < n && ok; k++) {
-      // zero extensions keep a shifted byte that fits their width
+      // zero extensions keep a shifted element that fits their width
       Inst* x = leaves[k];
       u32 zw = 64;
       sh[k] = 0;
@@ -2209,9 +2225,11 @@ void Opt::combineLoads(Block* b) {
       for (; x->op == Op::ZExt; x = x->args[0])
         if (x->imm < zw)
           zw = (u32)x->imm;
-      ok = x->op == Op::Load && !x->vol && x->size == 1 && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8 <= zw;
+      ok = x->op == Op::Load && !x->vol && (x->size == 1 || x->size == 2 || x->size == 4) &&
+           (!es || x->size == es) && !x->sign && x->ty == IT_W && x->bb == b && sh[k] + 8u * x->size <= zw;
       if (!ok)
         break;
+      es = x->size;
       Inst* bs = addrBase(x->args[0], off[k]);
       ok = !base || bs == base;
       base = bs;
@@ -2219,15 +2237,15 @@ void Opt::combineLoads(Block* b) {
       if (off[k] < o0)
         o0 = off[k];
     }
-    if (!ok)
+    if (!ok || n * es > WIDE_BYTES || n * es * 8 > M.wordBits)
       continue;
     u32 first = 0;
     for (u32 k = 0; k < n; k++)
       off[k] -= o0, first = off[k] ? first : k;
-    u32 order = byteOrder(off, sh, n);
-    if (!order)
+    u32 order = elemOrder(off, sh, n, es);
+    if (!order || (es > 1 && ((order == 2) != M.bigEndian)))
       continue;
-    // no store or call from the first byte load on
+    // no store or call from the first load on
     bool started = false, clob = false;
     for (u32 q = 0; q < j && !clob; q++) {
       Inst* y = b->insts[q];
@@ -2239,11 +2257,11 @@ void Opt::combineLoads(Block* b) {
     if (clob)
       continue;
     Inst* l = insertAt(b, j++, Op::Load, IT_W, r->loc);
-    l->size = (u8)n;
+    l->size = (u8)(n * es);
     l->aux = 1;
     addArg(l, ld[first]->args[0]);
     Inst* v = l;
-    if ((order == 2) != M.bigEndian) {
+    if (es == 1 && (order == 2) != M.bigEndian) {
       v = insertAt(b, j++, Op::Bswap, IT_W, r->loc);
       v->imm = 8 * n;
       addArg(v, l);
@@ -2252,18 +2270,35 @@ void Opt::combineLoads(Block* b) {
   }
 }
 
-// consecutive byte stores of one value shifted by multiples of 8 are one
-// wide store, of the byte swapped value when the order is not the target's
+// consecutive 1/2/4-byte stores of one value shifted by multiples of element
+// width are one wide store (byte swapped when es == 1 and order differs)
 void Opt::combineStores(Block* b) {
+  auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
+    u32 seen = 0, le = 1, be = 2;
+    for (u32 k = 0; k < n; k++) {
+      if (d[k] < 0 || d[k] % (i64)es != 0)
+        return 0;
+      i64 idx = d[k] / (i64)es;
+      if (idx >= (i64)n || (seen >> idx & 1))
+        return 0;
+      seen |= 1u << idx;
+      if (sh[k] != 8 * es * (u32)idx)
+        le = 0;
+      if (sh[k] != 8 * es * (n - 1 - (u32)idx))
+        be = 0;
+    }
+    return le | be;
+  };
   Vec<Inst*>& g = scrInsts;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* s = b->insts[j];
-    if (s->dead || s->op != Op::Store || s->vol || s->size != 1 || s->args[1]->ty != IT_W)
+    if (s->dead || s->op != Op::Store || s->vol || (s->size != 1 && s->size != 2 && s->size != 4) || s->args[1]->ty != IT_W)
       continue;
-    auto source = [](Inst* st, u32& t) {
+    u32 es = s->size;
+    auto source = [es](Inst* st, u32& t) {
       Inst* v = st->args[1];
-      // Before narrowing, a byte store may still have an explicit cast.
-      if ((v->op == Op::ZExt || v->op == Op::SExt) && v->imm >= 8 && v->args[0]->ty == IT_W)
+      // Before narrowing, a narrow store may still have an explicit cast.
+      if ((v->op == Op::ZExt || v->op == Op::SExt) && v->imm >= 8 * es && v->args[0]->ty == IT_W)
         v = v->args[0];
       t = 0;
       if ((v->op == Op::ShrL || v->op == Op::ShrA) && isC(v->args[1]) && v->args[1]->imm >= 0 && v->args[1]->imm < 64) {
@@ -2278,22 +2313,24 @@ void Opt::combineStores(Block* b) {
     Inst* base = addrBase(s->args[0], o);
     g.clear();
     g.push(s);
+    u32 maxN = WIDE_BYTES / es;
     u32 last[WIDE_BYTES] = {j};
-    for (u32 q = j + 1; q < b->insts.n && g.n < WIDE_BYTES; q++) {
+    for (u32 q = j + 1; q < b->insts.n && g.n < maxN; q++) {
       Inst* y = b->insts[q];
       if (y->dead)
         continue;
       if (y->op == Op::Load || y->op == Op::VLoad || clobbers(y)) {
         u32 t;
         i64 oy;
-        if (y->op != Op::Store || y->vol || y->size != 1 || source(y, t) != v || addrBase(y->args[0], oy) != base)
+        if (y->op != Op::Store || y->vol || y->size != es || y->args[1]->ty != IT_W || source(y, t) != v ||
+            addrBase(y->args[0], oy) != base)
           break;
         last[g.n] = q;
         g.push(y);
       }
     }
-    for (u32 n = WIDE_BYTES; n >= 2; n /= 2) {
-      if (n > g.n || n * 8 > M.wordBits)
+    for (u32 n = maxN; n >= 2; n /= 2) {
+      if (n > g.n || n * es * 8 > M.wordBits)
         continue;
       i64 off[WIDE_BYTES], o0 = INT64_MAX;
       u32 sh[WIDE_BYTES];
@@ -2306,19 +2343,19 @@ void Opt::combineStores(Block* b) {
       u32 first = 0;
       for (u32 k = 0; k < n; k++)
         off[k] -= o0, first = off[k] ? first : k;
-      u32 order = byteOrder(off, sh, n);
-      if (!order)
+      u32 order = elemOrder(off, sh, n, es);
+      if (!order || (es > 1 && ((order == 2) != M.bigEndian)))
         continue;
-      // the wide store takes the place of the last byte store
+      // the wide store takes the place of the last narrow store
       u32 at = last[n - 1] + 1;
       Inst* val = v;
-      if ((order == 2) != M.bigEndian) {
+      if (es == 1 && (order == 2) != M.bigEndian) {
         val = insertAt(b, at++, Op::Bswap, IT_W, s->loc);
         val->imm = 8 * n;
         addArg(val, v);
       }
       Inst* w = insertAt(b, at, Op::Store, IT_VOID, s->loc);
-      w->size = (u8)n;
+      w->size = (u8)(n * es);
       w->aux = 1;
       addArg(w, g[first]->args[0]);
       addArg(w, val);

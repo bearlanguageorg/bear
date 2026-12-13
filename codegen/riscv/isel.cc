@@ -1695,9 +1695,10 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::MulHU: {
+    case ::Op::MulHU:
+    case ::Op::MulHS: {
       u32 ra = reg(a), rb = reg(b);
-      put(mR(MULHU, v(i), ra, rb));
+      put(mR(i->op == ::Op::MulHS ? MULH : MULHU, v(i), ra, rb));
       break;
     }
     // Zicond: a ? b : y as czero.eqz b, a | czero.nez y, a (one of them for a 0 side)

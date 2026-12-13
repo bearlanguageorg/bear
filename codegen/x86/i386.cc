@@ -21,7 +21,7 @@ void X86::init32() {
   shAdd = 0xe;     // lea
   // the x87 converts 64-bit integers (fild, fistp m64) on every level
   features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY |
-             FT_CLZ | FT_FCVT64 | FT_UADDSAT;
+             FT_CLZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS;
   addr.index(15);
   addr.indexDisp = true;
   addr.dispLo = INT32_MIN;
@@ -138,6 +138,7 @@ void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(RDX);
     break;
   case MULW:
+  case IMULW:
     uses.push(RAX);
     defs.push(RAX);
     defs.push(RDX);

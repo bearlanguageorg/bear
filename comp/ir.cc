@@ -83,6 +83,7 @@ static const char* opNames[] = {
     "ext64",
     "trunc64",
     "mulhu",
+    "mulhs",
     "select",
     "callres",
     "dbg",
@@ -164,6 +165,8 @@ const char* featureName(u64 bit) {
   case FT_POPCNT: return "popcnt";
   case FT_BITREV: return "bitrev";
   case FT_CLMUL: return "clmul";
+  case FT_MULHS: return "mulhs";
+  case FT_FSELECT: return "fselect";
   default: return "?";
   }
 }

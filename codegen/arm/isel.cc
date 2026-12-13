@@ -1209,9 +1209,13 @@ struct Sel : ISel {
   static u8 swapped(u8 cc) {
     switch (cc) {
     case LT: return GT;
+    case GT: return LT;
     case LE: return GE;
+    case GE: return LE;
     case LO: return HI;
+    case HI: return LO;
     case LS: return HS;
+    case HS: return LS;
     default: return cc;
     }
   }
@@ -2534,9 +2538,10 @@ struct Sel : ISel {
       sext32(i);
       break;
     }
-    case ::Op::MulHU: {
+    case ::Op::MulHU:
+    case ::Op::MulHS: {
       u32 ra = reg(a), rb = reg(b);
-      put(mR(UMULH, v(i), ra, rb));
+      put(mR(i->op == ::Op::MulHS ? SMULH : UMULH, v(i), ra, rb));
       break;
     }
     case ::Op::RemS:
@@ -2747,6 +2752,27 @@ struct Sel : ISel {
       break;
     // csel d, x, y on the condition's compare, or on the value against 0
     case ::Op::Select: {
+      if (isFloatTy(i->ty)) {
+        u32 rx = reg(b), ry = reg(i->args[2]);
+        u8 cc = NE;
+        if (!flagsHold(a, cc)) {
+          if (folded[a->id] == F_AND) {
+            testAnd(a, false);
+          } else if (folded[a->id]) {
+            cc = cmp(a);
+          } else {
+            MInst m = mP(CMPI);
+            m.nu = 1;
+            m.r[0] = reg(a);
+            put(m);
+          }
+          flagsSet(a, cc);
+        }
+        MInst m = mR(FCSEL, v(i), rx, ry);
+        m.imm = (i->ty == IT_F64) | (u32)cc << 4;
+        put(m);
+        break;
+      }
       // a mask of the condition: csetm (csinv of xzr), or csinc/csneg/csinv
       Inst* y = i->args[2];
       u64 low = i->lowBits && i->lowBits < 64 ? (1ull << i->lowBits) - 1 : ~0ull;

@@ -41,6 +41,7 @@ enum Op : u16 {
   RORV,
   RORVW,
   UMULH,  // rd, rn, rm: the high word of the unsigned product
+  SMULH,  // rd, rn, rm: the high word of the signed product
   // rd, rn, imm (31 is SP)
   ADDI,
   SUBI,
