@@ -17,23 +17,41 @@ pub fn i64 execve(*u8 path, **u8 argv, **u8 envp) return -38;
 
 pub const i64 WNOHANG = 1;
 
-pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) {
-    if (options & WNOHANG) != 0 {
-        i64 rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 1);
-        if (rc == KRNL_ERR_AGAIN) return 0;
-        if (rc < 0) return rc;
-        if (status != null) *status = ((rc as i32) & 0xff) << 8;
-        return pid;
-    }
+pub struct Rusage {
+    isize utime_sec, utime_usec, stime_sec, stime_usec;
+}
+
+// krnl already returns 128 + signal for a child terminated by a signal.
+pub fn i64 wexitstatus(i32 status) return ((status >> 8) & 255) as i64;
+pub fn bool wifsignaled(i32 status) return (status & 127) != 0;
+pub fn i64 wtermsig(i32 status) return (status & 127) as i64;
+
+pub fn i64 wait4(i64 pid, *i32 status, i64 options, *Rusage ru) {
+    u32 ticks = 0;
+    u32 flags = (options & WNOHANG) as u32;
+    if (ru != null)
+        flags |= 2;
     i64 rc = KRNL_ERR_AGAIN;
-    while (rc == KRNL_ERR_AGAIN)
-        rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, 0, 0, 0);
+    while rc == KRNL_ERR_AGAIN {
+        rc = krnl_ring_call(KRNL_OP_WAIT, pid as u32, (&ticks) as usize as u64, 0, flags);
+        if (rc == KRNL_ERR_AGAIN && (options & WNOHANG) != 0)
+            return 0;
+    }
     if (rc < 0)
         return rc;
     if (status != null)
         *status = ((rc as i32) & 0xff) << 8;
+    if ru != null {
+        ru.utime_sec = (ticks / 100) as isize;
+        ru.utime_usec = ((ticks % 100) * 10000) as isize;
+        // The scheduler counts total CPU ticks without a user/system split.
+        ru.stime_sec = -1;
+        ru.stime_usec = 0;
+    }
     pid
 }
+
+pub fn i64 waitpid(i64 pid, *i32 status, i64 options = 0) return wait4(pid, status, options, null);
 
 fn isize pappend(*u8 dst, isize pos, isize cap, *u8 src) {
     isize i = 0;
@@ -46,8 +64,7 @@ fn isize pappend(*u8 dst, isize pos, isize cap, *u8 src) {
     pos
 }
 
-// Spawn an ELF binary from path (or /ext2/bin/<path>) with argv and wait for its exit code.
-pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
+fn i64 launch(*u8 path, **u8 argv, u32 input) {
     if (path == null)
         return -22;
     [128]u8 full;
@@ -57,7 +74,7 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
     while (sr == KRNL_ERR_AGAIN)
         sr = krnl_ring_call(KRNL_OP_STAT, 0, path as usize as u64, krnl_cstrlen(path), 0, 0,
             (&st) as usize as u64);
-    if (sr != 0 || st.kind != 1) && path[0] != '/' {
+    if input == 0xffff && (sr != 0 || st.kind != 1) && path[0] != '/' {
         isize fp = pappend(&full[0], 0, 128, "/ext2/bin/");
         pappend(&full[0], fp, 128, path);
         resolved = &full[0];
@@ -113,11 +130,42 @@ pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
         for (isize j = 0; j < len; j += 1)
             args[j] = path[j];
     }
-    // Inherit stdout and leave stdin unbound.
+    // Inherit stdout and optionally the input pipe.
     i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, elf_buf as usize as u64, total as u32,
         2 | KRNL_SPAWN_ELF_BUF | KRNL_SPAWN_ARGV, 0, (&args[0]) as usize as u64, len as u64,
-        (1 << 32) | (0xffff << 16) | 1);
+        (1 << 32) | (input as u64 << 16) | 1);
     free(elf_buf);
+    tid
+}
+
+pub fn i64 start_command(*u8 path, **u8 argv, **u8 envp) {
+    Str name(path);
+    if (name.find_byte('/', 0) >= 0)
+        return launch(path, argv, 0);
+    *u8 search = getenv(envp, "PATH");
+    Str dirs(if (search == null) "/ext2/bin:/fs/bin" else search);
+    isize pos = 0;
+    while pos <= dirs.n {
+        isize colon = dirs.find_byte(':', pos);
+        isize end = if (colon < 0) dirs.n else colon;
+        String candidate;
+        if end > pos {
+            candidate.append(dirs.slice(pos, end));
+            candidate.push('/');
+        } else {
+            candidate.append("./");
+        }
+        candidate.append(name);
+        i64 pid = launch(candidate.c(), argv, 0);
+        if (pid != -2 || colon < 0)
+            return pid;
+        pos = colon + 1;
+    }
+    -2
+}
+
+pub fn i64 spawn(*u8 path, **u8 argv, **u8 envp) {
+    i64 tid = launch(path, argv, 0xffff);
     if (tid < 0)
         return tid;
     // Register child as foreground task on /dev/consctl so Ctrl-C delivers SIGINT
@@ -158,15 +206,21 @@ pub fn *u8 getenv(**u8 envp, *u8 name) {
 }
 
 // The krnl shell is a boot module and reads its command from /proc/args.
-pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+fn i64 launch_shell(*u8 cmd, i64 output) {
     [KRNL_SPAWN_ARG_BYTES]u8 args;
     isize n = pappend(&args[0], 0, countof(args), "sh -c ");
     if (krnl_cstrlen(cmd) as isize >= countof(args) - n)
         return -7;
     n = pappend(&args[0], n, countof(args), cmd);
     *u8 sh = "sh";
-    i64 tid = krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
-        (&args[0]) as usize as u64, n as u64, (1 << 32) | (0xffff << 16) | 1);
+    return krnl_ring_call(KRNL_OP_SPAWN, 0, sh as usize as u64, krnl_cstrlen(sh), 2, 0,
+        (&args[0]) as usize as u64, n as u64, (1 << 32) | (0xffff << 16) | output as u64);
+}
+
+pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) return launch_shell(cmd, pipes[1] as i64);
+
+pub fn i64 run_sh(*u8 cmd, **u8 envp) {
+    i64 tid = launch_shell(cmd, 1);
     if (tid < 0)
         return tid;
     i32 status = 0;

@@ -104,8 +104,7 @@ pub fn bool parse_signal(Str s, *i64 out) {
 }
 
 pub fn i64 kill(i64 pid, i64 sig) {
-    if (sig == SIGKILL)
-        return krnl_ring_call(KRNL_OP_KILL, pid as u32, 0, 0, 0);
+    // kSignal checks child/UID permissions even for SIGKILL. kKill is supervisor-only.
     krnl_ring_call(KRNL_OP_SIGNAL, pid as u32, 0, 0, sig as u32)
 }
 

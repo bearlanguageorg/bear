@@ -59,15 +59,10 @@ fn isize main(isize argc, **u8 argv) {
     i64 t0_s = 0, t0_ns = 0, t1_s = 0, t1_ns = 0;
     clock_gettime(CLOCK_MONOTONIC, &t0_s, &t0_ns);
 
-    i64 pid = fork();
+    i64 pid = start_command(argv[i], &argv[i], envp);
     if pid < 0 {
-        fprintf(stderr, "time: fork: %s\n", strerror(pid));
-        return 1;
-    }
-    if pid == 0 {
-        i64 r = execvp(argv[i], &argv[i], envp);
-        fprintf(stderr, "time: '%s': %s\n", argv[i], strerror(r));
-        exit(if (r == -ENOENT) 127 else 126);
+        fprintf(stderr, "time: '%s': %s\n", argv[i], strerror(pid));
+        return if (pid == -ENOENT) 127 else 126;
     }
 
     i32 status = 0;
@@ -91,13 +86,15 @@ fn isize main(isize argc, **u8 argv) {
 
     if posix_fmt {
         print_posix("real", real_s, real_us);
-        print_posix("user", ru.utime_sec as i64, ru.utime_usec as i64);
-        print_posix("sys", ru.stime_sec as i64, ru.stime_usec as i64);
+        print_posix(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64, ru.utime_usec as i64);
+        if (ru.stime_sec >= 0)
+            print_posix("sys", ru.stime_sec as i64, ru.stime_usec as i64);
     } else {
         fprintf(stderr, "\n");
         print_default("real", real_s, real_us);
-        print_default("user", ru.utime_sec as i64, ru.utime_usec as i64);
-        print_default("sys", ru.stime_sec as i64, ru.stime_usec as i64);
+        print_default(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64, ru.utime_usec as i64);
+        if (ru.stime_sec >= 0)
+            print_default("sys", ru.stime_sec as i64, ru.stime_usec as i64);
     }
 
     if (wifsignaled(status))

@@ -366,8 +366,18 @@ pub fn i64 utimens(*u8 path, i64 sec, i64 nsec, bool nofollow) {
     0
 }
 
-pub fn i64 truncate_file(*u8 path, i64 len) return 0;
-pub fn i64 ftruncate(i64 fd, i64 len) return 0;
+pub fn i64 truncate_file(*u8 path, i64 len) {
+    i64 fd = KRNL_ERR_AGAIN;
+    while (fd == KRNL_ERR_AGAIN)
+        fd = krnl_ring_call(KRNL_OP_OPEN, 0, path as usize as u64, krnl_cstrlen(path),
+            KRNL_OPEN_WRITE | KRNL_OPEN_EXISTING);
+    if (fd < 0)
+        return fd;
+    defer krnl_close(fd);
+    krnl_ftruncate(fd, len)
+}
+
+pub fn i64 ftruncate(i64 fd, i64 len) return krnl_ftruncate(fd, len);
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return -38;
 
 pub struct StatFs {

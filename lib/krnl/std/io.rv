@@ -50,7 +50,7 @@ pub const i64 F_DUPFD = 0;
 pub const i64 F_GETFL = 3;
 pub const i64 F_SETFL = 4;
 
-pub fn i64 pipe(*i32 fds) return krnl_ring_call(KRNL_OP_PIPE, 0, fds as usize as u64, 8, 0);
+pub fn i64 pipe(*i32 fds) return krnl_pipe(fds);
 
 pub fn i64 dup2(i64 oldfd, i64 newfd) {
     if (oldfd == newfd)

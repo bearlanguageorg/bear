@@ -92,6 +92,10 @@ ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
 shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
 for ext2 block or inode usage.
 
+The krnl overlay uses `kFtruncate` and `kOpenExisting` for file resizing.
+`uptime` reads `/proc/uptime` and `/proc/loadavg`. The process helpers for
+`time`, `timeout` and `watch` use native spawn and wait operations. With
+`kWaitCpuTicks`, `time` reports combined CPU time in 10 ms increments.
 `less` and `more` use `kIsatty` to detect terminal output and read keys
 from `/dev/cons` independently of piped data.
 

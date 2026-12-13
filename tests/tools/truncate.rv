@@ -41,7 +41,10 @@ fn i64, i32, bool parse_size(*u8 s) {
         return 0, 0, false;
     i64 v = 0;
     while s[i] >= '0' && s[i] <= '9' {
-        v = v * 10 + (s[i] - '0') as i64;
+        i64 digit = (s[i] - '0') as i64;
+        if (v > (0x7fffffffffffffff - digit) / 10)
+            return 0, 0, false;
+        v = v * 10 + digit;
         i += 1;
     }
     if s[i] != 0 {
@@ -58,6 +61,8 @@ fn i64, i32, bool parse_size(*u8 s) {
         else
             return 0, 0, false;
         if (s[i + 1] != 0)
+            return 0, 0, false;
+        if (v > 0x7fffffffffffffff / mul)
             return 0, 0, false;
         v *= mul;
     }

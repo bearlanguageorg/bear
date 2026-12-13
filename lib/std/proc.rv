@@ -80,6 +80,29 @@ pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
     last_err
 }
 
+// Return a child PID to callers that need to poll or collect resource usage.
+pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) {
+    i64 pid = fork();
+    // On exec failure the child returns the error to the tool for diagnostics.
+    if (pid == 0)
+        return execvp(cmd, argv, envp);
+    pid
+}
+
+pub fn i64 start_shell(*u8 cmd, **u8 envp, *i32 pipes) {
+    i64 pid = fork();
+    if pid == 0 {
+        close(pipes[0] as i64);
+        dup2(pipes[1] as i64, stdout);
+        dup2(pipes[1] as i64, stderr);
+        close(pipes[1] as i64);
+        [4]*u8 args = ["/bin/sh", "-c", cmd, null];
+        execve("/bin/sh", &args[0], envp);
+        exit(127);
+    }
+    pid
+}
+
 pub fn i64 getpid() return syscall(NR_GETPID);
 
 pub const i64 PRIO_PROCESS = 0;

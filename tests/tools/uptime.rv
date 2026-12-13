@@ -82,6 +82,8 @@ fn isize main(isize argc, **u8 argv) {
     if (!read_small("/proc/uptime", &ubuf[0], sizeof(ubuf) as isize, &un))
         fail("cannot read /proc/uptime");
     Str up(&ubuf[0], un);
+    if (up.starts_with(Str("uptime_s=")))
+        up = up.from(9);
     i64 up_sec = parse_leading_int(up);
 
     i64 now_s = 0, now_ns = 0;

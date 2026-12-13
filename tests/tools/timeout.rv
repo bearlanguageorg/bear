@@ -129,15 +129,10 @@ fn isize main(isize argc, **u8 argv) {
     }
     i += 1;
 
-    i64 pid = fork();
+    i64 pid = start_command(argv[i], &argv[i], envp);
     if pid < 0 {
-        fprintf(stderr, "timeout: fork: %s\n", strerror(pid));
-        return 125;
-    }
-    if pid == 0 {
-        i64 r = execvp(argv[i], &argv[i], envp);
-        fprintf(stderr, "timeout: failed to run command '%s': %s\n", argv[i], strerror(r));
-        exit(if (r == -ENOENT) 127 else 126);
+        fprintf(stderr, "timeout: '%s': %s\n", argv[i], strerror(pid));
+        return if (pid == -ENOENT) 127 else 126;
     }
 
     i64 dur_ns = dur_sec * NS_PER_SEC + dur_nsec;
