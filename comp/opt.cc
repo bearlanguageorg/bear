@@ -146,238 +146,263 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 namespace {
-struct WidthTabCtx {
-  const u8* tab;
+struct BoundsTabCtx {
+  const Opt::ValBounds* tab;
   u32 n, W;
 };
-u32 widthTabArg(Inst* a, void* ctx) {
-  auto* c = (const WidthTabCtx*)ctx;
-  return a->ty == IT_W && a->id < c->n ? (u32)c->tab[a->id] : c->W;
+Opt::ValBounds boundsTabArg(Inst* a, void* ctx) {
+  auto* c = (const BoundsTabCtx*)ctx;
+  if (a->ty == IT_W && a->id < c->n)
+    return c->tab[a->id];
+  return Opt::ValBounds{(u8)c->W, (u8)c->W};
 }
-struct WidthDepthCtx {
+struct BoundsDepthCtx {
   Opt* o;
   u32 depth;
 };
-u32 widthToArg(Inst* a, void* ctx) {
-  auto* c = (const WidthDepthCtx*)ctx;
-  return c->o->widthTo(a, c->depth);
-}
-u32 signWidthToArg(Inst* a, void* ctx) {
-  auto* c = (const WidthDepthCtx*)ctx;
-  return c->o->signWidthTo(a, c->depth);
+Opt::ValBounds boundsToArg(Inst* a, void* ctx) {
+  auto* c = (const BoundsDepthCtx*)ctx;
+  return c->o->boundsTo(a, c->depth);
 }
 }  // namespace
 
-u32 Opt::widthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx) {
+Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
   u32 W = M.wordBits;
-  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : W; };
+  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : ValBounds{(u8)W, (u8)W}; };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
-  auto cap = [&](u32 n) { return n < W ? n : W; };
+  auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
+  auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
+  u32 u = W, s = W;
   switch (x->op) {
-  case Op::Const: return x->imm >= 0 ? bitsOf((u64)x->imm) : W;
+  case Op::Const: {
+    u = x->imm >= 0 ? bitsOf((u64)x->imm) : W;
+    u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+    s = v ? 65u - (u32)__builtin_clzll(v) : 1u;
+    break;
+  }
   case Op::ZExt: {
-    u32 a = arg(0);
-    return a < x->imm ? a : (u32)x->imm;
+    ValBounds a = arg(0);
+    u = min2(a.u, (u32)x->imm);
+    break;
   }
   case Op::SExt: {
-    u32 a = arg(0);
-    return a < x->imm ? a : W;
+    ValBounds a = arg(0);
+    u = a.u < x->imm ? (u32)a.u : W;
+    s = min2(a.s, (u32)x->imm);
+    break;
   }
   case Op::And: {
-    u32 a = arg(0), b = arg(1);
-    return a < b ? a : b;
+    ValBounds a = arg(0), b = arg(1);
+    u = min2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
   }
   case Op::Or:
-  case Op::Xor:
+  case Op::Xor: {
+    ValBounds a = arg(0), b = arg(1);
+    u = max2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
+  }
   case Op::Select: {
-    u32 a = arg(x->op == Op::Select ? 1 : 0), b = arg(x->op == Op::Select ? 2 : 1);
-    return a > b ? a : b;
+    ValBounds a = arg(1), b = arg(2);
+    u = max2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
   }
   case Op::Add: {
-    u32 a = arg(0), b = arg(1);
-    return cap((a > b ? a : b) + 1);
+    ValBounds a = arg(0), b = arg(1);
+    u = max2(a.u, b.u) + 1;
+    s = max2(a.s, b.s) + 1;
+    break;
   }
   case Op::Sub: {  // c - x of an x at most c is at most c
-    u32 b = arg(1);
+    ValBounds a = arg(0), b = arg(1);
     Inst* c = x->args[0];
-    return isC(c) && c->imm >= 0 && b < W && (u64)c->imm >= lowMask(b) ? bitsOf((u64)c->imm) : W;
+    if (isC(c) && c->imm >= 0 && b.u < W && (u64)c->imm >= lowMask(b.u))
+      u = bitsOf((u64)c->imm);
+    s = max2(a.s, b.s) + 1;
+    break;
+  }
+  case Op::Neg: {
+    s = (u32)arg(0).s + 1;
+    break;
+  }
+  case Op::Not: {
+    s = arg(0).s;
+    break;
   }
   case Op::UAddSat: {
-    u32 a = arg(0), b = arg(1), n = (a > b ? a : b) + 1;
-    return cap(n < (u32)x->imm ? n : (u32)x->imm);
+    ValBounds a = arg(0), b = arg(1);
+    u = min2(max2(a.u, b.u) + 1, (u32)x->imm);
+    break;
   }
-  case Op::Abs: return arg(0);
+  case Op::Abs: {
+    ValBounds a = arg(0);
+    // |x| of k signed bits fits in k unsigned bits when k < W
+    u = min2(a.u, a.s);
+    s = (u32)a.s + 1;
+    break;
+  }
   case Op::Bswap:
   case Op::BitRev:
   case Op::Clmul:
-  case Op::ClmulH: return (u32)x->imm < W ? (u32)x->imm : W;
+  case Op::ClmulH: u = (u32)x->imm; break;
   case Op::RotL:
-  case Op::RotR: return (u32)x->imm && (u32)x->imm < W ? (u32)x->imm : W;
+  case Op::RotR:
+    if ((u32)x->imm && (u32)x->imm < W)
+      u = (u32)x->imm;
+    break;
   case Op::Clz:
   case Op::Ctz:
-  case Op::Popcnt: return bitsOf((u64)x->imm);
-  case Op::Crc32: return 32;
+  case Op::Popcnt: u = bitsOf((u64)x->imm); break;
+  case Op::Crc32: u = 32; break;
   case Op::UMin: {
-    u32 a = arg(0), b = arg(1);
-    return a < b ? a : b;
+    ValBounds a = arg(0), b = arg(1);
+    u = min2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
   }
   case Op::UMax: {
-    u32 a = arg(0), b = arg(1);
-    return a > b ? a : b;
+    ValBounds a = arg(0), b = arg(1);
+    u = max2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
   }
   case Op::SMin:
   case Op::SMax: {
-    u32 a = arg(0), b = arg(1);
-    if (a >= W || b >= W)
-      return W;
-    return x->op == Op::SMin ? (a < b ? a : b) : (a > b ? a : b);
+    ValBounds a = arg(0), b = arg(1);
+    if (a.u < W && b.u < W)
+      u = x->op == Op::SMin ? min2(a.u, b.u) : max2(a.u, b.u);
+    s = max2(a.s, b.s);
+    break;
   }
-  case Op::Mul: return cap(arg(0) + arg(1));
+  case Op::Mul: {
+    ValBounds a = arg(0), b = arg(1);
+    u = (u32)a.u + b.u;
+    s = (u32)a.s + b.s;
+    break;
+  }
   case Op::ShrL:
     if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      u32 a = arg(0), c = (u32)x->args[1]->imm;
-      return a > c ? a - c : 0;
+      u32 a = arg(0).u, c = (u32)x->args[1]->imm;
+      u = a > c ? a - c : 0;
     }
-    return W;
+    break;
   case Op::ShrA:
-    if (arg(0) < W && isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      u32 a = arg(0), c = (u32)x->args[1]->imm;
-      return a > c ? a - c : 0;
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      ValBounds a = arg(0);
+      u32 c = (u32)x->args[1]->imm;
+      if (a.u < W)
+        u = a.u > c ? a.u - c : 0;
+      s = a.s > c ? a.s - c : 1;
     }
-    return W;
+    break;
   case Op::Shl:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
-      return cap(arg(0) + (u32)x->args[1]->imm);
-    return W;
-  case Op::DivU: return x->imm && arg(0) > x->imm ? (u32)x->imm : arg(0);
+    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
+      ValBounds a = arg(0);
+      u32 c = (u32)x->args[1]->imm;
+      u = (u32)a.u + c;
+      s = (u32)a.s + c;
+    }
+    break;
+  case Op::DivU: {
+    u32 a = arg(0).u;
+    u = x->imm && a > x->imm ? (u32)x->imm : a;
+    break;
+  }
+  case Op::DivS:
+  case Op::RemS:
+    if (x->imm == 32)
+      s = 32;
+    break;
   case Op::RemU: {
-    u32 r = x->imm ? (u32)x->imm : W, a = arg(0), b = arg(1);
+    u32 r = x->imm ? (u32)x->imm : W, a = arg(0).u, b = arg(1).u;
     if (isC(x->args[1])) {
       u32 w = x->imm ? (u32)x->imm : W;
-      u64 dv = (u64)x->args[1]->imm & (w >= 64 ? ~0ull : (1ull << w) - 1);
+      u64 dv = (u64)x->args[1]->imm & lowMask(w);
       if (dv > 0) {
-        u64 m = dv - 1;
-        u32 bw = m ? 64u - (u32)__builtin_clzll(m) : 0u;
+        u32 bw = bitsOf(dv - 1);
         if (bw < r)
           r = bw;
       }
     }
-    if (a < r)
-      r = a;
-    if (b < r)
-      r = b;
-    return r;
+    u = min2(r, min2(a, b));
+    break;
   }
   case Op::Bitcast: {
     u8 st = x->args[0]->ty;
-    return st == IT_F32 ? (32 < W ? 32 : W) : st == IT_F16 ? (16 < W ? 16 : W)
-                                                           : W;
-  }
-  case Op::Load:
-  case Op::Arg: return !x->sign && x->size && x->size * 8u < W ? x->size * 8u : W;
-  case Op::Phi: {
-    u32 n = 0;
-    for (u32 k = 0; k < x->args.n; k++)
-      if (x->args[k] != x) {
-        u32 w = arg(k);
-        if (w > n)
-          n = w;
-      }
-    return n;
-  }
-  default: return isCmp(x->op) || isFCmp(x->op) ? 1 : W;
-  }
-}
-
-u32 Opt::signWidthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx, u32 u) {
-  u32 W = M.wordBits;
-  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : W; };
-  auto max = [](u32 a, u32 b) { return a > b ? a : b; };
-  u32 n = W;
-  switch (x->op) {
-  case Op::Const: {
-    u64 v = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
-    n = v ? 65u - (u32)__builtin_clzll(v) : 1u;
-    break;
-  }
-  case Op::SExt: {
-    u32 a = arg(0);
-    n = a < x->imm ? a : (u32)x->imm;
+    u = st == IT_F32 ? 32 : st == IT_F16 ? 16
+                                         : W;
     break;
   }
   case Op::Load:
   case Op::Arg:
-    if (x->size && x->size * 8u < W)
-      n = x->size * 8u + !x->sign;
-    break;
-  case Op::Add:
-  case Op::Sub: n = max(arg(0), arg(1)) + 1; break;
-  case Op::Neg:
-  case Op::Abs: n = arg(0) + 1; break;
-  case Op::Not: n = arg(0); break;
-  case Op::Mul: n = arg(0) + arg(1); break;
-  case Op::DivS:
-  case Op::RemS:
-    if (x->imm == 32)
-      n = 32;
-    break;
-  case Op::And:
-  case Op::Or:
-  case Op::Xor:
-  case Op::SMin:
-  case Op::SMax:
-  case Op::UMin:
-  case Op::UMax: n = max(arg(0), arg(1)); break;
-  case Op::Shl:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W)
-      n = arg(0) + (u32)x->args[1]->imm;
-    break;
-  case Op::ShrA:
-    if (isC(x->args[1]) && (u64)x->args[1]->imm < W) {
-      u32 a = arg(0), sh = (u32)x->args[1]->imm;
-      n = a > sh ? a - sh : 1;
+    if (x->size && x->size * 8u < W) {
+      if (!x->sign)
+        u = x->size * 8u;
+      s = x->size * 8u + !x->sign;
     }
     break;
-  case Op::Select: n = max(arg(1), arg(2)); break;
-  case Op::Phi:
-    n = 0;
+  case Op::Phi: {
+    u = 0;
+    s = 0;
     for (u32 k = 0; k < x->args.n; k++)
-      if (x->args[k] != x)
-        n = max(n, arg(k));
+      if (x->args[k] != x) {
+        ValBounds a = arg(k);
+        u = max2(u, a.u);
+        s = max2(s, a.s);
+      }
     break;
-  default: break;
   }
-  if (u < W && u + 1 < n)
-    n = u + 1;
-  return n < W ? n : W;
+  default:
+    if (isCmp(x->op) || isFCmp(x->op))
+      u = 1;
+    break;
+  }
+  if (u > W)
+    u = W;
+  if (u < W && u + 1 < s)
+    s = u + 1;
+  if (s > W)
+    s = W;
+  return ValBounds{(u8)u, (u8)s};
 }
 
-void Opt::knownWidths() {
+void Opt::computeBounds() {
   const Vec<Block*>& po = irRPO(f);
   u32 n = f->nextId;
-  wtab.resize(n);
+  btab.resize(n);
   scrByte.resize(n);
   if (n) {
-    memset(wtab.p, 0, n);
+    memset(btab.p, 0, (size_t)n * sizeof(ValBounds));
     memset(scrByte.p, 0, n);
   }
-  u8* wtabP = wtab.p;
+  ValBounds* btabP = btab.p;
   u8* byteP = scrByte.p;
   Vec<Inst*>& wl = scrWl;
   wl.clear();
   u32 W = M.wordBits;
-  WidthTabCtx ctx{wtabP, n, W};
+  BoundsTabCtx ctx{btabP, n, W};
   auto eval = [&](Inst* x) {
-    u32 w = widthOf(x, widthTabArg, &ctx);
-    return x->op == Op::Phi ? std::min(w, inductionWidth(x)) : w;
+    ValBounds b = boundsOf(x, boundsTabArg, &ctx);
+    if (x->op == Op::Phi) {
+      u32 iw = inductionWidth(x);
+      if (iw < b.u) {
+        b.u = (u8)iw;
+        if (b.u < W && b.u + 1 < b.s)
+          b.s = (u8)(b.u + 1);
+      }
+    }
+    return b;
   };
   for (Block* b : po)
     for (Inst* x : b->insts) {
       if (x->dead || x->ty != IT_W)
         continue;
-      u32 w = eval(x);
+      ValBounds v = eval(x);
       byteP[x->id] = 1;
-      wtabP[x->id] = (u8)w;
+      btabP[x->id] = v;
       if (x->op == Op::Phi) {
         for (Inst* a : x->args)
           if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
@@ -387,16 +412,26 @@ void Opt::knownWidths() {
           }
       }
     }
+  auto widen = [&](u8 v) -> u8 {
+    return v <= 8 ? 8 : v <= 16 ? 16
+                    : v <= 32   ? 32
+                                : (u8)W;
+  };
   while (wl.n) {
     Inst* x = wl.p[--wl.n];
     byteP[x->id] = 1;
-    u32 w = eval(x);
-    if (x->op == Op::Phi && w > wtabP[x->id])
-      w = w <= 8 ? 8 : w <= 16 ? 16
-                   : w <= 32   ? 32
-                               : W;
-    if (w != wtabP[x->id]) {
-      wtabP[x->id] = (u8)w;
+    ValBounds v = eval(x);
+    ValBounds prev = btabP[x->id];
+    if (x->op == Op::Phi) {
+      if (v.u > prev.u)
+        v.u = widen(v.u);
+      if (v.s > prev.s)
+        v.s = widen(v.s);
+      if (v.u < W && v.u + 1 < v.s)
+        v.s = (u8)(v.u + 1);
+    }
+    if (v.u != prev.u || v.s != prev.s) {
+      btabP[x->id] = v;
       for (Inst* u : x->users)
         if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
           byteP[u->id] = 2;
@@ -407,105 +442,31 @@ void Opt::knownWidths() {
   wEpoch = irEpoch;
 }
 
-u32 Opt::width(Inst* x) {
+Opt::ValBounds Opt::bounds(Inst* x) {
+  u8 W = (u8)M.wordBits;
   if (x->ty != IT_W)
-    return M.wordBits;
+    return ValBounds{W, W};
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
-    knownWidths();
-  if (x->id < wtab.n)
-    return wtab[x->id];
-  return widthTo(x, 4);
-}
-
-u32 Opt::widthTo(Inst* x, u32 depth) {
-  if (x->ty != IT_W)
-    return M.wordBits;
-  if (wEpoch && x->id < wtab.n)
-    return wtab[x->id];
-  if (!depth)
-    return M.wordBits;
-  WidthDepthCtx ctx{this, depth - 1};
-  return widthOf(x, widthToArg, &ctx);
-}
-
-void Opt::signWidths() {
-  u32 W = M.wordBits;
-  if (wEpoch != irEpoch && !(wKeep && wEpoch))
-    knownWidths();
-  const Vec<Block*>& po = irRPO(f);
-  u32 n = f->nextId;
-  stab.resize(n);
-  scrByte.resize(n);
-  if (n) {
-    memset(stab.p, 0, n);
-    memset(scrByte.p, 0, n);
+    computeBounds();
+  if (x->id < btab.n) {
+    ValBounds b = btab[x->id];
+    return b.s ? b : ValBounds{W, W};
   }
-  u8* stabP = stab.p;
-  u8* byteP = scrByte.p;
-  u8* wtabP = wtab.p;
-  u32 wtabN = wtab.n;
-  Vec<Inst*>& wl = scrWl;
-  wl.clear();
-  WidthTabCtx ctx{stabP, n, W};
-  auto eval = [&](Inst* x) {
-    u32 u = x->id < wtabN ? (u32)wtabP[x->id] : W;
-    return signWidthOf(x, widthTabArg, &ctx, u);
-  };
-  for (Block* b : po)
-    for (Inst* x : b->insts) {
-      if (x->dead || x->ty != IT_W)
-        continue;
-      u32 w = eval(x);
-      byteP[x->id] = 1;
-      stabP[x->id] = (u8)w;
-      if (x->op == Op::Phi) {
-        for (Inst* a : x->args)
-          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
-            byteP[x->id] = 2;
-            wl.push(x);
-            break;
-          }
-      }
-    }
-  while (wl.n) {
-    Inst* x = wl.p[--wl.n];
-    byteP[x->id] = 1;
-    u32 w = eval(x);
-    if (x->op == Op::Phi && w > stabP[x->id])
-      w = w <= 8 ? 8 : w <= 16 ? 16
-                   : w <= 32   ? 32
-                               : W;
-    if (w != stabP[x->id]) {
-      stabP[x->id] = (u8)w;
-      for (Inst* u : x->users)
-        if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
-          byteP[u->id] = 2;
-          wl.push(u);
-        }
-    }
+  return boundsTo(x, 4);
+}
+
+Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
+  u8 W = (u8)M.wordBits;
+  if (x->ty != IT_W)
+    return ValBounds{W, W};
+  if (wEpoch && x->id < btab.n) {
+    ValBounds b = btab[x->id];
+    return b.s ? b : ValBounds{W, W};
   }
-  sEpoch = irEpoch;
-}
-
-u32 Opt::signWidth(Inst* x) {
-  if (x->ty != IT_W)
-    return M.wordBits;
-  if (sEpoch != irEpoch && !(wKeep && sEpoch))
-    signWidths();
-  if (x->id < stab.n)
-    return stab[x->id] ? stab[x->id] : M.wordBits;
-  return signWidthTo(x, 4);
-}
-
-u32 Opt::signWidthTo(Inst* x, u32 depth) {
-  if (x->ty != IT_W)
-    return M.wordBits;
-  if (sEpoch && x->id < stab.n)
-    return stab[x->id] ? stab[x->id] : M.wordBits;
   if (!depth)
-    return M.wordBits;
-  WidthDepthCtx ctx{this, depth - 1};
-  return signWidthOf(x, signWidthToArg, &ctx, width(x));
+    return ValBounds{W, W};
+  BoundsDepthCtx ctx{this, depth - 1};
+  return boundsOf(x, boundsToArg, &ctx);
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -530,8 +491,9 @@ bool Opt::foldMaskedCmp(Inst* i) {
     toConst(i, eq ? 0 : 1, IT_W);
     return true;
   }
-  u32 uw = width(x);
-  u64 umask = lowMask(uw), mw = m & umask;
+  ValBounds bx = bounds(x);
+  u32 uw = bx.u;
+  u64 umask = bx.uMask(), mw = m & umask;
   if (c & ~mw) {
     toConst(i, eq ? 0 : 1, IT_W);
     return true;
@@ -566,7 +528,7 @@ bool Opt::foldMaskedCmp(Inst* i) {
     return false;
   };
   // x already sign-extended from sw bits (including full-width words)
-  u32 sw = signWidth(x);
+  u32 sw = bx.s;
   if (sw < W && !(m & lowMask(sw - 1))) {
     if (c == 0)
       return eq ? rewrite(Op::LeS, k(0), x) : rewrite(Op::LtS, x, k(0));
@@ -705,7 +667,7 @@ bool Opt::foldRemZero(Inst* i) {
   }
   Inst* x = rem->args[0];
   if (w == 64 && (M.features & FT_CMP32) && d <= lowMask(32 - sign) &&
-      (sign ? signWidth(x) : width(x)) <= 32) {
+      bounds(x).fits(32, sign)) {
     w = 32;
     maskW = lowMask(w);
   }
@@ -748,7 +710,7 @@ bool Opt::foldRemZero(Inst* i) {
 // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
 bool Opt::knownBits(Inst* i) {
   if (i->op == Op::IToF) {
-    if (!i->sign && i->args[0]->ty == IT_W && width(i->args[0]) < M.wordBits) {
+    if (!i->sign && i->args[0]->ty == IT_W && bounds(i->args[0]).nonNeg(M.wordBits)) {
       i->sign = true;
       changed = true;
       return true;
@@ -761,26 +723,29 @@ bool Opt::knownBits(Inst* i) {
   case Op::And:
     for (u32 k = 0; k < 2; k++) {
       Inst* m = i->args[1 - k];
-      if (isC(m) && ((u64)m->imm & lowMask(width(i->args[k]))) == lowMask(width(i->args[k]))) {
-        replace(i, i->args[k]);
-        return true;
+      if (isC(m)) {
+        u64 mask = bounds(i->args[k]).uMask();
+        if (((u64)m->imm & mask) == mask) {
+          replace(i, i->args[k]);
+          return true;
+        }
       }
     }
     return false;
   case Op::ZExt:
-    if (width(i->args[0]) <= i->imm) {
+    if (bounds(i->args[0]).fitsU((u32)i->imm)) {
       replace(i, i->args[0]);
       return true;
     }
     return false;
   case Op::UAddSat:
-    if (isK(i->args[1], 0) && width(i->args[0]) <= i->imm) {
+    if (isK(i->args[1], 0) && bounds(i->args[0]).fitsU((u32)i->imm)) {
       replace(i, i->args[0]);
       return true;
     }
     return false;
   case Op::SExt:
-    if (width(i->args[0]) < i->imm || signWidth(i->args[0]) <= (u32)i->imm) {
+    if (bounds(i->args[0]).fitsS((u32)i->imm)) {
       replace(i, i->args[0]);
       return true;
     }
@@ -788,7 +753,7 @@ bool Opt::knownBits(Inst* i) {
   case Op::DivS:
   case Op::RemS: {
     u32 w = i->imm ? (u32)i->imm : M.wordBits;
-    if (width(i->args[0]) < w && width(i->args[1]) < w) {
+    if (bounds(i->args[0]).nonNeg(w) && bounds(i->args[1]).nonNeg(w)) {
       i->op = i->op == Op::DivS ? Op::DivU : Op::RemU;
       changed = true;
       return true;
@@ -796,7 +761,7 @@ bool Opt::knownBits(Inst* i) {
     return false;
   }
   case Op::ShrA:
-    if (width(i->args[0]) < M.wordBits) {
+    if (bounds(i->args[0]).nonNeg(M.wordBits)) {
       i->op = Op::ShrL;
       changed = true;
       return true;
@@ -807,7 +772,7 @@ bool Opt::knownBits(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     if (isC(a))
       std::swap(a, b);
-    if (a->ty == IT_W && isK(b, i->op == Op::Eq ? 1 : 0) && width(a) <= 1) {
+    if (a->ty == IT_W && isK(b, i->op == Op::Eq ? 1 : 0) && bounds(a).isBool()) {
       replace(i, a);
       return true;
     }
@@ -1052,7 +1017,7 @@ bool Opt::simplifyInst(Inst* i) {
       replace(i, i->args[1]);
       return true;
     }
-    if (c->op == Op::Xor && isK(c->args[1], 1) && width(c->args[0]) <= 1) {
+    if (c->op == Op::Xor && isK(c->args[1], 1) && bounds(c->args[0]).isBool()) {
       Inst *a1 = i->args[1], *a2 = i->args[2];
       setArg(i, 0, c->args[0]);
       setArg(i, 1, a2);
@@ -1061,7 +1026,7 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     // of 1 and 0 on a 0 or 1 condition: the condition, or its inverse
-    if (i->ty == IT_W && c->ty == IT_W && width(c) <= 1) {
+    if (i->ty == IT_W && c->ty == IT_W && bounds(c).isBool()) {
       if (isK(i->args[1], 1) && isK(i->args[2], 0)) {
         replace(i, c);
         return true;
@@ -1264,7 +1229,7 @@ bool Opt::simplifyInst(Inst* i) {
           }
       }
       // (-x) & 2^k -> x << k (or x when k == 0) for 1-bit x
-      if (i->op == Op::And && i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && width(a->args[0]) <= 1) {
+      if (i->op == Op::And && i->ty == IT_W && isC(b) && a->op == Op::Neg && a->ty == IT_W && bounds(a->args[0]).isBool()) {
         u64 wmask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
         u64 u = (u64)b->imm & wmask;
         if (u && isPow2(u)) {
@@ -1618,7 +1583,7 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     if (i->op == Op::Abs && i->ty == IT_W) {
-      if (a->op == Op::Abs || width(a) < M.wordBits) {
+      if (a->op == Op::Abs || bounds(a).nonNeg(M.wordBits)) {
         replace(i, a);
         return true;
       }
@@ -1729,8 +1694,6 @@ bool Opt::simplifyInst(Inst* i) {
 void Opt::simplify() {
   if (wEpoch != irEpoch)
     wEpoch = 0;
-  if (sEpoch != irEpoch)
-    sEpoch = 0;
   wKeep = true;
   for (bool again = true; again;) {
     again = false;
@@ -4769,60 +4732,17 @@ void Opt::setZeroAbove() {
   if (zeroEpoch == irEpoch)
     return;
   u32 W = M.wordBits;
-  bool hasAbs = false;
-  for (Block* bb : f->blocks)
-    for (Inst* i : bb->insts)
-      if (!i->dead && i->ty == IT_W && i->op == Op::Abs) {
-        hasAbs = true;
-        break;
-      }
-  if (hasAbs && sEpoch != irEpoch)
-    signWidths();
   if (wEpoch != irEpoch)
-    knownWidths();
-  if (!hasAbs) {
-    u8* wtabP = wtab.p;
-    u32 wtabN = wtab.n;
-    for (Block* bb : f->blocks)
-      for (Inst* i : bb->insts) {
-        if (i->dead || i->ty != IT_W)
-          continue;
-        u32 wd = i->id < wtabN ? (u32)wtabP[i->id] : W;
-        i->zeroAbove = wd && wd < W ? (u8)wd : 0;
-      }
-  } else {
-    u8* stabP = stab.p;
-    u32 stabN = stab.n;
-    const Vec<Block*>& po = irRPO(f);
-    Vec<u8>& ub = scrByte2;
-    // unsigned bit widths in RPO, using stab for Abs (|x| of k signed bits fits in k unsigned bits when k < W)
-    ub.resize(f->nextId);
-    if (ub.n)
-      memset(ub.p, (u8)W, ub.n);
-    u8* ubP = ub.p;
-    WidthTabCtx ubCtx{ubP, ub.n, W};
-    bool allReach = po.n == f->blocks.n;
-    for (Block* bb : po)
-      for (Inst* i : bb->insts) {
-        if (i->dead || i->ty != IT_W)
-          continue;
-        u32 wd = widthOf(i, widthTabArg, &ubCtx);
-        if (i->op == Op::Abs && i->args[0]->ty == IT_W && i->args[0]->id < stabN && stabP[i->args[0]->id] && stabP[i->args[0]->id] < wd)
-          wd = stabP[i->args[0]->id];
-        u8 uwd = (u8)(wd < W ? wd : W);
-        ubP[i->id] = uwd;
-        if (allReach)
-          i->zeroAbove = uwd && uwd < W ? uwd : 0;
-      }
-    if (!allReach)
-      for (Block* bb : f->blocks)
-        for (Inst* i : bb->insts) {
-          if (i->dead || i->ty != IT_W)
-            continue;
-          u32 wd = ubP[i->id];
-          i->zeroAbove = wd && wd < W ? (u8)wd : 0;
-        }
-  }
+    computeBounds();
+  const ValBounds* btabP = btab.p;
+  u32 btabN = btab.n;
+  for (Block* bb : f->blocks)
+    for (Inst* i : bb->insts) {
+      if (i->dead || i->ty != IT_W)
+        continue;
+      u32 wd = i->id < btabN && btabP[i->id].s ? (u32)btabP[i->id].u : W;
+      i->zeroAbove = wd && wd < W ? (u8)wd : 0;
+    }
   zeroEpoch = irEpoch;
 }
 
@@ -4851,7 +4771,7 @@ void Opt::narrow(bool setZero) {
   static Vec<Inst*> cands;
   cands.clear();
   auto skipLeaf = [](Op op) { return op == Op::Const || op == Op::Slot || op == Op::Global || op == Op::Func; };
-  bool hasAbs = false, hasSExt = false;
+  bool hasSExt = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts)
       if (!i->dead && i->ty == IT_W) {
@@ -4860,9 +4780,7 @@ void Opt::narrow(bool setZero) {
           wl.push(i);
           queuedP[i->id] = 1;
         }
-        if (op == Op::Abs)
-          hasAbs = true;
-        else if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
+        if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
           if (op == Op::SExt)
             hasSExt = true;
           cands.push(i);
@@ -4938,28 +4856,28 @@ void Opt::narrow(bool setZero) {
       }
     }
   }
-  bool needSign = setZero && hasAbs;
-  if (!needSign && hasSExt)
+  bool needSign = false;
+  if (hasSExt)
     for (Inst* i : cands)
       if (!i->dead && i->op == Op::SExt && demP[i->id] > i->imm && i->args[0]->ty == IT_W && i->args[0]->op != Op::Load) {
         needSign = true;
         break;
       }
-  if (needSign && sEpoch != irEpoch)
-    signWidths();
+  if (needSign && wEpoch != irEpoch)
+    computeBounds();
   // a value that is the sign extension of its low bits already (of loads:
   // loadExtends, so narrowLoads keeps their sign); its operands then feed
   // the extension's users: their demanded bits are propagated again
   if (needSign) {
-    // signWidths used the scratch flags
+    // computeBounds used the scratch flags
     queued.resize(f->nextId);
     queuedP = queued.p;
     if (queued.n)
       memset(queuedP, 0, queued.n);
     for (Inst* i : cands) {
       Inst* x = i->dead || i->op != Op::SExt ? nullptr : i->args[0];
-      if (!x || demP[i->id] <= i->imm || x->ty != IT_W || x->op == Op::Load || x->id >= stab.n || !stab[x->id] ||
-          stab[x->id] > i->imm)
+      if (!x || demP[i->id] <= i->imm || x->ty != IT_W || x->op == Op::Load || x->id >= btab.n || !btab[x->id].s ||
+          !btab[x->id].fitsS((u32)i->imm))
         continue;
       replace(i, x);
       if (!skipLeaf(x->op) && !queuedP[x->id]) {

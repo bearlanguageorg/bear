@@ -16,13 +16,14 @@
 
 // Per-function epoch and scalar state reset by Opt::resetEpochs() in getOpt().
 struct OptEpochs {
-  u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
+  u64 wEpoch = 0, zeroEpoch = 0;
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   u64 domEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u64 aoEpoch = 0;
   u64 memOpsEpoch = 0;
+  u64 blkMemEpoch = 0, blkMemCfgEpoch = 0;
   u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool changed = false;
   bool expanded = false;
@@ -59,24 +60,29 @@ struct Opt : OptEpochs {
   bool rodata(u32 g, i64 off, u32 n, u64& v);
   bool foldLoad(Inst* i);
 
-  // --- known bits ---
-  // an upper bound on the significant low bits of word x as an unsigned
-  // value from its operands' (argFn(operand, ctx), or W if argFn is null), W if unknown
-  u32 widthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx);
-  // an upper bound on the signed bit width of word x (bits [n-1, W-1] equal
-  // bit n-1) from its operands' (argFn(operand, ctx)) and unsigned width u
-  u32 signWidthOf(Inst* x, u32 (*argFn)(Inst*, void*), void* ctx, u32 u);
+  // --- known bits / value bounds ---
+  struct ValBounds {
+    u8 u, s;  // unsigned bit width (0..W), signed bit width (1..W; 0 unvisited)
+    bool isBool() const { return u <= 1; }
+    bool nonNeg(u32 w) const { return u < w; }
+    bool fitsU(u32 b) const { return u <= b; }
+    bool fitsS(u32 b) const { return s <= b; }
+    bool fits(u32 b, bool sign) const { return sign ? s <= b : u <= b; }
+    u64 uMask() const { return u >= 64 ? ~0ull : (1ull << u) - 1; }
+  };
+  // upper bounds on the unsigned and signed bit widths of word x from its
+  // operands' bounds (argFn(operand, ctx), or {W, W} if argFn is null)
+  ValBounds boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx);
   // known unsigned and signed widths of the words of f, cached by irEpoch
-  // (optimistic fixpoint over RPO for wtab and stab)
-  Vec<u8> wtab, stab;
+  // (single optimistic fixpoint over RPO)
+  Vec<ValBounds> btab;
   u32 inductionWidth(Inst* p);
-  void knownWidths();
-  void signWidths();
-  u32 width(Inst* x);
-  RIVR_NOINLINE u32 widthTo(Inst* x, u32 depth);
+  void computeBounds();
+  ValBounds bounds(Inst* x);
+  RIVR_NOINLINE ValBounds boundsTo(Inst* x, u32 depth);
+  u32 width(Inst* x) { return bounds(x).u; }
+  u32 signWidth(Inst* x) { return bounds(x).s; }
   static u64 lowMask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
-  u32 signWidth(Inst* x);
-  RIVR_NOINLINE u32 signWidthTo(Inst* x, u32 depth);
   bool foldMaskedCmp(Inst* i);
   bool foldRemZero(Inst* i);
   bool knownBits(Inst* i);
@@ -475,6 +481,23 @@ struct Opt : OptEpochs {
     u8 tc;
     bool ro, priv;
   };
+  // per-block memory-effect summary, lazily computed and cached by irEpoch/cfgEpoch
+  enum : u8 {
+    BM_LOAD = 1 << 0,
+    BM_STORE = 1 << 1,
+    BM_CALL = 1 << 2,
+    BM_VOL = 1 << 3,
+    BM_RET = 1 << 4,
+    BM_NONVOL_STORE = 1 << 5,
+  };
+  struct BlkMemSum {
+    u8 flags;
+    u32 storeObj;  // ~0u: none, ~1u: multiple/unknown, else key (imm*2 + isGlobal)
+    u64 loadMask;  // bitmask of loaded object keys (< 64); ~0ull if unknown or >= 64
+  };
+  Vec<BlkMemSum> blkMem;
+  u8 fnMemFlags = 0;
+  void ensureBlkMem();
   Vec<MemOp> scrMemOps;
   Vec<u32> memOpIdx;
   void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply);

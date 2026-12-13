@@ -1345,11 +1345,67 @@ static bool hasMemOp(IRFunc* f) {
   return false;
 }
 
+void Opt::ensureBlkMem() {
+  if (blkMemEpoch == irEpoch && blkMemCfgEpoch == f->cfgEpoch)
+    return;
+  u32 nb = f->blocks.n;
+  blkMem.resize(nb);
+  u8 fnFlags = 0;
+  for (u32 k = 0; k < nb; k++) {
+    Block* b = f->blocks[k];
+    b->id = k;
+    u8 fl = 0;
+    u32 sObj = ~0u;
+    u64 lMask = 0;
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      Op op = i->op;
+      if (i->vol)
+        fl |= BM_VOL;
+      if (op == Op::Load || op == Op::VLoad) {
+        fl |= BM_LOAD;
+        if (lMask != ~0ull) {
+          Inst* o = addrObj(i->args[0]);
+          u32 key = o ? (u32)o->imm * 2 + (o->op == Op::Global) : ~0u;
+          lMask = key < 64 ? (lMask | (1ull << key)) : ~0ull;
+        }
+      } else if (op == Op::Store || op == Op::VStore) {
+        fl |= BM_STORE;
+        if (!i->vol)
+          fl |= BM_NONVOL_STORE;
+        if (sObj != ~1u) {
+          Inst* o = addrObj(i->args[0]);
+          if (!o) {
+            sObj = ~1u;
+          } else {
+            u32 key = (u32)o->imm * 2 + (o->op == Op::Global);
+            if (sObj == ~0u)
+              sObj = key;
+            else if (sObj != key)
+              sObj = ~1u;
+          }
+        }
+      } else if (isCall(op) || op == Op::Syscall || op == Op::Asm) {
+        fl |= BM_CALL;
+      } else if (op == Op::Ret) {
+        fl |= BM_RET;
+      }
+    }
+    blkMem[k] = BlkMemSum{fl, sObj, lMask};
+    fnFlags |= fl;
+  }
+  fnMemFlags = fnFlags;
+  blkMemEpoch = irEpoch;
+  blkMemCfgEpoch = f->cfgEpoch;
+}
+
 bool Opt::loads() {
   if (loadsEpoch == irEpoch && loadsCfgEpoch == f->cfgEpoch)
     return loadsStable;
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
-  if (!hasMemOp(f)) {
+  bool haveSum = blkMemEpoch == e0 && blkMemCfgEpoch == c0;
+  if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f)) {
     loadsEpoch = e0;
     loadsCfgEpoch = c0;
     loadsStable = false;
@@ -1358,7 +1414,7 @@ bool Opt::loads() {
   bool stable = availLoads(loadIn, loadOut);
   for (Block* b : rpo) {
     u32 cnt = scrU32b[b->id];
-    if (!cnt)
+    if (!cnt || !(blkMem[b->id].flags & (BM_LOAD | BM_STORE)))
       continue;
     Vec<Inst*>& av = loadIn[b->id];
     // without the accesses that earlier blocks' replacements removed or made extensions
@@ -1379,7 +1435,8 @@ bool Opt::loads() {
 
 // the accesses available at each block's entry and end
 bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
-  if (!hasMemOp(f))
+  bool haveSum = blkMemEpoch == irEpoch && blkMemCfgEpoch == f->cfgEpoch;
+  if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f))
     return false;
   dominators();
   slotEscapeAnalysis();
@@ -1404,13 +1461,34 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   if (memOpIdx.n < f->nextId)
     memOpIdx.resize(f->nextId);
   memOpsEpoch = irEpoch;
+  if (!haveSum) {
+    blkMem.resize(nb);
+    for (u32 k = 0; k < nb; k++)
+      blkMem[k] = BlkMemSum{0, ~0u, 0};
+    fnMemFlags = 0;
+  }
   for (Block* b : rpo) {
     u32 off = memOps.n;
+    if (haveSum && !(blkMem[b->id].flags & (BM_LOAD | BM_STORE | BM_CALL | BM_VOL))) {
+      memOff[b->id] = off;
+      continue;
+    }
+    u8 fl = 0;
+    u32 sObj = ~0u;
+    u64 lMask = 0;
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      bool isMem = i->op == Op::Load || i->op == Op::VLoad || i->op == Op::Store || i->op == Op::VStore;
-      if (!isMem && !isCall(i->op) && i->op != Op::Syscall && i->op != Op::Asm && !i->vol)
+      Op op = i->op;
+      if (!haveSum && op == Op::Ret) {
+        fl |= BM_RET;
+        continue;
+      }
+      bool isLoad = op == Op::Load || op == Op::VLoad;
+      bool isStore = op == Op::Store || op == Op::VStore;
+      bool isMem = isLoad || isStore;
+      bool isCallOp = isCall(op) || op == Op::Syscall || op == Op::Asm;
+      if (!isMem && !isCallOp && !i->vol)
         continue;
       MemOp mo{};
       mo.i = i;
@@ -1425,9 +1503,45 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         memOpIdx[i->id] = memOps.n;
       }
       memOps.push(mo);
+      if (!haveSum) {
+        if (i->vol)
+          fl |= BM_VOL;
+        if (isLoad) {
+          fl |= BM_LOAD;
+          if (lMask != ~0ull) {
+            u32 key = mo.obj ? (u32)mo.obj->imm * 2 + (mo.obj->op == Op::Global) : ~0u;
+            lMask = key < 64 ? (lMask | (1ull << key)) : ~0ull;
+          }
+        } else if (isStore) {
+          fl |= BM_STORE;
+          if (!i->vol)
+            fl |= BM_NONVOL_STORE;
+          if (sObj != ~1u) {
+            if (!mo.obj) {
+              sObj = ~1u;
+            } else {
+              u32 key = (u32)mo.obj->imm * 2 + (mo.obj->op == Op::Global);
+              if (sObj == ~0u)
+                sObj = key;
+              else if (sObj != key)
+                sObj = ~1u;
+            }
+          }
+        } else if (isCallOp) {
+          fl |= BM_CALL;
+        }
+      }
+    }
+    if (!haveSum) {
+      blkMem[b->id] = BlkMemSum{fl, sObj, lMask};
+      fnMemFlags |= fl;
     }
     memOff[b->id] = off;
     memCnt[b->id] = memOps.n - off;
+  }
+  if (!haveSum) {
+    blkMemEpoch = irEpoch;
+    blkMemCfgEpoch = f->cfgEpoch;
   }
   if (availSeen.n < f->nextId)
     availSeen.resize(f->nextId);
@@ -1484,7 +1598,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         if (sameIn)
           continue;
         copyInstVec(in[b->id], av);
-        transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
+        if (av.n || (blkMem[b->id].flags & (BM_LOAD | BM_STORE)))
+          transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
       }
       bool same = done[b->id] && av.n == out[b->id].n;
       for (u32 k = 0; same && k < av.n; k++)
@@ -1519,6 +1634,9 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
 // predecessor provides at its end, a store's value or an equal load;
 // one predecessor that provides none and leads only here loads it there.
 bool Opt::loadPRE(bool haveAvail) {
+  ensureBlkMem();
+  if (!(fnMemFlags & BM_LOAD))
+    return false;
   if (!haveAvail && !availLoads(loadIn, loadOut))
     return false;
   Vec<Vec<Inst*>>& out = loadOut;
@@ -1535,7 +1653,7 @@ bool Opt::loadPRE(bool haveAvail) {
                 M.addr.fpRegs >= 24 ? 12u : M.addr.fpRegs >= 12 ? 6u
                                                                 : 2u};
   for (Block* b : rpo) {
-    if (b->preds.n < 2)
+    if (b->preds.n < 2 || !(blkMem[b->id].flags & BM_LOAD))
       continue;
     bool header = false;
     for (Block* p : b->preds)
@@ -1774,10 +1892,26 @@ bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
 // ends the search (the value changes there), as does a budget of steps.
 bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
   Inst* X = s->args[0];
+  Inst* sObj = addrObj(X);
+  u32 sKey = sObj ? (u32)sObj->imm * 2 + (sObj->op == Op::Global) : ~0u;
   u32 steps = 0;
   const u32 BUDGET = 512;
   // 1: overwritten in b from j on, 0: b ends first, -1: may be read
   auto scan = [&](Block* b, u32 j) -> i32 {
+    if (!j) {
+      const BlkMemSum& sm = blkMem[b->id];
+      bool mayStoreX = (sm.flags & BM_NONVOL_STORE) &&
+                       (sKey == ~0u || sm.storeObj == ~1u || sm.storeObj == sKey);
+      if (!mayStoreX) {
+        if (sm.flags & (BM_CALL | BM_VOL | BM_RET))
+          return -1;
+        if (!(sm.flags & BM_LOAD) || (sKey < 64 && !(sm.loadMask & (1ull << sKey)))) {
+          if (++steps > BUDGET)
+            return -1;
+          return b->succs.n ? 0 : -1;
+        }
+      }
+    }
     for (; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (i->dead || i->op == Op::DbgValue)
@@ -1845,7 +1979,9 @@ void Opt::deadStoresTo() {
   Vec<Block*>& work = scrBlocks;
   work.clear();
   u32 stamp = 1;
-  for (Block* b : rpo)
+  for (Block* b : rpo) {
+    if (!(blkMem[b->id].flags & BM_NONVOL_STORE))
+      continue;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
       if (!i->dead && i->op == Op::Store && !i->vol && !isC(i->args[0])) {
@@ -1863,20 +1999,12 @@ void Opt::deadStoresTo() {
         stamp += 2;
       }
     }
+  }
 }
 
 void Opt::deadStores() {
-  bool anyStore = false;
-  for (Block* b : f->blocks) {
-    for (Inst* i : b->insts)
-      if (!i->dead && !i->vol && (i->op == Op::Store || i->op == Op::VStore)) {
-        anyStore = true;
-        break;
-      }
-    if (anyStore)
-      break;
-  }
-  if (!anyStore)
+  ensureBlkMem();
+  if (!(fnMemFlags & BM_NONVOL_STORE))
     return;
   dominators();
   slotEscapeAnalysis();
@@ -1890,6 +2018,11 @@ void Opt::deadStores() {
   dseOps.clear();
   for (Block* b : rpo) {
     u32 start = dseOps.n;
+    if (!(blkMem[b->id].flags & (BM_LOAD | BM_STORE | BM_CALL | BM_VOL))) {
+      span[b->id * 2] = start;
+      span[b->id * 2 + 1] = 0;
+      continue;
+    }
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* i = b->insts[j];
       if (i->dead)
@@ -1969,7 +2102,21 @@ void Opt::deadStores() {
         continue;
       dirty[b->id] = 0;
       exitSet(b);
-      dseBlock(b, dseOps.p + span[b->id * 2], span[b->id * 2 + 1], v, t, false);
+      u32 nops = span[b->id * 2 + 1];
+      if (nops) {
+        const BlkMemSum& sm = blkMem[b->id];
+        bool skip = !v.n && !(sm.flags & BM_NONVOL_STORE);
+        if (!skip && v.n && !(sm.flags & (BM_NONVOL_STORE | BM_CALL | BM_VOL)) && sm.loadMask != ~0ull) {
+          skip = true;
+          for (const Bytes& x : v)
+            if (x.key >= 64 || (sm.loadMask & (1ull << x.key))) {
+              skip = false;
+              break;
+            }
+        }
+        if (!skip)
+          dseBlock(b, dseOps.p + span[b->id * 2], nops, v, t, false);
+      }
       if (done[b->id] && sameBytes(v, dseIn[b->id]))
         continue;
       stable = false;
@@ -1982,6 +2129,8 @@ void Opt::deadStores() {
   if (!stable)
     return;
   for (Block* b : rpo) {
+    if (!(blkMem[b->id].flags & BM_NONVOL_STORE))
+      continue;
     exitSet(b);
     dseBlock(b, dseOps.p + span[b->id * 2], span[b->id * 2 + 1], v, t, true);
   }
