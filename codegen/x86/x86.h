@@ -594,7 +594,7 @@ struct X86 : Target {
     case VPBROADCASTG:
     case P_LA:
     case P_LAF: return true;
-    case LEA: return m.flags & MF_FRAME;
+    case LEA: return (m.flags & MF_FRAME) || m.index;
     case LDF: return m.aux & XK_POOL;
     case MOVDQU_LD: return (m.flags & MF_DATA) && !(m.aux & X_MASK);
     default: return m32 && (m.op == XCONST || m.op == XOP || m.op == XUN || (m.op == XLD && (m.aux & XK_POOL)));

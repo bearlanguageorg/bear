@@ -35,7 +35,8 @@ The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
 Under register pressure, linear scan compares saving a value around calls with
-spilling or evicting other live values.
+spilling or evicting other live values, and at `-O2` and above can rematerialize
+indexed addresses at less frequent uses to keep loop invariants in registers.
 
 ## Targets
 

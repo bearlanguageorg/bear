@@ -190,10 +190,11 @@ namespace {
 
 // state of the iterated spill everywhere rewriting
 struct Split {
-  Vec<i32> home;    // by vreg: its stack slot once rewritten into temporaries
-  Vec<u8> temp;     // by vreg: a temporary of spill code
-  Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
-  Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
+  Vec<i32> home;                      // by vreg: its stack slot once rewritten into temporaries
+  Vec<u8> temp;                       // by vreg: a temporary of spill code
+  Vec<u8> isHome;                     // by slot: a home slot, accessed by placeholder spill code
+  Vec<i32> within;                    // by vreg: the header of the loop a loop temporary holds it in, -1 none
+  Vec<std::pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
   u8 noTemps[RC_COUNT] = {};
 };
 
@@ -724,6 +725,11 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
+  struct AddrCand {
+    u32 x, b;
+    MInst m;
+  };
+  Vec<AddrCand> addresses;
   Vec<u8>& pinned = sc.pinned;
   ndefs.resize(nv);
   ndefs.fill(0);
@@ -808,6 +814,9 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             rdefIdx[x] = (i32)rematDefs.n;
             rematDefs.push(m);
           }
+          if (m.index && m.nd == 1 && m.nu == 2 && m.r[0] == d && !m.flags && !m.pred && !clob && defs.n == 1 && uses.n == m.nu &&
+              f.level >= 2 && !f.size && ndefs[x] == 1 && f.vclass[x] == RC_INT && isVreg(m.r[1]) && isVreg(m.r[2]) && T.invariant(m))
+            addresses.push(AddrCand{x, b, m});
           if (openEnd[x] != NONE) {
             live[x].push(Range{pv, openEnd[x]});
             openEnd[x] = NONE;
@@ -877,6 +886,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   }
   // weights per instruction covered, plus 25 so short intervals count by
   // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
+  constexpr double bias = 25;
   Vec<double>& raw = sc.raw;
   raw.resize(nv);
   for (u32 x = 0; x < nv; x++)
@@ -908,13 +918,16 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     const Range* rp = ix.data();
     for (u32 k = 0; k < ix.n; k++)
       size += rp[k].e - rp[k].s + 1;
-    weight[x] /= size / 2.0 + 25;
+    weight[x] /= size / 2.0 + bias;
     // no interval of the class starts inside: spilling it frees a register
     // for nobody (Chaitin 1982: infinite cost), evict others instead
     const Vec<u32>& s = starts[f.vclass[x]];
     if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
       weight[x] = HUGE_VAL;
   }
+  for (auto [x, w] : sp.retry)
+    if (weight[x] < w)
+      weight[x] = w;
   for (u32 w = 0; w < countof(allocSet.w); w++)
     for (u64 m = allocSet.w[w]; m; m &= m - 1) {
       u32 r = w * 64 + (u32)__builtin_ctzll(m);
@@ -1439,19 +1452,8 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   for (u32 x : order)
     if (assign[x] < 0 && withScratch[f.vclass[x]])
       rewrite = (split[x] = 1);
-  // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
   if (rewrite) {
     f.slots.resize(slots0);
-    Vec<i32> slot;
-    slot.resize(nv);
-    slot.fill(-1);
-    for (u32 x = 0; x < nv; x++)
-      if (split[x] && !remat[x] && sp.home[x] >= 0)
-        slot[x] = sp.home[x];
-      else if (split[x] && !remat[x]) {
-        f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
-        slot[x] = (i32)f.slots.n - 1;
-      }
     // a spilled vreg that a loop reads but does not define is loaded once
     // before the loop into a temporary of its own, the outermost such loop
     // around each read (of a loop temporary spilled again, within its loop)
@@ -1459,11 +1461,28 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     // the heaviest vregs first (spill code at loop boundaries: Callahan and
     // Koblenz, "Register allocation via hierarchical graph coloring", PLDI 1991)
     Loops L(f, T);
-    Vec<Vec<u32>> at, defAt, useAt;  // by vreg: loops; blocks
+    Vec<Vec<u32>> at, defAt, useAt;  // by vreg: loops, definition positions, use blocks
     at.resize(nv);
     defAt.resize(nv);
     useAt.resize(nv);
     Vec<u32> us, ds, cand, chain;
+    Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
+    Vec<u8> input;
+    if (addresses.n && L.body.n) {
+      input.resize(nv);
+      input.fill(0);
+      rebuild.resize(L.body.n);
+      u32 n = 0;
+      for (const AddrCand& ac : addresses) {
+        u32 x = ac.x;
+        if (ndefs[x] != 1 || assign[x] < 0 || useFreq[x] >= defFreq[x] || sp.temp[x])
+          continue;
+        input[ac.m.r[1] - VREG0] = input[ac.m.r[2] - VREG0] = 1;
+        addresses[n++] = ac;
+      }
+      addresses.resize(n);
+    }
+    u32 pos = 1;
     bool clob;
     for (u32 b = 0; b < nb && L.body.n; b++)
       for (const MInst& m : f.blocks[b].insts) {
@@ -1473,11 +1492,38 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         ds.clear();
         instOperands(T, f, m, us, ds, clob);
         for (u32 d : ds)
-          if (isVreg(d) && split[d - VREG0])
-            defAt[d - VREG0].push(b);
+          if (isVreg(d)) {
+            u32 x = d - VREG0;
+            if (split[x] || (input.n && input[x]))
+              defAt[x].push(pos);
+          }
+        pos += 2;
         for (u32 u : us)
           if (isVreg(u) && split[u - VREG0])
             useAt[u - VREG0].push(b);
+      }
+    // Rebuild a cheap address at its less frequent uses if neither input
+    // is spilled or redefined while the address is live (Briggs et al. 1992).
+    if (input.n)
+      for (u32 idx = 0; idx < addresses.n; idx++) {
+        const AddrCand& ac = addresses[idx];
+        u32 x = ac.x, b = ac.b;
+        const MInst& m = ac.m;
+        i32 l = L.inner[b];
+        if (input[x] || l < 0 || L.body[l][0] != b)
+          continue;
+        bool safe = true;
+        for (u32 j = 1; j <= m.nu; j++) {
+          u32 y = m.r[j] - VREG0;
+          if (assign[y] < 0)
+            safe = false;
+          else
+            for (u32 p : defAt[y])
+              if (live[x].covers(p))
+                safe = false;
+        }
+        if (safe)
+          rebuild[l].push(idx);
       }
     while (sp.within.n < nv)
       sp.within.push(-1);
@@ -1533,11 +1579,28 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     auto nested = [&](u32 a, u32 b) { return L.has(a, L.body[b][0]) || L.has(b, L.body[a][0]); };
     for (u32 x : cand) {
       defd.fill(0);
-      for (u32 b : defAt[x])
-        for (i32 l = L.inner[b]; l >= 0; l = L.parent[(u32)l])
+      for (u32 p : defAt[x])
+        for (i32 l = L.inner[blockOf(p)]; l >= 0; l = L.parent[(u32)l])
           defd[(u32)l] = 1;
       i32 w = sp.within[x];
       for (u32 b : useAt[x]) {
+        // Trade a header address for an invariant read every iteration.
+        // Price one avoided reload over the header for the remaining scans.
+        i32 l = L.inner[b];
+        if (rebuild.n && l >= 0 && rebuild[l].n && L.body[l][0] == b && !defd[l] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
+          double reload = bfreq[b] / (first[b + 1] - first[b] + bias);
+          if (reload > weight[x]) {
+            const AddrCand& ac = addresses[rebuild[l].back()];
+            rebuild[l].pop();
+            u32 y = ac.x;
+            rdefIdx[y] = (i32)rematDefs.n;
+            rematDefs.push(ac.m);
+            remat[y] = split[y] = 1;
+            split[x] = 0;
+            sp.retry.push(std::make_pair(x, reload));
+            break;
+          }
+        }
         bool covered = false, inside = w < 0;
         for (u32 l : at[x])
           covered |= L.has(l, b);
@@ -1574,6 +1637,17 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         }
       }
     }
+    // Each spilled vreg its own slot, coalesced after allocation.
+    Vec<i32> slot;
+    slot.resize(nv);
+    slot.fill(-1);
+    for (u32 x = 0; x < nv; x++)
+      if (split[x] && !remat[x] && sp.home[x] >= 0)
+        slot[x] = sp.home[x];
+      else if (split[x] && !remat[x]) {
+        f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
+        slot[x] = (i32)f.slots.n - 1;
+      }
     spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at);
     return false;
   }
@@ -2860,6 +2934,7 @@ void regalloc(MFunc& f, Target& T) {
   sp.temp.fill(0);
   sp.isHome.clear();
   sp.within.clear();
+  sp.retry.clear();
   for (u32 c = 0; c < RC_COUNT; c++)
     sp.noTemps[c] = 0;
   // slots from here on are spill slots
