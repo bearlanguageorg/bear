@@ -6537,13 +6537,15 @@ void Opt::fixpoint(bool late) {
         changed = false;
       }
     };
+    u64 c1 = f->cfgEpoch;
     changed = false;
     simplify();
     dominatingConditions();
     if (!late)
       foldTableLookups(*this);
     foldBranches();
-    clean();
+    if (f->cfgEpoch != c1)
+      clean();
     mergeBlocks();
     forward();
     clean();

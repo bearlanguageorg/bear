@@ -147,6 +147,7 @@ struct Inliner {
   Vec<Block*> inlBm;
   Vec<Inst*> inlIm, inlPieces;
   Vec<std::pair<Block*, Inst*>> inlRets;
+  bool hasBuildError = false;
   explicit Inliner(IRModule& m) : M(m) {}
 
   // cost of g's blocks reachable under call's constant arguments
@@ -269,24 +270,30 @@ struct Inliner {
     b->succs.clear();
 
     // sites, slots and variables of the copy follow the caller's
-    u32 site = f->sites.n + 1;
-    f->sites.push(InlineSite{g->index, call->loc, call->loc.site});
-    u32 siteBase = f->sites.n;
-    auto mapSite = [&](u32 s) { return s ? siteBase + s : site; };
-    for (InlineSite s : g->sites) {
-      s.parent = mapSite(s.parent);
-      s.call.site = mapSite(s.call.site);
-      f->sites.push(s);
+    bool keepSites = M.debug || hasBuildError;
+    u32 site = 0, siteBase = 0;
+    if (keepSites) {
+      site = f->sites.n + 1;
+      f->sites.push(InlineSite{g->index, call->loc, call->loc.site});
+      siteBase = f->sites.n;
     }
+    auto mapSite = [&](u32 s) { return keepSites ? (s ? siteBase + s : site) : 0u; };
+    if (keepSites)
+      for (InlineSite s : g->sites) {
+        s.parent = mapSite(s.parent);
+        s.call.site = mapSite(s.call.site);
+        f->sites.push(s);
+      }
     u32 slotBase = f->slots.n, varBase = f->dbgVars.n;
     for (Slot& s : g->slots)
       f->slots.push(s);
-    for (DbgVar v : g->dbgVars) {
-      v.site = mapSite(v.site);
-      if (v.slot >= 0)
-        v.slot += (i32)slotBase;
-      f->dbgVars.push(v);
-    }
+    if (M.debug)
+      for (DbgVar v : g->dbgVars) {
+        v.site = mapSite(v.site);
+        if (v.slot >= 0)
+          v.slot += (i32)slotBase;
+        f->dbgVars.push(v);
+      }
 
     Vec<Block*>& bm = inlBm;
     bm.clear();
@@ -1027,20 +1034,43 @@ struct Inliner {
     }
   }
 
-  void run(bool program) {
+  void run(bool program, bool release) {
     specializeCalls();
     Vec<u8> coldFn;
     splitEarlyReturn(coldFn);
     coldFn.resize(M.funcs.n);
-    Vec<u32> comp, sites;
+    Vec<u32> comp, sites, remSites;
     Vec<Vec<u32>> sccs;
     components(comp, sccs);
     sites.resize(M.funcs.n);
-    for (IRFunc* f : M.funcs)
+    Vec<u8> pinned;
+    pinned.resize(M.funcs.n);
+    pinned.fill(0);
+    for (const Global& gl : M.globals)
+      for (const GlobalRef& r : gl.refs)
+        if (r.func)
+          pinned[r.index] = 1;
+    hasBuildError = false;
+    for (IRFunc* f : M.funcs) {
+      if ((!program && f->exported) || (M.hasMain && f->index == M.mainIdx) ||
+          (M.argsFn && S(f->name) == std::string_view(M.argsFn)) ||
+          (f->loc.file < srcFiles.n && std::string_view(srcFiles[f->loc.file].name) == "<builtin>"))
+        pinned[f->index] = 1;
       for (Block* b : f->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == Op::Call)
             sites[(u32)i->imm]++;
+          else if (i->op == Op::Func)
+            pinned[(u32)i->imm] = 1;
+          else if (i->op == Op::BuildError)
+            hasBuildError = true;
+        }
+    }
+    remSites.resize(M.funcs.n);
+    for (u32 k = 0; k < M.funcs.n; k++)
+      remSites[k] = sites[k];
     Vec<u32> costs;
     for (IRFunc* f : M.funcs) {
       // Count a byte pack or unpack in a straight-line inline helper as
@@ -1138,6 +1168,21 @@ struct Inliner {
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
           u32 cc = instCost(M, call);
           bool returned = inlineCall(f, call, g);
+          if (remSites[g->index])
+            remSites[g->index]--;
+          if (release && !remSites[g->index] && !pinned[g->index]) {
+            g->blocks.reset();
+            g->slots.reset();
+            g->rpo.reset();
+            g->domOrder.reset();
+            g->domIdom.reset();
+            g->A.reset();
+          } else {
+            for (Block* gb : g->blocks)
+              for (Inst* gi : gb->insts)
+                if (!gi->dead && gi->op == Op::Call)
+                  remSites[(u32)gi->imm]++;
+          }
           costs[fi] = costs[fi] + gc > cc ? costs[fi] + gc - cc : 0;
           if (!returned) {
             cyclicValid = false;
@@ -1162,7 +1207,7 @@ struct Inliner {
 
 }  // namespace
 
-void inlineCalls(IRModule& m, bool program) {
+void inlineCalls(IRModule& m, bool program, bool release) {
   Inliner in(m);
-  in.run(program);
+  in.run(program, release);
 }

@@ -1110,6 +1110,21 @@ static inline void copyInstVec(Vec<Inst*>& dst, const Vec<Inst*>& src) {
     memcpy(dst.p, src.p, src.n * sizeof(Inst*));
 }
 
+static bool usedInAddr(Inst* l) {
+  if (l->ty != IT_W)
+    return false;
+  for (Inst* u : l->users) {
+    if (u->dead)
+      continue;
+    Op op = u->op;
+    if (op == Op::Add || op == Op::Sub || op == Op::Phi || op == Op::VLoad || op == Op::VStore)
+      return true;
+    if ((op == Op::Load || op == Op::Store) && u->args.n && u->args[0] == l)
+      return true;
+  }
+  return false;
+}
+
 void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply) {
   const u32 CAP = 128;
   const MemOp* all = scrMemOps.p;
@@ -1119,7 +1134,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
     Inst* i = im.i;
     if (i->dead)
       continue;
-    bool fresh = !apply || irEpoch == memOpsEpoch;
+    bool fresh = !apply || memOpsEpoch != 0;
     // calls write globals by name, but no slot whose address stays here;
     // volatile accesses order those of memory other hands may reach
     if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
@@ -1285,19 +1300,35 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
       if (!wid && i->op == Op::Load && a->op == Op::Load && i->ty == IT_W && a->ty == IT_W &&
           !a->aux && !i->aux && !a->imm && !i->imm && a->size >= i->size && i->size) {
         i64 aoff = 0, ioff = 0;
-        Inst *ab = addrBase(a->args[0], aoff), *ib = addrBase(i->args[0], ioff);
+        Inst *ab, *ib;
+        if (fresh) {
+          const MemOp& am = all[idxMap[a->id]];
+          ab = am.base;
+          aoff = am.off;
+          ib = im.base;
+          ioff = im.off;
+        } else {
+          ab = addrBase(a->args[0], aoff);
+          ib = addrBase(i->args[0], ioff);
+        }
         if (sameAddr(ab, ib) && aoff <= ioff && ioff + (i64)i->size <= aoff + (i64)a->size)
           wid = a;
       }
     }
     if (st) {
-      if (apply)
+      if (apply) {
+        if (usedInAddr(i) || st->args[1]->op == Op::Slot || st->args[1]->op == Op::Global)
+          memOpsEpoch = 0;
         forwardStore(i, st);
+      }
       continue;
     }
     if (same) {
-      if (apply)
+      if (apply) {
+        if (usedInAddr(i))
+          memOpsEpoch = 0;
         replace(i, same);
+      }
       continue;
     }
     if (wid) {
@@ -1318,10 +1349,13 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
             v = r;
           }
         }
-        if (i->size * 8u >= M.wordBits)
+        if (i->size * 8u >= M.wordBits) {
+          if (usedInAddr(i))
+            memOpsEpoch = 0;
           replace(i, v);
-        else
+        } else {
           toExt(i, v);
+        }
       }
       continue;
     }

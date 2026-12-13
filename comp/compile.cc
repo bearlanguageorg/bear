@@ -584,7 +584,7 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         releaseBody(M.funcs[k]);
   }
   if (opt.optLevel) {
-    inlineCalls(M, !lib);
+    inlineCalls(M, !lib, !opt.dumpIr);
     promoteArgs(M);
     verify("inline", opt.dumpIr ? nullptr : &live);
   }

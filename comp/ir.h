@@ -960,7 +960,7 @@ void lowerSwitches(IRModule& m, IRFunc* f);
 void optimize(IRModule& m, IRFunc* f, u32 level);
 // inlines calls bottom-up over the call graph (-O1); program: no exported
 // functions besides main, a function called once is inlined at any size
-void inlineCalls(IRModule& m, bool program);
+void inlineCalls(IRModule& m, bool program, bool release = true);
 // in-out pointer parameters of private functions as values and results
 void promoteArgs(IRModule& m);
 // the functions only marks (all without it)
