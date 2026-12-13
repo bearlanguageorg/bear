@@ -1,0 +1,63 @@
+// exit: 0
+// exact IEEE-754 float identities: division by normal powers of two becomes
+// multiplication by the reciprocal, FNeg folds into FAdd/FSub/FMul/FAbs,
+// double FAbs and round-trip Bitcast fold away.
+// ir-not: fdiv
+// ir-not: fneg
+// flags: -ffp-contract=off
+
+pub fn f64 div_p2(f64 x) {
+    x / 8.0 + x / -0.25
+}
+
+pub fn f32 div_p2_f32(f32 x) {
+    x / 4.0 as f32 + x / -0.5 as f32
+}
+
+pub fn f64 neg_ops(f64 a, f64 b) {
+    (a + -b) + (a - -b) + (-a * -b)
+}
+
+pub fn f64 abs_ops(f64 x) {
+    abs(abs(x)) + abs(-x)
+}
+
+pub fn f64 bc_f64(f64 x) {
+    u64 u = bitcast(x);
+    bitcast(u)
+}
+
+pub fn u64 bc_u64(u64 u) {
+    f64 x = bitcast(u);
+    bitcast(x)
+}
+
+pub fn f32 bc_f32(f32 x) {
+    u32 u = bitcast(x);
+    bitcast(u)
+}
+
+pub fn u32 bc_u32(u32 u) {
+    f32 x = bitcast(u);
+    bitcast(x)
+}
+
+fn isize main() {
+    if (div_p2(16.0) != -62.0)
+        return 1;
+    if (div_p2_f32(8.0 as f32) != -14.0 as f32)
+        return 2;
+    if (neg_ops(3.0, 2.0) != 12.0)
+        return 3;
+    if (abs_ops(-5.5) != 11.0)
+        return 4;
+    if (bc_f64(-1.25) != -1.25)
+        return 5;
+    if (bc_u64(0x3ff4000000000000) != 0x3ff4000000000000)
+        return 6;
+    if (bc_f32(-2.5 as f32) != -2.5 as f32)
+        return 7;
+    if (bc_u32(0x3f800000) != 0x3f800000)
+        return 8;
+    0
+}

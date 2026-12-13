@@ -1049,6 +1049,22 @@ static bool vecCommutOp(u16 op) {
 bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   if (m.flags || m.index)
     return false;
+  if (m.op == VFMADD) {
+    if (m.nu != 3 || (m.aux & (X_MASK | X_MEM)))
+      return false;
+    if (j == 2) {
+      if (m.aux & X_FMA213)
+        return false;
+      m.r[2] = m.r[3];
+    } else if (j != 3)
+      return false;
+    m.r[3] = RSP;
+    m.aux |= X_MEM;
+    m.flags = MF_FRAME;
+    m.sym = slot;
+    m.imm = 0;
+    return true;
+  }
   // vector operations d = a op s: s from the slot (whole vectors; 16-byte
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
@@ -1619,11 +1635,13 @@ void X86::finalize(MFunc& f) {
     placeEmms(f);
   // sink vzeroupper to immediately before its call so call-split vector saves
   // store the full ymm/zmm value before the upper lanes are cleared
-  if (ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512))
+  if (ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)) {
+    bool hasVz = false;
     for (MBlock& b : f.blocks)
       for (u32 i = 0; i < b.insts.n; i++) {
         if ((b.insts[i].flags & MF_DBG) || b.insts[i].op != VZEROUPPER)
           continue;
+        hasVz = true;
         u32 j = i + 1;
         while (j < b.insts.n && ((b.insts[j].flags & MF_DBG) ||
                                  (b.insts[j].op != P_CALL && b.insts[j].op != P_CALLR && b.insts[j].op != P_TAIL &&
@@ -1637,6 +1655,62 @@ void X86::finalize(MFunc& f) {
           i = j;
         }
       }
+    // forward dataflow: upper bits of ymm0..15/zmm0..15 are dirty only after a
+    // wide VEX/EVEX def of XMM0..XMM15; erase vzeroupper reached clean
+    if (hasVz) {
+      auto step = [](const MInst& m, u8& d) {
+        if (m.flags & MF_DBG)
+          return;
+        if (m.op == VZEROUPPER || m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
+          d = 0;
+          return;
+        }
+        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+          for (u32 j = 0; j < m.nd; j++)
+            if (m.r[j] >= XMM0 && m.r[j] <= XMM15) {
+              d = 1;
+              return;
+            }
+      };
+      u32 nb = f.blocks.n;
+      Vec<u8> dirtyIn, dirtyOut;
+      dirtyIn.resize(nb);
+      dirtyOut.resize(nb);
+      dirtyIn.fill(0);
+      dirtyOut.fill(0);
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (u32 b = 0; b < nb; b++) {
+          u8 d = dirtyIn[b];
+          for (const MInst& m : f.blocks[b].insts)
+            step(m, d);
+          if (d != dirtyOut[b]) {
+            dirtyOut[b] = d;
+            for (u32 s : f.blocks[b].succs)
+              if (d && !dirtyIn[s]) {
+                dirtyIn[s] = 1;
+                changed = true;
+              }
+          }
+        }
+      }
+      for (u32 b = 0; b < nb; b++) {
+        u8 d = dirtyIn[b];
+        MBlock& blk = f.blocks[b];
+        u32 w = 0;
+        for (u32 i = 0; i < blk.insts.n; i++) {
+          const MInst& m = blk.insts[i];
+          if (!(m.flags & MF_DBG) && m.op == VZEROUPPER && !d)
+            continue;
+          step(m, d);
+          if (w != i)
+            blk.insts[w] = blk.insts[i];
+          w++;
+        }
+        blk.insts.resize(w);
+      }
+    }
+  }
   if (m32)
     stackify(f);
   if (m32 || pe) {

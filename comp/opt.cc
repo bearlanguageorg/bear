@@ -970,6 +970,46 @@ bool Opt::simplifyInst(Inst* i) {
       changed = true;
       return true;
     }
+    // exact IEEE-754 float identities: x / (±2^k) -> x * (±2^-k), FAdd/FSub/FMul with FNeg
+    if (i->op == Op::FDiv && isC(b) && (i->ty == IT_F16 || i->ty == IT_F32 || i->ty == IT_F64)) {
+      u32 mb = i->ty == IT_F16 ? 10 : i->ty == IT_F32 ? 23
+                                                      : 52;
+      u32 eb = i->ty == IT_F16 ? 5 : i->ty == IT_F32 ? 8
+                                                     : 11;
+      u64 maxE = (1ull << eb) - 2;
+      u64 bits = i->ty == IT_F16 ? (u64)b->imm & 0xffff : i->ty == IT_F32 ? (u64)b->imm & 0xffffffff
+                                                                          : (u64)b->imm;
+      u64 mant = bits & ((1ull << mb) - 1);
+      u64 exp = (bits >> mb) & ((1ull << eb) - 1);
+      if (!mant && exp >= 1 && exp <= maxE - 1) {
+        u64 sign = bits & (1ull << (mb + eb));
+        i64 inv = (i64)(sign | ((maxE - exp) << mb));
+        i->op = Op::FMul;
+        setArg(i, 1, constBefore(i, inv, i->ty));
+        changed = true;
+        return true;
+      }
+    }
+    if (i->op == Op::FAdd && (b->op == Op::FNeg || a->op == Op::FNeg)) {
+      Inst *x = b->op == Op::FNeg ? a : b, *y = (b->op == Op::FNeg ? b : a)->args[0];
+      i->op = Op::FSub;
+      setArg(i, 0, x);
+      setArg(i, 1, y);
+      changed = true;
+      return true;
+    }
+    if (i->op == Op::FSub && b->op == Op::FNeg) {
+      i->op = Op::FAdd;
+      setArg(i, 1, b->args[0]);
+      changed = true;
+      return true;
+    }
+    if (i->op == Op::FMul && a->op == Op::FNeg && b->op == Op::FNeg) {
+      setArg(i, 0, a->args[0]);
+      setArg(i, 1, b->args[0]);
+      changed = true;
+      return true;
+    }
     if (!isFloatTy(a->ty) && !isWideTy(i->ty)) {
       // (x - y) <s 0 -> x <s y (and <=s, and 0 <s/<=s (x - y)) when x - y cannot overflow
       if ((i->op == Op::LtS || i->op == Op::LeS) && a->ty == IT_W) {
@@ -1331,6 +1371,26 @@ bool Opt::simplifyInst(Inst* i) {
       return true;
     }
     if ((i->op == Op::Neg || i->op == Op::Not || i->op == Op::FNeg) && a->op == i->op) {
+      replace(i, a->args[0]);
+      return true;
+    }
+    if (i->op == Op::FAbs) {
+      if (a->op == Op::FAbs) {
+        replace(i, a);
+        return true;
+      }
+      if (a->op == Op::FNeg) {
+        setArg(i, 0, a->args[0]);
+        changed = true;
+        return true;
+      }
+    }
+    if (i->op == Op::Bitcast && a->op == Op::Bitcast && i->ty == a->args[0]->ty &&
+        (isFloatTy(i->ty) ||
+         (a->ty == IT_F64 && (i->ty == IT_I64 || M.wordBits == 64)) ||
+         (a->ty == IT_F32 && i->ty == IT_W && M.wordBits == 32) ||
+         width(a->args[0]) <= (a->ty == IT_F16 ? 16u : a->ty == IT_F32 ? 32u
+                                                                       : 64u))) {
       replace(i, a->args[0]);
       return true;
     }

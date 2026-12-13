@@ -1915,6 +1915,23 @@ bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
         ((g->op == Op::Ne && gt->tgt[0] == to) || (g->op == Op::Eq && gt->tgt[1] == to)) &&
         ((g->args[0] == b && isK(g->args[1], 0)) || (g->args[1] == b && isK(g->args[0], 0))))))
     return true;
+  // d >=u (1 << s) implies 0 <u (d >> s)
+  if (g && g->imm == c->imm && c->op == Op::LtU && isK(a, 0) && b->op == Op::ShrL && isC(b->args[1])) {
+    u32 w = c->imm ? (u32)c->imm : M.wordBits;
+    if ((u64)b->args[1]->imm < w) {
+      u64 thr = 1ull << (u64)b->args[1]->imm;
+      u64 mask = ~0ull >> (64 - w);
+      Inst* x = b->args[0];
+      if (gt->tgt[1] == to && g->args[0] == x && isC(g->args[1]) &&
+          ((g->op == Op::LtU && ((u64)g->args[1]->imm & mask) >= thr) ||
+           (g->op == Op::LeU && ((u64)g->args[1]->imm & mask) >= thr - 1)))
+        return true;
+      if (gt->tgt[0] == to && g->args[1] == x && isC(g->args[0]) &&
+          ((g->op == Op::LeU && ((u64)g->args[0]->imm & mask) >= thr) ||
+           (g->op == Op::LtU && ((u64)g->args[0]->imm & mask) >= thr - 1)))
+        return true;
+    }
+  }
   Vec<Fact> fs;
   i64 v;
   if (!ranges || to != P)

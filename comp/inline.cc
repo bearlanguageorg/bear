@@ -8,6 +8,7 @@
 // in a program, and for 'inline' hints. Recursion is never inlined. The
 // copy keeps its source positions under a new inline site and its
 // variables, so debug information describes inlined frames.
+#include "abi.h"
 #include "fold.h"
 #include "ir.h"
 
@@ -725,8 +726,313 @@ struct Inliner {
     }
   }
 
+  // outlines the slow path of non-recursive functions with a small single-block
+  // early return so the fast path can inline into callers
+  void splitEarlyReturn(Vec<u8>& coldFn) {
+    if (M.size || M.level < 2)
+      return;
+    u32 origN = M.funcs.n;
+    Vec<u32> comp;
+    Vec<Vec<u32>> sccs;
+    components(comp, sccs);
+    Vec<u8> rec;
+    rec.resize(origN);
+    for (u32 gi = 0; gi < origN; gi++) {
+      if (sccs[comp[gi]].n > 1) {
+        rec[gi] = 1;
+        continue;
+      }
+      for (Block* b : M.funcs[gi]->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Call && (u32)i->imm == gi)
+            rec[gi] = 1;
+    }
+    for (u32 gi = 0; gi < origN; gi++) {
+      IRFunc* g = M.funcs[gi];
+      if (rec[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) || g->sret || g->abi.pop || g->abi.retTy.n > 1 ||
+          g->blocks.n < 3 || cost(M, g) <= SMALL)
+        continue;
+      bool hasBsp = false;
+      for (Block* b : g->blocks)
+        for (Inst* i : b->insts)
+          hasBsp |= !i->dead && i->op == Op::Bsp;
+      if (hasBsp)
+        continue;
+      Block* b0 = g->blocks[0];
+      if (b0->preds.n != 0)
+        continue;
+      Inst* term = b0->term();
+      if (!term || term->op != Op::CondBr || term->tgt[0] == term->tgt[1] || term->tgt[0] == b0 || term->tgt[1] == b0)
+        continue;
+      u32 b0Cost = instCost(M, term);
+      bool b0Ok = true;
+      for (Inst* i : b0->insts) {
+        if (i->dead || i == term)
+          continue;
+        if (i->op != Op::DbgValue && (!isPure(i) || i->op == Op::Slot || i->op == Op::Phi)) {
+          b0Ok = false;
+          break;
+        }
+        b0Cost += instCost(M, i);
+      }
+      if (!b0Ok || b0Cost > 12)
+        continue;
+      auto isFastArm = [&](Block* fb) {
+        if (fb->preds.n != 1 || fb->preds[0] != b0 || fb->succs.n != 0)
+          return false;
+        Inst* ft = fb->term();
+        if (!ft || ft->op != Op::Ret || ft->imm == RET_NEVER)
+          return false;
+        u32 fc = 0;
+        for (Inst* i : fb->insts) {
+          if (i->dead)
+            continue;
+          if (i != ft && (i->op == Op::Call || i->op == Op::CallInd || i->op == Op::Syscall || i->op == Op::Slot ||
+                          i->op == Op::SlotEnd || i->op == Op::Phi || i->op == Op::Bsp || i->op == Op::Asm))
+            return false;
+          fc += instCost(M, i);
+        }
+        return b0Cost + fc <= 12;
+      };
+      i32 fastArm = -1;
+      for (u32 arm = 0; arm < 2; arm++)
+        if (isFastArm(term->tgt[arm]) && term->tgt[1 - arm]->preds.n == 1 && term->tgt[1 - arm]->preds[0] == b0) {
+          fastArm = (i32)arm;
+          break;
+        }
+      if (fastArm < 0)
+        continue;
+      Block *fast = term->tgt[fastArm], *slow = term->tgt[1 - fastArm];
+      bool slowPhi = false;
+      for (Inst* i : slow->insts)
+        slowPhi |= !i->dead && i->op == Op::Phi;
+      if (slowPhi)
+        continue;
+      for (u32 k = 0; k < g->blocks.n; k++)
+        g->blocks[k]->id = k;
+      Vec<u8> inSlow;
+      inSlow.resize(g->blocks.n);
+      Vec<Block*> slowBlocks;
+      inSlow[slow->id] = 1;
+      slowBlocks.push(slow);
+      bool badCfg = false;
+      for (u32 wi = 0; wi < slowBlocks.n; wi++)
+        for (Block* s : slowBlocks[wi]->succs) {
+          if (s == b0 || s == fast) {
+            badCfg = true;
+            break;
+          }
+          if (!inSlow[s->id]) {
+            inSlow[s->id] = 1;
+            slowBlocks.push(s);
+          }
+        }
+      if (badCfg)
+        continue;
+      Vec<Inst*> origArgs;
+      origArgs.resize(g->nparams);
+      Vec<Inst*> b0Consts, extraLive;
+      bool badTy = false;
+      for (Inst* i : b0->insts) {
+        if (i->dead || i == term || i->op == Op::DbgValue)
+          continue;
+        if (i->op == Op::Arg && (u64)i->imm < g->nparams) {
+          origArgs[(u32)i->imm] = i;
+          continue;
+        }
+        bool liveInSlow = false;
+        for (Inst* u : i->users)
+          if (!u->dead && u->op != Op::DbgValue && inSlow[u->bb->id]) {
+            liveInSlow = true;
+            break;
+          }
+        if (!liveInSlow)
+          continue;
+        if (i->op == Op::Const || i->op == Op::Global || i->op == Op::Func)
+          b0Consts.push(i);
+        else {
+          if (isVecTy(i->ty)) {
+            badTy = true;
+            break;
+          }
+          extraLive.push(i);
+        }
+      }
+      if (badTy)
+        continue;
+      Vec<Inst*> coldParams;
+      for (u32 k = 0; k < origArgs.n; k++)
+        if (origArgs[k]) {
+          if (isVecTy(origArgs[k]->ty)) {
+            badTy = true;
+            break;
+          }
+          coldParams.push(origArgs[k]);
+        }
+      if (badTy)
+        continue;
+      for (Inst* v : extraLive)
+        coldParams.push(v);
+      Vec<AbiArg> ps;
+      for (Inst* p : coldParams)
+        ps.add().ty = p->ty;
+      AbiArg r;
+      r.ty = g->retVal ? g->retTy : (u8)IT_VOID;
+      AbiSig sig;
+      abiSignature(M, ps, r, sig);
+      if (sig.sret || sig.pop || sig.ret.pieces.n != (g->retVal ? 1u : 0u) ||
+          (g->retVal && sig.ret.pieces[0].ty != g->retTy))
+        continue;
+      bool sigOk = sig.params.n == coldParams.n;
+      for (u32 k = 0; k < coldParams.n && sigOk; k++)
+        sigOk &= sig.params[k].pieces.n == 1 && sig.params[k].pieces[0].ty == coldParams[k]->ty;
+      if (!sigOk)
+        continue;
+
+      IRFunc* cold = M.A.make<IRFunc>();
+      cold->name = strtab.intern(std::string(strtab.str(g->name)) + ".cold");
+      cold->loc = g->loc;
+      cold->index = M.funcs.n;
+      cold->nparams = coldParams.n;
+      cold->retVal = g->retVal;
+      cold->retTy = g->retTy;
+      cold->dbgRet = g->dbgRet;
+      cold->exported = false;
+      cold->inlineHint = false;
+      for (Inst* p : coldParams)
+        cold->paramTy.push(p->ty);
+      for (ArgLoc x : sig.locs)
+        cold->abi.locs.push(x);
+      for (ArgLoc x : sig.rets)
+        cold->abi.rets.push(x);
+      for (u32 x : sig.locFirst)
+        cold->abi.locFirst.push(x);
+      if (g->retVal)
+        cold->abi.retTy.push(g->retTy);
+      cold->abi.argStack = sig.argStack;
+      cold->abi.pop = sig.pop;
+      for (Slot& s : g->slots)
+        cold->slots.push(s);
+      g->slots.clear();
+      for (InlineSite s : g->sites)
+        cold->sites.push(s);
+      for (DbgVar& v : g->dbgVars) {
+        cold->dbgVars.push(v);
+        if (v.slot >= 0)
+          v.slot = -1;
+      }
+      M.funcs.push(cold);
+      if (coldFn.n <= cold->index)
+        coldFn.resize(cold->index + 1);
+      coldFn[cold->index] = 1;
+
+      Vec<Block*> bm;
+      bm.resize(g->blocks.n);
+      for (u32 k = 0; k < slowBlocks.n; k++) {
+        Block* nb = block(cold);
+        nb->id = k;
+        bm[slowBlocks[k]->id] = nb;
+        cold->blocks.push(nb);
+      }
+      Vec<Inst*> im;
+      im.resize(g->nextId);
+      Block* coldEntry = cold->blocks[0];
+      for (u32 k = 0; k < coldParams.n; k++) {
+        Inst* a = make(cold, coldEntry, Op::Arg, coldParams[k]->ty, coldParams[k]->loc);
+        a->imm = k;
+        im[coldParams[k]->id] = a;
+        coldEntry->insts.push(a);
+      }
+      for (Inst* i : b0Consts) {
+        Inst* c = make(cold, coldEntry, i->op, i->ty, i->loc);
+        c->imm = i->imm;
+        c->aux = i->aux;
+        im[i->id] = c;
+        coldEntry->insts.push(c);
+      }
+      for (Block* sb : slowBlocks) {
+        Block* nb = bm[sb->id];
+        for (Inst* i : sb->insts) {
+          if (i->dead)
+            continue;
+          Inst* c = make(cold, nb, i->op, i->ty, i->loc);
+          c->size = i->size;
+          c->sign = i->sign;
+          c->vol = i->vol;
+          c->ptr = i->ptr;
+          c->tc = i->tc;
+          c->imm = i->imm;
+          c->aux = i->aux;
+          for (u32 t = 0; t < countof(c->tgt); t++)
+            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+          im[i->id] = c;
+          nb->insts.push(c);
+        }
+        for (Block* p : sb->preds)
+          if (inSlow[p->id])
+            nb->preds.push(bm[p->id]);
+        for (Block* s : sb->succs)
+          nb->succs.push(bm[s->id]);
+      }
+      for (Block* sb : slowBlocks)
+        for (Inst* i : sb->insts) {
+          if (i->dead)
+            continue;
+          Inst* c = im[i->id];
+          if (i->op == Op::DbgValue) {
+            bool allMapped = true;
+            for (Inst* a : i->args)
+              allMapped &= im[a->id] != nullptr;
+            if (!allMapped)
+              continue;
+          }
+          for (Inst* a : i->args)
+            addArg(c, im[a->id]);
+        }
+      irCleanup(cold);
+
+      Block* callBlk = block(g);
+      Loc cloc = slow->insts.n ? slow->insts[0]->loc : term->loc;
+      Inst* call = make(g, callBlk, Op::Call, g->retVal ? g->retTy : (u8)IT_VOID, cloc);
+      call->imm = cold->index;
+      for (Inst* p : coldParams)
+        addArg(call, p);
+      callBlk->insts.push(call);
+      Inst* ret = make(g, callBlk, Op::Ret, IT_VOID, cloc);
+      if (g->retVal)
+        addArg(ret, call);
+      callBlk->insts.push(ret);
+      callBlk->preds.push(b0);
+      term->tgt[1 - fastArm] = callBlk;
+      for (Block*& s : b0->succs)
+        if (s == slow)
+          s = callBlk;
+      for (Block* b : g->blocks)
+        if (b != b0 && b != fast)
+          for (Inst* i : b->insts) {
+            for (Inst* a : i->args)
+              removeUser(a, i);
+            i->args.clear();
+            i->dead = true;
+          }
+      g->blocks.clear();
+      b0->id = 0;
+      fast->id = 1;
+      callBlk->id = 2;
+      g->blocks.push(b0);
+      g->blocks.push(fast);
+      g->blocks.push(callBlk);
+      g->cfgEpoch++;
+      irEpoch++;
+      irCleanup(g);
+    }
+  }
+
   void run(bool program) {
     specializeCalls();
+    Vec<u8> coldFn;
+    splitEarlyReturn(coldFn);
+    coldFn.resize(M.funcs.n);
     Vec<u32> comp, sites;
     Vec<Vec<u32>> sccs;
     components(comp, sccs);
@@ -783,7 +1089,7 @@ struct Inliner {
           if (call->dead || !call->bb->reachable)
             continue;
           IRFunc* g = M.funcs[(u32)call->imm];
-          if (own[g->index])
+          if (own[g->index] || coldFn[g->index])
             continue;
           // don't pull a multi-page frame from a conditional call into the caller
           if (!g->inlineHint && !entry && slotBytes[g->index] >= 4096)
