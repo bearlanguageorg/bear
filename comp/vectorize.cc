@@ -3935,8 +3935,10 @@ struct Vectorizer : VecBase {
     }
     // narrow sums: the steps left until the lanes go to the words
     bool fl = flushAt && copies;
+    u32 flPer = fl ? (copies + c - 1) / c : 0;
+    bool flCombine = fl && c > 1 && flushAt >= c * flPer * 16;
     Inst* cnt = nullptr;
-    u32 steps = fl ? flushAt / ((copies + c - 1) / c) : 0;
+    u32 steps = fl ? flushAt / (flCombine ? c * flPer : flPer) : 0;
     Vec<Inst*> wph;
     if (fl) {
       cnt = make(b, Op::Phi, IT_W);
@@ -4009,13 +4011,23 @@ struct Vectorizer : VecBase {
       Inst* c1 = make(b, Op::Sub, IT_W, cnt, k(b, 1));
       condbr(b, make(b, Op::Eq, IT_W, c1, k(b, 0)), F, J);
       Inst* zero = splatK(zeroSplat, 0);
-      Vec<Inst*> wf;
-      for (u32 q = 0; q < reds.n; q++) {
-        Inst* w = wph[q];
+      auto flushAcc = [&](Block* fb, Inst* w, u32 q, Inst* vlen) {
+        if (flCombine) {
+          Vec<Inst*> ts;
+          for (u32 j = 0; j < c; j++)
+            ts.push(acc[q * c + j]);
+          for (u32 w2 = 1; w2 < c; w2 *= 2)
+            for (u32 j = 0; j + w2 < c; j += 2 * w2)
+              ts[j] = make(fb, Op::Add, lane, ts[j], ts[j + w2]);
+          return make(fb, Op::Add, IT_W, w, whole ? sum(fb, ts[0], vlen) : this->lanes(fb, ts[0], Op::Add));
+        }
         for (u32 j = 0; j < c; j++)
-          w = make(F, Op::Add, IT_W, w, whole ? sum(F, acc[q * c + j], vl) : this->lanes(F, acc[q * c + j], Op::Add));
-        wf.push(w);
-      }
+          w = make(fb, Op::Add, IT_W, w, whole ? sum(fb, acc[q * c + j], vlen) : this->lanes(fb, acc[q * c + j], Op::Add));
+        return w;
+      };
+      Vec<Inst*> wf;
+      for (u32 q = 0; q < reds.n; q++)
+        wf.push(flushAcc(F, wph[q], q, vl));
       br(F, J);
       for (u32 q = 0; q < reds.n; q++) {
         for (u32 j = 0; j < c; j++)
@@ -4050,8 +4062,18 @@ struct Vectorizer : VecBase {
     if (fl) {
       for (u32 q = 0; q < reds.n; q++) {
         Inst* w = wend[q];
-        for (u32 j = 0; j < c; j++)
-          w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
+        if (flCombine) {
+          Vec<Inst*> ts;
+          for (u32 j = 0; j < c; j++)
+            ts.push(acc[q * c + j]);
+          for (u32 w2 = 1; w2 < c; w2 *= 2)
+            for (u32 j = 0; j + w2 < c; j += 2 * w2)
+              ts[j] = make(lxit, Op::Add, lane, ts[j], ts[j + w2]);
+          w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, ts[0], lv) : this->lanes(lxit, ts[0], Op::Add));
+        } else {
+          for (u32 j = 0; j < c; j++)
+            w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
+        }
         wout.push(w);
       }
       br(lxit, exit);

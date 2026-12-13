@@ -250,6 +250,7 @@ static const char* names[] = {
     "subfe",
     "adde",
     "addic",
+    "subfic",
     "addze",
     "addc",
     "addme",
@@ -451,6 +452,7 @@ static bool ppcRecordable(u16 op) {
   case ADDC:
   case ADDME:
   case ADDIC:
+  case SUBFIC:
   case SLD:
   case SRD:
   case SRAD:
@@ -563,6 +565,7 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
     break;
   case SUBFC:
   case ADDIC:
+  case SUBFIC:
   case SUBFE:
   case ADDE:
   case ADDZE:
@@ -1285,6 +1288,7 @@ struct PpcEmitter : Emitter {
       }
     switch (m.op) {
     case ADDIC: b32(dform(rc ? 13 : 12, d, a, m.imm)); break;
+    case SUBFIC: b32(dform(8, d, a, m.imm)); break;
     case XORI: b32(dform(26, a, d, m.imm)); break;
     // TH (CT on Book E) 0: into the L1 cache; RA 0 reads as zero
     case DCBT: b32(31u << 26 | (m.index ? d : 0) << 16 | (m.index ? m.r[m.index] : d) << 11 | (m.aux ? 246u : 278u) << 1); break;

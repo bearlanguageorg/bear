@@ -1713,6 +1713,81 @@ void ISel::dbg(Inst* i) {
   put(m);
 }
 
+static bool usesAddrOf(Inst* u, Inst* p, Block* b, u32 depth = 0) {
+  for (Inst* a : u->args) {
+    if (a == p)
+      return true;
+    if (depth < 2 && a->bb == b && (a->op == Op::Load || a->op == Op::VLoad || a->op == Op::Add)) {
+      u32 nu = 0;
+      for (Inst* x : a->users)
+        if (!x->dead && x->op != Op::DbgValue)
+          nu++;
+      if (nu == 1 && usesAddrOf(a, p, b, depth + 1))
+        return true;
+    }
+  }
+  return false;
+}
+
+// Sink loop IV steps next = Add(phi, inv) past the last use of phi (including
+// through folded loads/addresses) in the same block, stopping before any user
+// of next or the branch's flag-setting op, so phi dies before next is defined.
+static void sinkLatchSteps(Block* b) {
+  u32 n = b->insts.n;
+  if (n < 3)
+    return;
+  Inst* t = b->term();
+  Inst* brCond = t && t->op == Op::CondBr && t->args[0]->bb == b ? t->args[0] : nullptr;
+  Inst* brFlag = nullptr;
+  if (brCond && (brCond->op == Op::Eq || brCond->op == Op::Ne) && brCond->args.n == 2) {
+    Inst* z = brCond->args[1]->op == Op::Const && !brCond->args[1]->imm   ? brCond->args[0]
+              : brCond->args[0]->op == Op::Const && !brCond->args[0]->imm ? brCond->args[1]
+                                                                          : nullptr;
+    if (z && z->bb == b && (z->op == Op::Add || z->op == Op::Sub || z->op == Op::And))
+      brFlag = z;
+  }
+  for (u32 k = n - 1; k-- > 0;) {
+    Inst* s = b->insts[k];
+    if (s->dead || s->op != Op::Add || s->ty != IT_W || s->args.n != 2)
+      continue;
+    Inst* p = s->args[0]->op == Op::Phi ? s->args[0] : s->args[1]->op == Op::Phi ? s->args[1]
+                                                                                 : nullptr;
+    if (!p || p->dead)
+      continue;
+    bool feeds = false;
+    for (Inst* a : p->args)
+      if (a == s) {
+        feeds = true;
+        break;
+      }
+    if (!feeds)
+      continue;
+    u32 lastP = 0;
+    for (u32 j = k + 1; j < n - 1; j++) {
+      Inst* u = b->insts[j];
+      if (u->dead || u->op == Op::Phi || u->op == Op::DbgValue)
+        continue;
+      if (u == brCond || u == brFlag)
+        break;
+      bool uses = false;
+      for (Inst* a : u->args)
+        if (a == s) {
+          uses = true;
+          break;
+        }
+      if (uses)
+        break;
+      if (usesAddrOf(u, p, b))
+        lastP = j;
+    }
+    if (lastP <= k)
+      continue;
+    for (u32 j = k; j < lastP; j++)
+      b->insts[j] = b->insts[j + 1];
+    b->insts[lastP] = s;
+  }
+}
+
 void ISel::run() {
   mf.name = f.name;
   mf.index = f.index;
@@ -1789,6 +1864,8 @@ void ISel::run() {
       site = 0;
       entry();
     }
+    if (M.level)
+      sinkLatchSteps(b);
     prepare(b);
     for (Inst* i : b->insts)
       if (Inst* a = i->dead ? nullptr : tested(i))

@@ -275,6 +275,7 @@ enum Op : u16 {
   SUBFE,
   ADDE,
   ADDIC,
+  SUBFIC,
   ADDZE,
   ADDC,
   ADDME,

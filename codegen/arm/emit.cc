@@ -1181,6 +1181,55 @@ void ARM::finalize(MFunc& f) {
         out.push(a);
     }
     b.insts = std::move(out);
+    // fold ldp/stp [xN] + add/sub xN, xN, #imm into post-index ldp/stp [xN], #imm
+    out.clear();
+    out.reserve(b.insts.n);
+    consumed.resize(b.insts.n);
+    consumed.fill(0);
+    for (u32 j = 0; j < b.insts.n; j++) {
+      if (consumed[j])
+        continue;
+      MInst p = b.insts[j];
+      bool isLdp = p.op >= LDPW && p.op <= LDPQ, isStp = p.op >= STPW && p.op <= STPQ;
+      if ((isLdp || isStp) && !p.imm && !(p.aux & 3) && !p.cfi && !(p.flags & (MF_DATA | MF_VOL))) {
+        static const i64 psz[] = {4, 8, 4, 8, 16};
+        i64 sz = psz[isLdp ? p.op - LDPW : p.op - STPW];
+        u32 ba = isStp ? p.r[0] : p.r[2], r1 = isStp ? p.r[1] : p.r[0], r2 = isStp ? p.r[2] : p.r[1];
+        if (ba != r1 && ba != r2) {
+          for (u32 k = j + 1; k < b.insts.n; k++) {
+            if (consumed[k] || (b.insts[k].flags & MF_DBG))
+              continue;
+            const MInst& c = b.insts[k];
+            if ((c.op == ADDI || c.op == SUBI) && !c.aux && !c.cfi && !c.flags && c.r[0] == ba && c.r[1] == ba) {
+              i64 step = c.op == SUBI ? -c.imm : c.imm;
+              if (step && !(step & (sz - 1)) && step >= -64 * sz && step <= 63 * sz) {
+                p.imm = step;
+                p.aux = 1;
+                consumed[k] = 1;
+              }
+              break;
+            }
+            bool clob = false;
+            uses.clear();
+            defs.clear();
+            instOperands(*this, f, c, uses, defs, clob);
+            SchedInfo si;
+            schedInfo(c, si);
+            if (c.op == OP_ASM || c.op == OP_TABLE || clob || (c.flags & MF_VOL) || si.cls == OC_NONE || si.cls == OC_BRANCH)
+              break;
+            bool touch = false;
+            for (u32 u : uses)
+              touch |= u == ba;
+            for (u32 d : defs)
+              touch |= d == ba;
+            if (touch)
+              break;
+          }
+        }
+      }
+      out.push(p);
+    }
+    b.insts = std::move(out);
   }
   if (!F && !nVec)
     return;
@@ -1454,8 +1503,8 @@ struct A64Emitter : Emitter {
     case LDPQ: {
       static const u32 base[] = {0x29400000u, 0xA9400000u, 0x2D400000u, 0x6D400000u, 0xAD400000u};
       static const u8 sh[] = {2, 3, 2, 3, 4};
-      u32 k = m.op - LDPW;
-      b32(base[k] | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
+      u32 k = m.op - LDPW, b = (m.aux & 3) == 1 ? base[k] ^ 0x01800000u : base[k];
+      b32(b | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     }
     case STPW:
@@ -1465,8 +1514,8 @@ struct A64Emitter : Emitter {
     case STPQ: {
       static const u32 base[] = {0x29000000u, 0xA9000000u, 0x2D000000u, 0x6D000000u, 0xAD000000u};
       static const u8 sh[] = {2, 3, 2, 3, 4};
-      u32 k = m.op - STPW;
-      b32(base[k] | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
+      u32 k = m.op - STPW, b = (m.aux & 3) == 1 ? base[k] ^ 0x01800000u : base[k];
+      b32(b | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
       break;
     }
     // NEON, Q = 1

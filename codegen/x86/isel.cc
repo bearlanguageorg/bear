@@ -2521,7 +2521,18 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  bool fusedMaskAcc(Inst* e) {
+    if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
+      return false;
+    Inst* u = realUser(e);
+    if (!u || realUsers(e) != 1 || u->bb != e->bb || u->ty != e->ty)
+      return false;
+    return (u->op == ::Op::Sub && u->args[1] == e && u->args[0] != e) ||
+           (u->op == ::Op::Add && (u->args[0] == e || u->args[1] == e) && u->args[0] != u->args[1]);
+  }
   bool fusedEq(Inst* e) {
+    if (fusedMaskAcc(e))
+      return true;
     if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
@@ -3411,6 +3422,30 @@ struct Sel : ISel {
           vcopy(XMM0, rmk);
           put2(bop, v(i), rtv);
         }
+        return;
+      }
+    }
+    if (evex() && !fl && (i->op == ::Op::Sub || i->op == ::Op::Add)) {
+      Inst* c = i->op == ::Op::Sub ? (fusedMaskAcc(b) ? b : nullptr)
+                                   : (fusedMaskAcc(a) ? a : fusedMaskAcc(b) ? b
+                                                                            : nullptr);
+      if (c) {
+        static const u16 subOp[] = {PSUBB, PSUBW, PSUBD, PSUBQ};
+        static const u16 addOp[] = {PADDB, PADDW, PADDD, PADDQ};
+        u32 kr = kreg++ & 3;
+        u32 ones = vconst(VONES);
+        u32 racc = reg(c == a ? b : a);
+        kcompare(c, kr);
+        vcopy(v(i), racc);
+        MInst m = mP(i->op == ::Op::Sub ? subOp[k] : addOp[k]);
+        m.nd = 1;
+        m.nu = 2;
+        m.r[0] = v(i);
+        m.r[1] = v(i);
+        m.r[2] = ones;
+        vm(m);
+        m.aux |= X_KMASK | (kr << X_KREG);
+        put(m);
         return;
       }
     }

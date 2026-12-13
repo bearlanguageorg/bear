@@ -4097,16 +4097,25 @@ void Opt::dominatingConditions() {
       Block* p = b->preds[0];
       Inst* q = p->term();
       if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1]) {
-        bool taken = q->tgt[0] == b;
-        fs.push(Fact{q->args[0], taken});
-        Inst* cond = q->args[0];
-        if (!cond->dead && !cond->imm && ((cond->op == Op::Eq && taken) || (cond->op == Op::Ne && !taken)) &&
-            cond->args.n == 2 && cond->args[0]->ty == IT_W) {
-          Inst *x = isC(cond->args[0]) ? cond->args[1] : cond->args[0],
-               *k = isC(cond->args[0]) ? cond->args[0] : cond->args[1];
-          if (!isC(x) && isC(k))
-            eqs.push(EqFact{x, k->imm});
-        }
+        auto recordCond = [&](auto&& self, Inst* cond, bool taken, u32 depth) -> void {
+          if (cond->dead || cond->ty != IT_W || isC(cond))
+            return;
+          fs.push(Fact{cond, taken});
+          if (!taken || boundsTo(cond, 4).isBool())
+            eqs.push(EqFact{cond, taken ? 1 : 0});
+          if (!cond->imm && ((cond->op == Op::Eq && taken) || (cond->op == Op::Ne && !taken)) &&
+              cond->args.n == 2 && cond->args[0]->ty == IT_W) {
+            Inst *x = isC(cond->args[0]) ? cond->args[1] : cond->args[0],
+                 *k = isC(cond->args[0]) ? cond->args[0] : cond->args[1];
+            if (!isC(x) && isC(k))
+              eqs.push(EqFact{x, k->imm});
+          }
+          if (depth < 4 && cond->args.n == 2 && ((!taken && cond->op == Op::Or) || (taken && cond->op == Op::And))) {
+            self(self, cond->args[0], taken, depth + 1);
+            self(self, cond->args[1], taken, depth + 1);
+          }
+        };
+        recordCond(recordCond, q->args[0], q->tgt[0] == b, 0);
       } else if (q && q->op == Op::Switch && q->args.n > 1 && q->args[0]->ty == IT_W && !isC(q->args[0]) &&
                  p->succs.n && p->succs[0] != b) {
         u32 hits = 0, hit = 0;
@@ -4910,6 +4919,11 @@ u32 Opt::needs(Inst* u, u32 k, u32 du) {
   }
   case Op::Bitcast: return u->ty == IT_F32 ? 32 : u->ty == IT_F16 ? 16
                                                                   : W;
+  case Op::VPack:
+  case Op::VSplat: {
+    u32 b = isVecTy(u->ty) && !isVecFloat(u->ty) ? laneBytes(u->ty) * 8u : W;
+    return b < W ? b : W;
+  }
   case Op::DbgValue: return 0;
   default: return W;
   }

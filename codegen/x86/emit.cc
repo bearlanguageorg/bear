@@ -910,7 +910,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case PMAXSD:
   case PMAXUW:
   case PMAXUD:
-    if (!(m.aux & X_MASK))
+    if (!(m.aux & (X_MASK | X_KMASK)))
       s.cls = OC_VALU;
     break;
   case BLENDVPS:
@@ -1140,7 +1140,7 @@ bool X86::foldSpill(const MFunc& f, MInst& m, u32 j, u32 slot) {
   // slots hold legacy SSE's aligned operands), not SSE without SSE2's ps forms
   if (vecFold(m.op)) {
     if (m.nu != 2 || !isVreg(m.r[j]) || f.vregClass(m.r[j]) != RC_VEC ||
-        (m.aux & (X_MASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
+        (m.aux & (X_MASK | X_KMASK | X_MEM)) || (m32 && !(ext & EXT_SSE2) && !(m.aux & X_MMX)))
       return false;
     if (j == 1) {
       if (!(m.aux & (X_VEX | X_EVEX)) || !vecCommutOp(m.op))
@@ -2162,13 +2162,16 @@ struct X64Emitter : Emitter {
                              : pp == 0xF2   ? 3
                                             : 0;
       u32 r = zi(reg), v = zi(vvvv), b = mem ? rmr : zi(rmr), xx = mem ? x : b >> 1;
-      bool masked = m.aux & X_MASK, zero = masked && m.op != MOVDQU_ST && m.op != VPMOVT && m.op != VCVTPS2PH;
+      bool masked = m.aux & X_MASK, kmasked = m.aux & X_KMASK;
+      bool zero = masked && m.op != MOVDQU_ST && m.op != VPMOVT && m.op != VCVTPS2PH;
+      u32 aaa = kmasked ? 2u + ((m.aux >> X_KREG) & 3u) : masked ? 1u
+                                                                 : 0u;
       b8(0x62);
       b8((~r >> 3 & 1) << 7 | (~xx >> 3 & 1) << 6 | (~b >> 3 & 1) << 5 | (~r >> 4 & 1) << 4 | map);
       b8((m.aux & X_W ? 1u : 0u) << 7 | (~v & 15) << 3 | 1u << 2 | ppc);
       u32 ll = m.aux & X_V128 ? 0u : m.aux & X_V256 ? 1u
                                                     : 2u;
-      b8((zero ? 1u : 0u) << 7 | ll << 5 | (~v >> 4 & 1) << 3 | (masked ? 1u : 0u));
+      b8((zero ? 1u : 0u) << 7 | ll << 5 | (~v >> 4 & 1) << 3 | aaa);
       b8(opc);
       if (mem) {
         dispN = evexN == 64 && ll < 2 ? (16u << ll) : evexN;

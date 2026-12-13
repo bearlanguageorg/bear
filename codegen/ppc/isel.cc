@@ -1074,6 +1074,34 @@ struct Sel : ISel {
         putI(XORI, d, s, 1);
       return;
     }
+    // signed compare with 16-bit constant: k >= x is (k < 0 ? -1 : 0) + (x >>> 63) + CA(k - x)
+    // via subfic + addme/addze; x >= k (k > 0) is (x >> 63) + CA(x - k) via addic + addze
+    if (isC(a) != isC(b)) {
+      bool ca = isC(a);
+      i64 k = (ca ? a : b)->imm;
+      u32 rx = reg(ca ? b : a);
+      if (ca && !lt && k > 0 && fits16(-k)) {
+        u32 sx = newV(), t = newV();
+        putI(w ? SRAWI : SRADI, sx, rx, w ? 31 : 63);
+        MInst s = mI(ADDIC, t, rx, -k);
+        s.flags |= MF_VOL;
+        put(s);
+        putI(ADDZE, d, sx, 0);
+        return;
+      }
+      i64 c = (ca == lt) ? k : (k > -32768 ? k - 1 : -32769);
+      if (fits16(c)) {
+        u32 sy = newV(), t = newV(), g = ca ? newV() : d;
+        putI(w ? SRWI : SRDI, sy, rx, w ? 31 : 63);
+        MInst s = mI(SUBFIC, t, rx, c);
+        s.flags |= MF_VOL;
+        put(s);
+        putI(c < 0 ? ADDME : ADDZE, g, sy, 0);
+        if (ca)
+          putI(XORI, d, g, 1);
+        return;
+      }
+    }
     // signed a >= b is (a >> 63) + (b >>> 63) + CA of a - b; a < b its
     // complement, a <= b is b >= a
     u32 rx = reg(lt ? a : b), ry = reg(lt ? b : a), sx = newV(), sy = newV(), t = newV(), g = lt ? newV() : d;
