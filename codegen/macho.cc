@@ -244,6 +244,17 @@ u32 addStr(Vec<u8>& tab, const char* s) {
   return o;
 }
 
+u32 addMName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
+  u32 o = tab.n;
+  if (*s != '.')
+    for (const char* p = T.symPrefix; *p; p++)
+      tab.push((u8)*p);
+  while (*s)
+    tab.push((u8)*s++);
+  tab.push((u8)0);
+  return o;
+}
+
 std::string mName(const ObjTarget& T, const char* s) {
   return *s == '.' ? std::string(s) : std::string(T.symPrefix) + s;
 }
@@ -731,23 +742,23 @@ bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isEx
     const ObjFunc& f = o.funcs[i];
     if (!f.emitted)
       continue;
-    std::string nm = mName(T, S(f.name));
+    u32 nm = addMName(strtab, T, S(f.name));
     if (!f.local)
-      extdefs.push(NList{addStr(strtab, nm.c_str()), (u8)(N_SECT | N_EXT), textSect, 0, L.textVA + f.off});
+      extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), textSect, 0, L.textVA + f.off});
     else
-      locals.push(NList{addStr(strtab, nm.c_str()), (u8)N_SECT, textSect, 0, L.textVA + f.off});
+      locals.push(NList{nm, (u8)N_SECT, textSect, 0, L.textVA + f.off});
   }
   for (u32 i = 0; i < o.dataSec.n; i++) {
     if (!o.dataName[i] || o.dataSec[i] == Global::NONE)
       continue;
-    std::string nm = mName(T, S(o.dataName[i]));
     u8 sc = sectOf(o.dataSec[i]);
     if (!sc)
       continue;
+    u32 nm = addMName(strtab, T, S(o.dataName[i]));
     if (o.dataExport[i])
-      extdefs.push(NList{addStr(strtab, nm.c_str()), (u8)(N_SECT | N_EXT), sc, 0, sectAddr(L, o.dataSec[i]) + o.dataOff[i]});
+      extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), sc, 0, sectAddr(L, o.dataSec[i]) + o.dataOff[i]});
     else
-      locals.push(NList{addStr(strtab, nm.c_str()), (u8)N_SECT, sc, 0, sectAddr(L, o.dataSec[i]) + o.dataOff[i]});
+      locals.push(NList{nm, (u8)N_SECT, sc, 0, sectAddr(L, o.dataSec[i]) + o.dataOff[i]});
   }
   while (strtab.n % 8)
     strtab.push((u8)0);
@@ -994,13 +1005,13 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     const ObjFunc& f = o.funcs[i];
     if (!f.emitted)
       continue;
-    std::string nm = mName(T, S(f.name));
+    u32 nm = addMName(strtab, T, S(f.name));
     if (!f.local) {
       funcSym[i] = 0x80000000u | extdefs.n;
-      extdefs.push(NList{addStr(strtab, nm.c_str()), (u8)(N_SECT | N_EXT), textSect, 0, textVA + f.off});
+      extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), textSect, 0, textVA + f.off});
     } else {
       funcSym[i] = locals.n;
-      locals.push(NList{addStr(strtab, nm.c_str()), (u8)N_SECT, textSect, 0, textVA + f.off});
+      locals.push(NList{nm, (u8)N_SECT, textSect, 0, textVA + f.off});
     }
   }
   for (u32 i = 0; i < o.dataSec.n; i++) {
@@ -1014,15 +1025,19 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
                : sec == Global::DATA  ? dataVA + dataOffInSeg + o.dataOff[i]
                                       : bssVA + o.dataOff[i];
     if (o.dataExport[i] && o.dataName[i]) {
-      std::string nm = mName(T, S(o.dataName[i]));
       dataSym[i] = 0x80000000u | extdefs.n;
-      extdefs.push(NList{addStr(strtab, nm.c_str()), (u8)(N_SECT | N_EXT), msect, 0, addr});
+      extdefs.push(NList{addMName(strtab, T, S(o.dataName[i])), (u8)(N_SECT | N_EXT), msect, 0, addr});
     } else {
-      char buf[32];
-      snprintf(buf, sizeof buf, "L_g%u", i);
-      std::string sn = o.dataName[i] ? mName(T, S(o.dataName[i])) : std::string(buf);
+      u32 nm;
+      if (o.dataName[i]) {
+        nm = addMName(strtab, T, S(o.dataName[i]));
+      } else {
+        char buf[32];
+        snprintf(buf, sizeof buf, "L_g%u", i);
+        nm = addStr(strtab, buf);
+      }
       dataSym[i] = locals.n;
-      locals.push(NList{addStr(strtab, sn.c_str()), (u8)N_SECT, msect, 0, addr});
+      locals.push(NList{nm, (u8)N_SECT, msect, 0, addr});
     }
   }
   while (strtab.n % 8)

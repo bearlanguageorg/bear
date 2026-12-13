@@ -172,21 +172,17 @@ static const char* intNames[] = {
 };
 
 bool Alpha::enableExt(std::string_view name) {
-  bool all = name == "all";
-  // FIX: square root, moves between the register files
-  if (all || name == "fix") {
-    ext |= EXT_FIX;
-    features |= FT_FSQRT | FT_FMOVE;
-  }
-  // CIX: ctlz (ctpop and cttz, and MVI's byte vector min and max, wait for
-  // IR operations)
-  if (all || name == "cix") {
-    ext |= EXT_CIX;
-    features |= FT_CLZ;
-  }
-  if (all || name == "mvi") {
-    ext |= EXT_MVI;
-    features |= FT_VEC;
+  // FIX: square root, moves between the register files; CIX: ctlz;
+  // MVI: byte/halfword vector min/max/usat; prefetch: loads to $31/$f31
+  static const ExtEntry exts[] = {
+      {"fix", EXT_FIX, FT_FSQRT | FT_FMOVE},
+      {"cix", EXT_CIX, FT_CLZ},
+      {"mvi", EXT_MVI, FT_VEC},
+      {"prefetch", 0, FT_PREFETCH},
+  };
+  if (!enableExtTable(name, exts, countof(exts)))
+    return false;
+  if (ext & EXT_MVI) {
     vec.bytes = vec.align = 8;
     vec.realign = true;
     vec.regs = 16;
@@ -194,10 +190,7 @@ bool Alpha::enableExt(std::string_view name) {
     vec.caps[1] = VC_LOGIC | VC_SMIN | VC_UMIN | VC_USAT;
     vec.caps[2] = VC_LOGIC;
   }
-  // loads to $31 and $f31 as prefetches (the 21164 on) for the -O3 prefetching
-  if (all || name == "prefetch")
-    features |= FT_PREFETCH;
-  return all || name == "fix" || name == "cix" || name == "mvi" || name == "prefetch";
+  return true;
 }
 
 bool Alpha::machineOption(std::string_view name) {

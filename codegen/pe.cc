@@ -110,9 +110,24 @@ struct Resource {
   std::string_view data;
 };
 
-void add(Vec<u8>& b, std::string_view s) {
+void putStr(Vec<u8>& b, std::string_view s) {
   for (char c : s)
     put8(b, (u8)c);
+}
+
+void putU32Dec(Vec<u8>& b, u32 v) {
+  char buf[16];
+  u32 n = 0;
+  do {
+    buf[n++] = (char)('0' + v % 10);
+    v /= 10;
+  } while (v);
+  while (n--)
+    put8(b, (u8)buf[n]);
+}
+
+void add(Vec<u8>& b, std::string_view s) {
+  putStr(b, s);
   put8(b, 0);
 }
 
@@ -443,6 +458,18 @@ void pad(Vec<u8>& b, u64 n) {
     b.resize((u32)n);
 }
 
+void putSectName(Vec<u8>& img, Vec<u8>& strs, std::string_view name) {
+  u32 at = img.n;
+  if (name.size() > NAME_BYTES) {
+    put8(img, '/');
+    putU32Dec(img, strs.n);
+    add(strs, name);
+  } else {
+    putStr(img, name);
+  }
+  pad(img, at + NAME_BYTES);
+}
+
 // the functions' symbols as a minimal ELF64 image (gABI: header, symbol
 // and string table, their section headers), which the program's unwinder
 // reads for a backtrace's names as it reads the JIT's (lib/std/unwind.rv;
@@ -687,25 +714,37 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     std::string_view dll = S(o.imports[k]);
     dll = dll.substr(0, dll.find('!'));
     bool seen = false;
-    for (u32 j = 0; j < k && !seen; j++)
-      seen = std::string_view(S(o.imports[j])).substr(0, dll.size() + 1) == std::string(dll) + "!";
+    for (u32 j = 0; j < k && !seen; j++) {
+      std::string_view prev = S(o.imports[j]);
+      seen = prev.size() > dll.size() && prev.substr(0, dll.size()) == dll && prev[dll.size()] == '!';
+    }
     if (seen)
       continue;
-    std::string lib = " /DEFAULTLIB:" + std::string(dll.substr(0, dll.rfind('.'))) + ".lib";
-    for (char c : lib)
-      put8(drectve, (u8)c);
+    putStr(drectve, " /DEFAULTLIB:");
+    putStr(drectve, dll.substr(0, dll.rfind('.')));
+    putStr(drectve, ".lib");
   }
-  if (o.startSize)
-    for (char c : " /STACK:" + std::to_string(STACK) + (T.peGui ? " /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup" : ""))
-      put8(drectve, (u8)c);
+  if (o.startSize) {
+    putStr(drectve, " /STACK:");
+    putU32Dec(drectve, (u32)STACK);
+    if (T.peGui)
+      putStr(drectve, " /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup");
+  }
   Vec<i32> popped;
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view f = S(o.imports[k]);
-    std::string name = "__imp_" + std::string(pre) + std::string(f.substr(f.find('!') + 1));
+    std::string_view fn = f.substr(f.find('!') + 1);
     popped.push(!w64 && k < o.importArgs.n ? o.importArgs[k] : -1);
-    if (popped[k] >= 0)
-      for (char c : " /ALTERNATENAME:" + name + "@" + std::to_string(popped[k]) + "=" + name)
-        put8(drectve, (u8)c);
+    if (popped[k] >= 0) {
+      putStr(drectve, " /ALTERNATENAME:__imp_");
+      putStr(drectve, pre);
+      putStr(drectve, fn);
+      put8(drectve, '@');
+      putU32Dec(drectve, (u32)popped[k]);
+      putStr(drectve, "=__imp_");
+      putStr(drectve, pre);
+      putStr(drectve, fn);
+    }
   }
 
   Vec<ObjSect> secs;
@@ -749,16 +788,33 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   Vec<u8> syms, strs, img;
   u32 nsyms = 0;
   put32(strs, 0);
-  auto symbol = [&](const std::string& name, u32 value, u32 sect, u32 type, u32 cls) {
+  auto symbolOff = [&](u32 off, u32 value, u32 sect, u32 type, u32 cls) {
     put32(syms, 0);
-    put32(syms, strs.n);
-    add(strs, name);
+    put32(syms, off);
     put32(syms, value);
     put16(syms, sect);
     put16(syms, type);
     put8(syms, cls);
     put8(syms, 0);
     return nsyms++;
+  };
+  auto symbol = [&](std::string_view name, u32 value, u32 sect, u32 type, u32 cls) {
+    u32 off = strs.n;
+    add(strs, name);
+    return symbolOff(off, value, sect, type, cls);
+  };
+  auto symPre = [&](std::string_view p1, std::string_view p2, std::string_view name, i32 atVal,
+                    u32 value, u32 sect, u32 type, u32 cls) {
+    u32 off = strs.n;
+    putStr(strs, p1);
+    putStr(strs, p2);
+    putStr(strs, name);
+    if (atVal >= 0) {
+      put8(strs, '@');
+      putU32Dec(strs, (u32)atVal);
+    }
+    put8(strs, 0);
+    return symbolOff(off, value, sect, type, cls);
   };
   for (u32 k = 0; k < secs.n; k++)
     secs[k].sym = symbol(secs[k].name, 0, k + 1, 0, SYM_STATIC);
@@ -768,21 +824,20 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted) {
-      std::string name = pre + std::string(S(o.funcs[i].name));
-      if (!w64 && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv)
-        name += "@" + std::to_string(o.ir->funcs[i]->abi.argStack - (o.ir->funcs[i]->sret ? w : 0));
-      funcSym[i] = symbol(name, o.funcs[i].off, text, SYM_FUNCTION, o.funcs[i].local ? SYM_STATIC : SYM_EXTERNAL);
+      i32 atVal = !w64 && i < o.ir->funcs.n && !o.ir->funcs[i]->cConv
+                      ? (i32)(o.ir->funcs[i]->abi.argStack - (o.ir->funcs[i]->sret ? w : 0))
+                      : -1;
+      funcSym[i] = symPre(pre, "", S(o.funcs[i].name), atVal, o.funcs[i].off, text, SYM_FUNCTION,
+                          o.funcs[i].local ? SYM_STATIC : SYM_EXTERNAL);
     }
   if (o.startSize)
-    symbol(pre + std::string("mainCRTStartup"), o.startOff, text, SYM_FUNCTION, SYM_EXTERNAL);
+    symPre(pre, "", "mainCRTStartup", -1, o.startOff, text, SYM_FUNCTION, SYM_EXTERNAL);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      symbol(pre + std::string(S(o.dataName[g])), (u32)o.dataOff[g], sec[o.dataSec[g]], 0, SYM_EXTERNAL);
+      symPre(pre, "", S(o.dataName[g]), -1, (u32)o.dataOff[g], sec[o.dataSec[g]], 0, SYM_EXTERNAL);
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view f = S(o.imports[k]);
-    impSym.push(symbol("__imp_" + std::string(pre) + std::string(f.substr(f.find('!') + 1)) +
-                           (popped[k] >= 0 ? "@" + std::to_string(popped[k]) : ""),
-                       0, 0, 0, SYM_EXTERNAL));
+    impSym.push(symPre("__imp_", pre, f.substr(f.find('!') + 1), popped[k], 0, 0, 0, SYM_EXTERNAL));
   }
 
   // relocations: offset, symbol, type
@@ -856,16 +911,9 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   put16(img, 0);
   off = 20 + SECT_HEADER * secs.n;
   for (ObjSect& s : secs) {
-    std::string name = s.name;
-    if (name.size() > NAME_BYTES) {
-      name = "/" + std::to_string(strs.n);
-      add(strs, s.name);
-    }
-    u32 at = img.n, raw = s.raw ? s.size : 0;
+    u32 raw = s.raw ? s.size : 0;
     bool many = s.nrel > RELOCS_MAX;
-    for (char c : name)
-      put8(img, (u8)c);
-    pad(img, at + NAME_BYTES);
+    putSectName(img, strs, s.name);
     put32(img, 0);
     put32(img, 0);
     put32(img, s.size);
@@ -1105,15 +1153,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   }
   for (u32 k = 0; k < secs.n; k++) {
     const Sect& s = secs[k];
-    std::string name = s.name;
-    if (name.size() > NAME_BYTES) {
-      name = "/" + std::to_string(strs.n);
-      add(strs, s.name);
-    }
-    u32 at = img.n;
-    for (char c : name)
-      put8(img, (u8)c);
-    pad(img, at + NAME_BYTES);
+    putSectName(img, strs, s.name);
     put32(img, s.vsize);
     put32(img, s.va - base);
     put32(img, alignUp(s.raw->n, FILE_ALIGN));

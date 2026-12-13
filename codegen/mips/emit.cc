@@ -712,7 +712,7 @@ struct MipsEmitter : Emitter {
                                            : 4; }
   void addu(u32 d, u32 a, u32 b) { b32(rtype(a, b, d, 0, w64 ? 0x2d : 0x21)); }
   // base + offset, through at beyond 16 bits; MF_DATA: lui + lo16(sym + off)
-  void mem(u32 op, u32 rt, u32 base, const MInst& m) {
+  RIVR_NOINLINE void mem(u32 op, u32 rt, u32 base, const MInst& m) {
     if (m.flags & MF_DATA) {
       u32 t = m.op >= LB && m.op <= LD ? rt : AT;
       reloc(REL_ABS, RS_DATA, m.sym, m.imm);
@@ -733,7 +733,7 @@ struct MipsEmitter : Emitter {
   void fcmp(const MInst& m, u32 a, u32 b) { b32(cop1(m.imm & 0x10 ? FMT_S : FMT_D, fpr(b), fpr(a), 0, 0x30 | (m.imm & 15))); }
   // a conditional branch by offset in words from its delay slot; likely:
   // the slot annulled when not taken (beql, ...)
-  void branch(u16 op, const MInst& m, i64 words, bool likely = false) {
+  RIVR_NOINLINE void branch(u16 op, const MInst& m, i64 words, bool likely = false) {
     u32 a = gpr(m.r[0]), b = gpr(m.r[1]), o = (u32)words & 0xffff, l = likely;
     switch (op) {
     case BEQ: b32((4u + 16 * l) << 26 | a << 21 | b << 16 | o); break;
@@ -754,12 +754,16 @@ struct MipsEmitter : Emitter {
     switch (m.op) {
     case ADDU: addu(d, a, b); break;
     case SUBU: b32(rtype(a, b, d, 0, w64 ? 0x2f : 0x23)); break;
-    case AND: b32(rtype(a, b, d, 0, 0x24)); break;
-    case OR: b32(rtype(a, b, d, 0, 0x25)); break;
-    case XOR: b32(rtype(a, b, d, 0, 0x26)); break;
-    case NOR: b32(rtype(a, b, d, 0, 0x27)); break;
-    case SLT: b32(rtype(a, b, d, 0, 0x2a)); break;
-    case SLTU: b32(rtype(a, b, d, 0, 0x2b)); break;
+    case AND:
+    case OR:
+    case XOR:
+    case NOR:
+    case SLT:
+    case SLTU: {
+      static const u8 fn[] = {0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b};
+      b32(rtype(a, b, d, 0, fn[m.op - AND]));
+      break;
+    }
     // the value in rt, the count in rs
     case SLLV: b32(rtype(b, a, d, 0, w64 ? 0x14 : 0x04)); break;
     case SRLV: b32(rtype(b, a, d, 0, w64 ? 0x16 : 0x06)); break;
@@ -773,11 +777,11 @@ struct MipsEmitter : Emitter {
       b32(itype(13, AT, AT, im));
       addu(d, a, AT);
       break;
-    case SLTI: b32(itype(10, a, d, im)); break;
-    case SLTIU: b32(itype(11, a, d, im)); break;
-    case ANDI: b32(itype(12, a, d, im)); break;
-    case ORI: b32(itype(13, a, d, im)); break;
-    case XORI: b32(itype(14, a, d, im)); break;
+    case SLTI:
+    case SLTIU:
+    case ANDI:
+    case ORI:
+    case XORI: b32(itype(10 + (m.op - SLTI), a, d, im)); break;
     // n64: dsll, dsrl, dsra below 32, the 32 forms above
     case SLL:
     case SRL:
@@ -799,17 +803,25 @@ struct MipsEmitter : Emitter {
     case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 && !m.aux ? 4 : 0))); break;
     case MFHI: b32(rtype(0, 0, d, 0, 0x10)); break;
     case MFLO: b32(rtype(0, 0, d, 0, 0x12)); break;
-    case LB: mem(32, d, a, m); break;
-    case LBU: mem(36, d, a, m); break;
-    case LH: mem(33, d, a, m); break;
-    case LHU: mem(37, d, a, m); break;
-    case LW: mem(35, d, a, m); break;
-    case LWU: mem(39, d, a, m); break;
-    case LD: mem(55, d, a, m); break;
-    case SB: mem(40, a, d, m); break;
-    case SH: mem(41, a, d, m); break;
-    case SW: mem(43, a, d, m); break;
-    case SD: mem(63, a, d, m); break;
+    case LB:
+    case LBU:
+    case LH:
+    case LHU:
+    case LW:
+    case LWU:
+    case LD: {
+      static const u8 op[] = {32, 36, 33, 37, 35, 39, 55};
+      mem(op[m.op - LB], d, a, m);
+      break;
+    }
+    case SB:
+    case SH:
+    case SW:
+    case SD: {
+      static const u8 op[] = {40, 41, 43, 63};
+      mem(op[m.op - SB], a, d, m);
+      break;
+    }
     case LWC1: mem(49, fpr(m.r[0]), a, m); break;
     case LDC1: mem(53, fpr(m.r[0]), a, m); break;
     case SWC1: mem(57, fpr(m.r[1]), d, m); break;

@@ -75,7 +75,12 @@ bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u
   return false;
 }
 
-void ISel::put(const MInst& m) {
+u32 MFunc::newVreg(u8 cls) {
+  vclass.push(cls);
+  return nvregs++;
+}
+
+MInst& ISel::put(const MInst& m) {
   if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
     flagsCond = nullptr;
   cb->insts.push(m);
@@ -83,15 +88,16 @@ void ISel::put(const MInst& m) {
   n.line = line;
   n.file = (u16)file;
   n.site = (u16)site;
+  return n;
 }
 
-void ISel::putP(u16 op) {
+MInst& ISel::putP(u16 op) {
   MInst m;
   m.op = op;
-  put(m);
+  return put(m);
 }
 
-void ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
+MInst& ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
   MInst m;
   m.op = op;
   m.nd = 1;
@@ -99,10 +105,10 @@ void ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
   m.r[0] = d;
   m.r[1] = a;
   m.imm = imm;
-  put(m);
+  return put(m);
 }
 
-void ISel::putR(u16 op, u32 d, u32 a, u32 b) {
+MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) {
   MInst m;
   m.op = op;
   m.nd = 1;
@@ -110,26 +116,26 @@ void ISel::putR(u16 op, u32 d, u32 a, u32 b) {
   m.r[0] = d;
   m.r[1] = a;
   m.r[2] = b;
-  put(m);
+  return put(m);
 }
 
-void ISel::putS(u16 op, u32 base, u32 val, i64 imm) {
+MInst& ISel::putS(u16 op, u32 base, u32 val, i64 imm) {
   MInst m;
   m.op = op;
   m.nu = 2;
   m.r[0] = base;
   m.r[1] = val;
   m.imm = imm;
-  put(m);
+  return put(m);
 }
 
-void ISel::putU(u16 op, u32 d, i64 imm) {
+MInst& ISel::putU(u16 op, u32 d, i64 imm) {
   MInst m;
   m.op = op;
   m.nd = 1;
   m.r[0] = d;
   m.imm = imm;
-  put(m);
+  return put(m);
 }
 
 bool ISel::writesFlags(const MInst& m) {

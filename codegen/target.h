@@ -5,6 +5,12 @@
 #include "mir.h"
 #include "obj.h"
 
+struct ExtEntry {
+  const char* name;
+  u32 ext;
+  u64 features;
+};
+
 struct Target : TargetCost, ObjTarget {
   bool slowSextLoad = false;    // CpuModel::slowSextLoad
   bool slowRecord = false;      // CpuModel::slowRecord
@@ -49,6 +55,7 @@ struct Target : TargetCost, ObjTarget {
   // enables an optional ISA extension by name ("all" for every one), with
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }
+  bool enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll = true);
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }
   // rivr source of the target's own runtime helpers for operations it

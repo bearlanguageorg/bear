@@ -260,19 +260,17 @@ bool ARM32::enableExt(std::string_view name) {
     ext |= EXT_V6;
     return true;
   }
-  bool all = name == "all";
-  if (all || name == "idiv") {
-    ext |= EXT_IDIV;
-    features |= FT_DIV;
-  }
-  if (all || name == "vfpv4") {
-    ext |= EXT_VFPV4;
-    features |= FT_FMA | FT_F16CVT;
+  bool hadNeon = ext & EXT_NEON;
+  static const ExtEntry exts[] = {
+      {"idiv", EXT_IDIV, FT_DIV},
+      {"vfpv4", EXT_VFPV4, FT_FMA | FT_F16CVT},
+      {"neon", EXT_NEON, FT_VEC},
+  };
+  if (!enableExtTable(name, exts, countof(exts)))
+    return false;
+  if (ext & EXT_VFPV4)
     halfFromDouble = false;
-  }
-  if ((all || name == "neon") && !(ext & EXT_NEON)) {
-    ext |= EXT_NEON;
-    features |= FT_VEC;
+  if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
     vec.regs = 8;
     vec.splatLocal = true;
@@ -291,7 +289,7 @@ bool ARM32::enableExt(std::string_view name) {
     ri.scratch[RC_VEC][1] = Q0 + 15;
     ri.scratchFree[RC_VEC] = 3;
   }
-  return all || name == "idiv" || name == "vfpv4" || name == "neon";
+  return true;
 }
 
 void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
@@ -1252,7 +1250,7 @@ struct A32Emitter : Emitter {
     return LR;
   }
   // ldr, ldrb, str, strb: 12-bit offsets or a shifted index
-  void memW(u32 bits, u32 t, u32 n, const MInst& m, u32 cond = AL) {
+  RIVR_NOINLINE void memW(u32 bits, u32 t, u32 n, const MInst& m, u32 cond = AL) {
     if (m.index) {
       w(cond, 0x07000000 | 1u << 23 | bits | n << 16 | t << 12 | m.shift << 7 | m.r[m.index]);
       return;
@@ -1277,7 +1275,7 @@ struct A32Emitter : Emitter {
     w(cond, 0x07000000 | 1u << 23 | bits | n << 16 | t << 12 | x);
   }
   // ldrh, ldrsb, ldrsh, strh (bits: L and SH): 8-bit offsets or an index
-  void memH(u32 bits, u32 t, u32 n, const MInst& m, u32 cond = AL) {
+  RIVR_NOINLINE void memH(u32 bits, u32 t, u32 n, const MInst& m, u32 cond = AL) {
     if (m.index) {
       w(cond, 0x01000090 | 1u << 23 | bits | n << 16 | t << 12 | m.r[m.index]);
       return;
@@ -1302,7 +1300,7 @@ struct A32Emitter : Emitter {
   }
   // vldr, vstr: word multiples up to 1020; the update forms vldmia rn!
   // and vldmdb rn! (vstm) of one register
-  void memV(const MInst& m, u32 bits, u32 n, i64 o, u32 cond = AL) {
+  RIVR_NOINLINE void memV(const MInst& m, u32 bits, u32 n, i64 o, u32 cond = AL) {
     if (m.aux & (AUX_POST | AUX_PRE)) {
       w(cond, (m.aux & AUX_PRE ? 0x0D200A00u : 0x0CA00A00u) | bits | n << 16 | (bits & 0x100 ? 2 : 1));
       return;
@@ -1327,7 +1325,7 @@ struct A32Emitter : Emitter {
   void movw(u32 d, u32 v, u32 cond = AL) { w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff)); }
   void movt(u32 d, u32 v, u32 cond = AL) { w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff)); }
   // VFP data processing of singles or doubles
-  void vdp(u32 sbits, bool dbl, u32 d, u32 n, u32 m, u32 cond = AL) {
+  RIVR_NOINLINE void vdp(u32 sbits, bool dbl, u32 d, u32 n, u32 m, u32 cond = AL) {
     if (dbl)
       w(cond, sbits | 0x100 | dd(d) | dn(n) | dm(m));
     else
@@ -1418,14 +1416,19 @@ struct A32Emitter : Emitter {
       } else
         memV(m, 0x100 | dd(a), d, m.imm, cc);
       break;
-    case VADD: vdp(0x0E300A00, m.imm, d, a, b, cc); break;
-    case VSUB: vdp(0x0E300A40, m.imm, d, a, b, cc); break;
-    case VMUL: vdp(0x0E200A00, m.imm, d, a, b, cc); break;
-    case VDIV: vdp(0x0E800A00, m.imm, d, a, b, cc); break;
-    case VFMA: vdp(0x0EA00A00, m.imm, d, a, b, cc); break;
-    case VMLA: vdp(0x0E000A00, m.imm, d, a, b, cc); break;
-    case VMLS: vdp(0x0E000A40, m.imm, d, a, b, cc); break;
-    case VNMLS: vdp(0x0E100A00, m.imm, d, a, b, cc); break;
+    case VADD:
+    case VSUB:
+    case VMUL:
+    case VDIV:
+    case VFMA:
+    case VMLA:
+    case VMLS:
+    case VNMLS: {
+      static const u32 bits[] = {0x0E300A00, 0x0E300A40, 0x0E200A00, 0x0E800A00,
+                                 0x0EA00A00, 0x0E000A00, 0x0E000A40, 0x0E100A00};
+      vdp(bits[m.op - VADD], m.imm, d, a, b, cc);
+      break;
+    }
     case VNEG: vdp(0x0EB10A40, m.imm, d, D0, a, cc); break;
     case VABS: vdp(0x0EB00AC0, m.imm, d, D0, a, cc); break;
     case VSQRT: vdp(0x0EB10AC0, m.imm, d, D0, a, cc); break;

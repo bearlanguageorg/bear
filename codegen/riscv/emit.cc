@@ -382,46 +382,27 @@ static const char* abiNames[] = {
 };
 
 bool RISCV::enableExt(std::string_view name) {
-  bool all = name == "all";
-  if (all || name == "zba") {
-    ext |= EXT_ZBA;
+  static const ExtEntry exts[] = {
+      {"zba", EXT_ZBA, 0},
+      {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_MINMAX | FT_ABS},
+      {"zbc", EXT_ZBC, FT_CLMUL},
+      {"zbs", EXT_ZBS, 0},
+      {"zicond", EXT_ZICOND, FT_SELECT},
+      {"zicbop", EXT_ZICBOP, FT_PREFETCH},
+      {"zfa", EXT_ZFA, FT_FROUND},
+      {"zfhmin", 0, FT_F16CVT},
+      {"zfh", 0, FT_F16CVT | FT_F16},
+      {"zicclsm", 0, FT_MISALIGNED},
+      {"zvfhmin", EXT_ZVFHMIN, 0},
+      {"zvfh", EXT_ZVFHMIN | EXT_ZVFH, FT_F16CVT},
+  };
+  bool all = name == "all", hit = enableExtTable(name, exts, countof(exts));
+  if (ext & EXT_ZBA)
     shAdd = 0xe;
-  }
-  if (all || name == "zbb") {
-    ext |= EXT_ZBB;
-    features |= FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_MINMAX | FT_ABS;
-  }
-  if (all || name == "zbc") {
-    ext |= EXT_ZBC;
-    features |= FT_CLMUL;
-  }
-  if (all || name == "zbs")
-    ext |= EXT_ZBS;
-  // integer conditional zero (RVA23U64): selects without branches or masks
-  if (all || name == "zicond") {
-    ext |= EXT_ZICOND;
-    features |= FT_SELECT;
-  }
-  // cache block prefetch hints (RVA23U64); Za64rs/Zic64b blocks of 64 bytes
-  if (all || name == "zicbop") {
-    ext |= EXT_ZICBOP;
-    features |= FT_PREFETCH;
-  }
-  // FP constants from a table, rounding to integers (RVA23U64)
-  if (all || name == "zfa") {
-    ext |= EXT_ZFA;
-    features |= FT_FROUND;
-  }
-  // binary16 (RISC-V Zfh 1.0): loads, stores, moves and conversions (Zfhmin,
-  // RVA23U64), arithmetic (Zfh, an RVA23 option)
-  if (all || name == "zfh" || name == "zfhmin")
-    features |= FT_F16CVT | (name != "zfhmin" ? (u32)FT_F16 : 0u);
-  // misaligned loads and stores to main memory (RVA22U64), maybe slow
-  if (all || name == "zicclsm")
-    features |= FT_MISALIGNED;
   // scalable vectors: integer lanes of 8 to 64 bits, f32 and f64; lane
   // compares into v0 and fault-only-first loads for search loops
   if (all || name == "v" || name == "zvbb" || name == "xtheadvector") {
+    hit = true;
     if (name == "xtheadvector") {
       ext = (ext & ~(EXT_ZVBB | EXT_ZVFHMIN | EXT_ZVFH)) | EXT_XTHEADVECTOR;
       vec.caps[6] = 0;
@@ -450,20 +431,13 @@ bool RISCV::enableExt(std::string_view name) {
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
   }
-  // vector f16 conversions (Zvfhmin, RVA23U64): vfwcvt.f.f.v, vfncvt.f.f.w;
-  // f16 lanes (Zvfh, an RVA23 option; it implies Zfhmin)
-  if (all || name == "zvfhmin" || name == "zvfh")
-    ext |= EXT_ZVFHMIN;
-  if (all || name == "zvfh") {
-    ext |= EXT_ZVFH;
-    features |= FT_F16CVT;
-  }
   if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFHMIN))
     vec.caps[4] |= VC_HALF;
   if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR) && (ext & EXT_ZVFH))
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (all || name == "c") {
+    hit = true;
     ext |= EXT_C;
     elfFlags |= 1;  // EF_RISCV_RVC
     // most 16-bit forms reach x8..x15 and f8..f15 only: a0..a5, fa0..fa5 first
@@ -482,8 +456,7 @@ bool RISCV::enableExt(std::string_view name) {
       ri.spread.set(F0 + r);
     }
   }
-  return all || name == "zba" || name == "zbb" || name == "zbc" || name == "zbs" || name == "zicond" || name == "zicbop" || name == "zfa" || name == "zicclsm" || name == "v" || name == "zvbb" ||
-         name == "xtheadvector" || name == "c" || name == "zfh" || name == "zfhmin" || name == "zvfhmin" || name == "zvfh";
+  return hit;
 }
 
 RISCV::RISCV(bool krnl) {

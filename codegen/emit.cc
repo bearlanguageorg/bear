@@ -5,6 +5,17 @@
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
+bool Target::enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll) {
+  bool all = allowAll && name == "all", hit = false;
+  for (u32 i = 0; i < n; i++)
+    if (all || name == tbl[i].name) {
+      ext |= tbl[i].ext;
+      features |= tbl[i].features;
+      hit = true;
+    }
+  return hit;
+}
+
 void Emitter::b8(u32 v) { buf->push((u8)v); }
 void Emitter::b16(u32 v) { putN(*buf, v, 2, be); }
 void Emitter::b32(u32 v) { putN(*buf, v, 4, be); }

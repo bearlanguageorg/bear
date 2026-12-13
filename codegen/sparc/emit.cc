@@ -827,7 +827,7 @@ struct SparcEmitter : Emitter {
     b32(d << 25 | 4u << 22);
     b32(f3i(2, d, 0x02, d, 0));
   }
-  void alu(u32 op3, const MInst& m, u32 x = 0) {
+  RIVR_NOINLINE void alu(u32 op3, const MInst& m, u32 x = 0) {
     u32 d = m.r[0], a = m.r[1];
     if (m.nu == 2) {
       b32(f3(2, d, op3, a, m.r[2]) | x);
@@ -845,7 +845,7 @@ struct SparcEmitter : Emitter {
     b32(f3(2, d, op3, a, tmp()));
   }
   // rd the data register, the address base + index or + imm
-  void mem(u32 op3, u32 rd, u32 base, const MInst& m) {
+  RIVR_NOINLINE void mem(u32 op3, u32 rd, u32 base, const MInst& m) {
     if (m.flags & MF_DATA) {
       u32 t = m.op >= LDUB && m.op <= LDX ? rd : tmp();
       reloc(REL_HI22_LO10, RS_DATA, m.sym, m.imm);
@@ -908,25 +908,29 @@ struct SparcEmitter : Emitter {
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     switch (m.op) {
-    case ADD: alu(0x00, m); break;
-    case SUB: alu(0x04, m); break;
-    case AND: alu(0x01, m); break;
-    case OR: alu(0x02, m); break;
-    case XOR: alu(0x03, m); break;
-    case ANDN: alu(0x05, m); break;
-    case ORN: alu(0x06, m); break;
-    case XNOR: alu(0x07, m); break;
-    case SLL: alu(0x25, m); break;
-    case SRL: alu(0x26, m); break;
-    case SRA: alu(0x27, m); break;
-    case SLLX: alu(0x25, m, 1u << 12); break;
-    case SRLX: alu(0x26, m, 1u << 12); break;
-    case SRAX: alu(0x27, m, 1u << 12); break;
-    case UMUL: alu(0x0a, m); break;
-    case SMUL: alu(0x0b, m); break;
-    case MULX: alu(0x09, m); break;
-    case UDIVX: alu(0x0d, m); break;
-    case SDIVX: alu(0x2d, m); break;
+    case ADD:
+    case SUB:
+    case AND:
+    case OR:
+    case XOR:
+    case ANDN:
+    case ORN:
+    case XNOR:
+    case SLL:
+    case SRL:
+    case SRA:
+    case SLLX:
+    case SRLX:
+    case SRAX:
+    case UMUL:
+    case SMUL:
+    case MULX:
+    case UDIVX:
+    case SDIVX: {
+      static const u8 op3[] = {0x00, 0x04, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x25, 0x26, 0x27, 0x25, 0x26, 0x27, 0x0a, 0x0b, 0x09, 0x0d, 0x2d};
+      alu(op3[m.op - ADD], m, m.op >= SLLX && m.op <= SRAX ? 1u << 12 : 0);
+      break;
+    }
     // %y is the upper dividend word; V7 and V8 write it three instructions ahead
     case UDIV:
     case SDIV:
@@ -959,10 +963,14 @@ struct SparcEmitter : Emitter {
       else
         b32(f3i(2, G0, 0x14, d, m.imm));
       break;
-    case ADDCC: alu(0x10, m); break;
-    case SUBCC: alu(0x14, m); break;
-    case ADDX: alu(0x08, m); break;
-    case SUBX: alu(0x0c, m); break;
+    case ADDCC:
+    case SUBCC:
+    case ADDX:
+    case SUBX: {
+      static const u8 op3[] = {0x10, 0x14, 0x08, 0x0c};
+      alu(op3[m.op - ADDCC], m);
+      break;
+    }
     // V9 conditional moves; V8 equality and unsigned order from the carry,
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
@@ -1048,18 +1056,26 @@ struct SparcEmitter : Emitter {
       fmovcc(fd, c, fa, s);
       break;
     }
-    case LDUB: ld(0x01, m, false); break;
-    case LDSB: ld(0x09, m, false); break;
-    case LDUH: ld(0x02, m, false); break;
-    case LDSH: ld(0x0a, m, false); break;
-    case LDUW: ld(0x00, m, false); break;
-    case LDSW: ld(0x08, m, false); break;
-    case LDX: ld(0x0b, m, false); break;
+    case LDUB:
+    case LDSB:
+    case LDUH:
+    case LDSH:
+    case LDUW:
+    case LDSW:
+    case LDX: {
+      static const u8 op3[] = {0x01, 0x09, 0x02, 0x0a, 0x00, 0x08, 0x0b};
+      ld(op3[m.op - LDUB], m, false);
+      break;
+    }
     case PREFETCH: mem(0x2d, m.aux, m.r[0], m); break;
-    case STB: sto(0x05, m, false); break;
-    case STH: sto(0x06, m, false); break;
-    case STW: sto(0x04, m, false); break;
-    case STX: sto(0x0e, m, false); break;
+    case STB:
+    case STH:
+    case STW:
+    case STX: {
+      static const u8 op3[] = {0x05, 0x06, 0x04, 0x0e};
+      sto(op3[m.op - STB], m, false);
+      break;
+    }
     case LDF: ld(0x20, m, true); break;
     case LDDF: ld(0x23, m, true); break;
     case STF: sto(0x24, m, true); break;

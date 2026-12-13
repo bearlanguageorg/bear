@@ -2174,45 +2174,50 @@ struct X64Emitter : Emitter {
     else if (mod == 2)
       b32((u32)disp);
   }
+  void emitOp(u32 op) {
+    if (op >> 16)
+      b8(op >> 16);
+    if (op >> 8)
+      b8(op >> 8);
+    b8(op);
+  }
   // [prefix] [rex] opcode bytes modrm
-  void rr(u32 pre, bool w, std::initializer_list<u8> op, u32 reg, u32 rm, bool byteRegs = false) {
+  RIVR_NOINLINE void rr(u32 pre, bool w, u32 op, u32 reg, u32 rm, bool byteRegs = false) {
     if (pre)
       b8(pre);
     rex(w, reg, rm, byteRegs);
-    for (u8 c : op)
-      b8(c);
+    emitOp(op);
     modrr(reg, rm);
   }
-  void rm(u32 pre, bool w, std::initializer_list<u8> op, u32 reg, u32 base, i64 disp, bool byteRegs = false) {
+  RIVR_NOINLINE void rm(u32 pre, bool w, u32 op, u32 reg, u32 base, i64 disp, bool byteRegs = false) {
     if (pre)
       b8(pre);
     rex(w, reg, base, byteRegs, xreg != NONE ? xreg : 0);
-    for (u8 c : op)
-      b8(c);
+    emitOp(op);
     modmem(reg, base, disp);
   }
   static u32 sse(const MInst& m) { return m.aux & 1 ? 0xF2 : 0xF3; }
   // a scalar SSE instruction 0F opc: legacy, or VEX.128 with vvvv (0 none)
-  void sx(const MInst& m, u32 pp, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool w, bool mem = false, i64 disp = 0) {
+  RIVR_NOINLINE void sx(const MInst& m, u32 pp, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool w, bool mem = false, i64 disp = 0) {
     if (vexAll) {
       MInst e = m;
       e.aux = X_VEX | X_V128 | (w ? (u32)X_W : 0u);
       vx(e, pp, 1, opc, reg, vvvv, rmr, mem, disp);
     } else if (mem)
-      rm(pp, w, {0x0F, opc}, reg, rmr, disp);
+      rm(pp, w, 0x0F00u | opc, reg, rmr, disp);
     else
-      rr(pp, w, {0x0F, opc}, reg, rmr);
+      rr(pp, w, 0x0F00u | opc, reg, rmr);
   }
   // a VEX.LZ instruction on general registers: pp 0, 66, F3, F2 as 0-3, map 2
   // (0F38) or 3 (0F3A), W1 for 64 bits (none in 32-bit mode), vvvv 0 for none
-  void vexg(u32 pp, u32 map, bool w, u8 opc, u32 reg, u32 vvvv, u32 rm) {
+  RIVR_NOINLINE void vexg(u32 pp, u32 map, bool w, u8 opc, u32 reg, u32 vvvv, u32 rm) {
     b8(0xC4);
     b8((~reg >> 3 & 1) << 7 | 1u << 6 | (~rm >> 3 & 1) << 5 | map);
     b8((w && !m32 ? 1u : 0u) << 7 | (~vvvv & 15) << 3 | pp);
     b8(opc);
     modrr(reg, rm);
   }
-  void aluImm(u32 ext, u32 r, i64 imm, bool w = true) {
+  RIVR_NOINLINE void aluImm(u32 ext, u32 r, i64 imm, bool w = true) {
     rex(w, 0, r);
     if (fits8(imm)) {
       b8(0x83);
@@ -2305,21 +2310,21 @@ struct X64Emitter : Emitter {
       u32 t2 = r2 == r0 ? t0 : r2 < 4 ? r2
                                       : (t0 == RAX ? (u32)RDX : (u32)RAX);
       if (r0 >= 4)
-        rr(0, false, {0x87}, t0, r0);
+        rr(0, false, 0x87, t0, r0);
       if (r2 >= 4 && r2 != r0)
-        rr(0, false, {0x87}, t2, r2);
-      rr(0, false, {0x02}, t0, t2);
+        rr(0, false, 0x87, t2, r2);
+      rr(0, false, 0x02, t0, t2);
       if (r2 >= 4 && r2 != r0)
-        rr(0, false, {0x87}, t2, r2);
+        rr(0, false, 0x87, t2, r2);
       if (r0 >= 4)
-        rr(0, false, {0x87}, t0, r0);
+        rr(0, false, 0x87, t0, r0);
       return true;
     }
     case MOVZX8R:
       if (r1 < 4)
         return false;
       if (r0 != r1)
-        rr(0, false, {0x8B}, r0, r1);
+        rr(0, false, 0x8B, r0, r1);
       b8(0x81);
       modrr(4, r0);
       b32(0xFF);
@@ -2328,14 +2333,14 @@ struct X64Emitter : Emitter {
       if (r1 < 4)
         return false;
       if (r0 != r1)
-        rr(0, false, {0x8B}, r0, r1);
-      rr(0, false, {0xC1}, 4, r0);
+        rr(0, false, 0x8B, r0, r1);
+      rr(0, false, 0xC1, 4, r0);
       b8(24);
-      rr(0, false, {0xC1}, 7, r0);
+      rr(0, false, 0xC1, 7, r0);
       b8(24);
       return true;
-    case LD32S: rm(0, false, {0x8B}, r0, r1, m.imm); return true;
-    case MOVSXDR: rr(0, false, {0x8B}, r0, r1); return true;
+    case LD32S: rm(0, false, 0x8B, r0, r1, m.imm); return true;
+    case MOVSXDR: rr(0, false, 0x8B, r0, r1); return true;
     case CQO: b8(0x99); return true;
     case MOVRI:
       b8(0xB8 + r0);
@@ -2354,7 +2359,7 @@ struct X64Emitter : Emitter {
         }
         pcrel = true;
         pcKind = m.op == P_LAF ? RS_FUNC : RS_DATA;
-        rm(0, false, {0x8D}, r0, r1, 0);
+        rm(0, false, 0x8D, r0, r1, 0);
         return true;
       }
       b8(0xB8 + r0);
@@ -2416,9 +2421,9 @@ struct X64Emitter : Emitter {
       } else
         b8(m.aux);
       return true;
-    case XMEM: rm(0, false, {(u8)m.aux}, m.aux >> 8, mb, m.imm); return true;
+    case XMEM: rm(0, false, (u8)m.aux, m.aux >> 8, mb, m.imm); return true;
     case XLDCW:
-    case XSTCW: rm(0, false, {0xD9}, m.op == XLDCW ? 5 : 7, mb, m.imm); return true;
+    case XSTCW: rm(0, false, 0xD9, m.op == XLDCW ? 5 : 7, mb, m.imm); return true;
     case FNSTSW:
       b8(0xDF);
       b8(0xE0);
@@ -2436,20 +2441,20 @@ struct X64Emitter : Emitter {
       if (!ps || (m.aux & X_MMX))
         return false;
       switch (m.op) {
-      case MOVDQU_LD: rm(0, false, {0x0F, (u8)(m.aux & X_ALIGN ? 0x28 : 0x10)}, r0, r1, m.imm); break;
-      case MOVDQU_ST: rm(0, false, {0x0F, (u8)(m.aux & X_ALIGN ? 0x29 : 0x11)}, r1, r0, m.imm); break;
-      case MOVDQA: rr(0, false, {0x0F, 0x28}, r0, r1); break;
-      case VZERO: rr(0, false, {0x0F, 0x57}, r0, r0); break;
+      case MOVDQU_LD: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & X_ALIGN ? 0x28 : 0x10))), r0, r1, m.imm); break;
+      case MOVDQU_ST: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & X_ALIGN ? 0x29 : 0x11))), r1, r0, m.imm); break;
+      case MOVDQA: rr(0, false, 0x0F28, r0, r1); break;
+      case VZERO: rr(0, false, 0x0F57, r0, r0); break;
       case PSHUFD:
         if (r0 != r1)
-          rr(0, false, {0x0F, 0x28}, r0, r1);
-        rr(0, false, {0x0F, 0xC6}, r0, r0);
+          rr(0, false, 0x0F28, r0, r1);
+        rr(0, false, 0x0FC6, r0, r0);
         b8((u32)m.imm);
         break;
       default:
-        rr(0, false, {0x0F, (u8)(m.op == PXOR ? 0x57 : m.op == PAND ? 0x54
-                                                   : m.op == POR    ? 0x56
-                                                                    : 0x55)},
+        rr(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.op == PXOR ? 0x57 : m.op == PAND ? 0x54
+                                                                     : m.op == POR    ? 0x56
+                                                                                      : 0x55))),
            r0, m.r[2]);
         break;
       }
@@ -2504,10 +2509,10 @@ struct X64Emitter : Emitter {
     case ORM:
     case XORM: {
       static const u8 op[] = {0x03, 0x2B, 0x23, 0x0B, 0x33};
-      rm(0, !m.aux, {op[m.op - ADDM]}, r0, mb, m.imm);
+      rm(0, !m.aux, op[m.op - ADDM], r0, mb, m.imm);
       break;
     }
-    case IMULM: rm(0, !m.aux, {0x0F, 0xAF}, r0, mb, m.imm); break;
+    case IMULM: rm(0, !m.aux, 0x0FAF, r0, mb, m.imm); break;
     case FADDM:
     case FSUBM:
     case FMULM:
@@ -2518,8 +2523,8 @@ struct X64Emitter : Emitter {
       sx(m, sse(m), op[m.op - FADDM], r0, r1, mb, false, true, m.imm);
       break;
     }
-    case CMOVCCM: rm(0, !(m.aux & 1), {0x0F, (u8)(0x40 + (m.aux >> 1))}, r0, mb, m.imm); break;
-    case CMPM: rm(0, !m.aux, {0x3B}, r0, mb, m.imm); break;
+    case CMOVCCM: rm(0, !(m.aux & 1), ((u32)(0x0F) << 8 | (u8)((u8)(0x40 + (m.aux >> 1)))), r0, mb, m.imm); break;
+    case CMPM: rm(0, !m.aux, 0x3B, r0, mb, m.imm); break;
     case UCOMIM: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, mb, false, true, m.imm); break;
     case FSQRTM: sx(m, sse(m), 0x51, r0, r0, mb, false, true, m.imm); break;
     case CVTSI2FM: sx(m, sse(m), 0x2A, r0, r0, mb, !(m.aux & 2), true, m.imm); break;
@@ -2533,7 +2538,7 @@ struct X64Emitter : Emitter {
     case ORMR:
     case XORMR: {
       u8 o = m.op == CMPMR ? 0x39 : (u8)rmwRow(rmwForms, countof(rmwForms), m.op).enc;
-      rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {(u8)(m.msize == 1 ? o - 1 : o)}, mv, mb, m.imm, m.msize == 1);
+      rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, (u8)(m.msize == 1 ? o - 1 : o), mv, mb, m.imm, m.msize == 1);
       break;
     }
     // the immediate sign extended from 8 bits where it fits
@@ -2548,8 +2553,8 @@ struct X64Emitter : Emitter {
                                             : (i32)m.aux;
       tail = sz == 1 || fits8(v) ? 1 : sz == 2 ? 2
                                                : 4;
-      rm(sz == 2 ? 0x66 : 0, sz == 8, {(u8)(sz == 1 ? 0x80 : tail == 1 ? 0x83
-                                                                       : 0x81)},
+      rm(sz == 2 ? 0x66 : 0, sz == 8, (u8)(sz == 1 ? 0x80 : tail == 1 ? 0x83
+                                                                      : 0x81),
          e, mb, m.imm);
       if (tail == 1)
         b8((u32)v);
@@ -2559,24 +2564,24 @@ struct X64Emitter : Emitter {
         b32((u32)v);
       break;
     }
-    case ADD: rr(m.aux == 3 ? 0x66 : 0, !m.aux, {(u8)(m.aux == 2 ? 0x02 : 0x03)}, r0, r2, m.aux == 2); break;
-    case SUB: rr(0, !m.aux, {0x2B}, r0, r2); break;
-    case AND: rr(0, !m.aux, {0x23}, r0, r2); break;
-    case OR: rr(m.aux == 3 ? 0x66 : 0, !m.aux, {(u8)(m.aux == 2 ? 0x0A : 0x0B)}, r0, r2, m.aux == 2); break;
-    case XOR: rr(0, !m.aux, {0x33}, r0, r2); break;
-    case IMUL: rr(0, !m.aux, {0x0F, 0xAF}, r0, r2); break;
+    case ADD: rr(m.aux == 3 ? 0x66 : 0, !m.aux, (u8)(m.aux == 2 ? 0x02 : 0x03), r0, r2, m.aux == 2); break;
+    case SUB: rr(0, !m.aux, 0x2B, r0, r2); break;
+    case AND: rr(0, !m.aux, 0x23, r0, r2); break;
+    case OR: rr(m.aux == 3 ? 0x66 : 0, !m.aux, (u8)(m.aux == 2 ? 0x0A : 0x0B), r0, r2, m.aux == 2); break;
+    case XOR: rr(0, !m.aux, 0x33, r0, r2); break;
+    case IMUL: rr(0, !m.aux, 0x0FAF, r0, r2); break;
     case ADDI:
       if (m.aux == 2) {
-        rr(0, false, {0x80}, 0, r0, true);
+        rr(0, false, 0x80, 0, r0, true);
         b8((u32)m.imm);
         break;
       }
       if (m.aux == 3) {
         if (fits8(m.imm)) {
-          rr(0x66, false, {0x83}, 0, r0);
+          rr(0x66, false, 0x83, 0, r0);
           b8((u32)m.imm);
         } else {
-          rr(0x66, false, {0x81}, 0, r0);
+          rr(0x66, false, 0x81, 0, r0);
           b16((u32)m.imm);
         }
         break;
@@ -2602,24 +2607,24 @@ struct X64Emitter : Emitter {
       if (m32)
         b8((u8)((m.op == INC ? 0x40 : 0x48) + r0));
       else
-        rr(0, !m.aux, {0xFF}, m.op == DEC, r0);
+        rr(0, !m.aux, 0xFF, m.op == DEC, r0);
       break;
-    case SBBR: rr(0, !m.aux, {0x1B}, r0, r0); break;
-    case SBB: rr(0, !m.aux, {0x1B}, r0, r2); break;
-    case ADC: rr(0, !m.aux, {0x13}, r0, r2); break;
+    case SBBR: rr(0, !m.aux, 0x1B, r0, r0); break;
+    case SBB: rr(0, !m.aux, 0x1B, r0, r2); break;
+    case ADC: rr(0, !m.aux, 0x13, r0, r2); break;
     // 0F A3 /r, 0F BA /4 ib; bts, btr, btc AB, B3, BB and /5, /6, /7
-    case BT: rr(0, !m.aux, {0x0F, 0xA3}, r1, r0); break;
+    case BT: rr(0, !m.aux, 0x0FA3, r1, r0); break;
     case BTI:
-      rr(0, !m.aux, {0x0F, 0xBA}, 4, r0);
+      rr(0, !m.aux, 0x0FBA, 4, r0);
       b8((u32)m.imm);
       break;
     case BTS:
     case BTR:
-    case BTC: rr(0, !m.aux, {0x0F, (u8)(0xAB + 8 * (m.op - BTS))}, r2, r0); break;
+    case BTC: rr(0, !m.aux, ((u32)(0x0F) << 8 | (u8)((u8)(0xAB + 8 * (m.op - BTS)))), r2, r0); break;
     case BTSI:
     case BTRI:
     case BTCI:
-      rr(0, !m.aux, {0x0F, 0xBA}, 5 + m.op - BTSI, r0);
+      rr(0, !m.aux, 0x0FBA, 5 + m.op - BTSI, r0);
       b8((u32)m.imm);
       break;
     case IMUL3:
@@ -2634,8 +2639,8 @@ struct X64Emitter : Emitter {
         b32((u32)m.imm);
       }
       break;
-    case NEG: rr(0, !m.aux, {0xF7}, 3, r0); break;
-    case NOT: rr(0, !m.aux, {0xF7}, 2, r0); break;
+    case NEG: rr(0, !m.aux, 0xF7, 3, r0); break;
+    case NOT: rr(0, !m.aux, 0xF7, 2, r0); break;
     case BSWAP:
       rex(!m.aux, 0, r0);
       b8(0x0F);
@@ -2647,7 +2652,7 @@ struct X64Emitter : Emitter {
     case ROL:
     case ROR: {
       static const u32 ext[] = {4, 5, 7, 0, 1};
-      rr(0, !m.aux, {0xD3}, ext[m.op - SHL], r0);
+      rr(0, !m.aux, 0xD3, ext[m.op - SHL], r0);
       break;
     }
     case SHLI:
@@ -2656,79 +2661,79 @@ struct X64Emitter : Emitter {
     case ROLI:
     case RORI: {
       static const u32 ext[] = {4, 5, 7, 0, 1};
-      rr(0, !m.aux, {0xC1}, ext[m.op - SHLI], r0);
+      rr(0, !m.aux, 0xC1, ext[m.op - SHLI], r0);
       b8((u32)m.imm);
       break;
     }
     case SHRDI:
-      rr(0, !m.aux, {0x0F, 0xAC}, r2, r0);
+      rr(0, !m.aux, 0x0FAC, r2, r0);
       b8((u32)m.imm);
       break;
-    case CMP: rr(0, !m.aux, {0x3B}, r0, r1); break;
+    case CMP: rr(0, !m.aux, 0x3B, r0, r1); break;
     case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
-    case TEST: rr(0, !m.aux, {0x85}, m.nu > 1 ? r1 : r0, r0); break;
+    case TEST: rr(0, !m.aux, 0x85, m.nu > 1 ? r1 : r0, r0); break;
     // test r, imm: a byte immediate on byte registers, imm32 zero extended
     case TESTI:
       if (m.imm >= 0 && m.imm < 256 && (!m32 || r0 < 4)) {
-        rr(0, false, {0xF6}, 0, r0, true);
+        rr(0, false, 0xF6, 0, r0, true);
         b8((u32)m.imm);
       } else {
-        rr(0, !m.aux && m.imm < 0, {0xF7}, 0, r0);
+        rr(0, !m.aux && m.imm < 0, 0xF7, 0, r0);
         b32((u32)m.imm);
       }
       break;
-    case SETCC: rr(0, false, {0x0F, (u8)(0x90 + m.imm)}, 0, r0, true); break;
-    case MOVZX8R: rr(0, false, {0x0F, 0xB6}, r0, r1, true); break;
-    case MOVSX8R: rr(0, true, {0x0F, 0xBE}, r0, r1); break;
-    case MOVSX16R: rr(0, true, {0x0F, 0xBF}, r0, r1); break;
-    case MOVSXDR: rr(0, true, {0x63}, r0, r1); break;
-    case MOVZX16R: rr(0, false, {0x0F, 0xB7}, r0, r1); break;
-    case MOV32R: rr(0, false, {0x8B}, r0, r1); break;
+    case SETCC: rr(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(0x90 + m.imm))), 0, r0, true); break;
+    case MOVZX8R: rr(0, false, 0x0FB6, r0, r1, true); break;
+    case MOVSX8R: rr(0, true, 0x0FBE, r0, r1); break;
+    case MOVSX16R: rr(0, true, 0x0FBF, r0, r1); break;
+    case MOVSXDR: rr(0, true, 0x63, r0, r1); break;
+    case MOVZX16R: rr(0, false, 0x0FB7, r0, r1); break;
+    case MOV32R: rr(0, false, 0x8B, r0, r1); break;
     case CQO:
       if (!m.aux)
         b8(0x48);
       b8(0x99);
       break;
-    case IDIV: rr(0, !m.aux, {0xF7}, 7, r0); break;
-    case DIV: rr(0, !m.aux, {0xF7}, 6, r0); break;
-    case MULW: rr(0, true, {0xF7}, 4, r0); break;
-    case IMULW: rr(0, true, {0xF7}, 5, r0); break;
+    case IDIV: rr(0, !m.aux, 0xF7, 7, r0); break;
+    case DIV: rr(0, !m.aux, 0xF7, 6, r0); break;
+    case MULW: rr(0, true, 0xF7, 4, r0); break;
+    case IMULW: rr(0, true, 0xF7, 5, r0); break;
     case MOVRI: movImm(r0, m.imm); break;
-    case LD8U: rm(0, false, {0x0F, 0xB6}, r0, r1, m.imm); break;
-    case LD8S: rm(0, true, {0x0F, 0xBE}, r0, r1, m.imm); break;
-    case LD16U: rm(0, false, {0x0F, 0xB7}, r0, r1, m.imm); break;
-    case LD16S: rm(0, true, {0x0F, 0xBF}, r0, r1, m.imm); break;
-    case LD32U: rm(0, false, {0x8B}, r0, r1, m.imm); break;
-    case LD32S: rm(0, true, {0x63}, r0, r1, m.imm); break;
-    case LD64: rm(0, true, {0x8B}, r0, r1, m.imm); break;
-    case ST8: rm(0, false, {0x88}, r1, r0, m.imm, true); break;
-    case ST16: rm(0x66, false, {0x89}, r1, r0, m.imm); break;
-    case ST32: rm(0, false, {0x89}, r1, r0, m.imm); break;
-    case ST64: rm(0, true, {0x89}, r1, r0, m.imm); break;
+    case LD8U: rm(0, false, 0x0FB6, r0, r1, m.imm); break;
+    case LD8S: rm(0, true, 0x0FBE, r0, r1, m.imm); break;
+    case LD16U: rm(0, false, 0x0FB7, r0, r1, m.imm); break;
+    case LD16S: rm(0, true, 0x0FBF, r0, r1, m.imm); break;
+    case LD32U: rm(0, false, 0x8B, r0, r1, m.imm); break;
+    case LD32S: rm(0, true, 0x63, r0, r1, m.imm); break;
+    case LD64: rm(0, true, 0x8B, r0, r1, m.imm); break;
+    case ST8: rm(0, false, 0x88, r1, r0, m.imm, true); break;
+    case ST16: rm(0x66, false, 0x89, r1, r0, m.imm); break;
+    case ST32: rm(0, false, 0x89, r1, r0, m.imm); break;
+    case ST64: rm(0, true, 0x89, r1, r0, m.imm); break;
     case STI8:
       tail = 1;
-      rm(0, false, {0xC6}, 0, r0, m.imm);
+      rm(0, false, 0xC6, 0, r0, m.imm);
       b8(m.aux);
       break;
     case STI16:
       tail = 2;
-      rm(0x66, false, {0xC7}, 0, r0, m.imm);
+      rm(0x66, false, 0xC7, 0, r0, m.imm);
       b16(m.aux);
       break;
     case STI32:
       tail = 4;
-      rm(0, false, {0xC7}, 0, r0, m.imm);
+      rm(0, false, 0xC7, 0, r0, m.imm);
       b32(m.aux);
       break;
     case STI64:
       tail = 4;
-      rm(0, true, {0xC7}, 0, r0, m.imm);
+      rm(0, true, 0xC7, 0, r0, m.imm);
       b32(m.aux);
       break;
-    case LEA: rm(0, !m.aux, {0x8D}, r0, r1, m.imm); break;
-    case PREFETCH: rm(0, false, {0x0F, (u8)(m.aux & 8 ? 0x0D : 0x18)}, m.aux & 7, r0, m.imm); break;
-    case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF0}, r0, r1, m.imm); break;
-    case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF1}, r1, r0, m.imm); break;
+    case LEA: rm(0, !m.aux, 0x8D, r0, r1, m.imm); break;
+    case PREFETCH: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & 8 ? 0x0D : 0x18))), m.aux & 7, r0, m.imm); break;
+    case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F0, r0, r1, m.imm); break;
+    case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F1, r1, r0, m.imm); break;
     case REPMOVSB:
       b8(0xF3);
       b8(0xA4);
@@ -3275,8 +3280,8 @@ struct X64Emitter : Emitter {
       }
       break;
     }
-    case BSF: rr(0, !m.aux, {0x0F, 0xBC}, r0, r1); break;
-    case BSR: rr(0, !m.aux, {0x0F, 0xBD}, r0, r1); break;
+    case BSF: rr(0, !m.aux, 0x0FBC, r0, r1); break;
+    case BSR: rr(0, !m.aux, 0x0FBD, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;
       vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B
@@ -3284,7 +3289,7 @@ struct X64Emitter : Emitter {
          r0, 0, r1, false);
       break;
     }
-    case CMOVCC: rr(0, !m.aux, {0x0F, (u8)(0x40 + m.imm)}, r0, r2); break;
+    case CMOVCC: rr(0, !m.aux, ((u32)(0x0F) << 8 | (u8)((u8)(0x40 + m.imm))), r0, r2); break;
     // BMI1, BMI2 (VEX.LZ.0F38 or 0F3A, W1 for 64 bits; Intel SDM vol. 2, AMD
     // APM vol. 3): andn F2 /r (vvvv the inverted operand), blsr, blsmsk, blsi
     // F3 /1, /2, /3 (vvvv the destination), bzhi F5, shlx 66, sarx
@@ -3306,9 +3311,9 @@ struct X64Emitter : Emitter {
       b8((u32)m.imm);
       break;
     // F3 0F BD /r (lzcnt), F3 0F BC /r (tzcnt), F3 0F B8 /r (popcnt)
-    case LZCNT: rr(0xF3, !m.aux, {0x0F, 0xBD}, r0, r1); break;
-    case TZCNT: rr(0xF3, !m.aux, {0x0F, 0xBC}, r0, r1); break;
-    case POPCNT: rr(0xF3, !m.aux, {0x0F, 0xB8}, r0, r1); break;
+    case LZCNT: rr(0xF3, !m.aux, 0x0FBD, r0, r1); break;
+    case TZCNT: rr(0xF3, !m.aux, 0x0FBC, r0, r1); break;
+    case POPCNT: rr(0xF3, !m.aux, 0x0FB8, r0, r1); break;
     // 66 0F 3A 44 /r ib (or VEX.128.66.0F3A.WIG 44 /r ib under vexAll)
     case PCLMULQDQ:
       vx(m, 0x66, 3, 0x44, r0, r1, r2, false);
@@ -3317,11 +3322,11 @@ struct X64Emitter : Emitter {
     // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
     case CRC32:
       if (m.aux == 1)
-        rr(0xF2, false, {0x0F, 0x38, 0xF0}, r0, r2, true);
+        rr(0xF2, false, 0x0F38F0, r0, r2, true);
       else {
         if (m.aux == 2)
           b8(0x66);
-        rr(0xF2, m.aux == 8, {0x0F, 0x38, 0xF1}, r0, r2);
+        rr(0xF2, m.aux == 8, 0x0F38F1, r0, r2);
       }
       break;
     // VEX.L0.F2.0F.W1 92: kmovq k1, r64
@@ -3392,7 +3397,7 @@ struct X64Emitter : Emitter {
         b8(0x05);
       }
       break;
-    case P_MV: rr(0, !m.aux, {0x8B}, r0, r1); break;
+    case P_MV: rr(0, !m.aux, 0x8B, r0, r1); break;
     case P_LA:
     case P_LAF:
       rex(true, r0, 0);
@@ -3403,7 +3408,7 @@ struct X64Emitter : Emitter {
       break;
     case P_CALLR:
       if (m.msize)
-        rm(0, false, {0xFF}, 2, r0, m.imm);
+        rm(0, false, 0xFF, 2, r0, m.imm);
       else {
         rex(false, 0, r0);
         b8(0xFF);

@@ -163,16 +163,13 @@ BFIN::BFIN() {
 }
 
 bool BFIN::enableExt(std::string_view name) {
-  static const struct {
-    const char* name;
-    u32 bit;
-  } exts[] = {{"wa245", WA_245}, {"wa371", WA_371}, {"wa426", WA_426}, {"wa506", WA_506}};
-  for (auto& e : exts)
-    if (name == e.name) {
-      ext |= e.bit;
-      return true;
-    }
-  return false;
+  static const ExtEntry exts[] = {
+      {"wa245", WA_245, 0},
+      {"wa371", WA_371, 0},
+      {"wa426", WA_426, 0},
+      {"wa506", WA_506, 0},
+  };
+  return enableExtTable(name, exts, countof(exts), false);
 }
 
 u32 BFIN::constCost(i64 v) const {

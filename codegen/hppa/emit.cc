@@ -406,17 +406,14 @@ HPPA::HPPA(bool wide) : w64(wide) {
 // later) running narrow mode code, whose programs are EFA_PARISC_2_0 then;
 // MAX-1 also on the PA-7100LC and PA-7300LC
 bool HPPA::enableExt(std::string_view name) {
-  bool all = name == "all";
-  u32 e = (all || name == "fma" ? EXT_PA20 | EXT_FMA : 0u) | (all || name == "max2" ? EXT_PA20 | EXT_MAX2 | EXT_MAX1 : 0u) |
-          (all || name == "max1" ? (u32)EXT_MAX1 : 0u) | (all || name == "prefetch" ? (u32)EXT_PA20 : 0u);
-  if (!e)
+  static const ExtEntry exts[] = {
+      {"fma", EXT_PA20 | EXT_FMA, FT_FMA},
+      {"max2", EXT_PA20 | EXT_MAX2 | EXT_MAX1, 0},
+      {"max1", EXT_MAX1, 0},
+      {"prefetch", EXT_PA20, FT_PREFETCH},
+  };
+  if (!enableExtTable(name, exts, countof(exts)))
     return false;
-  ext |= e;
-  // PA 2.0's prefetches for the -O3 prefetching
-  if (all || name == "prefetch")
-    features |= FT_PREFETCH;
-  if (ext & EXT_FMA)
-    features |= FT_FMA;
   // halfword lanes of the integer registers: two in words (also on PA 2.0
   // CPUs, whose 32-bit kernels keep only the right halves), four in
   // hppa64's doublewords; aligned accesses; MAX-2 adds the shifts

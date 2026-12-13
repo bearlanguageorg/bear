@@ -206,10 +206,7 @@ struct MFunc {
   // the CFI events from the entry state to the body's and back
   Vec<u8> frameAt;
   Vec<CfiEvent> cfiBody, cfiEntry;
-  u32 newVreg(u8 cls) {
-    vclass.push(cls);
-    return nvregs++;
-  }
+  u32 newVreg(u8 cls);
   void restrict(u32 r, u8 k) {
     while (vsub.n <= r - VREG0)
       vsub.push((u8)0);

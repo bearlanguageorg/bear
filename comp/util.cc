@@ -203,6 +203,19 @@ void msortBytes(void* a, u32 n, u32 elemSize, bool (*less)(const void*, const vo
     free(tmp);
 }
 
+SlabChunk* slabAllocSlow(SlabChunk* head, size_t hdrSize, size_t elemSize, u32 initCap, u32 maxCap) {
+  u32 cap = head ? head->cap * 2 : initCap;
+  if (cap > maxCap)
+    cap = maxCap;
+  SlabChunk* c = (SlabChunk*)malloc(hdrSize + (size_t)cap * elemSize);
+  if (!c)
+    fatal("out of memory");
+  c->next = head;
+  c->n = 0;
+  c->cap = cap;
+  return c;
+}
+
 Arena::~Arena() { reset(); }
 
 void Arena::reset() {

@@ -846,41 +846,18 @@ MInst ARM::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // SVE: scalable, partial vectors under the governing predicate p0, lane
 // compares and first-faulting loads; SVE2 adds rotates (sri, xar)
 bool ARM::enableExt(std::string_view name) {
-  // prfm (ARMv8.0) for the -O3 prefetching
-  if (name == "all" || name == "prefetch")
-    features |= FT_PREFETCH;
-  if (name == "prefetch")
-    return true;
-  // ARMv8.1-A CRC32 instructions (Arm ARM, FEAT_CRC32): crc32* and crc32c*
-  if (name == "all" || name == "crc")
-    features |= FT_CRC32 | FT_CRC32C;
-  if (name == "crc")
-    return true;
-  // ARMv8.0 Cryptographic PMULL (Arm ARM, FEAT_PMULL): 64x64->128 carry-less multiply
-  if (name == "all" || name == "pmull")
-    features |= FT_CLMUL;
-  if (name == "pmull")
-    return true;
-  // ARMv8.2-A half-precision arithmetic (Arm ARM, FEAT_FP16)
-  // with it the FP16 vector forms (f16 lanes of NEON; SVE has them anyway)
-  if (name == "all" || name == "fp16") {
-    features |= FT_F16;
-    ext |= EXT_FP16;
+  static const ExtEntry exts[] = {
+      {"prefetch", 0, FT_PREFETCH},
+      {"crc", 0, FT_CRC32 | FT_CRC32C},
+      {"pmull", 0, FT_CLMUL},
+      {"fp16", EXT_FP16, FT_F16},
+      {"fhm", EXT_FHM, 0},
+      {"mops", EXT_MOPS, FT_REP_MEM | FT_ERMS},
+  };
+  bool hit = enableExtTable(name, exts, countof(exts));
+  if (ext & EXT_FP16)
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
-  }
-  if (name == "fp16")
-    return true;
-  // ARMv8.2-A widening f16 -> f32 FMA (Arm ARM, FEAT_FHM: fmlal/fmlal2/fmlsl/fmlsl2)
-  if (name == "all" || name == "fhm")
-    ext |= EXT_FHM;
-  if (name == "fhm")
-    return true;
-  // ARMv8.8-A standardized memory operations (Arm ARM, FEAT_MOPS: cpyfp/cpyfm/cpyfe, setp/setm/sete)
-  if (name == "all" || name == "mops") {
-    features |= FT_REP_MEM | FT_ERMS;
-    ext |= EXT_MOPS;
-  }
-  if (name == "mops")
+  if (hit && name != "all")
     return true;
   bool sve2 = name == "all" || name == "sve2";
   if (!sve2 && name != "sve")
