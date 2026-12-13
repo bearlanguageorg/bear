@@ -7,7 +7,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Goal
 
-- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~4.3 MB, ~112 KLOC of dependency-free C++17).
+- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~3.8 MB, ~122 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
 - **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
@@ -146,13 +146,21 @@ build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated asse
 
 Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
 
-- **SHA-256**: 621.0 MB/s (1.34× `cc -O2`)
-- **Dhrystone**: 176,001 DMIPS (2.58× `gcc -O2`)
-- **LINPACK** (`avx2`): 19.2–27.4 GFLOPS (1.01–1.32× `gcc -O3 -march=native`)
-- **SciMark 2.0** (`avx2`): 8,775 MFLOPS composite (1.13× `gcc -O3 -march=native`)
-- **CoreMark workloads / Richards**: 61,277 iter/s (1.04×) / 18.7 ms (1.20× faster)
-- **Image (`blur`/`sobel`, `avx512`) / NN16 (`avx512`) / UTF-8 (`avx512`)**: 23.6 / 19.6 Gpx/s (1.19× / 1.06×) / 1.03–1.78× across all 5 kernels / 182–187 GB/s (1.02–8.99× `gcc -O3 -march=native`)
-- **Compile time**: 5,800-line `tests/tools/sh.rv` compiles in ~48 ms at `-O0` and ~479 ms at `-O2`.
+- **SHA-256**: 627.8 MB/s (1.35× `cc -O2`)
+- **Dhrystone**: 176,107 DMIPS (2.58× `gcc -O2`)
+- **Adler-32** (`avx512`): `bytes` 43.2 GB/s (7.85× `gcc -O3`, 7.64× `zlib`), `sums` 60.9 GB/s (1.91× `gcc -O3`)
+- **LINPACK** (`avx2` / `avx512`): 19.3–30.7 GFLOPS (1.04–1.34× `gcc -O3 -march=native`)
+- **SciMark 2.0** (`avx512`): 8,909 MFLOPS composite (1.15× `gcc -O3 -march=native`; `FFT` 7,092 = 1.26×, `sparse` 8,765 = 1.21×)
+- **CoreMark workloads / Richards**: 67,119 iter/s (1.15×) / 17.8–18.1 ms (1.27–1.29× faster than `gcc -O3 -march=native`)
+- **Image (`avx512`) / NN16 (`avx2`/`avx512`) / UTF-8 (`avx512`)**: `blur` 25.8 / `sobel` 21.3 Gpx/s (1.27× / 1.15×) / 1.04–53.3× across all 5 kernels (`relu` 148.2 G/s) / up to 245 GB/s (up to 11.9× `gcc -O3 -march=native`)
+- **Compile time**: 5,800-line `tests/tools/sh.rv` compiles in ~40 ms at `-O0` and ~290 ms at `-O2` (64 MB RSS).
+
+SpacemiT K3 (`spacemit,x100`, `rv64 --cpu rva23 --cpu +zfh+zvfh`, `rivr -O2` vs `gcc 16.1`):
+
+- **SHA-256 / Dhrystone**: 1.85× / 3.32× `gcc -O2`
+- **Adler-32** (RVV): `bytes` 3,496 MB/s (4.72× `gcc -O3`, 2.90× `zlib`), `sums` 1,008 MB/s (1.70× `gcc -O3`)
+- **LINPACK / SciMark / CoreMark / Richards**: 4/4 LINPACK wins (1.17–2.32×), SciMark composite 1.59× (1.13× `-O2`; `FFT` 688 vs 660), CoreMark 1.56× (1.12× `-O2`), Richards 1.23× faster (1.10× `-O2`)
+- **Image / UTF-8 / NN16**: 7/8 image wins (`rgba-y` 1,084, `planar-y` 2,420 = 2.24×, `blend` 3.71×, `adds` 2.06×), 6/6 UTF-8 wins (up to 18.0×), 5/5 non-assoc NN16 wins (1.19–3.28×)
 
 See [HISTORY.md](HISTORY.md) for detailed per-target benchmarks across x86-64, i386, AArch64, RISC-V, PowerPC, IA-64, Alpha, SPARC, PA-RISC, MIPS, m68k, SH-4, i860, and Blackfin.
 
