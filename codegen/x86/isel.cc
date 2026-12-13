@@ -2572,7 +2572,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Store || w->op == ::Op::VStore || w->op == ::Op::Call ||
-            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->vol)
+            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
           break;
       }
       if (pair) {
@@ -2700,7 +2700,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Load || w->op == ::Op::VLoad || w->op == ::Op::Store || w->op == ::Op::VStore ||
-            w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->vol)
+            w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
           break;
       }
       if (pair) {
@@ -2832,7 +2832,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Store || w->op == ::Op::VStore || w->op == ::Op::Call ||
-            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->vol)
+            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
           break;
       }
       if (pair) {
@@ -3466,9 +3466,14 @@ struct Sel : ISel {
     case ::Op::VReverse: {
       u32 src = reg(a);
       if (avx1() && fl) {
-        u32 d = newV(RC_VEC);
-        vshuf2(SHUFPS, d, src, src, lane == 3 ? 0x4e : 0x1b, X_VEX);
-        vshuf2(VPERM2I128, v(i), d, d, 0x01, X_VEX | X_FLT);
+        u32 bytes = i->size ? (u32)i->size : M.vec.width(i->ty);
+        if (bytes == 32) {
+          u32 d = newV(RC_VEC);
+          vshuf2(SHUFPS, d, src, src, lane == 3 ? 0x4e : 0x1b, X_VEX);
+          vshuf2(VPERM2I128, v(i), d, d, 0x01, X_VEX | X_FLT);
+        } else {
+          vshuf2(SHUFPS, v(i), src, src, lane == 3 ? 0x4e : 0x1b, X_VEX | X_V128);
+        }
         break;
       }
       for (u32 l = lane; l < 2; l++) {

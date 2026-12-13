@@ -1,0 +1,63 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// AVX1 256-bit float mask negation (VONES -> vcmpps TRUE_UQ) and
+// descending loops (128-bit mixed f32/i32 VReverse without vperm2f128,
+// and 256-bit pure f32 VReverse)
+// ir-target: x86-64
+// ir-flags: --cpu +avx
+// asm: vones	xmm
+// asm: shufps	xmm
+// asm: vperm2i128	xmm
+// modes: ext
+
+fn mask_or_not(*f32 dst, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = if (!(a[i] < b[i]) || a[i] < 0.0) a[i] + 1.0 else b[i] - 1.0;
+}
+
+fn rev_mixed_ftoi(*i32 dst, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = min(max(a[n - 1 - i] * 3.0, -100.0), 100.0) as i32;
+}
+
+fn rev_f32(*f32 dst, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = a[n - 1 - i] * 2.0 + b[i];
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]f32 a, b, out;
+    [N]i32 q;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i * 7 % 23 - 11) as f32 * 0.25;
+        b[i] = (i * 5 % 19 - 9) as f32 * 0.25;
+    }
+
+    fn (*f32, *f32, *f32, isize) f1 = mask_or_not;
+    f1(&out[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f32 want = if (!(a[i] < b[i]) || a[i] < 0.0) a[i] + 1.0 else b[i] - 1.0;
+        if (out[i] != want)
+            return 1;
+    }
+
+    fn (*i32, *f32, isize) f2 = rev_mixed_ftoi;
+    f2(&q[0], &a[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        i32 want = min(max(a[N - 1 - i] * 3.0, -100.0), 100.0) as i32;
+        if (q[i] != want)
+            return 2;
+    }
+
+    fn (*f32, *f32, *f32, isize) f3 = rev_f32;
+    f3(&out[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f32 want = a[N - 1 - i] * 2.0 + b[i];
+        if (out[i] != want)
+            return 3;
+    }
+
+    0
+}

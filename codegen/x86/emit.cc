@@ -2922,7 +2922,7 @@ struct X64Emitter : Emitter {
         b8(0xFF);
       } else if ((m.aux & X_FLT) && (m.aux & X_VEX)) {
         vx(m, 0, 1, 0xC2, r0, r0, r0, false);
-        b8(0x0B);
+        b8(0x0F);
       } else
         vx(m, 0x66, 1, 0x76, r0, r0, r0, false);
       break;

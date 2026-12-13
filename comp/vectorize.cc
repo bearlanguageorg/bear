@@ -3744,7 +3744,13 @@ struct Vectorizer : VecBase {
             if (inVecLoop && curCopies >= 2 && noAliasPair)
               v->ptr = true;
           }
-          vmap[x->id] = m.rev ? make(b, Op::VReverse, v->ty, v) : v;
+          if (m.rev) {
+            Inst* r = make(b, Op::VReverse, v->ty, v);
+            r->size = (u8)vbytes();
+            vmap[x->id] = r;
+          } else {
+            vmap[x->id] = v;
+          }
         } else if (x->op == Op::Store) {
           u32 j = memIdx(x);
           Inst* v;
@@ -3758,8 +3764,10 @@ struct Vectorizer : VecBase {
           } else {
             v = vec(x->args[1]);
           }
-          if (mem[j].rev)
+          if (mem[j].rev) {
             v = make(b, Op::VReverse, v->ty, v);
+            v->size = (u8)vbytes();
+          }
           Inst* st = make(b, Op::VStore, IT_VOID, vectorAddr(b, mem[j], idx, off), v, vl);
           st->size = (u8)mem[j].sz;
           st->aux = aligned(mem[j]);
