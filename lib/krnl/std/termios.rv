@@ -89,7 +89,7 @@ pub fn cfmakesane(*Termios t) {
     t.c_lflag |= KRNL_ICANON | TERM_ECHO | KRNL_ISIG;
 }
 
-pub fn bool isatty(i64 fd) return fd == 0 || fd == 1 || fd == 2;
+pub fn bool isatty(i64 fd) return krnl_ring_call(KRNL_OP_ISATTY, fd as u32, 0, 0, 0) == 1;
 
 pub fn bool winsize(i64 fd, *Winsize ws) {
     ws.ws_row = 24;
@@ -145,7 +145,11 @@ pub struct Tty {
     ~Tty() { restore(); }
 
     fn bool open_mode(bool raw) {
-        fd = stdin;
+        if (!isatty(stdout))
+            return false;
+        fd = krnl_console_fd();
+        if (fd < 0)
+            return false;
         tcgetattr(fd, &orig);
         Termios mode = orig;
         if (raw) cfmakeraw(&mode);

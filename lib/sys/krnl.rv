@@ -33,6 +33,7 @@ pub const u8 KRNL_OP_YIELD = 31;
 pub const u8 KRNL_OP_SIGNAL = 32;
 pub const u8 KRNL_OP_PROTECT = 33;
 pub const u8 KRNL_OP_DUP2 = 49;
+pub const u8 KRNL_OP_ISATTY = 53;
 
 // krnl abi::SqeFlags & spawn flags
 pub const u8 KRNL_SQE_SHM = 1;

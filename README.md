@@ -92,6 +92,9 @@ ext2 and sector and inode counts from `/fs/statfs` for KPFS. As in the
 shell, `df` without a path reports KPFS. Use `df /ext2` or `df -i /ext2`
 for ext2 block or inode usage.
 
+`less` and `more` use `kIsatty` to detect terminal output and read keys
+from `/dev/cons` independently of piped data.
+
 In raw mode, the krnl console obtains the terminal dimensions from an ANSI
 cursor position report. `vi` clears the display on entry and uses 24 rows
 and 80 columns if the terminal does not answer.
