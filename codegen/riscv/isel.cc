@@ -883,6 +883,26 @@ struct Sel : ISel {
 
   // --- V: register groups of lmul registers (vtype code), vl from VLen ---
   u32 lmul = 0;
+  MBlock* slpBlk = nullptr;
+  i32 slpSew = -1;
+  u32 slpVl = 0;
+  void resetSlp() {
+    slpSew = -1;
+    slpVl = 0;
+  }
+  void setSlpVl(u32 L, u32 n) {
+    if (cb != slpBlk) {
+      slpBlk = cb;
+      resetSlp();
+    }
+    if ((i32)L == slpSew && n == slpVl)
+      return;
+    u32 avl = newV();
+    put(mI(ADDI, avl, ZERO, (i64)n));
+    put(mI(VSETVLI, T1, avl, vtype(L, (i32)lmul)));
+    slpSew = (i32)L;
+    slpVl = n;
+  }
   bool wideSeg = false;
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1
                                                  : bytes == 4   ? 2
@@ -1307,6 +1327,18 @@ struct Sel : ISel {
       putI(VSETVLI, ZERO, ZERO, vtype(2, (i32)lmul));
       return;
     }
+    if (cb != slpBlk) {
+      slpBlk = cb;
+      resetSlp();
+    }
+    if (slpSew >= 0 && isVecTy(i->ty) && i->op != ::Op::VLoad && i->op != ::Op::VSplat &&
+        i->op != ::Op::VPack && i->op != ::Op::VSwap && i->op != ::Op::VField) {
+      u32 L = lg(laneBytes(i->ty));
+      if ((i32)L != slpSew) {
+        put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+        slpSew = (i32)L;
+      }
+    }
     // a not tested by VAll or compared again by VAll and VFirst, or a shift/clip fused into narrowing VStore
     Inst* clipDummy = nullptr;
     if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
@@ -1323,6 +1355,7 @@ struct Sel : ISel {
     };
     switch (i->op) {
     case ::Op::VLen:
+      resetSlp();
       if (loadedLen(a)) {
         putI(CSRR_VL, v(i), ZERO, (i64)0xC20 - 4096);
         break;
@@ -1343,6 +1376,8 @@ struct Sel : ISel {
         segLoad(i);
         break;
       }
+      if (isC(b))
+        setSlpVl(lg(laneBytes(i->ty)), (u32)b->imm);
       // narrower elements (EEW of the load, EMUL a fraction) extended;
       // f16 loads feeding Zvfh vfwmacc.vv stay narrow
       u32 L = lg(laneBytes(i->ty)), s = lg(i->size);
@@ -1531,6 +1566,8 @@ struct Sel : ISel {
         b = clipSrc;
       }
       u32 ra = reg(a), rv = reg(b), L = lg(laneBytes(b->ty)), s = lg(i->size);
+      if (isC(i->args[2]))
+        setSlpVl(L, (u32)i->args[2]->imm);
       // narrower elements: RVV 0.7.1 truncates in the store; 1.0 narrows by
       // vnsrl.wi (or vnclipu.wi for unsigned saturation) under half the SEW
       // and LMUL (vsetvli x0, x0 keeps vl)
@@ -1566,9 +1603,36 @@ struct Sel : ISel {
     case ::Op::VSplat: {
       if (splatFolded(i))
         break;
-      u32 rs = reg(a);
-      putI(VSETVLI, T1, ZERO, vtype(lg(laneBytes(t)), (i32)lmul));
+      u32 rs = reg(a), L = lg(laneBytes(t));
+      putI(VSETVLI, T1, ZERO, vtype(L, (i32)lmul));
       putI(isVecFloat(t) ? VFMV_V_F : VMV_V_X, v(i), rs, 0);
+      if (slpSew >= 0) {
+        slpSew = (i32)L;
+        slpVl = 0;
+      }
+      break;
+    }
+    case ::Op::VPack: {
+      bool fl = isVecFloat(t);
+      u32 n = i->args.n, L = lg(laneBytes(t));
+      setSlpVl(L, n);
+      u32 cur = newV(RC_VEC);
+      putI(fl ? VFMV_V_F : VMV_V_X, cur, reg(i->args[n - 1]), 0);
+      for (u32 k = n - 1; k-- > 0;) {
+        u32 dst = k ? newV(RC_VEC) : v(i);
+        putR(fl ? VFSLIDE1UP_VF : VSLIDE1UP_VX, dst, cur, reg(i->args[k]));
+        cur = dst;
+      }
+      break;
+    }
+    case ::Op::VSwap: {
+      bool fl = isVecFloat(t);
+      u32 L = lg(laneBytes(t));
+      setSlpVl(L, 2);
+      u32 ra = reg(a), hi = newV(RC_VEC), s1 = newV(fl ? RC_FP : RC_INT);
+      putI(VSLIDEDOWN_VI, hi, ra, 1);
+      putI(fl ? VFMV_F_S : VMV_X_S, s1, hi, 0);
+      putR(fl ? VFSLIDE1UP_VF : VSLIDE1UP_VX, v(i), ra, s1);
       break;
     }
     default: fatal("internal: no RVV form of vector '%s'", opName(i->op));
@@ -2023,8 +2087,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Call:
-    case ::Op::CallInd: call(i); break;
-    case ::Op::Syscall: syscall(i); break;
+    case ::Op::CallInd:
+      resetSlp();
+      call(i);
+      break;
+    case ::Op::Syscall:
+      resetSlp();
+      syscall(i);
+      break;
     case ::Op::Br: {
       MInst j = mP(P_J);
       j.sym = i->tgt[0]->id;
@@ -2262,6 +2332,8 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
         extra = 1;
       } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {
         extra = 1;
+      } else if (i->op == ::Op::VPack || i->op == ::Op::VSwap) {
+        extra = 1;
       }
       bool overlap = i->op == ::Op::FMA || sel.vmacMul[i->id] || (i->op == ::Op::VLoad && i->imm >= 2) ||
                      (i->op == ::Op::FMul && i->ty == IT_VF32);
@@ -2302,11 +2374,13 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     // cap LMUL where high register-group width hurts non-renamed RVV pipes:
     // narrow strided loads/stores (m2) and 64-bit float loops (m4)
     u32 cap = l;
-    bool wideSeg = false;
+    bool wideSeg = false, hasVLen = false;
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
+        if (i->op == ::Op::VLen)
+          hasVLen = true;
         if ((i->op == ::Op::VLoad || i->op == ::Op::VStore) && i->imm >= 2) {
           u8 vt = i->op == ::Op::VLoad ? i->ty : i->args[1]->ty;
           if (laneBytes(vt) <= 2 && cap > 1)
@@ -2326,6 +2400,8 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
         if (i->ty == IT_VF64 && cap > 2)
           cap = 2;
       }
+    if (!hasVLen)
+      cap = 0;
     if (wideSeg && need <= 15) {
       if (cap > 2)
         cap = 2;

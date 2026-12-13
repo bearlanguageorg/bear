@@ -5,7 +5,9 @@
 // Contiguous rows with a common base are disjoint at exactly the trip
 // count. Moving the second row back one element creates a dependence.
 // ir: :vf32 = fsub
-// ir-not: :vf32 = fmul
+// overlap is unrolled (not loop-vectorized); its 4 non-overlapping 4-wide
+// chunks SLP-vectorize while the dependent tail stays scalar
+// ir-count: 4 :vf32 = fmul
 
 const isize WIDTH = 18;
 

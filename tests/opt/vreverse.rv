@@ -8,7 +8,9 @@
 // ir: :vf64 = vreverse
 // ir: :v8 = vreverse
 // ir: :v16 = vreverse
-// ir-not: :vf32 = fmul
+// overlap is unrolled (not loop-vectorized); two depth-2 4-wide chunks
+// SLP-vectorize after full unrolling
+// ir-count: 4 :vf32 = fmul
 
 const isize WIDTH = 9;
 

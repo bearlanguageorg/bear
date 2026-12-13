@@ -5395,16 +5395,20 @@ struct SLP {
   IRModule& M;
   IRFunc* f;
   Block* B = nullptr;
-  Vec<u32> pos;
+  Vec<u32> pos, seg;
+  Vec<Inst*> segStart;
+  u32 curSeg = 0;
 
   using Addr = ScaledAddr;
 
-  struct Pair {
-    Inst* v0;
-    Inst* v1;
+  struct Bundle {
+    Inst* v[4];
+    u8 w;
+    u8 vecTy;
     Inst* vec;
   };
-  Vec<Pair> pairMap;
+  Vec<Bundle> bundleMap;
+  u8 curScalarTy = IT_F64, curVecTy = IT_VF64, curElemBytes = 8, curW = 2;
 
   enum NKind : u8 { N_REUSE,
                     N_REUSE_SWAP,
@@ -5416,8 +5420,8 @@ struct SLP {
                     N_PACK };
   struct Node {
     NKind k;
-    Inst* v0;
-    Inst* v1;
+    Inst* v[4];
+    u8 w;
     Op op = Op::Const;
     i32 left = -1, right = -1;
     Inst* reused = nullptr;
@@ -5433,12 +5437,23 @@ struct SLP {
 
   void reindex() {
     pos.resize(f->nextId);
-    for (u32 k = 0; k < B->insts.n; k++)
-      pos[B->insts[k]->id] = k;
+    seg.resize(f->nextId);
+    segStart.clear();
+    segStart.push(nullptr);
+    u32 s = 0;
+    for (u32 k = 0; k < B->insts.n; k++) {
+      Inst* m = B->insts[k];
+      pos[m->id] = k;
+      seg[m->id] = s;
+      if (!m->dead && (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm)) {
+        s++;
+        segStart.push(m);
+      }
+    }
   }
 
-  static bool adjacent(const Addr& a, const Addr& b) {
-    return sameObject(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == 8;
+  static bool adjacentAt(const Addr& a, const Addr& b, i64 delta) {
+    return sameObject(a.base, b.base) && a.idx == b.idx && a.sh == b.sh && b.off - a.off == delta;
   }
 
   bool mayAlias(Inst* a, u32 szA, u8 tcA, Inst* b, u32 szB, u8 tcB) const {
@@ -5456,10 +5471,18 @@ struct SLP {
   }
 
   // whether any instruction strictly between lo and hi blocks moving acc across it
-  bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore) const {
+  bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore, Inst* const* skip = nullptr, u32 nskip = 0) const {
     for (u32 k = lo + 1; k < hi; k++) {
       Inst* m = B->insts[k];
       if (m->dead)
+        continue;
+      bool ignored = false;
+      for (u32 s = 0; s < nskip; s++)
+        if (skip[s] == m) {
+          ignored = true;
+          break;
+        }
+      if (ignored)
         continue;
       if (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm || m->vol)
         return true;
@@ -5474,114 +5497,255 @@ struct SLP {
     return false;
   }
 
-  bool canPairLoads(Inst* l0, Inst* l1) const {
-    if (l0 == l1 || l0->op != Op::Load || l1->op != Op::Load || l0->dead || l1->dead || l0->vol || l1->vol ||
-        l0->ty != IT_F64 || l1->ty != IT_F64 || l0->size != 8 || l1->size != 8 || l0->bb != B || l1->bb != B)
+  bool canGroupLoads(Inst* const* ls, u32 w) const {
+    for (u32 k = 0; k < w; k++) {
+      Inst* l = ls[k];
+      if (l->op != Op::Load || l->dead || l->vol || l->ty != curScalarTy || l->size != curElemBytes || l->bb != B ||
+          seg[l->id] != curSeg)
+        return false;
+      for (u32 j = 0; j < k; j++)
+        if (ls[j] == l)
+          return false;
+    }
+    Addr a0 = decomposeScaledAddr(ls[0]->args[0]);
+    for (u32 k = 1; k < w; k++)
+      if (!adjacentAt(a0, decomposeScaledAddr(ls[k]->args[0]), (i64)(k * curElemBytes)))
+        return false;
+    u32 firstPos = pos[ls[0]->id];
+    for (u32 k = 1; k < w; k++)
+      if (pos[ls[k]->id] < firstPos)
+        firstPos = pos[ls[k]->id];
+    if (ls[0]->args[0]->bb == B && pos[ls[0]->args[0]->id] >= firstPos)
       return false;
-    if (!adjacent(decomposeScaledAddr(l0->args[0]), decomposeScaledAddr(l1->args[0])))
-      return false;
-    u32 p0 = pos[l0->id], p1 = pos[l1->id];
-    if (p0 < p1)
-      return !memBlocked(p0, p1, l1, false);
-    if (l0->args[0]->bb == B && pos[l0->args[0]->id] >= p1)
-      return false;
-    return !memBlocked(p1, p0, l0, false);
+    for (u32 k = 0; k < w; k++)
+      if (pos[ls[k]->id] > firstPos && memBlocked(firstPos, pos[ls[k]->id], ls[k], false, ls, w))
+        return false;
+    return true;
   }
 
-  bool canPairStores(Inst* s0, Inst* s1) const {
-    if (s0 == s1 || s0->op != Op::Store || s1->op != Op::Store || s0->dead || s1->dead || s0->vol || s1->vol ||
-        s0->size != 8 || s1->size != 8 || s0->args[1]->ty != IT_F64 || s1->args[1]->ty != IT_F64)
+  bool canGroupStores(Inst* const* ss, u32 w) const {
+    Addr a0 = decomposeScaledAddr(ss[0]->args[0]);
+    for (u32 k = 1; k < w; k++)
+      if (!adjacentAt(a0, decomposeScaledAddr(ss[k]->args[0]), (i64)(k * curElemBytes)))
+        return false;
+    u32 lastPos = pos[ss[0]->id];
+    for (u32 k = 1; k < w; k++)
+      if (pos[ss[k]->id] > lastPos)
+        lastPos = pos[ss[k]->id];
+    if (ss[0]->args[0]->bb == B && pos[ss[0]->args[0]->id] >= lastPos)
       return false;
-    if (!adjacent(decomposeScaledAddr(s0->args[0]), decomposeScaledAddr(s1->args[0])))
-      return false;
-    u32 p0 = pos[s0->id], p1 = pos[s1->id];
-    return !memBlocked(p0 < p1 ? p0 : p1, p0 < p1 ? p1 : p0, p0 < p1 ? s0 : s1, true);
+    for (u32 k = 0; k < w; k++)
+      if (pos[ss[k]->id] < lastPos && memBlocked(pos[ss[k]->id], lastPos, ss[k], true, ss, w))
+        return false;
+    return true;
   }
 
-  Inst* findPair(Inst* v0, Inst* v1) const {
-    for (const Pair& p : pairMap)
-      if (p.v0 == v0 && p.v1 == v1)
+  static bool sameBundle(Inst* const* a, Inst* const* b, u32 w) {
+    for (u32 k = 0; k < w; k++)
+      if (a[k] != b[k])
+        return false;
+    return true;
+  }
+
+  Inst* findBundle(Inst* const* vs, u32 w) const {
+    for (const Bundle& p : bundleMap)
+      if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg && sameBundle(p.v, vs, w))
         return p.vec;
     return nullptr;
   }
 
   bool pairableOp(Op o) const {
-    return o == Op::FAdd || o == Op::FSub || o == Op::FMul || o == Op::FNeg || o == Op::FAbs ||
-           (o == Op::FSqrt && (M.vec.caps[5] & VC_FSQRT));
+    u32 cap = M.vec.caps[curVecTy - IT_V8];
+    if (isVecFloat(curVecTy)) {
+      switch (o) {
+      case Op::FAdd:
+      case Op::FSub: return (cap & VC_FADD) != 0;
+      case Op::FMul: return (cap & VC_FMUL) != 0;
+      case Op::FDiv: return (cap & VC_FDIV) != 0;
+      case Op::FNeg:
+      case Op::FAbs: return (cap & VC_FLOAT) != 0;
+      case Op::FSqrt: return (cap & VC_FSQRT) != 0;
+      case Op::FMin:
+      case Op::FMax: return (cap & VC_FMIN) != 0;
+      default: return false;
+      }
+    }
+    switch (o) {
+    case Op::Add:
+    case Op::Sub: return (cap & VC_ADD) != 0;
+    case Op::And:
+    case Op::Or:
+    case Op::Xor:
+    case Op::Not: return (cap & VC_LOGIC) != 0;
+    case Op::Mul: return (cap & VC_MUL) != 0;
+    case Op::Shl: return (cap & VC_SHL) != 0;
+    case Op::ShrL: return curElemBytes == M.wordBits / 8 && (cap & VC_SHRL) != 0;
+    case Op::ShrA: return curElemBytes == M.wordBits / 8 && (cap & VC_SHRA) != 0;
+    default: return false;
+    }
   }
 
-  i32 build(Inst* v0, Inst* v1, u32 depth, i32& sc, i32& vc) {
-    if (Inst* r = findPair(v0, v1)) {
-      Node n{N_REUSE, v0, v1};
+  static bool isUnaryOp(Op o) {
+    return o == Op::FNeg || o == Op::FAbs || o == Op::FSqrt || o == Op::Not;
+  }
+  static bool isShiftOp(Op o) {
+    return o == Op::Shl || o == Op::ShrL || o == Op::ShrA;
+  }
+  static bool isCommutOp(Op o) {
+    return o == Op::FAdd || o == Op::FMul || o == Op::FMin || o == Op::FMax ||
+           o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor;
+  }
+
+  static Node makeNode(NKind k, Inst* const* vs, u32 w, Op op = Op::Const, i32 l = -1, i32 r = -1) {
+    Node n{};
+    n.k = k;
+    n.w = (u8)w;
+    for (u32 i = 0; i < w; i++)
+      n.v[i] = vs[i];
+    n.op = op;
+    n.left = l;
+    n.right = r;
+    return n;
+  }
+
+  i32 build(Inst* const* vs, u32 w, u32 depth, i32& sc, i32& vc) {
+    if (Inst* r = findBundle(vs, w)) {
+      Node n = makeNode(N_REUSE, vs, w);
       n.reused = r;
       nodes.push(n);
       return (i32)nodes.n - 1;
     }
-    if (Inst* r = findPair(v1, v0)) {
-      Node n{N_REUSE_SWAP, v0, v1};
-      n.reused = r;
-      vc += 1;
-      nodes.push(n);
-      return (i32)nodes.n - 1;
-    }
-    for (u32 k = 0; k < nodes.n; k++)
-      if (nodes[k].v0 == v0 && nodes[k].v1 == v1)
-        return (i32)k;
-    if (v0 == v1) {
-      vc += v0->bb == B ? 1 : 0;
-      nodes.push(Node{N_SPLAT, v0, v1});
-      return (i32)nodes.n - 1;
-    }
-    if (canPairLoads(v0, v1)) {
-      sc += 2;
-      vc += 1;
-      nodes.push(Node{N_LOAD, v0, v1});
-      return (i32)nodes.n - 1;
-    }
-    if (canPairLoads(v1, v0)) {
-      i32 ld = build(v1, v0, depth, sc, vc);
-      Node n{N_LOAD_SWAP, v0, v1};
-      n.left = ld;
-      vc += 1;
-      nodes.push(n);
-      return (i32)nodes.n - 1;
-    }
-    if (depth && v0->bb == B && v1->bb == B) {
-      if (v0->op == v1->op && pairableOp(v0->op)) {
-        if (v0->op == Op::FNeg || v0->op == Op::FAbs || v0->op == Op::FSqrt) {
-          i32 l = build(v0->args[0], v1->args[0], depth - 1, sc, vc);
-          sc += 2;
-          vc += 1;
-          Node n{N_OP, v0, v1, v0->op, l, -1};
-          nodes.push(n);
-          return (i32)nodes.n - 1;
-        }
-        Inst *a0 = v0->args[0], *b0 = v0->args[1];
-        Inst *a1 = v1->args[0], *b1 = v1->args[1];
-        if (v0->op == Op::FAdd || v0->op == Op::FMul) {
-          auto score = [&](Inst* x0, Inst* x1, Inst* y0, Inst* y1) {
-            i32 s = 0;
-            s += (x0 == x1) * 3 + (y0 == y1) * 3;
-            s += (canPairLoads(x0, x1) || canPairLoads(x1, x0)) * 2;
-            s += (canPairLoads(y0, y1) || canPairLoads(y1, y0)) * 2;
-            return s;
-          };
-          if (score(a0, b1, b0, a1) > score(a0, a1, b0, b1))
-            std::swap(a1, b1);
-        }
-        i32 l = build(a0, a1, depth - 1, sc, vc);
-        i32 r = build(b0, b1, depth - 1, sc, vc);
-        sc += 2;
+    if (w == 2) {
+      Inst* sw[2] = {vs[1], vs[0]};
+      if (Inst* r = findBundle(sw, 2)) {
+        Node n = makeNode(N_REUSE_SWAP, vs, 2);
+        n.reused = r;
         vc += 1;
-        Node n{N_OP, v0, v1, v0->op, l, r};
         nodes.push(n);
         return (i32)nodes.n - 1;
       }
+    }
+    for (u32 k = 0; k < nodes.n; k++)
+      if (nodes[k].w == w && sameBundle(nodes[k].v, vs, w))
+        return (i32)k;
+    bool allSame = true;
+    for (u32 k = 1; k < w; k++)
+      allSame &= vs[k] == vs[0];
+    if (allSame) {
+      vc += vs[0]->bb == B ? 1 : 0;
+      nodes.push(makeNode(N_SPLAT, vs, w));
+      return (i32)nodes.n - 1;
+    }
+    if (canGroupLoads(vs, w)) {
+      sc += (i32)w;
+      vc += 1;
+      nodes.push(makeNode(N_LOAD, vs, w));
+      return (i32)nodes.n - 1;
+    }
+    if (w == 2) {
+      Inst* sw[2] = {vs[1], vs[0]};
+      if (canGroupLoads(sw, 2)) {
+        i32 ld = build(sw, 2, depth, sc, vc);
+        Node n = makeNode(N_LOAD_SWAP, vs, 2);
+        n.left = ld;
+        vc += 1;
+        nodes.push(n);
+        return (i32)nodes.n - 1;
+      }
+    }
+    bool allInB = true;
+    for (u32 k = 0; k < w; k++)
+      allInB &= vs[k]->bb == B && seg[vs[k]->id] == curSeg;
+    if (depth && allInB) {
+      Op op = vs[0]->op;
+      bool sameOp = pairableOp(op);
+      for (u32 k = 1; k < w && sameOp; k++)
+        sameOp &= vs[k]->op == op;
+      if (sameOp) {
+        if (isUnaryOp(op)) {
+          Inst* a[4];
+          for (u32 k = 0; k < w; k++)
+            a[k] = vs[k]->args[0];
+          i32 l = build(a, w, depth - 1, sc, vc);
+          sc += (i32)w;
+          vc += 1;
+          nodes.push(makeNode(N_OP, vs, w, op, l, -1));
+          return (i32)nodes.n - 1;
+        }
+        if (isShiftOp(op)) {
+          Inst* sh = vs[0]->args[1];
+          bool ok = !(op == Op::Shl && curElemBytes == 4 && M.wordBits == 64 && (!isC(sh) || (u64)sh->imm >= 32));
+          for (u32 k = 1; k < w && ok; k++) {
+            Inst* sk = vs[k]->args[1];
+            ok &= sk == sh || (isC(sk) && isC(sh) && sk->imm == sh->imm);
+          }
+          if (ok) {
+            Inst* a[4];
+            for (u32 k = 0; k < w; k++)
+              a[k] = vs[k]->args[0];
+            i32 l = build(a, w, depth - 1, sc, vc);
+            sc += (i32)w;
+            vc += 1;
+            Node n = makeNode(N_OP, vs, w, op, l, -1);
+            n.negSrc = sh;
+            nodes.push(n);
+            return (i32)nodes.n - 1;
+          }
+        } else {
+          Inst *a[4], *b[4];
+          for (u32 k = 0; k < w; k++) {
+            a[k] = vs[k]->args[0];
+            b[k] = vs[k]->args[1];
+          }
+          if (isCommutOp(op)) {
+            if (w == 2) {
+              auto pairLd = [&](Inst* x0, Inst* x1) {
+                Inst* p[2] = {x0, x1};
+                Inst* q[2] = {x1, x0};
+                return canGroupLoads(p, 2) || canGroupLoads(q, 2);
+              };
+              auto score = [&](Inst* x0, Inst* x1, Inst* y0, Inst* y1) {
+                i32 s = 0;
+                s += (x0 == x1) * 3 + (y0 == y1) * 3;
+                s += pairLd(x0, x1) * 2 + pairLd(y0, y1) * 2;
+                return s;
+              };
+              if (score(a[0], b[1], b[0], a[1]) > score(a[0], a[1], b[0], b[1]))
+                std::swap(a[1], b[1]);
+            } else {
+              Addr la0 = a[0]->op == Op::Load ? decomposeScaledAddr(a[0]->args[0]) : Addr{};
+              Addr lb0 = b[0]->op == Op::Load ? decomposeScaledAddr(b[0]->args[0]) : Addr{};
+              auto laneScore = [&](Inst* x, Inst* ref, const Addr& refA, u32 k) {
+                i32 s = 0;
+                if (x == ref)
+                  s += 3;
+                if (x->op == Op::Load && ref->op == Op::Load &&
+                    adjacentAt(refA, decomposeScaledAddr(x->args[0]), (i64)(k * curElemBytes)))
+                  s += 4;
+                if (x->op == ref->op && x->bb == B)
+                  s += 1;
+                return s;
+              };
+              for (u32 k = 1; k < w; k++)
+                if (laneScore(b[k], a[0], la0, k) + laneScore(a[k], b[0], lb0, k) >
+                    laneScore(a[k], a[0], la0, k) + laneScore(b[k], b[0], lb0, k))
+                  std::swap(a[k], b[k]);
+            }
+          }
+          i32 l = build(a, w, depth - 1, sc, vc);
+          i32 r = build(b, w, depth - 1, sc, vc);
+          sc += (i32)w;
+          vc += 1;
+          nodes.push(makeNode(N_OP, vs, w, op, l, r));
+          return (i32)nodes.n - 1;
+        }
+      }
       // opposite-sign FAdd/FSub over FMul with a shared factor (complex multiply)
-      if ((v0->op == Op::FSub && v1->op == Op::FAdd) || (v0->op == Op::FAdd && v1->op == Op::FSub)) {
-        bool sub0 = v0->op == Op::FSub;
-        Inst *a0 = v0->args[0], *b0 = v0->args[1];
-        Inst *a1 = v1->args[0], *b1 = v1->args[1];
+      if (w == 2 && curVecTy == IT_VF64 &&
+          ((vs[0]->op == Op::FSub && vs[1]->op == Op::FAdd) || (vs[0]->op == Op::FAdd && vs[1]->op == Op::FSub))) {
+        bool sub0 = vs[0]->op == Op::FSub;
+        Inst *a0 = vs[0]->args[0], *b0 = vs[0]->args[1];
+        Inst *a1 = vs[1]->args[0], *b1 = vs[1]->args[1];
         // try both commutations of the FAdd lane
         for (u32 flip = 0; flip < 2; flip++) {
           if (flip) {
@@ -5600,11 +5764,13 @@ struct SLP {
                   z1 = b1->args[1 - j];
                 }
             if (c) {
-              i32 l = build(a0, a1, depth - 1, sc, vc);
-              i32 r = build(z0, z1, depth - 1, sc, vc);
+              Inst* la[2] = {a0, a1};
+              Inst* ra[2] = {z0, z1};
+              i32 l = build(la, 2, depth - 1, sc, vc);
+              i32 r = build(ra, 2, depth - 1, sc, vc);
               sc += 4;
               vc += 2 + (c->bb == B ? 2 : 0);
-              Node n{N_ADDSUB, v0, v1, Op::FAdd, l, r};
+              Node n = makeNode(N_ADDSUB, vs, 2, Op::FAdd, l, r);
               n.negSrc = c;
               n.sub0 = sub0;
               nodes.push(n);
@@ -5614,8 +5780,11 @@ struct SLP {
         }
       }
     }
-    vc += (v0->bb == B || v1->bb == B) ? 1 : 0;
-    nodes.push(Node{N_PACK, v0, v1});
+    bool anyInB = false;
+    for (u32 k = 0; k < w; k++)
+      anyInB |= vs[k]->bb == B;
+    vc += w == 4 ? (anyInB ? 6 : 2) : (anyInB ? 1 : 0);
+    nodes.push(makeNode(N_PACK, vs, w));
     return (i32)nodes.n - 1;
   }
 
@@ -5662,43 +5831,67 @@ struct SLP {
     return indexOf(a) >= indexOf(b) ? a : b;
   }
 
+  Inst* latestN(Inst* const* xs, u32 n) const {
+    Inst* best = nullptr;
+    for (u32 k = 0; k < n; k++)
+      best = latest(best, xs[k]);
+    return best;
+  }
+
+  Inst* afterInSeg(Inst* x) const {
+    if (x && x->bb == B && x->id < seg.n && seg[x->id] == curSeg)
+      return x;
+    return segStart[curSeg];
+  }
+
   Inst* emit(i32 idx) {
     Node& n = nodes[(u32)idx];
     if (n.emitted)
       return n.emitted;
-    Loc loc = n.v0->loc;
+    Loc loc = n.v[0]->loc;
     Inst* res = nullptr;
     switch (n.k) {
     case N_REUSE: res = n.reused; break;
     case N_REUSE_SWAP:
-      res = newInst(Op::VSwap, IT_VF64, loc, n.reused);
+      res = newInst(Op::VSwap, curVecTy, loc, n.reused);
       insertAfter(n.reused, res);
       break;
     case N_SPLAT:
-      res = newInst(Op::VSplat, IT_VF64, loc, n.v0);
-      insertAfter(n.v0->bb == B ? n.v0 : nullptr, res);
+      res = newInst(Op::VSplat, curVecTy, loc, n.v[0]);
+      insertAfter(afterInSeg(n.v[0]), res);
       break;
     case N_LOAD: {
-      Inst* first = indexOf(n.v0) < indexOf(n.v1) ? n.v0 : n.v1;
-      Inst* c2 = newInst(Op::Const, IT_W, loc);
-      c2->imm = 2;
-      res = newInst(Op::VLoad, IT_VF64, loc, n.v0->args[0], c2);
-      res->size = 8;
-      res->tc = n.v0->tc == n.v1->tc ? n.v0->tc : (u8)TC_ANY;
-      insertBefore(first, c2);
+      Inst* first = n.v[0];
+      u32 fp = indexOf(first);
+      u8 tc = n.v[0]->tc;
+      for (u32 k = 1; k < n.w; k++) {
+        u32 p = indexOf(n.v[k]);
+        if (p < fp) {
+          fp = p;
+          first = n.v[k];
+        }
+        if (n.v[k]->tc != tc)
+          tc = TC_ANY;
+      }
+      Inst* cw = newInst(Op::Const, IT_W, loc);
+      cw->imm = n.w;
+      res = newInst(Op::VLoad, curVecTy, loc, n.v[0]->args[0], cw);
+      res->size = curElemBytes;
+      res->tc = tc;
+      insertBefore(first, cw);
       insertBefore(first, res);
       break;
     }
     case N_LOAD_SWAP: {
       Inst* ld = emit(n.left);
-      res = newInst(Op::VSwap, IT_VF64, loc, ld);
+      res = newInst(Op::VSwap, curVecTy, loc, ld);
       insertAfter(ld, res);
       break;
     }
     case N_OP: {
       Inst* l = emit(n.left);
-      Inst* r = n.right >= 0 ? emit(n.right) : nullptr;
-      res = newInst(n.op, IT_VF64, loc, l, r);
+      Inst* r = isShiftOp(n.op) ? n.negSrc : (n.right >= 0 ? emit(n.right) : nullptr);
+      res = newInst(n.op, curVecTy, loc, l, r);
       insertAfter(latest(l, r), res);
       break;
     }
@@ -5706,7 +5899,7 @@ struct SLP {
       Inst* l = emit(n.left);
       Inst* r = emit(n.right);
       Inst* negC = newInst(Op::FNeg, IT_F64, loc, n.negSrc);
-      insertAfter(n.negSrc->bb == B ? n.negSrc : nullptr, negC);
+      insertAfter(afterInSeg(n.negSrc), negC);
       Inst* vc = newInst(Op::VPack, IT_VF64, loc, n.sub0 ? negC : n.negSrc, n.sub0 ? n.negSrc : negC);
       insertAfter(negC, vc);
       Inst* prod = newInst(Op::FMul, IT_VF64, loc, vc, r);
@@ -5715,14 +5908,27 @@ struct SLP {
       insertAfter(latest(l, prod), res);
       break;
     }
-    case N_PACK:
-      res = newInst(Op::VPack, IT_VF64, loc, n.v0, n.v1);
-      insertAfter(latest(n.v0, n.v1), res);
+    case N_PACK: {
+      res = newInst(Op::VPack, curVecTy, loc);
+      for (u32 k = 0; k < n.w; k++)
+        addArg(res, n.v[k]);
+      insertAfter(afterInSeg(latestN(n.v, n.w)), res);
       break;
     }
+    }
+    if (res->id >= seg.n)
+      seg.resize(f->nextId);
+    seg[res->id] = curSeg;
     nodes[(u32)idx].emitted = res;
-    if (!findPair(n.v0, n.v1))
-      pairMap.push(Pair{n.v0, n.v1, res});
+    if (!findBundle(n.v, n.w)) {
+      Bundle b{};
+      for (u32 k = 0; k < n.w; k++)
+        b.v[k] = n.v[k];
+      b.w = n.w;
+      b.vecTy = curVecTy;
+      b.vec = res;
+      bundleMap.push(b);
+    }
     return res;
   }
 
@@ -5871,64 +6077,103 @@ struct SLP {
     return any;
   }
 
-  bool runBlock(Block* b) {
+  bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
     Vec<Inst*> stores;
     for (Inst* a : b->insts)
-      if (!a->dead && a->op == Op::Store && !a->vol && a->size == 8 && a->args[1]->ty == IT_F64)
+      if (!a->dead && a->op == Op::Store && !a->vol && a->size == elemBytes && a->args[1]->ty == scalarTy)
         stores.push(a);
-    if (stores.n < 2)
+    if (stores.n < w)
       return false;
     B = b;
-    pairMap.clear();
+    curScalarTy = scalarTy;
+    curVecTy = vecTy;
+    curElemBytes = elemBytes;
+    curW = w;
     bool any = false;
     for (;;) {
       reindex();
       bool progress = false;
       for (u32 i = 0; i < stores.n && !progress; i++) {
-        Inst* a = stores[i];
-        if (a->dead)
+        Inst* s0 = stores[i];
+        if (s0->dead)
           continue;
-        for (u32 j = i + 1; j < stores.n; j++) {
+        Addr a0 = decomposeScaledAddr(s0->args[0]);
+        Inst* grp[4] = {s0, nullptr, nullptr, nullptr};
+        for (u32 j = 0; j < stores.n; j++) {
           Inst* c = stores[j];
-          if (c->dead)
+          if (c->dead || c == s0)
             continue;
-          Inst *s0 = nullptr, *s1 = nullptr;
-          if (canPairStores(a, c)) {
-            s0 = a;
-            s1 = c;
-          } else if (canPairStores(c, a)) {
-            s0 = c;
-            s1 = a;
+          Addr ac = decomposeScaledAddr(c->args[0]);
+          if (!sameObject(a0.base, ac.base) || ac.idx != a0.idx || ac.sh != a0.sh)
+            continue;
+          i64 d = ac.off - a0.off;
+          if (d > 0 && d < (i64)(w * elemBytes) && d % elemBytes == 0) {
+            u32 lane = (u32)(d / elemBytes);
+            if (!grp[lane])
+              grp[lane] = c;
           }
-          if (!s0)
-            continue;
-          nodes.clear();
-          i32 sc = 2, vc = 1;  // 2 scalar stores -> 1 vector store
-          i32 root = build(s0->args[1], s1->args[1], 12, sc, vc);
-          if (vc >= sc)
-            continue;
-          Inst* v = emit(root);
-          Inst* last = indexOf(s0) > indexOf(s1) ? s0 : s1;
-          Inst* c2 = newInst(Op::Const, IT_W, s0->loc);
-          c2->imm = 2;
-          Inst* vst = newInst(Op::VStore, IT_VOID, s0->loc, s0->args[0], v, c2);
-          vst->size = 8;
-          vst->tc = s0->tc == s1->tc ? s0->tc : (u8)TC_ANY;
-          insertBefore(last, c2);
-          insertBefore(last, vst);
-          for (Inst* s : {s0, s1}) {
-            for (Inst* arg : s->args)
-              removeUser(arg, s);
-            s->args.clear();
-            s->dead = true;
-          }
-          any = progress = true;
-          break;
         }
+        bool full = true;
+        for (u32 k = 1; k < w; k++)
+          full &= grp[k] != nullptr;
+        if (!full || !canGroupStores(grp, w))
+          continue;
+        curSeg = seg[grp[0]->id];
+        Inst* vals[4];
+        for (u32 k = 0; k < w; k++)
+          vals[k] = grp[k]->args[1];
+        nodes.clear();
+        i32 sc = (i32)w, vc = 1;  // w scalar stores -> 1 vector store
+        i32 root = build(vals, w, 12, sc, vc);
+        if (vc >= sc)
+          continue;
+        Inst* v = emit(root);
+        Inst* last = grp[0];
+        u32 lp = indexOf(last);
+        u8 tc = grp[0]->tc;
+        for (u32 k = 1; k < w; k++) {
+          u32 p = indexOf(grp[k]);
+          if (p > lp) {
+            lp = p;
+            last = grp[k];
+          }
+          if (grp[k]->tc != tc)
+            tc = TC_ANY;
+        }
+        Inst* cw = newInst(Op::Const, IT_W, grp[0]->loc);
+        cw->imm = w;
+        Inst* vst = newInst(Op::VStore, IT_VOID, grp[0]->loc, grp[0]->args[0], v, cw);
+        vst->size = elemBytes;
+        vst->tc = tc;
+        insertBefore(last, cw);
+        insertBefore(last, vst);
+        for (u32 k = 0; k < w; k++) {
+          for (Inst* arg : grp[k]->args)
+            removeUser(arg, grp[k]);
+          grp[k]->args.clear();
+          grp[k]->dead = true;
+        }
+        any = progress = true;
       }
       if (!progress)
         break;
     }
+    return any;
+  }
+
+  bool runBlock(Block* b) {
+    if (M.vec.bytes && M.vec.bytes < 16)
+      return false;
+    bundleMap.clear();
+    bool any = false;
+    if ((M.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) == (VC_FADD | VC_FMUL))
+      any |= runConfig(b, IT_F64, IT_VF64, 8, 2);
+    if ((M.vec.caps[IT_VF32 - IT_V8] & (VC_FADD | VC_FMUL)) == (VC_FADD | VC_FMUL))
+      any |= runConfig(b, IT_F32, IT_VF32, 4, 4);
+    if (M.vec.caps[IT_V32 - IT_V8] & VC_ADD)
+      any |= runConfig(b, IT_W, IT_V32, 4, 4);
+    if (M.wordBits == 64 && (M.vec.caps[IT_V64 - IT_V8] & VC_ADD))
+      any |= runConfig(b, IT_W, IT_V64, 8, 2);
     return any;
   }
 };
@@ -5940,7 +6185,7 @@ bool slpVectorize(IRModule& m, IRFunc* f) {
     return false;
   SLP slp(m, f);
   bool any = slp.convertSlots();
-  if (!m.vec.slp || (m.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) != (VC_FADD | VC_FMUL))
+  if (!m.vec.slp)
     return any;
   for (Block* b : f->blocks)
     any |= slp.runBlock(b);

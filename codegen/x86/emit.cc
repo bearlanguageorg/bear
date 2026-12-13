@@ -263,8 +263,13 @@ static const char* names[] = {
     "fdiv.m",
     "fmin.m",
     "fmax.m",
+    "cmovcc.m",
     "cmp.m",
     "ucomi.m",
+    "fsqrt.m",
+    "cvtsi2f.m",
+    "cvtf2f.m",
+    "cvttf2si.m",
     "cmp.mr",
     "cmp.mi",
     "add.mr",
@@ -939,6 +944,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FMAXM: mem(OC_FADD, true, false, 2, m.aux & 1 ? 8 : 4); break;
   case FMULM: mem(OC_FMUL, true, false, 2, m.aux & 1 ? 8 : 4); break;
   case FDIVM: mem(OC_FDIV, true, false, 2, m.aux & 1 ? 8 : 4); break;
+  case CMOVCCM:
+    mem(OC_ALU, true, false, 2, m.aux & 1 || m32 ? 4 : 8);
+    s.uses.push(FLAGS);
+    break;
   case CMPM:
     mem(OC_ALU, true, false, 1, w32 ? 4 : 8);
     s.defs.push(FLAGS);
@@ -947,6 +956,10 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
     mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4);
     s.defs.push(FLAGS);
     break;
+  case FSQRTM: mem(OC_FDIV, true, false, 1, m.aux & 1 ? 8 : 4); break;
+  case CVTSI2FM: mem(OC_FADD, true, false, 1, m.aux & 2 || m32 ? 4 : 8); break;
+  case CVTF2FM:
+  case CVTTF2SIM: mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4); break;
   case CMPMR:
   case CMPMI:
     mem(OC_ALU, true, false, 0, m.msize);
@@ -1512,7 +1525,7 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
           continue;
         u8 a = flagsRW(u);
         if (a & 1) {
-          if (u.op != JCC && u.op != CMOVCC && u.op != SETCC) {
+          if (u.op != JCC && u.op != CMOVCC && u.op != CMOVCCM && u.op != SETCC) {
             ok = false;
             break;
           }
@@ -1781,7 +1794,7 @@ void X86::finalize(MFunc& f) {
     auto needsZero = [&](const MInst& m) {
       if (m.flags & MF_DBG)
         return false;
-      if (m.op == CVTSI2F)
+      if (m.op == CVTSI2F || m.op == CVTSI2FM || m.op == CVTF2FM || m.op == FSQRTM)
         return m.r[0] >= XMM0 && m.r[0] <= XMM15;
       if (!vexAll && (m.op == CVTF2F || m.op == FSQRT || m.op == ROUNDS))
         return m.r[0] != m.r[1] && m.r[0] >= XMM0 && m.r[0] <= XMM15;
@@ -2442,14 +2455,14 @@ struct X64Emitter : Emitter {
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
            (m.op >= BLENDVPS && m.op <= PBLENDVB)) &&
           !(m.aux & (X_VEX | X_EVEX))) ||
-         m.op == CMOVCC || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
+         m.op == CMOVCC || m.op == CMOVCCM || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");
     // memory operands: the base after the registers, none for RIP relative
     // globals; as the stores: base and value
-    u32 mb = data ? 0 : m.r[m.op <= FMAXM ? 2 : m.op <= UCOMIM ? 1
-                                                               : 0],
+    u32 mb = data ? 0 : m.r[m.op <= CMOVCCM ? 2 : m.op <= CVTTF2SIM ? 1
+                                                                    : 0],
         mv = m.r[data ? 0 : 1];
     if (m32 && enc32(m, r0, r1, mb, mv, st, here))
       return;
@@ -2474,8 +2487,13 @@ struct X64Emitter : Emitter {
       sx(m, sse(m), op[m.op - FADDM], r0, r1, mb, false, true, m.imm);
       break;
     }
+    case CMOVCCM: rm(0, !(m.aux & 1), {0x0F, (u8)(0x40 + (m.aux >> 1))}, r0, mb, m.imm); break;
     case CMPM: rm(0, !m.aux, {0x3B}, r0, mb, m.imm); break;
     case UCOMIM: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, mb, false, true, m.imm); break;
+    case FSQRTM: sx(m, sse(m), 0x51, r0, r0, mb, false, true, m.imm); break;
+    case CVTSI2FM: sx(m, sse(m), 0x2A, r0, r0, mb, !(m.aux & 2), true, m.imm); break;
+    case CVTF2FM: sx(m, sse(m), 0x5A, r0, r0, mb, false, true, m.imm); break;
+    case CVTTF2SIM: sx(m, sse(m), 0x2C, r0, 0, mb, true, true, m.imm); break;
     // 8-bit forms one below, 16-bit ones after 66
     case CMPMR:
     case ADDMR:
@@ -2769,7 +2787,12 @@ struct X64Emitter : Emitter {
     case CVTSI2F: sx(m, sse(m), 0x2A, r0, r0, r1, !(m.aux & 2)); break;
     case CVTTF2SI: sx(m, sse(m), 0x2C, r0, 0, r1, true); break;
     case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;  // prefix of the source
-    case MOVQ_FX: sx(m, 0x66, 0x6E, r0, 0, r1, true); break;
+    case MOVQ_FX:
+      if (m.aux & X_EVEX)
+        vx(m, 0x66, 1, 0x6E, r0, 0, r1, false);
+      else
+        sx(m, 0x66, 0x6E, r0, 0, r1, true);
+      break;
     case MOVQ_XF:
       if (m.aux & X_EVEX)
         vx(m, 0x66, 1, 0x7E, r1, 0, r0, false);

@@ -1855,8 +1855,39 @@ struct Sel : ISel {
     }
     case ::Op::VPack: {
       bool firstHi = be || (!isa3() && !swapLE);
-      u32 ra = reg(a), rb = reg(b);
-      putR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra);
+      auto laneReg = [&](Inst* x) {
+        u32 r = reg(x);
+        if (t == IT_VF64)
+          return r;
+        u32 tv = newV(RC_VEC);
+        if (t == IT_VF32) {
+          putI(XSCVDPSPN, tv, r, 0);
+        } else if (t == IT_V64) {
+          putI(MTVSRD, tv, r, 0);
+        } else {
+          u32 s = newV(RC_VEC);
+          putI(MTVSRWZ, s, r, 0);
+          putI(VSPLTW, tv, s, 1);
+        }
+        return tv;
+      };
+      if (i->args.n == 4) {
+        u32 r0 = laneReg(i->args[0]), r1 = laneReg(i->args[1]);
+        u32 r2 = laneReg(i->args[2]), r3 = laneReg(i->args[3]);
+        u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+        if (firstHi) {
+          putR(VMRGHW, lo, r0, r1);
+          putR(VMRGHW, hi, r2, r3);
+          putR(XXPERMDI, v(i), lo, hi);
+        } else {
+          putR(VMRGHW, lo, r1, r0);
+          putR(VMRGHW, hi, r3, r2);
+          putR(XXPERMDI, v(i), hi, lo);
+        }
+      } else {
+        u32 ra = laneReg(a), rb = laneReg(b);
+        putR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra);
+      }
       break;
     }
     case ::Op::VSwap: {

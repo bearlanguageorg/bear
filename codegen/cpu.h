@@ -68,6 +68,9 @@ struct CpuModel {
   bool incDec = false, leaAgu = false;
   // Bytes transferred per cycle for wide memory operations (0: fixed cost).
   u8 loadBytes = 0, storeBytes = 0;
+  // x86: 256-bit AVX1 FP splits into two 128-bit uops (AMD Family 15h/16h);
+  // keep FP vectors at 128-bit VEX
+  bool narrowAvx = false;
   // the cost of class c; classes the model's CPU lacks take the ALU's
   // (immediate products the multiply's, extending loads the load's, x87 stores
   // the store's)

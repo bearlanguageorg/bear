@@ -1102,7 +1102,7 @@ static const CpuModel models[] = {
     {"atom", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,ssse3,movbe,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"atom", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "ssse3,movbe,prefetch", false, 2, 2, true, atom, 16, 15, 16, false, false, 16, 0, 0, 0, 512, false, 0, false, 0, 0, 0, 0, false, true},
     {"bulldozer", "i386 i386-krnl i386-windows", "cmov,sse2,sse3,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
-    {"bulldozer", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0},
+    {"bulldozer", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx,f16c,lzcnt,prefetch", true, 4, 0, true, bd, 32, 31, 0, false, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, false, 0, 0, true},
     {"x86-64-v2", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "sse4.2", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v3", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx2,f16c,bmi,bmi2,lzcnt,movbe,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},
     {"x86-64-v4", "x86-64 x86-64-macos x86-64-krnl x86-64-windows", "avx512,bmi,bmi2,lzcnt,movbe,pclmul", true, 4, 0, true, x64g, 0, 0, 0, false, false, 0},

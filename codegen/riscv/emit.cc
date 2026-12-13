@@ -285,6 +285,9 @@ const OpInfo info[] = {
     {"vfredosum.vs", F_V, 0x57, 1, 0x03},
     {"vfmv.s.f", F_VU, 0x57, 5, 0x10},
     {"vfmv.f.s", F_VM, 0x57, 1, 0x10, 0},
+    {"vslide1up.vx", F_V, 0x57, 6, 0x0E},
+    {"vfslide1up.vf", F_V, 0x57, 5, 0x0E},
+    {"vslidedown.vi", F_V, 0x57, 3, 0x0F},
     {"vlse8.v", F_VLS, 0x07, 0, 0},
     {"vlse16.v", F_VLS, 0x07, 5, 0},
     {"vlse32.v", F_VLS, 0x07, 6, 0},
@@ -429,6 +432,7 @@ bool RISCV::enableExt(std::string_view name) {
     features |= FT_VEC;
     vec.partial = true;
     vec.ff = true;
+    vec.slp = !(ext & EXT_XTHEADVECTOR);
     vec.regs = 31;
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
@@ -745,6 +749,7 @@ void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   case VMFLE_VF:
   case VMFGT_VF:
   case VMFGE_VF:
+  case VFSLIDE1UP_VF:
   case VFMV_F_S: s.cls = OC_VFP; break;
   case VMERGE_VIM:
     s.cls = OC_VALU;

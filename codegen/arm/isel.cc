@@ -2178,7 +2178,26 @@ struct Sel : ISel {
       put(vu(fl ? (sve ? ZDUPE : VDUPE) : (sve ? ZDUPR : VDUPR), v(i), sve && !fl ? regN(a) : reg(a), fl ? fsz : dsz));
       break;
     }
-    case ::Op::VPack: put(vm(VZIP1, v(i), reg(a), reg(b), sz)); break;
+    case ::Op::VPack: {
+      auto laneReg = [&](Inst* x) {
+        if (fl)
+          return reg(x);
+        u32 tv = newV(RC_VEC);
+        putI(FMOV_FX, tv, reg(x), sz == 3 ? 1 : 0);
+        return tv;
+      };
+      if (i->args.n == 4) {
+        u32 r0 = laneReg(i->args[0]), r1 = laneReg(i->args[1]);
+        u32 r2 = laneReg(i->args[2]), r3 = laneReg(i->args[3]);
+        u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+        put(vm(VZIP1, lo, r0, r1, 2));
+        put(vm(VZIP1, hi, r2, r3, 2));
+        put(vm(VZIP1, v(i), lo, hi, 3));
+      } else {
+        put(vm(VZIP1, v(i), laneReg(a), laneReg(b), 3));
+      }
+      break;
+    }
     case ::Op::VExtract: putI(VUMOV, v(i), reg(a), (2 * i->imm + 1) * i->size); break;
     case ::Op::VReverse:
     case ::Op::VSwap: {

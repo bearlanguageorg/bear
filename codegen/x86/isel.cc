@@ -287,6 +287,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FSqrt: {
+      if (memLoad(a)) {
+        MInst m = mLd(FSQRTM, v(i), 0, 0);
+        m.aux = p;
+        memAt(m, a, 1);
+        put(m);
+        break;
+      }
       u32 ra = reg(a);
       put(sse1(FSQRT, v(i), ra, p));
       break;
@@ -366,6 +373,13 @@ struct Sel : ISel {
     case ::Op::IToF: {
       u32 q = fprec(i->ty);
       if (i->sign) {
+        if (memLoad(a)) {
+          MInst m = mLd(CVTSI2FM, v(i), 0, 0);
+          m.aux = q | (!m32 && a->size == 4 ? 2u : 0u);
+          memAt(m, a, 1);
+          put(m);
+          break;
+        }
         if (!m32 && a->op == ::Op::SExt && a->imm == 32 && inReg(a->args[0])) {
           put(sse1(CVTSI2F, v(i), reg(a->args[0]), q | 2));
           break;
@@ -397,6 +411,13 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FToI: {
+      if (i->sign && memLoad(a)) {
+        MInst m = mLd(CVTTF2SIM, v(i), 0, 0);
+        m.aux = p;
+        memAt(m, a, 1);
+        put(m);
+        break;
+      }
       u32 s = reg(a);
       if (i->sign) {
         put(sse1(CVTTF2SI, v(i), s, p));
@@ -419,6 +440,13 @@ struct Sel : ISel {
     }
     // f16 through f32 (F16C); f64 to f16 is the soft __truncdfhf2's (no double rounding)
     case ::Op::FConv: {
+      if (memLoad(a)) {
+        MInst m = mLd(CVTF2FM, v(i), 0, 0);
+        m.aux = p;
+        memAt(m, a, 1);
+        put(m);
+        break;
+      }
       u32 s = reg(a);
       if (a->ty == IT_F16) {
         u32 t = i->ty == IT_F32 ? v(i) : newV(RC_FP);
@@ -827,7 +855,7 @@ struct Sel : ISel {
     return true;
   }
   bool hasMemOps() override { return true; }
-  bool rmwFlags() override { return true; }
+  bool rmwFlags() override { return M.size; }
   bool memSource(Inst* u, Inst* l) override {
     Inst *a = u->args[0], *b = u->args.n > 1 ? u->args[1] : nullptr;
     if (l->op == ::Op::VLoad) {
@@ -902,6 +930,9 @@ struct Sel : ISel {
       case ::Op::FMax: return b == l;
       case ::Op::FLt:
       case ::Op::FLe: return a == l;  // ucomis b, a
+      case ::Op::FSqrt: return u->ty == l->ty;
+      case ::Op::FConv: return (u->ty == IT_F32 || u->ty == IT_F64) && u->ty != l->ty && sseF(u->ty);
+      case ::Op::FToI: return u->sign && !(m32 && u->imm);
       case ::Op::FMA: {
         if (!(M.features & FT_FMA) || u->ty != l->ty)
           return false;
@@ -944,13 +975,15 @@ struct Sel : ISel {
     if (l->ty != IT_W || (l->size != 8 && l->size != 4) || l->size > W)
       return false;
     if (u->op == ::Op::CallInd) {
-      if (m32 || l->size != W || a != l)
+      if (!M.size || m32 || l->size != W || a != l)
         return false;
       for (u32 k = 1; k < u->args.n; k++)
         if (u->args[k] == l)
           return false;
       return true;
     }
+    if (u->op == ::Op::IToF)
+      return u->sign && u->args.n == 1 && sseF(u->ty) && (l->size == W || (l->size == 4 && l->sign));
     if (isCmp(u->op))
       return l->size == W || u->imm == 32;
     if (l->size == 4 && W == 8 && !low32(u))
@@ -975,6 +1008,9 @@ struct Sel : ISel {
     case ::Op::Mul:
     case ::Op::Or:
     case ::Op::Xor: return !cImm(x);
+    case ::Op::Select:
+      return !isFloatTy(u->ty) && (b == l) != (u->args[2] == l) && a != l &&
+             !(a->op == ::Op::FEq || a->op == ::Op::FNe);
     default: return false;
     }
   }
@@ -1963,6 +1999,9 @@ struct Sel : ISel {
     case ADCI:
     case SBBI:
     case SBBR:
+    case CMOVCCM:
+      m.aux |= 1;
+      return true;
     case CMOVCC:
     case IMUL3:
     case NEG:
@@ -1999,7 +2038,7 @@ struct Sel : ISel {
   u32 lane = 0;  // log2 lane bytes of the vector instruction being selected
   bool vfl = false;
   bool avx() const { return unit & EXT_AVX2; }
-  bool avx1() const { return (unit & EXT_AVX) && !(unit & EXT_AVX2); }
+  bool avx1() const { return M.vec.fpBytes == 32; }
   bool vex() const { return unit & (EXT_AVX | EXT_AVX2); }
   bool v256() const { return avx() || (avx1() && vfl); }
   bool ssse3() const { return unit & EXT_SSSE3; }
@@ -2024,7 +2063,7 @@ struct Sel : ISel {
   // with emms where X86::placeEmms puts it
   bool vecUsed = false;
   void endVec() {
-    if (vecUsed && (vex() || evex()))
+    if (vecUsed && (avx() || evex() || avx1()))
       put(mP(VZEROUPPER));
   }
   void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
@@ -3454,9 +3493,29 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::VPack:
-      vshuf2(PUNPCKLQDQ, v(i), reg(a), reg(b), 0, x128() | (evex() ? (u32)X_W : 0u));
+    case ::Op::VPack: {
+      auto laneReg = [&](Inst* x) {
+        if (fl)
+          return reg(x);
+        u32 t = newV(RC_VEC);
+        MInst mv = mRR(MOVQ_FX, t, reg(x));
+        if (evex())
+          mv.aux = X_EVEX | X_W | X_V128;
+        put(mv);
+        return t;
+      };
+      if (i->args.n == 4) {
+        u32 r0 = laneReg(i->args[0]), r1 = laneReg(i->args[1]);
+        u32 r2 = laneReg(i->args[2]), r3 = laneReg(i->args[3]);
+        u32 lo = vshuf2(PUNPCKLDQ, newV(RC_VEC), r0, r1, 0, x128());
+        u32 hi = vshuf2(PUNPCKLDQ, newV(RC_VEC), r2, r3, 0, x128());
+        vshuf2(PUNPCKLQDQ, v(i), lo, hi, 0, x128() | (evex() ? (u32)X_W : 0u));
+      } else {
+        u32 ra = laneReg(a), rb = laneReg(b);
+        vshuf2(PUNPCKLQDQ, v(i), ra, rb, 0, x128() | (evex() ? (u32)X_W : 0u));
+      }
       break;
+    }
     case ::Op::VExtract: {
       MInst m = mRRi(PEXTRW, v(i), reg(a), i->imm);
       m.aux = x128();
@@ -4315,6 +4374,33 @@ struct Sel : ISel {
           put(mRR(P_FMV, v(i), t1));
           put(m2(POR, v(i), t2));
         }
+        break;
+      }
+      if (memLoad(b) || memLoad(i->args[2])) {
+        bool loadY = memLoad(i->args[2]);
+        Inst *ld = loadY ? i->args[2] : b, *other = loadY ? b : i->args[2];
+        u32 ro = reg(other);
+        MInst cm = m2(CMOVCCM, v(i), 0);
+        memAt(cm, ld, 2);
+        u8 cc = CNE;
+        if (folded[a->id] && isFCmp(a->op)) {
+          cc = x87Cmp(a) ? xfcmp(a) : fcmp(a);
+        } else if (!flagsHold(a, cc)) {
+          if (folded[a->id]) {
+            cc = cmp(a, true);
+          } else {
+            MInst m = mP(TEST);
+            m.nu = 1;
+            m.r[0] = reg(a);
+            put(m);
+          }
+          flagsSet(a, cc);
+        }
+        if (loadY)
+          cc ^= 1;
+        cm.aux = (u32)(cc << 1) | (ld->size == 4 && !m32 ? 1u : 0u);
+        put(mov(v(i), ro));
+        put(cm);
         break;
       }
       if (maskSelect(i) || incSelect(i) || decWrapSelect(i))

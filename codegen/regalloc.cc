@@ -3031,6 +3031,79 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     }
   };
   Vec<u32>&uses = h.uses, &defs = h.defs;
+  struct ExitState {
+    i32 slot[NPHYS];
+    i16 copy[NPHYS];
+    u16 copyOp[NPHYS], active[NPHYS];
+    u8 copyAux[NPHYS], copyFull[NPHYS];
+    i64 copyImm[NPHYS];
+    u32 activeN;
+  };
+  Vec<Vec<u32>> preds;
+  Vec<u32> order, exitIdx;
+  Vec<u8> needExit;
+  Vec<ExitState> exits;
+  u32 nb = f.blocks.n;
+  order.reserve(nb);
+  if (nb > 1) {
+    blockPreds(f, preds);
+    needExit.resize(nb);
+    needExit.fill(0);
+    for (u32 b = 1; b < nb; b++)
+      if (preds[b].n == 1 && preds[b][0] != b)
+        needExit[preds[b][0]] = 1;
+    exitIdx.resize(nb);
+    exitIdx.fill(NONE);
+    Vec<u8> vis;
+    vis.resize(nb);
+    vis.fill(0);
+    struct Frame {
+      u32 b, next;
+    };
+    Vec<Frame> stk;
+    stk.push(Frame{0, 0});
+    vis[0] = 1;
+    while (stk.n) {
+      Frame& fr = stk.back();
+      const Vec<u32>& su = f.blocks[fr.b].succs;
+      if (fr.next < su.n) {
+        u32 s = su[fr.next++];
+        if (!vis[s]) {
+          vis[s] = 1;
+          stk.push(Frame{s, 0});
+        }
+      } else {
+        order.push(fr.b);
+        stk.pop();
+      }
+    }
+    for (u32 l = 0, r = order.n; l + 1 < r; l++, r--)
+      std::swap(order[l], order[r - 1]);
+    for (u32 b = 0; b < nb; b++)
+      if (!vis[b])
+        order.push(b);
+  } else {
+    for (u32 b = 0; b < nb; b++)
+      order.push(b);
+  }
+  auto saveExit = [&](u32 b) {
+    if (!needExit.n || !needExit[b])
+      return;
+    ExitState& es = exits.add();
+    if (hasSpills)
+      memcpy(es.slot, h.slot, sizeof(es.slot));
+    es.activeN = activeN;
+    for (u32 i = 0; i < activeN; i++) {
+      u16 a = active[i];
+      es.active[i] = a;
+      es.copy[a] = copy[a];
+      es.copyOp[a] = copyOp[a];
+      es.copyAux[a] = copyAux[a];
+      es.copyFull[a] = copyFull[a];
+      es.copyImm[a] = copyImm[a];
+    }
+    exitIdx[b] = exits.n - 1;
+  };
   auto sweepDead = [&](Vec<MInst>& v, bool spills) {
     if (spills)
       over.fill(0);
@@ -3081,13 +3154,39 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       v.n = n;
     }
   };
-  for (MBlock& mb : f.blocks) {
-    resetCopy();
+  for (u32 bi : order) {
+    MBlock& mb = f.blocks[bi];
+    u32 pred = bi > 0 && preds.n && preds[bi].n == 1 && preds[bi][0] != bi ? preds[bi][0] : NONE;
+    if (pred != NONE && exitIdx[pred] != NONE) {
+      const ExitState& es = exits[exitIdx[pred]];
+      if (hasSpills)
+        memcpy(h.slot, es.slot, sizeof(h.slot));
+      resetCopy();
+      activeN = es.activeN;
+      for (u32 i = 0; i < activeN; i++) {
+        u16 a = es.active[i];
+        active[i] = a;
+        copy[a] = es.copy[a];
+        copyOp[a] = es.copyOp[a];
+        copyAux[a] = es.copyAux[a];
+        copyFull[a] = es.copyFull[a];
+        copyImm[a] = es.copyImm[a];
+      }
+    } else {
+      resetCopy();
+      if (hasSpills)
+        h.reset();
+    }
     if (!hasSpills) {
       bool dropped = false;
       u32 w = 0, ni = mb.insts.n;
       for (u32 idx = 0; idx < ni; idx++) {
         MInst m = mb.insts[idx];
+        if (m.op == OP_ASM) {
+          resetCopy();
+          mb.insts[w++] = m;
+          continue;
+        }
         u32 cd, cs;
         if (!(m.flags & MF_DBG) && !m.pred && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
             T.ri.cls[cd] == T.ri.cls[cs]) {
@@ -3120,13 +3219,19 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       if (dropped)
         mb.insts.n = w;
+      saveExit(bi);
       sweepDead(mb.insts, false);
       continue;
     }
-    h.reset();
     out.clear();
     out.reserve(mb.insts.n);
     for (MInst m : mb.insts) {
+      if (m.op == OP_ASM) {
+        h.reset();
+        resetCopy();
+        out.push(m);
+        continue;
+      }
       i32 s = slotOf(f, m, first);
       i32 r = s >= 0 ? spillStoreReg(T, m) : -1;
       if (s >= 0 && isSpillLoad(T, m)) {
@@ -3202,6 +3307,7 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       out.push(m);
     }
+    saveExit(bi);
     sweepDead(out, true);
     mb.insts.clear();
     for (u32 k = 0; k < out.n; k++)

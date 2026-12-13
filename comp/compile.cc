@@ -500,6 +500,8 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   }
   if (opt.cpu && opt.cpu->vecXfer)
     M.vec.xfer = opt.cpu->vecXfer;
+  if (opt.cpu && opt.cpu->narrowAvx && M.vec.fpBytes > 16)
+    M.vec.fpBytes = T.vec.fpBytes = 0;
   M.size = opt.optSize;
   M.level = (u8)opt.optLevel;
   M.contract = opt.contract;

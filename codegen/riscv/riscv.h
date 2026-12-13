@@ -319,6 +319,9 @@ enum Op : u16 {
   VFREDOSUM_VS,  // ordered IEEE-754 float sum
   VFMV_S_F,
   VFMV_F_S,
+  VSLIDE1UP_VX,
+  VFSLIDE1UP_VF,
+  VSLIDEDOWN_VI,
   // strided: d, base, stride / base, value, stride
   VLSE8,
   VLSE16,
@@ -459,7 +462,8 @@ struct RISCV : Target {
   bool fullCopy(const MInst& m) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override {
-    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX) || m.op == VFWMUL_VV;
+    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX) ||
+           m.op == VFWMUL_VV || m.op == VSLIDE1UP_VX || m.op == VFSLIDE1UP_VF;
   }
   bool remat(const MInst& m) override {
     if (m.nd != 1)

@@ -359,9 +359,14 @@ enum Op : u16 {
   FMULM,
   FDIVM,
   FMINM,
-  FMAXM,  // d, d, mem
+  FMAXM,    // d, d, mem
+  CMOVCCM,  // d, d, mem; aux = (cc << 1) | (w32 ? 1 : 0)
   CMPM,
-  UCOMIM,  // a, mem: cmp a, [m] / ucomis a, [m]
+  UCOMIM,     // a, mem: cmp a, [m] / ucomis a, [m]
+  FSQRTM,     // d, mem
+  CVTSI2FM,   // d, mem; aux = p | (i32 ? 2 : 0)
+  CVTF2FM,    // d, mem; aux = source precision
+  CVTTF2SIM,  // d, mem; aux = source precision
   // as the stores (mem, value; MF_DATA: value), msize bytes: cmp [m], b /
   // cmp [m], aux; read-modify-write (ISel::memUpdate) [m] op= b / aux
   CMPMR,
