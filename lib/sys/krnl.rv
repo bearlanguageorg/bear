@@ -111,6 +111,16 @@ const i64 KRNL_HALF_PAGE = KRNL_SHM_BYTES / 2;
 
 [KRNL_FDS]u64 g_krnl_fd_off;
 [KRNL_FDS]bool g_krnl_pipe_reader;
+[KRNL_FDS]bool g_krnl_udp;
+
+pub fn bool krnl_is_udp(i64 fd) return fd >= 0 && fd < KRNL_FDS && g_krnl_udp[fd];
+
+pub fn i64 krnl_udp_socket() {
+    i64 fd = krnl_open("/net/udp/datagram", O_RDWR);
+    if (fd >= 0 && fd < KRNL_FDS)
+        g_krnl_udp[fd] = true;
+    fd
+}
 [KRNL_FDS]u64 g_krnl_fd_size;
 [KRNL_FDS]bool g_krnl_fd_sized;
 
@@ -246,6 +256,7 @@ pub fn i64 krnl_pipe(*i32 fds) {
 pub fn i64 krnl_close(i64 fd) {
     if fd >= 0 && fd < KRNL_FDS {
         g_krnl_pipe_reader[fd] = false;
+        g_krnl_udp[fd] = false;
         g_krnl_fd_off[fd] = 0;
         g_krnl_fd_size[fd] = 0;
         g_krnl_fd_sized[fd] = false;
@@ -352,7 +363,7 @@ pub fn i64 krnl_read(i64 fd, *u8 buf, i64 n) {
         return cons_take(buf, n);
     u64 foff = g_krnl_fd_off[fd];
     // Try inline read first at offset 0 (works for pipes, /proc/*, console)
-    if foff == 0 && !g_krnl_fd_sized[fd] {
+    if foff == 0 && !g_krnl_fd_sized[fd] && !g_krnl_udp[fd] {
         i64 r = KRNL_ERR_AGAIN;
         while (r == KRNL_ERR_AGAIN)
             r = krnl_ring_call(KRNL_OP_READ, fd as u32, buf as usize as u64, n as u32, 0);

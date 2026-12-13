@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.sys;
 
 pub const i64 stdin = 0, stdout = 1, stderr = 2;
 
@@ -72,6 +73,52 @@ pub struct PollFd {
     i16 events, revents;
 }
 
+fn i64 poll_ms() {
+    i64 sec = 0, ns = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &sec, &ns) < 0)
+        return -5;
+    sec * 1000 + ns / 1000000
+}
+
 pub fn i64 poll(*PollFd fds, isize nfds, i64 timeout_ms) {
-    krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, 0)
+    i64 start = if (timeout_ms > 0) poll_ms() else 0;
+    if (start < 0)
+        return start;
+    while true {
+        i64 n = krnl_ring_call(KRNL_OP_POLL, 0, fds as usize as u64, nfds as u32, 0);
+        if (n < 0)
+            return n;
+        // Service descriptors are always readable to kPoll. Probe the UDP
+        // queue without consuming a packet before reporting POLLIN.
+        for (isize i = 0; i < nfds; i += 1) {
+            i64 fd = fds[i].fd as i64;
+            if ((fds[i].revents & POLLIN) == 0 || !krnl_is_udp(fd))
+                continue;
+            u8 ready = 0;
+            i64 r = krnl_read(fd, &ready, 1);
+            if (r < 0)
+                return r;
+            if r == 0 {
+                fds[i].revents &= ~POLLIN;
+                if (fds[i].revents == 0)
+                    n -= 1;
+            }
+        }
+        if (n > 0 || timeout_ms == 0)
+            return n;
+        i64 delay = 10;
+        if timeout_ms > 0 {
+            i64 now = poll_ms();
+            if (now < 0)
+                return now;
+            i64 left = timeout_ms - (now - start);
+            if (left <= 0)
+                return 0;
+            delay = min(delay, left);
+        }
+        i64 rc = nanosleep(0, delay * 1000000);
+        if (rc < 0)
+            return rc;
+    }
+    0
 }

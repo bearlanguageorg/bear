@@ -127,13 +127,24 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     }
 
     [NTP_PACKET_SIZE]u8 resp;
-    i64 rn = udp_recvfrom(fd, &resp[0], sizeof(resp) as isize, 0, null, null);
+    u32 peer = 0;
+    u16 peer_port = 0;
+    i64 rn = udp_recvfrom(fd, &resp[0], sizeof(resp) as isize, 0, &peer, &peer_port);
     NtpTime t4;
     clock_gettime(CLOCK_REALTIME, &t4.sec, &t4.nsec);
     close(fd);
 
+    if rn < 0 {
+        fprintf(stderr, "ntpdate: %s: receive: %s\n", host, strerror(rn));
+        return false;
+    }
     if rn < NTP_PACKET_SIZE as i64 {
         fprintf(stderr, "ntpdate: %s: short reply (%d bytes)\n", host, rn);
+        return false;
+    }
+
+    if peer != ip || peer_port != port || load_be64(&resp[24]) != load_be64(&req[40]) {
+        fprintf(stderr, "ntpdate: %s: reply does not match request\n", host);
         return false;
     }
 
@@ -155,6 +166,11 @@ fn bool query_server(*u8 host, u16 port, i64 timeout_ms, bool query_only, bool d
     }
     if stratum > NTP_MAX_STRATUM {
         fprintf(stderr, "ntpdate: %s: unsynchronized (stratum %u)\n", host, stratum);
+        return false;
+    }
+
+    if li == 3 || vn < 3 || vn > 4 || load_be64(&resp[40]) == 0 {
+        fprintf(stderr, "ntpdate: %s: invalid or unsynchronized reply\n", host);
         return false;
     }
 

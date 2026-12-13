@@ -4,6 +4,7 @@
 
 import sys;
 import std.io;
+import std.int;
 import std.string;
 
 pub const i64 AF_INET = 2;
@@ -113,7 +114,7 @@ pub fn bool resolve_ipv4(Str host, *u32 out) {
     isize len = rn as isize;
     while (len > 0 && (ans[len - 1] == '\n' || ans[len - 1] == '\r' || ans[len - 1] == ' ')) len -= 1;
     Str s(&ans[0], len);
-    parse_ipv4(s, out)
+    parse_ipv4(s, out) && *out != 0
 }
 
 pub fn i64 tcp_connect(u32 ip, u16 port) {
@@ -291,10 +292,102 @@ pub fn i64 tcp_accept(i64 lfd) {
 }
 pub fn i64 sock_shutdown(i64 fd, i64 how) return 0;
 pub fn i64 sock_send(i64 fd, *u8 buf, isize len, i64 flags) return krnl_write(fd, buf, len as i64);
-pub fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) { *ip = 0; *port = 0; false }
-pub fn u16 sock_local_port(i64 fd) return 0;
-pub fn i64 udp_socket() return -38;
-pub fn i64 sock_set_broadcast(i64 fd, bool on) return 0;
-pub fn i64 udp_bind(u32 ip, u16 port) return -38;
-pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) return -38;
-pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 port) return -38;
+// /net/udp/datagram uses a six-byte address for bind and getsockname.
+// Data records append a big-endian byte count and one IPv4 payload.
+const isize UDP_MAX = 1472;
+
+pub fn bool sock_local_addr(i64 fd, *u32 ip, *u16 port) {
+    [6]u8 addr;
+    if (!krnl_is_udp(fd) || krnl_read(fd, &addr[0], 6) != 6)
+        return false;
+    if (ip != null)
+        *ip = load_be32(&addr[0]);
+    if (port != null)
+        *port = load_be16(&addr[4]);
+    true
+}
+
+pub fn u16 sock_local_port(i64 fd) {
+    u16 port = 0;
+    sock_local_addr(fd, null, &port);
+    port
+}
+
+pub fn i64 udp_socket() return krnl_udp_socket();
+
+pub fn i64 sock_set_broadcast(i64 fd, bool on) {
+    if (!krnl_is_udp(fd))
+        return -9;
+    u8 flag = if (on) 1 else 0;
+    return if (krnl_write(fd, &flag, 1) == 1) 0 else -5;
+}
+
+pub fn i64 udp_bind(u32 ip, u16 port) {
+    i64 fd = udp_socket();
+    if (fd < 0)
+        return fd;
+    [6]u8 addr;
+    store_be32(&addr[0], ip);
+    store_be16(&addr[4], port);
+    i64 n = krnl_write(fd, &addr[0], 6);
+    if n != 6 {
+        krnl_close(fd);
+        return if (n == KRNL_ERR_EXISTS) -98 else -99;
+    }
+    fd
+}
+
+pub fn i64 udp_sendto(i64 fd, u32 ip, u16 port, *u8 buf, isize len) {
+    if (!krnl_is_udp(fd))
+        return -9;
+    if (len < 0 || port == 0)
+        return -22;
+    if (len > UDP_MAX)
+        return -90;
+    [UDP_MAX + 8]u8 pkt;
+    store_be32(&pkt[0], ip);
+    store_be16(&pkt[4], port);
+    store_be16(&pkt[6], len as u16);
+    for (isize i = 0; i < len; i += 1)
+        pkt[8 + i] = buf[i];
+    i64 n = krnl_write(fd, &pkt[0], len as i64 + 8);
+    if (n == -4)
+        return -13;
+    if (n == -8)
+        return -101;
+    if (n != len as i64 + 8)
+        return -5;
+    len as i64
+}
+
+pub fn i64 udp_recvfrom(i64 fd, *u8 buf, isize cap, i64 flags, *u32 ip, *u16 port) {
+    if (!krnl_is_udp(fd))
+        return -9;
+    if (cap < 0 || (flags & ~MSG_DONTWAIT) != 0)
+        return -22;
+    [UDP_MAX + 8]u8 pkt;
+    while true {
+        i64 n = krnl_read(fd, &pkt[0], sizeof(pkt) as i64);
+        if (n < 0)
+            return -5;
+        if n > 0 {
+            if (n < 8 || n - 8 != load_be16(&pkt[6]) as i64)
+                return -5;
+            if (ip != null)
+                *ip = load_be32(&pkt[0]);
+            if (port != null)
+                *port = load_be16(&pkt[4]);
+            isize count = min(cap, n as isize - 8);
+            for (isize i = 0; i < count; i += 1)
+                buf[i] = pkt[8 + i];
+            return count as i64;
+        }
+        if ((flags & MSG_DONTWAIT) != 0)
+            return -11;
+        PollFd p = { fd as i32, POLLIN, 0 };
+        i64 r = poll(&p, 1, -1);
+        if (r < 0)
+            return r;
+    }
+    -5
+}

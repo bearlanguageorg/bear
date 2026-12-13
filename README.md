@@ -99,6 +99,11 @@ The krnl overlay uses `kFtruncate` and `kOpenExisting` for file resizing.
 `less` and `more` use `kIsatty` to detect terminal output and read keys
 from `/dev/cons` independently of piped data.
 
+IPv4 UDP uses krnl's `/net/udp/datagram` service. The overlay supports
+binding, sender addresses, timed polling, nonblocking receive and limited
+broadcast. Payloads are limited to 1,472 bytes. `ntpdate -q SERVER` queries
+without setting the clock. Clock updates use whole seconds on krnl.
+
 In raw mode, the krnl console obtains the terminal dimensions from an ANSI
 cursor position report. `vi` clears the display on entry and uses 24 rows
 and 80 columns if the terminal does not answer.
