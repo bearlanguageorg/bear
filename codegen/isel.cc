@@ -752,7 +752,7 @@ ISel::Update ISel::findUpdate(Inst* m) {
     return r;
   u32 mk = at[m->id];
   if (stepAdd(a) && a->bb == m->bb && !folded[a->id] && !fixedAddr(a->args[0]) && !onlyAddresses(a) &&
-      !(st && m->args[1] == a) && updateOk(m, a, stepC(a), true)) {
+      !(st && (m->args[1] == a || m->args[1] == a->args[0])) && updateOk(m, a, stepC(a), true)) {
     u32 ak = at[a->id];
     if (ak < mk) {
       bool first = true;
@@ -773,7 +773,7 @@ ISel::Update ISel::findUpdate(Inst* m) {
     return r;
   for (Inst* u : a->users) {
     if (!stepAdd(u) || u->bb != m->bb || u->args[0] != a || folded[u->id] || onlyAddresses(u) ||
-        (st && m->args[1] == u) || !updateOk(m, u, stepC(u), false))
+        (st && (m->args[1] == u || m->args[1] == a)) || !updateOk(m, u, stepC(u), false))
       continue;
     u32 uk = at[u->id];
     if (uk <= mk)
