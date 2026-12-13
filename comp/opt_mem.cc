@@ -1167,7 +1167,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
       bool fresh = !apply || memOpsEpoch != 0;
       // calls write globals by name, but no slot whose address stays here;
       // volatile accesses order those of memory other hands may reach
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol) {
         if (!av.n)
           continue;
         bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
@@ -1532,7 +1532,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
     Inst* i = im.i;
     if (i->dead)
       continue;
-    if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
+    if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol) {
       if (!liveCount)
         continue;
       if (!i->vol) {
@@ -1788,7 +1788,7 @@ void Opt::ensureBlkMem() {
               sObj = ~1u;
           }
         }
-      } else if (isCall(op) || op == Op::Syscall || op == Op::Asm) {
+      } else if (isCall(op) || op == Op::Syscall || op == Op::Asm || isMemOp(op)) {
         fl |= BM_CALL;
       } else if (op == Op::Ret) {
         fl |= BM_RET;
@@ -1889,7 +1889,7 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
       bool isLoad = op == Op::Load || op == Op::VLoad;
       bool isStore = op == Op::Store || op == Op::VStore;
       bool isMem = isLoad || isStore;
-      bool isCallOp = isCall(op) || op == Op::Syscall || op == Op::Asm;
+      bool isCallOp = isCall(op) || op == Op::Syscall || op == Op::Asm || isMemOp(op);
       if (!isMem && !isCallOp && !i->vol)
         continue;
       MemOp mo{};
@@ -2069,7 +2069,7 @@ bool Opt::loadPRE(bool haveAvail) {
       Inst* i = b->insts[k];
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol ||
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol ||
           i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU)
         break;
       if (i->op == Op::Store || i->op == Op::VStore) {
@@ -2318,7 +2318,7 @@ bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& 
       Inst* i = b->insts[j];
       if (i->dead || i->op == Op::DbgValue)
         continue;
-      if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol || i->op == Op::Ret)
+      if (++steps > BUDGET || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol || i->op == Op::Ret)
         return -1;
       if (i != s && i->op == Op::Store && i->args[0] == X && i->size >= s->size)
         return 1;
@@ -2429,7 +2429,7 @@ void Opt::deadStores() {
       Inst* i = b->insts[j];
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm) {
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op)) {
         dseOps.push(DseOp{i, 0, DseOp::Call, 0, 0});
         continue;
       }

@@ -1,0 +1,247 @@
+// bulk memory operations: zeroMem, copyMem, byte/word fill loops,
+// non-overlapping and overlapping copy loops, and strlen scan loops
+// modes: soft cpu ext
+struct Big {
+    [128]u8 a;
+    [32]u64 b;
+}
+
+struct Odd {
+    [77]u8 a;
+}
+
+fn my_memset(*u8 dst, u8 val, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = val;
+}
+
+fn my_memset_from(*u8 dst, u8 val, isize lo, isize hi) {
+    for (isize i = lo; i < hi; i += 1)
+        dst[i] = val;
+}
+
+fn my_memset_ptr(*u8 dst, u8 val, isize n) {
+    *u8 end = &dst[n];
+    for (*u8 p = dst; p < end; p = &p[1])
+        *p = val;
+}
+
+fn my_zero64(*u64 dst, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = 0;
+}
+
+fn my_memcpy(*u8 dst, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = src[i];
+}
+
+fn my_memcpy_const256(*u8 dst, *u8 src) {
+    for (isize i = 0; i < 256; i += 1)
+        dst[i] = src[i];
+}
+
+fn isize my_strlen_idx(*u8 p) {
+    isize i = 0;
+    while (p[i] != 0)
+        i += 1;
+    i
+}
+
+fn isize my_strlen_ptr(*u8 p) {
+    *u8 q = p;
+    while (*q != 0)
+        q = &q[1];
+    ((q as usize) - (p as usize)) as isize
+}
+
+fn isize my_strlen_off(*u8 p, isize off) {
+    isize i = off;
+    while (p[i] != 0)
+        i += 1;
+    i
+}
+
+fn i32 test_structs() {
+    Big x;
+    for (isize i = 0; i < 128; i += 1)
+        if (x.a[i] != 0)
+            return 1;
+    for (isize i = 0; i < 32; i += 1)
+        if (x.b[i] != 0)
+            return 2;
+    Odd o;
+    for (isize i = 0; i < 77; i += 1)
+        if (o.a[i] != 0)
+            return 3;
+    for (isize i = 0; i < 128; i += 1)
+        x.a[i] = (i * 3 + 7) as u8;
+    for (isize i = 0; i < 32; i += 1)
+        x.b[i] = (i as u64) * 0x101010101 + 5;
+    Big y = x;
+    for (isize i = 0; i < 128; i += 1)
+        if (y.a[i] != ((i * 3 + 7) as u8))
+            return 4;
+    for (isize i = 0; i < 32; i += 1)
+        if (y.b[i] != (i as u64) * 0x101010101 + 5)
+            return 5;
+    y = y;
+    if (y.a[127] != ((127 * 3 + 7) as u8) || y.b[31] != (31 as u64) * 0x101010101 + 5)
+        return 6;
+    0
+}
+
+fn i32 test_memset() {
+    [1100]u8 buf;
+    [12]isize lens = [0, 1, 7, 15, 16, 32, 64, 65, 128, 256, 257, 1024];
+    for (isize t = 0; t < 12; t += 1) {
+        isize n = lens[t];
+        for (isize i = 0; i < 1100; i += 1)
+            buf[i] = 0xAA;
+        u8 v = (0x30 + t) as u8;
+        my_memset(&buf[16], v, n);
+        for (isize i = 0; i < 16; i += 1)
+            if (buf[i] != 0xAA)
+                return 10;
+        for (isize i = 0; i < n; i += 1)
+            if (buf[16 + i] != v)
+                return 11;
+        for (isize i = 16 + n; i < 1100; i += 1)
+            if (buf[i] != 0xAA)
+                return 12;
+    }
+    // negative length must be a no-op
+    for (isize i = 0; i < 32; i += 1)
+        buf[i] = 0x55;
+    my_memset(&buf[0], 0x99, -5);
+    for (isize i = 0; i < 32; i += 1)
+        if (buf[i] != 0x55)
+            return 13;
+
+    // non-zero start index
+    my_memset_from(&buf[0], 0x77, 5, 25);
+    for (isize i = 0; i < 5; i += 1)
+        if (buf[i] != 0x55)
+            return 14;
+    for (isize i = 5; i < 25; i += 1)
+        if (buf[i] != 0x77)
+            return 15;
+    for (isize i = 25; i < 32; i += 1)
+        if (buf[i] != 0x55)
+            return 16;
+
+    // pointer-bound fill
+    my_memset_ptr(&buf[0], 0x42, 300);
+    for (isize i = 0; i < 300; i += 1)
+        if (buf[i] != 0x42)
+            return 17;
+
+    // word-zero loop
+    [64]u64 w;
+    for (isize i = 0; i < 64; i += 1)
+        w[i] = 0xDEADBEEF;
+    my_zero64(&w[0], 50);
+    for (isize i = 0; i < 50; i += 1)
+        if (w[i] != 0)
+            return 18;
+    for (isize i = 50; i < 64; i += 1)
+        if (w[i] != 0xDEADBEEF)
+            return 19;
+    0
+}
+
+fn i32 test_memcpy() {
+    [1100]u8 src, dst;
+    for (isize i = 0; i < 1100; i += 1)
+        src[i] = ((i * 13 + 5) & 0xff) as u8;
+    [12]isize lens = [0, 1, 7, 15, 16, 32, 64, 65, 128, 256, 257, 1024];
+    for (isize t = 0; t < 12; t += 1) {
+        isize n = lens[t];
+        for (isize i = 0; i < 1100; i += 1)
+            dst[i] = 0xCC;
+        my_memcpy(&dst[16], &src[7], n);
+        for (isize i = 0; i < 16; i += 1)
+            if (dst[i] != 0xCC)
+                return 20;
+        for (isize i = 0; i < n; i += 1)
+            if (dst[16 + i] != src[7 + i])
+                return 21;
+        for (isize i = 16 + n; i < 1100; i += 1)
+            if (dst[i] != 0xCC)
+                return 22;
+    }
+    // negative length must be a no-op
+    for (isize i = 0; i < 32; i += 1)
+        dst[i] = 0x11;
+    my_memcpy(&dst[0], &src[0], -4);
+    for (isize i = 0; i < 32; i += 1)
+        if (dst[i] != 0x11)
+            return 23;
+
+    // constant-256 copy
+    my_memcpy_const256(&dst[0], &src[0]);
+    for (isize i = 0; i < 256; i += 1)
+        if (dst[i] != src[i])
+            return 24;
+
+    // overlapping forward copy: dst == src + 1 must propagate buf[0]
+    [300]u8 ov;
+    ov[0] = 0x7A;
+    for (isize i = 1; i < 300; i += 1)
+        ov[i] = i as u8;
+    my_memcpy(&ov[1], &ov[0], 200);
+    for (isize i = 0; i <= 200; i += 1)
+        if (ov[i] != 0x7A)
+            return 25;
+    if (ov[201] != 201)
+        return 26;
+
+    // overlapping shift-left copy: dst == src - 1
+    for (isize i = 0; i < 300; i += 1)
+        ov[i] = (i & 0xff) as u8;
+    my_memcpy(&ov[0], &ov[1], 200);
+    for (isize i = 0; i < 200; i += 1)
+        if (ov[i] != (((i + 1) & 0xff) as u8))
+            return 27;
+
+    // self-copy
+    my_memcpy(&ov[0], &ov[0], 200);
+    for (isize i = 0; i < 200; i += 1)
+        if (ov[i] != (((i + 1) & 0xff) as u8))
+            return 28;
+    0
+}
+
+fn i32 test_strlen() {
+    [400]u8 s;
+    [7]isize lens = [0, 1, 5, 17, 64, 128, 300];
+    for (isize t = 0; t < 7; t += 1) {
+        isize n = lens[t];
+        for (isize i = 0; i < n; i += 1)
+            s[i] = ('a' + (i % 26)) as u8;
+        s[n] = 0;
+        if (my_strlen_idx(&s[0]) != n)
+            return 30;
+        if (my_strlen_ptr(&s[0]) != n)
+            return 31;
+        if (n >= 3 && my_strlen_off(&s[0], 3) != n)
+            return 32;
+    }
+    0
+}
+
+pub fn isize main() {
+    isize r = test_structs() as isize;
+    if (r != 0)
+        return r;
+    r = test_memset() as isize;
+    if (r != 0)
+        return r;
+    r = test_memcpy() as isize;
+    if (r != 0)
+        return r;
+    r = test_strlen() as isize;
+    if (r != 0)
+        return r;
+    0
+}

@@ -794,7 +794,7 @@ struct Inliner {
           if (i->dead)
             continue;
           if (i != ft && (i->op == Op::Call || i->op == Op::CallInd || i->op == Op::Syscall || i->op == Op::Slot ||
-                          i->op == Op::SlotEnd || i->op == Op::Phi || i->op == Op::Bsp || i->op == Op::Asm))
+                          i->op == Op::SlotEnd || i->op == Op::Phi || i->op == Op::Bsp || i->op == Op::Asm || isMemOp(i->op)))
             return false;
           fc += instCost(M, i);
         }

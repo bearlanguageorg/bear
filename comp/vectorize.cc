@@ -1322,7 +1322,7 @@ struct Vectorizer : VecBase {
       if (cand->dead || !seenFirst)
         continue;
       if (cand->op == Op::Store || cand->op == Op::VStore || isCall(cand->op) || cand->op == Op::Syscall ||
-          cand->op == Op::Asm || cand->vol)
+          cand->op == Op::Asm || isMemOp(cand->op) || cand->vol)
         break;
       if (!isLin(cand))
         continue;
@@ -2128,7 +2128,7 @@ struct Vectorizer : VecBase {
     }
     // memory accesses first, they fix the lane type and the address nodes
     for (Inst* x : seq) {
-      if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm)
+      if (isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || isMemOp(x->op))
         return false;
       if ((x->op == Op::Load || x->op == Op::Store) && (x->vol || !access(x)))
         return false;
@@ -4726,7 +4726,7 @@ struct EarlyExit : VecBase {
           continue;
         if (x->op == Op::Phi && x != iv)
           return false;
-        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || x->op == Op::VLoad || x->op == Op::VStore)
+        if (x->op == Op::Store || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || isMemOp(x->op) || x->op == Op::VLoad || x->op == Op::VStore)
           return false;
         if (x->op != Op::Load)
           continue;
@@ -5445,7 +5445,7 @@ struct SLP {
       Inst* m = B->insts[k];
       pos[m->id] = k;
       seg[m->id] = s;
-      if (!m->dead && (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm)) {
+      if (!m->dead && (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm || isMemOp(m->op))) {
         s++;
         segStart.push(m);
       }
@@ -5484,7 +5484,7 @@ struct SLP {
         }
       if (ignored)
         continue;
-      if (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm || m->vol)
+      if (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm || isMemOp(m->op) || m->vol)
         return true;
       bool isSt = m->op == Op::Store || m->op == Op::VStore;
       bool isLd = m->op == Op::Load || m->op == Op::VLoad;
@@ -6007,7 +6007,7 @@ struct SLP {
         end = pos[r->id];
     for (u32 j = pos[st->id] + 1; j < end; j++) {
       Op op = B->insts[j]->op;
-      if (isCall(op) || op == Op::Syscall || op == Op::Asm)
+      if (isCall(op) || op == Op::Syscall || op == Op::Asm || isMemOp(op))
         return false;
     }
     Loc loc = results[0]->loc;

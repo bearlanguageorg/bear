@@ -314,6 +314,10 @@ static const char* names[] = {
     "prefetch",
     "movbe.ld",
     "movbe.st",
+    "rep movsb",
+    "rep movsw",
+    "rep stosb",
+    "rep stosw",
     "mov",
     "la",
     "jmp",
@@ -404,7 +408,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   raOnStack = true;
   elfMachine = 62;  // EM_X86_64
   shAdd = 0xe;      // lea
-  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS | FT_MULHS;
+  features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_MISALIGNED | FT_VEC | FT_SELECT | FT_FSQRT | FT_FMINMAX | FT_FMOVE | FT_CMP32 | FT_DIV32 | FT_FDIV | FT_INDEXED | FT_CLZ | FT_CTZ | FT_UADDSAT | FT_ABS | FT_MULHS | FT_REP_MEM;
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
@@ -557,6 +561,23 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     uses.push(RAX);
     defs.push(RAX);
     defs.push(RDX);
+    break;
+  case REPMOVSB:
+  case REPMOVSW:
+    uses.push(RDI);
+    uses.push(RSI);
+    uses.push(RCX);
+    defs.push(RDI);
+    defs.push(RSI);
+    defs.push(RCX);
+    break;
+  case REPSTOSB:
+  case REPSTOSW:
+    uses.push(RDI);
+    uses.push(RAX);
+    uses.push(RCX);
+    defs.push(RDI);
+    defs.push(RCX);
     break;
   // integer result k at bit 2k, float result k at bit 2k + 1
   case P_RET:
@@ -1285,6 +1306,8 @@ bool X86::enableExt(std::string_view name) {
            : name == "lzcnt"                 ? EXT_LZCNT
            : name == "popcnt"                ? EXT_POPCNT
            : name == "movbe"                 ? EXT_MOVBE
+           : name == "erms"                  ? EXT_ERMS
+           : name == "fsrm"                  ? (EXT_FSRM | EXT_ERMS)
            : (!m32 && name == "pclmul")      ? EXT_PCLMUL
            : name == "all"                   ? (EXT_SCALAR | (!m32 ? EXT_PCLMUL : 0u))
                                              : 0;
@@ -1304,6 +1327,14 @@ bool X86::enableExt(std::string_view name) {
       features |= FT_CLMUL;
     else
       features &= ~FT_CLMUL;
+    if (ext & EXT_ERMS)
+      features |= FT_ERMS;
+    else
+      features &= ~FT_ERMS;
+    if (ext & EXT_FSRM)
+      features |= FT_FSRM;
+    else
+      features &= ~FT_FSRM;
   };
   if (sc && name != "all") {
     syncFeatures();
@@ -2698,6 +2729,26 @@ struct X64Emitter : Emitter {
     case PREFETCH: rm(0, false, {0x0F, (u8)(m.aux & 8 ? 0x0D : 0x18)}, m.aux & 7, r0, m.imm); break;
     case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF0}, r0, r1, m.imm); break;
     case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, {0x0F, 0x38, 0xF1}, r1, r0, m.imm); break;
+    case REPMOVSB:
+      b8(0xF3);
+      b8(0xA4);
+      break;
+    case REPMOVSW:
+      b8(0xF3);
+      if (!m32)
+        b8(0x48);
+      b8(0xA5);
+      break;
+    case REPSTOSB:
+      b8(0xF3);
+      b8(0xAA);
+      break;
+    case REPSTOSW:
+      b8(0xF3);
+      if (!m32)
+        b8(0x48);
+      b8(0xAB);
+      break;
     case LEAB:
       rex(true, r0, 0);
       b8(0x8D);

@@ -1161,10 +1161,20 @@ struct Lower {
   void zeroRange(Inst* a, u64 lo, u64 hi, u32 al, bool vol) {
     u32 wb = M.wordBits / 8;
     while (lo < hi) {
+      Inst* p = lo ? bin(Op::Add, a, cnst((i64)lo)) : a;
+      if (!vol && hi - lo > 64 && wantMemOp(M, Op::MemSet, (i64)(hi - lo))) {
+        memSync();
+        mem.clear();
+        Inst* z = cnst(0);
+        Inst* n = cnst((i64)(hi - lo));
+        Inst* m = emit(Op::MemSet, p, z);
+        addArg(m, n);
+        m->ty = IT_VOID;
+        break;
+      }
       u32 s = wb;
       while (s > 1 && (s > al || lo % s || lo + s > hi))
         s /= 2;
-      Inst* p = lo ? bin(Op::Add, a, cnst((i64)lo)) : a;
       if (s == wb && hi - lo > 64) {
         u64 n = (hi - lo) / wb * wb;
         zeroMem(p, (u32)n, vol);
@@ -1306,6 +1316,16 @@ struct Lower {
   // word sized stores, slot sizes are multiples of 8
   void zeroMem(Inst* a, u32 size, bool vol) {
     u32 wb = M.wordBits / 8;
+    if (!vol && size > 64 && wantMemOp(M, Op::MemSet, (i64)size)) {
+      memSync();
+      mem.clear();
+      Inst* z = cnst(0);
+      Inst* n = cnst((i64)size);
+      Inst* m = emit(Op::MemSet, a, z);
+      addArg(m, n);
+      m->ty = IT_VOID;
+      return;
+    }
     if (size <= 64) {
       for (u32 o = 0; o < size; o += wb) {
         Inst* p = bin(Op::Add, a, cnst(o));
@@ -1635,12 +1655,21 @@ struct Lower {
   // struct copy in chunks of its alignment, at most a word; struct sizes
   // are multiples of their alignment; volatile parts make all accesses so
   void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
+    bool dv = t->anyVol(), sv = from->anyVol();
+    if (!dv && !sv && t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())) {
+      memSync();
+      mem.clear();
+      Inst* n = cnst((i64)t->size());
+      Inst* m = emit(Op::MemCopy, dst, src);
+      addArg(m, n);
+      m->ty = IT_VOID;
+      return;
+    }
     u32 chunk = t->align() < M.wordBits / 8 ? t->align() : M.wordBits / 8;
     Type* ct = chunk == 1 ? types.tu8 : chunk == 2 ? types.tu16
                                     : chunk == 4   ? types.tu32
                                                    : types.tu64;
-    bool dv = t->anyVol();
-    if (from->anyVol())
+    if (sv)
       ct = types.volat(ct);
     for (u64 off = 0; off < t->size(); off += chunk) {
       Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;

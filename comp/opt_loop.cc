@@ -503,7 +503,7 @@ bool Opt::known(const EVal& a, u32 n, u64& v) {
 // its constant offset in it when known (-1 otherwise)
 bool Opt::writes(Inst* i, bool slot, u32 obj, i64& off) {
   off = -1;
-  if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)
+  if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op))
     return !slot || !slotPrivateAt(obj, i->bb);
   if (i->op != Op::Store && i->op != Op::VStore)
     return false;
@@ -671,7 +671,7 @@ bool Opt::unroll(Block* H) {
     for (Inst* i : b->insts) {
       if (i->dead || i->op == Op::DbgValue || i->op == Op::Phi)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::VLen || isVecTy(i->ty))
         return true;
     }
     Inst* t = b->term();
@@ -775,7 +775,7 @@ bool Opt::unroll(Block* H) {
         }
         if (++insts > (driven ? 16 * MAXINSTS : MAXINSTS))
           return false;
-        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLen || isVecTy(i->ty))
+        if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::VLen || isVecTy(i->ty))
           return false;
         env[i->id] = evalInst(i, inMark, inGen, env);
         residual += i != b->term() && !isC(i) && env[i->id].k == EV_NONE;
@@ -1799,7 +1799,7 @@ bool Opt::hoistInvariants() {
     if (i->dead || i->op == Op::DbgValue)
       return false;
     Op o = i->op;
-    if (isCall(o) || o == Op::Syscall || o == Op::Asm || i->vol)
+    if (isCall(o) || o == Op::Syscall || o == Op::Asm || isMemOp(o) || i->vol)
       return true;
     if (o >= Op::DivS && o <= Op::RemU) {
       Inst* b = i->args[1];
@@ -1834,7 +1834,7 @@ bool Opt::hoistInvariants() {
           continue;
         if (i->op == Op::Load && !i->vol && i->size && !isVecTy(i->ty))
           hasLoad = true;
-        if (i->op == Op::Store || i->op == Op::VStore || isCall(i->op) || i->op == Op::Syscall ||
+        if (i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op) || isCall(i->op) || i->op == Op::Syscall ||
             i->op == Op::Asm || i->vol || i->op == Op::SlotEnd)
           clobbers.push(i);
       }
@@ -1861,7 +1861,7 @@ bool Opt::hoistInvariants() {
             return false;
           continue;
         }
-        if (isCall(cl->op) || cl->op == Op::Syscall || cl->op == Op::Asm || cl->vol) {
+        if (isCall(cl->op) || cl->op == Op::Syscall || cl->op == Op::Asm || isMemOp(cl->op) || cl->vol) {
           if (!readOnlyObject(M, obj) && !(obj && obj->op == Op::Slot && slotPrivateAt((u32)obj->imm, cl->bb)))
             return false;
           continue;
@@ -1941,7 +1941,7 @@ bool Opt::countable(const Loop& L) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || expandCalls(M, i)))
+      if ((M.cloop & CL_NOCALL) && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || expandCalls(M, i)))
         return false;
       if ((M.cloop & CL_NOJUMP) && (i->op == Op::Switch || i->op == Op::JumpTable))
         return false;
@@ -3305,7 +3305,7 @@ bool Opt::promoteLoop(Loop& L) {
       if (i->dead || i->op == Op::DbgValue)
         continue;
       ops += i->op != Op::Phi && !isC(i);
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::SlotEnd || i->vol)
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::SlotEnd || i->vol)
         return false;
       bool vec = i->op == Op::VLoad || i->op == Op::VStore;
       vectors |= vec;
@@ -3560,7 +3560,7 @@ bool Opt::sinkLoopStores() {
             continue;
           }
           bool mr = false, mw = false;
-          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol) {
+          if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol) {
             if (!(base->op == Op::Slot && slotPrivateAt((u32)base->imm, b)))
               mr = mw = true;
           } else if (i->op == Op::Load || i->op == Op::VLoad) {
@@ -3756,7 +3756,7 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
     for (Inst* i : b->insts) {
       if (i->dead)
         continue;
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->op == Op::VStore || i->op == Op::SlotEnd || i->vol)
         return false;
       if (i->op == Op::Store)
         st.push(i);
@@ -5162,4 +5162,365 @@ bool Opt::recognizeCrc32() {
   if (!hasCrc || lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
     return anyBit;
   return widenCrc32Loops() || anyBit;
+}
+
+bool Opt::recognizeMemLoops() {
+  if (!(M.features & FT_REP_MEM))
+    return false;
+  bool any = false;
+  auto mkInst = [&](Block* blk, u32 at, Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
+    Inst* ins = insertAt(blk, at, op, ty, loc);
+    if (a)
+      addArg(ins, a);
+    if (b)
+      addArg(ins, b);
+    if (c)
+      addArg(ins, c);
+    return ins;
+  };
+  auto mkConst = [&](Block* blk, u32 at, i64 v, Loc loc) {
+    Inst* c = insertAt(blk, at, Op::Const, IT_W, loc);
+    c->imm = canonW(v, M.wordBits);
+    return c;
+  };
+  auto isInv = [&](Inst* x, const Vec<u8>& in) {
+    return x->op == Op::Const || !in[x->bb->id];
+  };
+  // Matches addr == base + iv * sz (or base + iv when sz == 1), returning base
+  auto matchIndexed = [&](Inst* addr, Inst* iv, u32 sz, const Vec<u8>& in) -> Inst* {
+    if (addr->op != Op::Add || addr->ty != IT_W)
+      return nullptr;
+    auto isScaled = [&](Inst* x) {
+      if (sz == 1)
+        return x == iv;
+      if (x->op == Op::Shl && x->args[0] == iv && x->args[1]->op == Op::Const && (1ull << x->args[1]->imm) == sz)
+        return true;
+      if (x->op == Op::Mul && ((x->args[0] == iv && isK(x->args[1], sz)) || (x->args[1] == iv && isK(x->args[0], sz))))
+        return true;
+      return false;
+    };
+    if (isScaled(addr->args[1]) && isInv(addr->args[0], in))
+      return addr->args[0];
+    if (isScaled(addr->args[0]) && isInv(addr->args[1], in))
+      return addr->args[1];
+    return nullptr;
+  };
+
+  for (bool progress = true; progress;) {
+    progress = false;
+    dominators();
+    for (u32 bi = 1; bi < f->blocks.n; bi++) {
+      Block* H = f->blocks[bi];
+      if (!H->reachable || H->rem || H->preds.n != 2)
+        continue;
+      bool d0 = dominates(H, H->preds[0]), d1 = dominates(H, H->preds[1]);
+      if (d0 == d1)
+        continue;
+      u32 lk = d0 ? 0 : 1, pk = 1 - lk;
+      Block *L = H->preds[lk], *P = H->preds[pk];
+      Inst* t = H->term();
+      if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
+        continue;
+      Vec<u8> in;
+      Vec<Block*> body;
+      irLoopBody(f, H, L, in, &body);
+      if (body.n > 2)
+        continue;
+      u32 bk = in[t->tgt[0]->id] ? 0 : 1;
+      Block *B = t->tgt[bk], *X = t->tgt[1 - bk];
+      if (!in[B->id] || in[X->id])
+        continue;
+      if (body.n == 2 && (B != L || B->preds.n != 1 || B->preds[0] != H || B->succs.n != 1 || B->succs[0] != H))
+        continue;
+
+      Vec<Inst*> phis;
+      for (Inst* i : H->insts)
+        if (!i->dead && i->op == Op::Phi)
+          phis.push(i);
+      if (!phis.n || phis.n > 3)
+        continue;
+
+      // Scan loop body for loads, stores, and side effects
+      Inst *ld = nullptr, *st = nullptr;
+      bool ok = true;
+      for (Block* blk : body) {
+        for (Inst* i : blk->insts) {
+          if (i->dead || i == blk->term() || i->op == Op::Phi || i->op == Op::DbgValue)
+            continue;
+          if (i->vol || isVecTy(i->ty)) {
+            ok = false;
+            break;
+          }
+          if (i->op == Op::Load) {
+            if (ld) {
+              ok = false;
+              break;
+            }
+            ld = i;
+          } else if (i->op == Op::Store) {
+            if (st) {
+              ok = false;
+              break;
+            }
+            st = i;
+          } else if (!isPure(i)) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (!ok)
+        continue;
+
+      // Counted MemSet / MemCopy loop (2-block header-tested loop: H -> B -> H)
+      if (body.n != 2 || !st || st->bb != B || (ld && ld->bb != B))
+        continue;
+      u32 sz = st->size;
+      if (sz != 1 && sz != 2 && sz != 4 && sz != 8)
+        continue;
+      bool isCopy = ld != nullptr;
+      if (isCopy) {
+        if (ld->size != sz || ld->ty != IT_W || st->args[1]->ty != IT_W)
+          continue;
+        Inst* sv = st->args[1];
+        while ((sv->op == Op::ZExt || sv->op == Op::SExt) && sv->imm >= sz * 8)
+          sv = sv->args[0];
+        if (sv != ld)
+          continue;
+      } else {
+        Inst* sv = st->args[1];
+        if (sv->ty != IT_W || !isInv(sv, in))
+          continue;
+        if (sz != 1 && !isK(sv, 0))
+          continue;
+      }
+
+      // No loop-defined value may be used outside the loop
+      bool extUse = false;
+      for (Block* blk : body)
+        for (Inst* i : blk->insts)
+          if (!i->dead)
+            for (Inst* u : i->users)
+              if (!u->dead && u->op != Op::DbgValue && !in[u->bb->id])
+                extUse = true;
+      if (extUse)
+        continue;
+
+      // Match header compare: iv < bound (with bk == 0)
+      CountedLoop cl;
+      if (!irMatchHeaderTest(H, cl))
+        continue;
+      cl.L = B;
+      if (!irFindLatchEdge(cl) || cl.X != X || !cl.cont)
+        continue;
+      if (!isInv(cl.bound, in))
+        continue;
+      i64 step = 0;
+      if (!irMatchConstStep(cl.inc, cl.iv, step))
+        continue;
+
+      Inst *dst0 = nullptr, *src0 = nullptr;
+      bool ptrBound = false;
+      if (step == 1) {
+        // Index-driven: addr is base + iv * sz, or companion pointer phi stepping by sz
+        auto matchPtr = [&](Inst* addr) -> Inst* {
+          if (Inst* b = matchIndexed(addr, cl.iv, sz, in))
+            return b;
+          if (addr->op == Op::Phi && addr->bb == H) {
+            i64 pstep = 0;
+            if (irMatchConstStep(addr->args[lk], addr, pstep) && pstep == (i64)sz)
+              return addr->args[pk];
+          }
+          return nullptr;
+        };
+        bool dIsPhi = st->args[0]->op == Op::Phi && st->args[0]->bb == H;
+        bool sIsPhi = isCopy && ld->args[0]->op == Op::Phi && ld->args[0]->bb == H;
+        dst0 = matchPtr(st->args[0]);
+        if (!dst0)
+          continue;
+        if (isCopy) {
+          src0 = matchPtr(ld->args[0]);
+          if (!src0)
+            continue;
+        }
+        // Only handle init != 0 when companion phis aren't mixed (or offset base by init * sz)
+        if (!isK(cl.init, 0) && (dIsPhi || sIsPhi))
+          continue;
+      } else if (step == (i64)sz && cl.lt == Op::LtU && st->args[0] == cl.iv && !isCopy && sz == 1) {
+        // Pointer-driven byte fill: for (p = dst; p < end; p++) *p = val
+        dst0 = cl.init;
+        ptrBound = true;
+      } else {
+        continue;
+      }
+
+      i64 constBytes = -1;
+      if (!ptrBound && cl.init->op == Op::Const && cl.bound->op == Op::Const) {
+        i64 n = cl.lt == Op::LtU ? (i64)((u64)cl.bound->imm - (u64)cl.init->imm) : cl.bound->imm - cl.init->imm;
+        if (cl.lt == Op::LtS ? cl.bound->imm <= cl.init->imm : (u64)cl.bound->imm <= (u64)cl.init->imm)
+          continue;
+        if (n > 0 && n <= (1ll << 30))
+          constBytes = n * (i64)sz;
+      }
+      Op memOp = isCopy ? Op::MemCopy : Op::MemSet;
+      if (!wantMemOp(M, memOp, constBytes))
+        continue;
+
+      // For MemCopy, check whether dst and src are statically disjoint
+      bool disjoint = true;
+      if (isCopy) {
+        Inst *od = addrObject(dst0), *os = addrObject(src0);
+        disjoint = (od && os && (od->op != os->op || od->imm != os->imm)) || readOnlyObject(M, os);
+        if (!disjoint && constBytes > 0) {
+          i64 dd = 0, ds = 0;
+          Inst *bd = addrBase(dst0, dd), *bs = addrBase(src0, ds);
+          if (bd == bs && (dd + constBytes <= ds || ds + constBytes <= dd))
+            disjoint = true;
+        }
+        if (!disjoint && M.size)
+          continue;
+      }
+
+      Loc loc = st->loc;
+      SmallVec<Inst*, 4> phiInits;
+      for (Inst* p : phis)
+        phiInits.push(p->args[pk]);
+      if (disjoint) {
+        // Replace loop body B with a single MemSet/MemCopy -> Br X,
+        // keeping H's init < bound branch to guard n <= 0 cleanly.
+        removeEdge(f, B, H);
+        // Replace all phi uses in H with their preheader values
+        for (u32 k = 0; k < phis.n; k++) {
+          replace(phis[k], phiInits[k]);
+          kill(phis[k]);
+        }
+        // Clear B's instructions (keep its terminator to rewrite to Br X)
+        Inst* bt = B->term();
+        for (Inst* i : B->insts)
+          if (i != bt && !i->dead)
+            kill(i);
+        B->insts.clear();
+        B->insts.push(bt);
+        u32 at = 0;
+        Inst* len = nullptr;
+        Inst* dstStart = dst0;
+        Inst* srcStart = src0;
+        if (ptrBound) {
+          len = mkInst(B, at++, Op::Sub, IT_W, loc, cl.bound, dst0);
+        } else {
+          Inst* cnt = isK(cl.init, 0) ? cl.bound : mkInst(B, at++, Op::Sub, IT_W, loc, cl.bound, cl.init);
+          if (sz == 1) {
+            len = cnt;
+          } else {
+            Inst* sh = mkConst(B, at++, __builtin_ctz(sz), loc);
+            len = mkInst(B, at++, Op::Shl, IT_W, loc, cnt, sh);
+          }
+          if (!isK(cl.init, 0)) {
+            Inst* off = cl.init;
+            if (sz != 1) {
+              Inst* sh = mkConst(B, at++, __builtin_ctz(sz), loc);
+              off = mkInst(B, at++, Op::Shl, IT_W, loc, cl.init, sh);
+            }
+            dstStart = mkInst(B, at++, Op::Add, IT_W, loc, dst0, off);
+            if (isCopy)
+              srcStart = mkInst(B, at++, Op::Add, IT_W, loc, src0, off);
+          }
+        }
+        if (isCopy)
+          mkInst(B, at++, Op::MemCopy, IT_VOID, loc, dstStart, srcStart, len);
+        else {
+          Inst* val = st->args[1];
+          if (val->op == Op::Const)
+            val = mkConst(B, at++, val->imm, loc);
+          mkInst(B, at++, Op::MemSet, IT_VOID, loc, dstStart, val, len);
+        }
+        // Redirect B -> X (adding phi args in X matching H -> X)
+        u32 hx = 0;
+        while (hx < X->preds.n && X->preds[hx] != H)
+          hx++;
+        bt->op = Op::Br;
+        bt->tgt[0] = X;
+        bt->tgt[1] = nullptr;
+        B->succs.clear();
+        B->succs.push(X);
+        X->preds.push(B);
+        for (Inst* i : X->insts)
+          if (!i->dead && i->op == Op::Phi)
+            addArg(i, i->args[hx]);
+        f->cfgEpoch++;
+        irEpoch++;
+        any = true;
+        progress = true;
+        break;
+      } else {
+        // Runtime non-overlap guard on entry P -> G -> (Fast -> X | H)
+        Block* G = f->A.make<Block>();
+        G->id = f->blocks.n;
+        f->blocks.push(G);
+        Block* Fast = f->A.make<Block>();
+        Fast->id = f->blocks.n;
+        f->blocks.push(Fast);
+        // Reroute P -> H to P -> G
+        moveEdge(f, P, H, G);
+        G->preds.push(P);
+        // Build guard in G
+        u32 at = 0;
+        Inst* dstStart = dst0;
+        Inst* srcStart = src0;
+        if (!isK(cl.init, 0)) {
+          Inst* off = cl.init;
+          if (sz != 1) {
+            Inst* sh = mkConst(G, at++, __builtin_ctz(sz), loc);
+            off = mkInst(G, at++, Op::Shl, IT_W, loc, cl.init, sh);
+          }
+          dstStart = mkInst(G, at++, Op::Add, IT_W, loc, dst0, off);
+          srcStart = mkInst(G, at++, Op::Add, IT_W, loc, src0, off);
+        }
+        Inst* cnt = isK(cl.init, 0) ? cl.bound : mkInst(G, at++, Op::Sub, IT_W, loc, cl.bound, cl.init);
+        Inst* len = cnt;
+        if (sz != 1) {
+          Inst* sh = mkConst(G, at++, __builtin_ctz(sz), loc);
+          len = mkInst(G, at++, Op::Shl, IT_W, loc, cnt, sh);
+        }
+        Inst* pos = mkInst(G, at++, cl.lt, IT_W, loc, cl.init, cl.bound);
+        Inst* d1 = mkInst(G, at++, Op::Sub, IT_W, loc, dstStart, srcStart);
+        Inst* d2 = mkInst(G, at++, Op::Sub, IT_W, loc, srcStart, dstStart);
+        Inst* ok1 = mkInst(G, at++, Op::LeU, IT_W, loc, len, d1);
+        Inst* ok2 = mkInst(G, at++, Op::LeU, IT_W, loc, len, d2);
+        Inst* ok12 = mkInst(G, at++, Op::And, IT_W, loc, ok1, ok2);
+        Inst* cond = mkInst(G, at++, Op::And, IT_W, loc, pos, ok12);
+        Inst* gbr = mkInst(G, at++, Op::CondBr, IT_VOID, loc, cond);
+        gbr->tgt[0] = Fast;
+        gbr->tgt[1] = H;
+        G->succs.push(Fast);
+        G->succs.push(H);
+        Fast->preds.push(G);
+        // Re-add G as predecessor of H with the same phi values P had
+        H->preds.push(G);
+        for (u32 k = 0; k < phis.n; k++)
+          addArg(phis[k], phiInits[k]);
+        // Build Fast block: MemCopy -> Br X
+        u32 fat = 0;
+        mkInst(Fast, fat++, Op::MemCopy, IT_VOID, loc, dstStart, srcStart, len);
+        Inst* fbr = mkInst(Fast, fat++, Op::Br, IT_VOID, loc);
+        fbr->tgt[0] = X;
+        Fast->succs.push(X);
+        u32 hx = 0;
+        while (hx < X->preds.n && X->preds[hx] != H)
+          hx++;
+        X->preds.push(Fast);
+        for (Inst* i : X->insts)
+          if (!i->dead && i->op == Op::Phi)
+            addArg(i, i->args[hx]);
+        H->rem = true;
+        B->rem = true;
+        f->cfgEpoch++;
+        irEpoch++;
+        any = true;
+        progress = true;
+        break;
+      }
+    }
+  }
+  return any;
 }

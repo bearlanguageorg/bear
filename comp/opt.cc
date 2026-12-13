@@ -5249,14 +5249,14 @@ bool Opt::narrowDivisions() {
 
 bool Opt::calls(Block* b) {
   for (Inst* i : b->insts)
-    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
+    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op)))
       return true;
   return false;
 }
 
 bool Opt::stores(Block* b) {
   for (Inst* i : b->insts)
-    if (!i->dead && (i->op == Op::Store || i->op == Op::VStore))
+    if (!i->dead && (i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op)))
       return true;
   return false;
 }
@@ -6819,6 +6819,10 @@ void Opt::run() {
     }
     if (changed)
       irCleanup(f);
+  }
+  if ((M.features & FT_REP_MEM) && (M.size || (M.level >= 2 && (M.features & (FT_ERMS | FT_FSRM)))) && recognizeMemLoops()) {
+    irCleanup(f);
+    fixpoint();
   }
   bool dirty = !lean() && vectorize(M, f);
   postVec = true;

@@ -205,6 +205,10 @@ enum class Op : u8 {
   // after s, which sets the flags they read (comp/expand.cc)
   AddC,
   SubC,
+  // bulk memory operations: MemCopy(dst, src, len) non-overlapping copy,
+  // MemSet(dst, val, len) byte fill
+  MemCopy,
+  MemSet,
   // inline assembly (M.asms[imm]): raw machine bytes with explicit register
   // inputs (args), outputs (result + CallRes), and clobbers
   Asm,
@@ -549,6 +553,9 @@ enum Feature : u64 {
   FT_CLMUL = 1ull << 38,    // carry-less multiplication (Clmul, ClmulH)
   FT_MULHS = 1ull << 39,    // signed high-word multiply (MulHS)
   FT_FSELECT = 1ull << 40,  // hardware scalar float select (Select of f32/f64)
+  FT_REP_MEM = 1ull << 41,  // x86 rep movs* / rep stos* / repne scasb
+  FT_ERMS = 1ull << 42,     // x86 Enhanced REP MOVSB/STOSB
+  FT_FSRM = 1ull << 43,     // x86 Fast Short REP MOVSB/STOSB
 };
 // a fused multiply-add instruction for float type ty
 inline bool hasFMA(u64 features, u8 ty) { return (features & FT_FMA) || (ty == IT_F32 && (features & FT_FMAF)); }
@@ -791,6 +798,18 @@ struct IRModule {
 inline bool isCmp(Op o) { return o >= Op::Eq && o <= Op::LeU; }
 inline bool isCall(Op o) { return o == Op::Call || o == Op::CallInd; }
 inline bool isFCmp(Op o) { return o >= Op::FEq && o <= Op::FLe; }
+inline bool isMemWrite(Op o) { return o == Op::MemCopy || o == Op::MemSet; }
+inline bool isMemOp(Op o) { return o == Op::MemCopy || o == Op::MemSet; }
+inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
+  (void)o;
+  if (!(m.features & FT_REP_MEM))
+    return false;
+  if (m.size)
+    return true;
+  if (m.level >= 2 && (m.features & (FT_ERMS | FT_FSRM)))
+    return constLen >= 2048;
+  return false;
+}
 inline bool isPure(Op o) {
   switch (o) {
   // VLen sets the lanes of the following vector operations
@@ -813,6 +832,8 @@ inline bool isPure(Op o) {
   case Op::BuildError:
   case Op::SlotEnd:
   case Op::Bsp:
+  case Op::MemCopy:
+  case Op::MemSet:
   case Op::Asm:
     return false;
   default: return true;
@@ -845,6 +866,8 @@ inline bool isMemOrAddrOp(Op o) {
   case Op::Call:
   case Op::CallInd:
   case Op::Syscall:
+  case Op::MemCopy:
+  case Op::MemSet:
   case Op::Asm:
   case Op::Slot:
   case Op::Global:

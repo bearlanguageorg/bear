@@ -123,6 +123,8 @@ static const char* opNames[] = {
     "slotend",
     "addc",
     "subc",
+    "memcopy",
+    "memset",
     "asm",
 };
 
@@ -173,6 +175,9 @@ const char* featureName(u64 bit) {
   case FT_CLMUL: return "clmul";
   case FT_MULHS: return "mulhs";
   case FT_FSELECT: return "fselect";
+  case FT_REP_MEM: return "rep-mem";
+  case FT_ERMS: return "erms";
+  case FT_FSRM: return "fsrm";
   default: return "?";
   }
 }

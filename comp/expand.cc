@@ -242,7 +242,7 @@ struct Expander {
       if (x->op == Op::Store) {
         if (mayAlias(M, x->args[0], x->size, ld->args[0], ld->size, [](Inst*) { return false; }, x->tc, ld->tc))
           return false;
-      } else if (x->op == Op::VStore || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || x->op == Op::Bsp || x->vol) {
+      } else if (x->op == Op::VStore || isMemWrite(x->op) || isCall(x->op) || x->op == Op::Syscall || x->op == Op::Asm || x->op == Op::Bsp || x->vol) {
         return false;
       }
     }
@@ -679,6 +679,166 @@ struct Expander {
     cur = exit;
     f->cfgEpoch++;
     return !hi && n < W ? w(Op::And, pRes, k((i64)mask(n))) : pRes;
+  }
+
+  bool wordAligned(Inst* a) const {
+    u32 wb = W / 8;
+    if (a->op == Op::Slot)
+      return true;
+    return a->op == Op::Add && a->args[0]->op == Op::Slot && a->args[1]->op == Op::Const && ((u64)a->args[1]->imm % wb) == 0;
+  }
+
+  Block* splitForLoop(Block*& hdr, Block*& body) {
+    auto mkBlk = [&]() {
+      Block* nb = f->A.make<Block>();
+      nb->id = f->blocks.n;
+      f->blocks.push(nb);
+      return nb;
+    };
+    Block* pre = cur;
+    hdr = mkBlk();
+    body = mkBlk();
+    Block* exit = mkBlk();
+    for (Block* s : pre->succs) {
+      exit->succs.push(s);
+      for (u32 p = 0; p < s->preds.n; p++)
+        if (s->preds[p] == pre)
+          s->preds[p] = exit;
+    }
+    pre->succs.clear();
+    pre->succs.push(hdr);
+    Inst* pbr = raw(Op::Br, nullptr, nullptr);
+    pbr->ty = IT_VOID;
+    pbr->tgt[0] = hdr;
+    pre->insts.clear();
+    for (Inst* x : out) {
+      x->bb = pre;
+      pre->insts.push(x);
+    }
+    out.clear();
+    doubled.clear();
+    hdr->preds.push(pre);
+    hdr->preds.push(body);
+    hdr->succs.push(body);
+    hdr->succs.push(exit);
+    body->preds.push(hdr);
+    body->succs.push(hdr);
+    exit->preds.push(hdr);
+    return exit;
+  }
+
+  Inst* addBlkInst(Block* blk, Op op, u8 ty = IT_W, Inst* x = nullptr, Inst* y = nullptr) {
+    Inst* ins = f->A.make<Inst>();
+    ins->op = op;
+    ins->ty = ty;
+    ins->id = f->nextId++;
+    ins->bb = blk;
+    ins->loc = loc;
+    if (x)
+      addArg(ins, x);
+    if (y)
+      addArg(ins, y);
+    blk->insts.push(ins);
+    return ins;
+  }
+
+  void expandMemSet(Inst* i) {
+    Inst *dst = i->args[0], *val = i->args[1], *len = i->args[2];
+    if (len->op == Op::Const && len->imm == 0)
+      return;
+    u32 wb = W / 8;
+    bool wordMode = val->op == Op::Const && len->op == Op::Const && len->imm > 0 && ((u64)len->imm % wb) == 0 && (has(FT_MISALIGNED) || wordAligned(dst));
+    u32 step = wordMode ? wb : 1;
+    Inst* sv = val;
+    if (wordMode) {
+      u64 b = (u8)val->imm;
+      sv = k((i64)(b * 0x0101010101010101ull));
+      if ((u64)len->imm <= 64) {
+        for (u64 off = 0; off < (u64)len->imm; off += wb) {
+          Inst* st = raw(Op::Store, at(dst, (u32)off), sv);
+          st->ty = IT_VOID;
+          st->size = (u8)wb;
+        }
+        return;
+      }
+    }
+    Block *hdr = nullptr, *body = nullptr;
+    Block* exit = splitForLoop(hdr, body);
+    Inst* pD = addBlkInst(hdr, Op::Phi);
+    Inst* pN = addBlkInst(hdr, Op::Phi);
+    Inst* k0 = addBlkInst(hdr, Op::Const);
+    k0->imm = 0;
+    Inst* cond = addBlkInst(hdr, Op::Ne, IT_W, pN, k0);
+    Inst* cbr = addBlkInst(hdr, Op::CondBr, IT_VOID, cond);
+    cbr->tgt[0] = body;
+    cbr->tgt[1] = exit;
+
+    Inst* st = addBlkInst(body, Op::Store, IT_VOID, pD, sv);
+    st->size = (u8)step;
+    Inst* ks = addBlkInst(body, Op::Const);
+    ks->imm = (i64)step;
+    Inst* nD = addBlkInst(body, Op::Add, IT_W, pD, ks);
+    Inst* nN = addBlkInst(body, Op::Sub, IT_W, pN, ks);
+    Inst* bbr = addBlkInst(body, Op::Br, IT_VOID);
+    bbr->tgt[0] = hdr;
+
+    addArg(pD, dst);
+    addArg(pD, nD);
+    addArg(pN, len);
+    addArg(pN, nN);
+    cur = exit;
+    f->cfgEpoch++;
+  }
+
+  void expandMemCopy(Inst* i) {
+    Inst *dst = i->args[0], *src = i->args[1], *len = i->args[2];
+    if (len->op == Op::Const && len->imm == 0)
+      return;
+    u32 wb = W / 8;
+    bool wordMode = len->op == Op::Const && len->imm > 0 && ((u64)len->imm % wb) == 0 && (has(FT_MISALIGNED) || (wordAligned(dst) && wordAligned(src)));
+    u32 step = wordMode ? wb : 1;
+    if (wordMode && (u64)len->imm <= 64) {
+      for (u64 off = 0; off < (u64)len->imm; off += wb) {
+        Inst* ld = raw(Op::Load, at(src, (u32)off), nullptr);
+        ld->size = (u8)wb;
+        Inst* st = raw(Op::Store, at(dst, (u32)off), ld);
+        st->ty = IT_VOID;
+        st->size = (u8)wb;
+      }
+      return;
+    }
+    Block *hdr = nullptr, *body = nullptr;
+    Block* exit = splitForLoop(hdr, body);
+    Inst* pD = addBlkInst(hdr, Op::Phi);
+    Inst* pS = addBlkInst(hdr, Op::Phi);
+    Inst* pN = addBlkInst(hdr, Op::Phi);
+    Inst* k0 = addBlkInst(hdr, Op::Const);
+    k0->imm = 0;
+    Inst* cond = addBlkInst(hdr, Op::Ne, IT_W, pN, k0);
+    Inst* cbr = addBlkInst(hdr, Op::CondBr, IT_VOID, cond);
+    cbr->tgt[0] = body;
+    cbr->tgt[1] = exit;
+
+    Inst* ld = addBlkInst(body, Op::Load, IT_W, pS);
+    ld->size = (u8)step;
+    Inst* st = addBlkInst(body, Op::Store, IT_VOID, pD, ld);
+    st->size = (u8)step;
+    Inst* ks = addBlkInst(body, Op::Const);
+    ks->imm = (i64)step;
+    Inst* nD = addBlkInst(body, Op::Add, IT_W, pD, ks);
+    Inst* nS = addBlkInst(body, Op::Add, IT_W, pS, ks);
+    Inst* nN = addBlkInst(body, Op::Sub, IT_W, pN, ks);
+    Inst* bbr = addBlkInst(body, Op::Br, IT_VOID);
+    bbr->tgt[0] = hdr;
+
+    addArg(pD, dst);
+    addArg(pD, nD);
+    addArg(pS, src);
+    addArg(pS, nS);
+    addArg(pN, len);
+    addArg(pN, nN);
+    cur = exit;
+    f->cfgEpoch++;
   }
   // the table of the reciprocal's first 11 bits, floor((2^19 - 3 * 2^8) / d9)
   // for the top 9 bits d9 of the normalized divisor
@@ -1145,6 +1305,17 @@ struct Expander {
         if (i->op == Op::Prefetch && !has(FT_PREFETCH)) {
           dead.push(i);
           continue;
+        }
+        if (i->op == Op::MemSet || i->op == Op::MemCopy) {
+          i64 clen = i->args[2]->op == Op::Const ? i->args[2]->imm : -1;
+          if (!wantMemOp(M, i->op, clen)) {
+            if (i->op == Op::MemSet)
+              expandMemSet(i);
+            else
+              expandMemCopy(i);
+            dead.push(i);
+            continue;
+          }
         }
         // a misaligned store as bytes, of a stored byte swap's operand reversed
         // unless the swap stays its operand's swapped load (the load's only user)

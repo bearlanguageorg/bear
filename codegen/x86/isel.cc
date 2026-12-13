@@ -2611,7 +2611,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Store || w->op == ::Op::VStore || w->op == ::Op::Call ||
-            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
+            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
           break;
       }
       if (pair) {
@@ -2739,7 +2739,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Load || w->op == ::Op::VLoad || w->op == ::Op::Store || w->op == ::Op::VStore ||
-            w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
+            w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
           break;
       }
       if (pair) {
@@ -2871,7 +2871,7 @@ struct Sel : ISel {
           }
         }
         if (w->op == ::Op::Store || w->op == ::Op::VStore || w->op == ::Op::Call ||
-            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || w->vol)
+            w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
           break;
       }
       if (pair) {
@@ -4493,6 +4493,44 @@ struct Sel : ISel {
       } else
         addrMode(a, m, 0, 1);
       put(m);
+      break;
+    }
+    case ::Op::MemCopy: {
+      u32 wb = m32 ? 4 : 8;
+      Inst* len = i->args[2];
+      if (len->op == ::Op::Const && len->imm == 0)
+        break;
+      u32 rd = reg(i->args[0]), rs = reg(i->args[1]);
+      bool wordForm = M.size && len->op == ::Op::Const && ((u64)len->imm % wb) == 0;
+      u32 rn = len->op == ::Op::Const ? ~0u : reg(len);
+      put(mMV(RDI, rd));
+      put(mMV(RSI, rs));
+      if (len->op == ::Op::Const)
+        put(mRI(RCX, wordForm ? (i64)((u64)len->imm / wb) : len->imm));
+      else
+        put(mMV(RCX, rn));
+      put(mP(wordForm ? REPMOVSW : REPMOVSB));
+      break;
+    }
+    case ::Op::MemSet: {
+      u32 wb = m32 ? 4 : 8;
+      Inst *val = i->args[1], *len = i->args[2];
+      if (len->op == ::Op::Const && len->imm == 0)
+        break;
+      u32 rd = reg(i->args[0]);
+      bool wordForm = M.size && val->op == ::Op::Const && val->imm == 0 && len->op == ::Op::Const && ((u64)len->imm % wb) == 0;
+      u32 rv = val->op == ::Op::Const ? ~0u : reg(val);
+      u32 rn = len->op == ::Op::Const ? ~0u : reg(len);
+      put(mMV(RDI, rd));
+      if (val->op == ::Op::Const)
+        put(mRI(RAX, (u8)val->imm));
+      else
+        put(mMV(RAX, rv));
+      if (len->op == ::Op::Const)
+        put(mRI(RCX, wordForm ? (i64)((u64)len->imm / wb) : len->imm));
+      else
+        put(mMV(RCX, rn));
+      put(mP(wordForm ? REPSTOSW : REPSTOSB));
       break;
     }
     case ::Op::Call:
