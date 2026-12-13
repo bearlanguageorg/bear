@@ -3278,7 +3278,172 @@ struct IaEmitter : Emitter {
     liveness();
     // the fallback loops of versioning come after these
     for (u32 h = 0, nb = f.blocks.n; h < nb; h++)
-      pipeline(h);
+      if (pipeline(h))
+        liveness();
+  }
+  // convert single-block stride-k CMP_EQ + BRC self-loops (like unrolled
+  // loops stepping a pointer by 2^k until it equals an invariant limit) to
+  // counted CLOOP loops so renameFalse keeps FP regs in f8..f15 and SWP runs
+  bool countStrideLoops() {
+    bool hasLcSave = false;
+    for (MInst& m : f.blocks[0].insts)
+      hasLcSave |= m.op == MOVFLC;
+    if (!hasLcSave)
+      return false;
+    auto hasCode = [&](u32 b) {
+      for (MInst& m : f.blocks[b].insts)
+        if (!(m.flags & MF_DBG))
+          return true;
+      return false;
+    };
+    Vec<u32> us, ds;
+    bool clob, any = false;
+    for (u32 h = 0; h < f.blocks.n; h++) {
+      Vec<MInst>& in = f.blocks[h].insts;
+      i32 brIdx = -1;
+      bool bad = false;
+      for (u32 k = 0; k < in.n && !bad; k++) {
+        MInst& m = in[k];
+        if (m.flags & MF_DBG)
+          continue;
+        if (m.op == CLOOP || m.op == CTOP || m.op == P_CALL || m.op == P_CALLR || m.op == SYSCALL || m.op == P_RET || m.op == P_TAIL || m.op == P_JR || m.op == OP_TABLE)
+          bad = true;
+        else if (m.op == BRC)
+          if (brIdx >= 0 || m.sym != h)
+            bad = true;
+          else
+            brIdx = (i32)k;
+        else if (m.op == P_J && k + 1 != in.n)
+          bad = true;
+      }
+      if (bad || brIdx < 1)
+        continue;
+      u32 brP = (u32)in[(u32)brIdx].imm;
+      if (brP < 6 || brP >= 16)
+        continue;
+      u32 pair = (brP - 6) / 2, pe = 6 + 2 * pair, po = pe + 1;
+      i32 cmpIdx = -1;
+      for (u32 k = 0; k < (u32)brIdx && !bad; k++) {
+        MInst& m = in[k];
+        if (m.flags & MF_DBG)
+          continue;
+        if (m.pred == pe || m.pred == po)
+          bad = true;
+        if (m.op == SETP || m.op == SEL)
+          if (pair == 0)
+            bad = true;
+        if (m.op == CMP || m.op == FCMP) {
+          u32 mp = m.op == CMP ? (m.aux >> CMP_PAIR_SHIFT & 7) : 0;
+          if (mp == pair) {
+            if (cmpIdx >= 0)
+              bad = true;
+            cmpIdx = (i32)k;
+          }
+        }
+      }
+      if (bad || cmpIdx < 0)
+        continue;
+      MInst& cm = in[(u32)cmpIdx];
+      if (cm.op != CMP || cm.pred || (cm.aux & 3) != CMP_EQ || (cm.aux & (CMP_W32 | CMP_IMM | CMP_BIT | CMP_PAR)))
+        continue;
+      bool neg = (cm.aux & CMP_NOT) != 0;
+      if ((brP & 1) != (neg ? 0u : 1u))
+        continue;
+      u32 a = cm.r[0], b = cm.r[1];
+      if (!a || !b || a == b || a >= F0 || b >= F0 || a == SP || b == SP)
+        continue;
+      auto checkIv = [&](u32 iv, u32 lim, i64& stepOut) -> bool {
+        u32 ivW = 0, limW = 0;
+        i64 step = 0;
+        for (u32 k = 0; k < in.n; k++) {
+          MInst& m = in[k];
+          if (m.flags & MF_DBG)
+            continue;
+          us.clear();
+          ds.clear();
+          T.operands(m, us, ds, clob);
+          if (clob)
+            return false;
+          for (u32 d : ds) {
+            if (d == lim)
+              limW++;
+            if (d == iv) {
+              ivW++;
+              if (k >= (u32)cmpIdx)
+                return false;
+              if (m.op == ADDS && !m.pred && m.r[0] == iv && m.r[1] == iv && m.imm > 0)
+                step = m.imm;
+              else if (postInc(m) && !m.pred && m.imm > 0)
+                step = m.imm;
+              else
+                return false;
+            }
+          }
+        }
+        if (limW != 0 || ivW != 1 || step <= 0 || ((u64)step & ((u64)step - 1)))
+          return false;
+        stepOut = step;
+        return true;
+      };
+      u32 iv = 0, lim = 0;
+      i64 step = 0;
+      if (checkIv(a, b, step)) {
+        iv = a;
+        lim = b;
+      } else if (checkIv(b, a, step)) {
+        iv = b;
+        lim = a;
+      } else
+        continue;
+      // unique external preheader P
+      i32 P = -1;
+      for (u32 pb = 0; pb < f.blocks.n; pb++) {
+        if (pb == h || !hasCode(pb))
+          continue;
+        for (u32 s : f.blocks[pb].succs)
+          if (s == h) {
+            if (P >= 0) {
+              P = -2;
+              break;
+            }
+            P = (i32)pb;
+          }
+        if (P == -2)
+          break;
+      }
+      if (P < 0)
+        continue;
+      bool pHasCloop = false;
+      for (MInst& m : f.blocks[(u32)P].insts)
+        pHasCloop |= m.op == CLOOP || m.op == CTOP;
+      if (pHasCloop)
+        continue;
+      // P: ar.lc = ((lim - iv) >> log2(step)) - 1
+      Vec<MInst>& pi = f.blocks[(u32)P].insts;
+      u32 at = beforeBranches(pi);
+      u32 sh = log2u((u64)step);
+      u32 line = pi.n ? pi[at ? at - 1 : 0].line : 0;
+      Vec<MInst> seq;
+      seq.push(mR(SUB, R2, lim, iv));
+      if (sh)
+        seq.push(mI(EXTRU, R2, R2, sh | ((64 - sh) << 8)));
+      seq.push(mI(ADDS, R2, R2, -1));
+      MInst lc = mP(MOVTLC);
+      lc.nu = 1;
+      lc.r[0] = R2;
+      seq.push(lc);
+      for (u32 k = 0; k < seq.n; k++) {
+        seq[k].line = line;
+        pi.insert(at + k, seq[k]);
+      }
+      MInst cl = mP(CLOOP);
+      cl.sym = h;
+      cl.line = in[(u32)brIdx].line;
+      in[(u32)brIdx] = cl;
+      in.erase((u32)cmpIdx);
+      any = true;
+    }
+    return any;
   }
   // the memory class of access m, its base register and offset
   struct SMem {
@@ -3427,19 +3592,33 @@ struct IaEmitter : Emitter {
       if (!plainA || !postB || uses != 1 + 2 || b.imm < -256 || b.imm > 255)
         continue;
       u32 q = 0;
-      for (u32 c = 14; c <= 29 && !q; c++) {
-        if (f.usedRegs.has(c))
-          continue;
-        bool seen = false;
-        for (MBlock& bb : f.blocks)
-          for (MInst& m : bb.insts)
-            for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
-              seen |= m.r[k] == c;
+      u32 sol = 0;
+      for (MInst& m : f.blocks[0].insts)
+        if (m.op == ALLOC)
+          sol = (u32)(m.imm >> 8 & 255);
+      Vec<MInst>& piP = f.blocks[(u32)P].insts;
+      u32 atP = beforeBranches(piP);
+      auto trySplitReg = [&](u32 c) {
+        bool seen = liveIn[h].has(c) || liveIn[X].has(c);
+        for (u32 s : f.blocks[(u32)P].succs)
+          if (s != h)
+            seen |= liveIn[s].has(c);
+        for (u32 k = atP; !seen && k < piP.n; k++)
+          for (u32 j = 0; j < (u32)piP[k].nd + piP[k].nu; j++)
+            seen |= piP[k].r[j] == c;
+        for (const MInst& m : body)
+          for (u32 k = 0; k < (u32)m.nd + m.nu; k++)
+            seen |= m.r[k] == c;
         for (auto& sp : split)
           seen |= sp.copy == c;
         if (!seen)
           q = c;
-      }
+      };
+      for (u32 c = 8; c <= 29 && !q; c++)
+        if (c != SP && c != TP)
+          trySplitReg(c);
+      for (u32 c = 32; c < 32 + sol && !q; c++)
+        trySplitReg(c);
       if (!q)
         continue;
       bool store = swpUnit(a) == 1;
@@ -3464,6 +3643,71 @@ struct IaEmitter : Emitter {
           b.r[k] = q;
       split.push(Split{(u32)j2, r, q});
       f.usedRegs.set(q);
+    }
+    // the entry values of P's copies and constant adds (and P's unique
+    // predecessor when it has one): one register at one of its definitions
+    // (aDef) plus aOff, as the pointers of unrolled copies
+    Vec<u32> aReg, aDef;
+    Vec<i64> aOff;
+    aReg.resize(NPHYS);
+    aDef.resize(NPHYS);
+    aOff.resize(NPHYS);
+    for (u32 r = 0; r < NPHYS; r++) {
+      aReg[r] = r;
+      aDef[r] = 0;
+      aOff[r] = 0;
+    }
+    {
+      u32 stamp = 0;
+      Vec<u32> us, ds;
+      bool clob;
+      auto fresh = [&](u32 r) {
+        if (r < NPHYS) {
+          aReg[r] = r;
+          aDef[r] = ++stamp;
+          aOff[r] = 0;
+        }
+      };
+      auto scanBlock = [&](u32 bb) {
+        for (MInst& m : f.blocks[bb].insts) {
+          if (m.flags & MF_DBG)
+            continue;
+          if (!m.pred && (m.op == ADDS || m.op == P_MV) && m.r[0] < F0 && m.r[1] < F0) {
+            u32 d = m.r[0], s = m.r[1];
+            aOff[d] = aOff[s] + (m.op == ADDS ? m.imm : 0);
+            aReg[d] = aReg[s];
+            aDef[d] = aDef[s];
+            continue;
+          }
+          us.clear();
+          ds.clear();
+          T.operands(m, us, ds, clob);
+          for (u32 d : ds)
+            fresh(d);
+          if (clob)
+            for (u32 r = 0; r < NPHYS; r++)
+              if (T.ri.callerSaved.has(r))
+                fresh(r);
+        }
+      };
+      i32 PP = -1;
+      for (u32 pb = 0; pb < f.blocks.n; pb++) {
+        if (pb == (u32)P || pb == h || !code(pb))
+          continue;
+        for (u32 s : f.blocks[pb].succs)
+          if (s == (u32)P) {
+            PP = PP >= 0 ? -2 : (i32)pb;
+            break;
+          }
+      }
+      if (PP >= 0)
+        scanBlock((u32)PP);
+      scanBlock((u32)P);
+      for (auto& sp : split) {
+        aReg[sp.copy] = aReg[sp.base];
+        aDef[sp.copy] = aDef[sp.base];
+        aOff[sp.copy] = aOff[sp.base];
+      }
     }
     // float registers whose definitions all rotate (none carried into the
     // next iteration or live out) need no anti or output dependences
@@ -3600,51 +3844,9 @@ struct IaEmitter : Emitter {
     for (u32 j = 0; j < n; j++)
       isMem[j] = smem(body[j], mi[j]);
     for (auto& sp : split) {
-      mi[sp.node].base = sp.base;
-      before[sp.node] = 0;
-    }
-    // the entry values of P's copies and constant adds: one register at one
-    // of its definitions (aDef) plus aOff, as the pointers of unrolled copies
-    Vec<u32> aReg, aDef;
-    Vec<i64> aOff;
-    aReg.resize(NPHYS);
-    aDef.resize(NPHYS);
-    aOff.resize(NPHYS);
-    for (u32 r = 0; r < NPHYS; r++) {
-      aReg[r] = r;
-      aDef[r] = 0;
-      aOff[r] = 0;
-    }
-    {
-      u32 stamp = 0;
-      Vec<u32> us, ds;
-      bool clob;
-      auto fresh = [&](u32 r) {
-        if (r < NPHYS) {
-          aReg[r] = r;
-          aDef[r] = ++stamp;
-          aOff[r] = 0;
-        }
-      };
-      for (MInst& m : f.blocks[(u32)P].insts) {
-        if (m.flags & MF_DBG)
-          continue;
-        if (!m.pred && (m.op == ADDS || m.op == P_MV) && m.r[0] < F0 && m.r[1] < F0) {
-          u32 d = m.r[0], s = m.r[1];
-          aOff[d] = aOff[s] + (m.op == ADDS ? m.imm : 0);
-          aReg[d] = aReg[s];
-          aDef[d] = aDef[s];
-          continue;
-        }
-        us.clear();
-        ds.clear();
-        T.operands(m, us, ds, clob);
-        for (u32 d : ds)
-          fresh(d);
-        if (clob)
-          for (u32 r = 0; r < NPHYS; r++)
-            if (T.ri.callerSaved.has(r))
-              fresh(r);
+      if (step[sp.base] == step[sp.copy]) {
+        mi[sp.node].base = sp.base;
+        before[sp.node] = 0;
       }
     }
     // bases stepped alike from one entry value: their accesses compare exactly
@@ -4375,13 +4577,17 @@ struct IaEmitter : Emitter {
       if (r < 12 || r > 13)
         pool.push(r);
     // registers past the frame only in a leaf: they are the output area
-    // callees and system calls (out0-out7) see
+    // callees and system calls (out0-out7) see; already-allocated locals
+    // (32 .. 32 + sol - 1) are free to reuse whenever dead
     bool leaf = (cloop || back) && alloc && !f.hasCalls;
     for (MBlock& bb : f.blocks)
       for (MInst& m : bb.insts)
         leaf &= m.op != SYSCALL;
-    for (u32 r = 32 + (leaf ? (u32)alloc->imm & 255 : 96); r < 128; r++)
-      pool.push(r);
+    if (alloc && !(kernel.n && kernel[b])) {
+      u32 lim = leaf ? 128 : 32 + sol;
+      for (u32 r = 32; r < lim; r++)
+        pool.push(r);
+    }
     for (u32 r = 8; r < 128; r++)
       if (r < 16 || (r >= 32 && !cloop))
         pool.push(F0 + r);
@@ -4606,8 +4812,11 @@ struct IaEmitter : Emitter {
     // fuse an unconditional jump to a small loop-internal trace directly
     // into its predecessor so both schedule as one region (e.g. moving an
     // indirect call's descriptor load and mov b6 above preceding work)
+    u32 nbAll = f.blocks.n;
+    table.resize(nbAll);
+    fixed.resize(nbAll);
     Vec<u32> fused;
-    for (u32 b = 0; b < nb; b++) {
+    for (u32 b = 0; b < nbAll; b++) {
       if (table[b] || kernel[b] || fixed[b] || size(b) <= 1)
         continue;
       Vec<MInst>& bi = f.blocks[b].insts;
@@ -4822,18 +5031,15 @@ struct IaEmitter : Emitter {
           advance = true;
           break;
         case CMP:
-          if (!m.pred) {
-            if (!(m.aux & CMP_PAR) && advance) {
-              pair = nextPair;
-              nextPair = (nextPair + 1) % 5;
-              advance = false;
-            }
-            m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
+          if (!m.pred && !(m.aux & CMP_PAR) && advance) {
+            pair = nextPair;
+            nextPair = (nextPair + 1) % 5;
+            advance = false;
           }
+          m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
           break;
         case FCMP:
-          if (!m.pred)
-            m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
+          m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
           break;
         case BRC:
           if (m.imm == 6 || m.imm == 7)
@@ -4859,13 +5065,40 @@ struct IaEmitter : Emitter {
     if (f.level)
       ifConvert();
     fallthrough();
-    if (f.level)
+    if (f.level) {
+      // replace jumps to a bare return block with the return directly
+      auto bareRet = [&](u32 t) -> i32 {
+        Vec<MInst>& ti = f.blocks[t].insts;
+        i32 ret = -1;
+        for (u32 k = 0; k < ti.n; k++) {
+          if (ti[k].flags & MF_DBG)
+            continue;
+          if (ti[k].op != P_RET || ret >= 0)
+            return -1;
+          ret = (i32)k;
+        }
+        return ret;
+      };
+      for (u32 b = 0; b < f.blocks.n; b++) {
+        Vec<MInst>& in = f.blocks[b].insts;
+        if (in.n && in.back().op == P_J && in.back().sym != b) {
+          i32 rk = bareRet(in.back().sym);
+          if (rk >= 0) {
+            in.back() = f.blocks[in.back().sym].insts[(u32)rk];
+            f.blocks[b].succs.clear();
+          }
+        }
+      }
       parallelCompares();
+    }
     kernel.resize(f.blocks.n);
     kernel.fill(0);
     if (f.level) {
       liveness(true);
-      if (foldLoopLatch())
+      bool rel = foldLoopLatch();
+      if (f.level >= 2 && countStrideLoops())
+        rel = true;
+      if (rel)
         liveness(true);
       for (u32 b = 0; b < f.blocks.n; b++) {
         predicateSelect(b);
