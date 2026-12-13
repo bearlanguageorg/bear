@@ -211,7 +211,7 @@ struct Sel : ISel {
     if (rc(r) == c)
       return r;
     u32 t = newV(c);
-    put(mMV(t, r));
+    putI(P_MV, t, r);
     return t;
   }
   u32 dr(Inst* i) { return regc(i, RC_INT); }
@@ -761,7 +761,7 @@ struct Sel : ISel {
     }
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 r : regs) {
-      put(mMV(A1, r));
+      putI(P_MV, A1, r);
       c.aux |= B_A1;
     }
     if (first) {
@@ -795,7 +795,7 @@ struct Sel : ISel {
     for (u32 k = 0; k < av.n; k++) {
       if (g.locs[k].stack)
         continue;
-      put(mMV(A1, av[k]));
+      putI(P_MV, A1, av[k]);
       c.aux |= B_A1;
     }
     c.sym = (u32)i->imm;
@@ -807,13 +807,13 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mMV(sysRegs[k - 1], av[k]));
-    put(mMV(D0, av[0]));
+      putI(P_MV, sysRegs[k - 1], av[k]);
+    putI(P_MV, D0, av[0]);
     MInst c = mP(TRAP);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mMV(v(i), D0));
+      putI(P_MV, v(i), D0);
   }
 
   // bfins of y's low bits, a field of y elsewhere extracted first (bfextu);
@@ -1056,7 +1056,7 @@ struct Sel : ISel {
         r.aux |= bit(rr);
         // pointers in a0 as well
         if (l.ptr) {
-          put(mMV(A0, rr));
+          putI(P_MV, A0, rr);
           r.aux |= B_A0;
         }
       }

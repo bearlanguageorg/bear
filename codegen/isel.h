@@ -48,6 +48,11 @@ struct ISel {
   u32 site = 0;
   bool hasDbgPending = false;
   void put(const MInst& m);
+  void putP(u16 op);
+  void putI(u16 op, u32 d, u32 a, i64 imm = 0);
+  void putR(u16 op, u32 d, u32 a, u32 b);
+  void putS(u16 op, u32 base, u32 val, i64 imm = 0);
+  void putU(u16 op, u32 d, i64 imm);
 
   // Condition flags shared by the users of one compare: flagsCond's
   // compare set them (true where condition flagsCc holds) and no

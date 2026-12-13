@@ -1201,44 +1201,95 @@ struct PpcEmitter : Emitter {
     if ((m.aux & AUX_UPD) && (m.op == STB || m.op == STH || m.op == STW || m.op == STD || m.op == STFS || m.op == STFD))
       a = m.r[2];
     u32 rc = m.aux & 1u;
+    struct XEnc {
+      u16 op, xo;
+      u8 fl;  // 1: rc, 2: swap(a,d), 4: unary(b=0)
+    };
+    static const XEnc xtab[] = {
+        {ADD, 266, 1},
+        {SUBF, 40, 1},
+        {MULLD, 233, 1},
+        {DIVD, 489, 0},
+        {DIVDU, 457, 0},
+        {MODSD, 777, 0},
+        {MODUD, 265, 0},
+        {AND, 28, 3},
+        {OR, 444, 3},
+        {XOR, 316, 3},
+        {NOR, 124, 3},
+        {ANDC, 60, 3},
+        {ORC, 412, 3},
+        {EQV, 284, 3},
+        {NAND, 476, 3},
+        {SLD, 27, 3},
+        {SRD, 539, 3},
+        {SRAD, 794, 3},
+        {NEG, 104, 5},
+        {CNTLZW, 26, 7},
+        {CNTLZD, 58, 7},
+        {POPCNTW, 378, 6},
+        {POPCNTD, 506, 6},
+        {SUBFC, 8, 1},
+        {SUBFE, 136, 1},
+        {ADDE, 138, 1},
+        {ADDZE, 202, 5},
+        {ADDC, 10, 1},
+        {ADDME, 234, 5},
+        {EXTSB, 954, 7},
+        {EXTSH, 922, 7},
+        {EXTSW, 986, 7},
+        {MULLW, 235, 1},
+        {DIVW, 491, 0},
+        {DIVWU, 459, 0},
+        {MODSW, 779, 0},
+        {MODUW, 267, 0},
+        {MULHWU, 11, 1},
+        {MULHW, 75, 1},
+        {MULHDU, 9, 1},
+        {MULHD, 73, 1},
+        {SLW, 24, 3},
+        {SRW, 536, 3},
+        {SRAW, 792, 3},
+    };
+    for (u32 k = 0; k < countof(xtab); k++)
+      if (xtab[k].op == m.op) {
+        u8 fl = xtab[k].fl;
+        b32(xform(fl & 2 ? a : d, fl & 2 ? d : a, fl & 4 ? 0 : b, xtab[k].xo) | (fl & 1 ? rc : 0));
+        return;
+      }
+    struct MEnc {
+      u16 op, xop;
+      u8 dop, ds, lo, fl;  // fl: 1: store, 2: fp
+    };
+    static const MEnc mtab[] = {
+        {LBZ, 87, 34, 0, 0, 0},
+        {LHZ, 279, 40, 0, 0, 0},
+        {LHA, 343, 42, 0, 0, 0},
+        {LWZ, 23, 32, 0, 0, 0},
+        {LWA, 341, 58, 1, 2, 0},
+        {LD, 21, 58, 1, 0, 0},
+        {STB, 215, 38, 0, 0, 1},
+        {STH, 407, 44, 0, 0, 1},
+        {STW, 151, 36, 0, 0, 1},
+        {STD, 149, 62, 1, 0, 1},
+        {STDU, 181, 62, 1, 1, 1},
+        {LFS, 535, 48, 0, 0, 2},
+        {LFD, 599, 50, 0, 0, 2},
+        {STFS, 663, 52, 0, 0, 3},
+        {STFD, 727, 54, 0, 0, 3},
+    };
+    for (u32 k = 0; k < countof(mtab); k++)
+      if (mtab[k].op == m.op) {
+        const MEnc& e = mtab[k];
+        u32 r = e.fl & 1 ? a : d;
+        mem(e.dop, e.ds != 0, e.lo, e.xop, e.fl & 2 ? r & 31 : r, e.fl & 1 ? d : a, m.imm);
+        return;
+      }
     switch (m.op) {
-    case ADD: b32(xform(d, a, b, 266) | rc); break;
-    case SUBF: b32(xform(d, a, b, 40) | rc); break;
-    case MULLD: b32(xform(d, a, b, 233) | rc); break;
-    case DIVD: b32(xform(d, a, b, 489)); break;
-    case DIVDU: b32(xform(d, a, b, 457)); break;
-    case MODSD: b32(xform(d, a, b, 777)); break;
-    case MODUD: b32(xform(d, a, b, 265)); break;
-    // logical forms take the destination in the RA field
-    case AND: b32(xform(a, d, b, 28) | rc); break;
-    case OR: b32(xform(a, d, b, 444) | rc); break;
-    case XOR: b32(xform(a, d, b, 316) | rc); break;
-    case NOR: b32(xform(a, d, b, 124) | rc); break;
-    case ANDC: b32(xform(a, d, b, 60) | rc); break;
-    case ORC: b32(xform(a, d, b, 412) | rc); break;
-    case EQV: b32(xform(a, d, b, 284) | rc); break;
-    case NAND: b32(xform(a, d, b, 476) | rc); break;
-    case SLD: b32(xform(a, d, b, 27) | rc); break;
-    case SRD: b32(xform(a, d, b, 539) | rc); break;
-    case SRAD: b32(xform(a, d, b, 794) | rc); break;
-    case NEG: b32(xform(d, a, 0, 104) | rc); break;
-    case CNTLZW: b32(xform(a, d, 0, 26) | rc); break;
-    case CNTLZD: b32(xform(a, d, 0, 58) | rc); break;
-    case POPCNTW: b32(xform(a, d, 0, 378)); break;
-    case POPCNTD: b32(xform(a, d, 0, 506)); break;
-    case SUBFC: b32(xform(d, a, b, 8) | rc); break;
-    case SUBFE: b32(xform(d, a, b, 136) | rc); break;
-    case ADDE: b32(xform(d, a, b, 138) | rc); break;
-    case ADDZE: b32(xform(d, a, 0, 202) | rc); break;
-    case ADDC: b32(xform(d, a, b, 10) | rc); break;
-    case ADDME: b32(xform(d, a, 0, 234) | rc); break;
     case ADDIC: b32(dform(rc ? 13 : 12, d, a, m.imm)); break;
     case XORI: b32(dform(26, a, d, m.imm)); break;
     // TH (CT on Book E) 0: into the L1 cache; RA 0 reads as zero
     case DCBT: b32(31u << 26 | (m.index ? d : 0) << 16 | (m.index ? m.r[m.index] : d) << 11 | (m.aux ? 246u : 278u) << 1); break;
-    case EXTSB: b32(xform(a, d, 0, 954) | rc); break;
-    case EXTSH: b32(xform(a, d, 0, 922) | rc); break;
-    case EXTSW: b32(xform(a, d, 0, 986) | rc); break;
     case ADDI:
       if (fits16(m.imm))
         b32(dform(14, d, a, m.imm));
@@ -1275,22 +1326,6 @@ struct PpcEmitter : Emitter {
         b32(dform(26, d, d, 1));  // xori
       break;
     case ISEL: b32(31u << 26 | d << 21 | a << 16 | (m.r[2] & 31) << 11 | (u32)m.imm << 6 | 15u << 1); break;
-    case LBZ: mem(34, false, 0, 87, d, a, m.imm); break;
-    case LHZ: mem(40, false, 0, 279, d, a, m.imm); break;
-    case LHA: mem(42, false, 0, 343, d, a, m.imm); break;
-    case LWZ: mem(32, false, 0, 23, d, a, m.imm); break;
-    case LWA: mem(58, true, 2, 341, d, a, m.imm); break;
-    case LD: mem(58, true, 0, 21, d, a, m.imm); break;
-    case STB: mem(38, false, 0, 215, a, d, m.imm); break;
-    case STH: mem(44, false, 0, 407, a, d, m.imm); break;
-    case STW: mem(36, false, 0, 151, a, d, m.imm); break;
-    case STD: mem(62, true, 0, 149, a, d, m.imm); break;
-    case STDU: mem(62, true, 1, 181, a, d, m.imm); break;
-    // FPRs at 64..95, register fields take the low 5 bits
-    case LFS: mem(48, false, 0, 535, d & 31, a, m.imm); break;
-    case LFD: mem(50, false, 0, 599, d & 31, a, m.imm); break;
-    case STFS: mem(52, false, 0, 663, a & 31, d, m.imm); break;
-    case STFD: mem(54, false, 0, 727, a & 31, d, m.imm); break;
     case FADD:
     case FSUB:
     case FDIV: {
@@ -1318,19 +1353,7 @@ struct PpcEmitter : Emitter {
     }
     case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1 | vsr(a) >> 5); break;
     case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
-    case MULLW: b32(xform(d, a, b, 235) | rc); break;
     case MULLI: b32(dform(7, d, a, m.imm)); break;
-    case DIVW: b32(xform(d, a, b, 491)); break;
-    case DIVWU: b32(xform(d, a, b, 459)); break;
-    case MODSW: b32(xform(d, a, b, 779)); break;
-    case MODUW: b32(xform(d, a, b, 267)); break;
-    case MULHWU: b32(xform(d, a, b, 11) | rc); break;
-    case MULHW: b32(xform(d, a, b, 75) | rc); break;
-    case MULHDU: b32(xform(d, a, b, 9) | rc); break;
-    case MULHD: b32(xform(d, a, b, 73) | rc); break;
-    case SLW: b32(xform(a, d, b, 24) | rc); break;
-    case SRW: b32(xform(a, d, b, 536) | rc); break;
-    case SRAW: b32(xform(a, d, b, 792) | rc); break;
     case SLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31 - (u32)m.imm) | rc); break;
     case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31) | rc); break;
     case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824) | rc); break;

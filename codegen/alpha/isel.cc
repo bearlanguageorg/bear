@@ -106,7 +106,7 @@ struct Sel : ISel {
   u32 toFloat(u32 x) {
     u32 t = newV(RC_FP);
     if (fix()) {
-      put(mR(ITOFT, t, x, FZERO));
+      putR(ITOFT, t, x, FZERO);
       return t;
     }
     put(atSlot(mS(STQ, SP, x, 0)));
@@ -115,7 +115,7 @@ struct Sel : ISel {
   }
   void toInt(u32 d, u32 f) {
     if (fix()) {
-      put(mR(FTOIT, d, f, ZERO));
+      putR(FTOIT, d, f, ZERO);
       return;
     }
     put(atSlot(mS(STT, SP, f, 0)));
@@ -212,15 +212,15 @@ struct Sel : ISel {
   // Rc = a op b, a constant operand of 0..255 as the literal
   void rri(u16 op, u32 d, Inst* a, Inst* b, bool commut) {
     if (isC(b) && fitsLit(b->imm)) {
-      put(mI(op, d, reg(a), b->imm));
+      putI(op, d, reg(a), b->imm);
       return;
     }
     if (commut && isC(a) && fitsLit(a->imm)) {
-      put(mI(op, d, reg(b), a->imm));
+      putI(op, d, reg(b), a->imm);
       return;
     }
     u32 ra = reg(a), rb = reg(b);
-    put(mR(op, d, ra, rb));
+    putR(op, d, ra, rb);
   }
 
   // d = the compare as 0 or 1 (Eq and Ne both cmpeq)
@@ -286,7 +286,7 @@ struct Sel : ISel {
   // a trapping operation's result never takes a source's register (software
   // completion reads them again): P_KEEP keeps them live past it
   void trapping(u16 op, u32 d, u32 a, u32 b) {
-    put(mR(op, d, a, b));
+    putR(op, d, a, b);
     if (!ieee)
       return;
     MInst k = mP(P_KEEP);
@@ -322,10 +322,10 @@ struct Sel : ISel {
     }
     case ::Op::FNeg: {
       u32 ra = reg(a);
-      put(mR(CPYSN, v(i), ra, ra));
+      putR(CPYSN, v(i), ra, ra);
       break;
     }
-    case ::Op::FAbs: put(mR(CPYS, v(i), FZERO, reg(a))); break;
+    case ::Op::FAbs: putR(CPYS, v(i), FZERO, reg(a)); break;
     case ::Op::FSqrt: trapping(s ? SQRTS : SQRTT, v(i), FZERO, reg(a)); break;
     // 2.0 to 1: ftoit and the top bits, else a float branch
     case ::Op::FEq:
@@ -336,10 +336,10 @@ struct Sel : ISel {
       bool ne = i->op == ::Op::FNe;
       if (fix()) {
         u32 x = newV();
-        put(mR(FTOIT, x, t, ZERO));
+        putR(FTOIT, x, t, ZERO);
         put(ne ? mI(CMPEQ, v(i), x, 0) : mI(SRL, v(i), x, 62));
       } else {
-        put(mI(P_FSET, v(i), t, ne ? 0 : 1));
+        putI(P_FSET, v(i), t, ne ? 0 : 1);
       }
       break;
     }
@@ -351,16 +351,16 @@ struct Sel : ISel {
       if (!i->sign) {
         u32 h = newV(), l = newV(), hl = newV();
         y = newV();
-        put(mI(SRL, h, x, 1));
-        put(mI(AND, l, x, 1));
-        put(mR(BIS, hl, h, l));
-        put(mMV(y, x));
+        putI(SRL, h, x, 1);
+        putI(AND, l, x, 1);
+        putR(BIS, hl, h, l);
+        putI(P_MV, y, x);
         MInst c = mR(CMOVLT, y, x, hl);
         c.nu = 3;
         c.r[3] = y;
         put(c);
       }
-      put(mR(sg ? CVTQS : CVTQT, v(i), FZERO, toFloat(y)));
+      putR(sg ? CVTQS : CVTQT, v(i), FZERO, toFloat(y));
       if (!i->sign) {
         MInst u = mR(P_UFLOAT, v(i), x, v(i));
         u.imm = sg;
@@ -399,24 +399,24 @@ struct Sel : ISel {
   void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d), ra = reg(a);
     if (sign && bits == 32) {
-      put(mR(ADDL, rd, ZERO, ra));
+      putR(ADDL, rd, ZERO, ra);
       return;
     }
     if (sign && (bits == 8 || bits == 16)) {
-      put(mR(bits == 8 ? SEXTB : SEXTW, rd, ZERO, ra));
+      putR(bits == 8 ? SEXTB : SEXTW, rd, ZERO, ra);
       return;
     }
     if (!sign && bits == 8) {
-      put(mI(AND, rd, ra, 255));
+      putI(AND, rd, ra, 255);
       return;
     }
     if (!sign && (bits == 16 || bits == 32)) {
-      put(mI(ZAPNOT, rd, ra, bits == 16 ? 3 : 15));
+      putI(ZAPNOT, rd, ra, bits == 16 ? 3 : 15);
       return;
     }
     u32 t = newV();
-    put(mI(SLL, t, ra, 64 - bits));
-    put(mI(sign ? SRA : SRL, rd, t, 64 - bits));
+    putI(SLL, t, ra, 64 - bits);
+    putI(sign ? SRA : SRL, rd, t, 64 - bits);
   }
 
   // and-not, or-not, xor-not: the operand under a Not
@@ -429,14 +429,14 @@ struct Sel : ISel {
     if (!y)
       return false;
     u32 ra = reg(a), ry = reg(y);
-    put(mR(op, v(d), ra, ry));
+    putR(op, v(d), ra, ry);
     return true;
   }
   // and, or, xor with a constant whose complement is a literal: bic, ornot, eqv
   bool notLit(u16 op, Inst* d, Inst* a, Inst* b) {
     if (!isC(b) || fitsLit(b->imm) || !fitsLit(~b->imm))
       return false;
-    put(mI(op, v(d), reg(a), ~b->imm));
+    putI(op, v(d), reg(a), ~b->imm);
     return true;
   }
   static bool scaled(Inst* x) {
@@ -479,9 +479,9 @@ struct Sel : ISel {
     addrMode(i->args[0], m, 1, sz);
     put(m);
     if (sx)
-      put(mR(sz == 1 ? SEXTB : SEXTW, v(i), ZERO, d));
+      putR(sz == 1 ? SEXTB : SEXTW, v(i), ZERO, d);
     if (zx)
-      put(mI(ZAPNOT, v(i), d, 15));
+      putI(ZAPNOT, v(i), d, 15);
   }
 
   void store(Inst* i) {
@@ -501,16 +501,16 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return 1u << maskBit(argReg(l)); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
-    put(mS(ty == IT_F32 ? STS : isFloatTy(ty) ? STT
-                                              : STQ,
-           SP, val, l.off));
+    putS(ty == IT_F32 ? STS : isFloatTy(ty) ? STT
+                                            : STQ,
+         SP, val, l.off);
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, retReg(l))); }
   u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return 1u << maskBit(retReg(l)); }
   void abiCallInd(MInst& c, u32 tgt) override {
-    put(mMV(PV, tgt));
+    putI(P_MV, PV, tgt);
     c.nu = 1;
     c.r[0] = PV;
   }
@@ -525,13 +525,13 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mMV(A0 + k - 1, av[k]));
-    put(mMV(V0, av[0]));
+      putI(P_MV, A0 + k - 1, av[k]);
+    putI(P_MV, V0, av[0]);
     MInst c = mP(P_SYS);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mMV(v(i), V0));
+      putI(P_MV, v(i), V0);
   }
 
   bool foldsBranch(Inst* c) override {
@@ -615,36 +615,36 @@ struct Sel : ISel {
       put(sz == 1 ? mI(AND, t, s, 255) : mI(ZAPNOT, t, s, sz == 2 ? 3 : 15));
       if (sz == 1) {
         u32 u = newV(), w = newV();
-        put(mI(SLL, u, t, 8));
-        put(mR(BIS, w, t, u));
+        putI(SLL, u, t, 8);
+        putR(BIS, w, t, u);
         t = w;
       }
       if (sz <= 2) {
         u32 u = newV(), w = newV();
-        put(mI(SLL, u, t, 16));
-        put(mR(BIS, w, t, u));
+        putI(SLL, u, t, 16);
+        putR(BIS, w, t, u);
         t = w;
       }
       u32 u = newV();
-      put(mI(SLL, u, t, 32));
-      put(mR(BIS, d, t, u));
+      putI(SLL, u, t, 32);
+      putR(BIS, d, t, u);
       break;
     }
     // saturating unsigned add: b + min(a, ~b) never carries across lanes
     case ::Op::UAddSat: {
       u32 ra = v(a), rb = v(i->args[1]), t1 = newV(), t2 = newV();
-      put(mR(ORNOT, t1, ZERO, rb));
-      put(mR(i->ty == IT_V8 ? MINUB8 : MINUW4, t2, ra, t1));
-      put(mR(ADDQ, v(i), rb, t2));
+      putR(ORNOT, t1, ZERO, rb);
+      putR(i->ty == IT_V8 ? MINUB8 : MINUW4, t2, ra, t1);
+      putR(ADDQ, v(i), rb, t2);
       break;
     }
     // realignment control: address mod 8; when 0, lo is the previous quadword so take hi
-    case ::Op::VAlignCtl: put(mI(AND, v(i), reg(a), 7)); break;
+    case ::Op::VAlignCtl: putI(AND, v(i), reg(a), 7); break;
     case ::Op::VRealign: {
       u32 lo = reg(a), hi = reg(i->args[1]), c = reg(i->args[2]), t1 = newV(), t2 = newV();
-      put(mR(EXTQL, t1, lo, c));
-      put(mR(EXTQH, t2, hi, c));
-      put(mR(BIS, v(i), t1, t2));
+      putR(EXTQL, t1, lo, c);
+      putR(EXTQH, t2, hi, c);
+      putR(BIS, v(i), t1, t2);
       MInst m = mR(CMOVEQ, v(i), c, hi);
       m.nu = 3;
       m.r[3] = v(i);
@@ -704,15 +704,15 @@ struct Sel : ISel {
     // FIX only (FT_FMOVE); ftois sign extends the single's bits
     case ::Op::Bitcast:
       if (isFloatTy(i->ty)) {
-        put(mR(i->ty == IT_F32 ? ITOFS : ITOFT, v(i), reg(a), FZERO));
+        putR(i->ty == IT_F32 ? ITOFS : ITOFT, v(i), reg(a), FZERO);
         break;
       }
       if (a->ty == IT_F32 && (!i->lowBits || i->lowBits > 32)) {
         u32 t = newV();
-        put(mR(FTOIS, t, reg(a), ZERO));
-        put(mI(ZAPNOT, v(i), t, 15));
+        putR(FTOIS, t, reg(a), ZERO);
+        putI(ZAPNOT, v(i), t, 15);
       } else {
-        put(mR(a->ty == IT_F32 ? FTOIS : FTOIT, v(i), reg(a), ZERO));
+        putR(a->ty == IT_F32 ? FTOIS : FTOIT, v(i), reg(a), ZERO);
       }
       break;
     case ::Op::Add: {
@@ -724,25 +724,25 @@ struct Sel : ISel {
         u16 op = x->args[1]->imm == 2 ? S4ADDQ : S8ADDQ;
         u32 rx = reg(x->args[0]);
         if (isC(y) && fitsLit(y->imm))
-          put(mI(op, v(i), rx, y->imm));
+          putI(op, v(i), rx, y->imm);
         else {
           u32 ry = reg(y);
-          put(mR(op, v(i), rx, ry));
+          putR(op, v(i), rx, ry);
         }
         break;
       }
       if (isC(b) && !fitsLit(b->imm)) {
         if (fitsLit(-b->imm)) {
-          put(mI(SUBQ, v(i), reg(a), -b->imm));
+          putI(SUBQ, v(i), reg(a), -b->imm);
           break;
         }
         if (fits16(b->imm)) {
-          put(mI(LDA, v(i), reg(a), b->imm));
+          putI(LDA, v(i), reg(a), b->imm);
           break;
         }
       }
       if (isC(b) && !(b->imm & 0xffff) && fits16(b->imm >> 16)) {
-        put(mI(LDAH, v(i), reg(a), b->imm >> 16));
+        putI(LDAH, v(i), reg(a), b->imm >> 16);
         break;
       }
       rri(ADDQ, v(i), a, b, true);
@@ -756,11 +756,11 @@ struct Sel : ISel {
       }
       if (isC(b) && !fitsLit(b->imm)) {
         if (fitsLit(-b->imm)) {
-          put(mI(ADDQ, v(i), reg(a), -b->imm));
+          putI(ADDQ, v(i), reg(a), -b->imm);
           break;
         }
         if (fits16(-b->imm)) {
-          put(mI(LDA, v(i), reg(a), -b->imm));
+          putI(LDA, v(i), reg(a), -b->imm);
           break;
         }
       }
@@ -780,7 +780,7 @@ struct Sel : ISel {
         break;
       i32 bm = byteMask(b);
       if (bm >= 0 && !fitsLit(b->imm)) {
-        put(mI(ZAPNOT, v(i), reg(a), bm));
+        putI(ZAPNOT, v(i), reg(a), bm);
         break;
       }
       rri(AND, v(i), a, b, true);
@@ -804,14 +804,14 @@ struct Sel : ISel {
       if (i->op == ::Op::Shl && sh >= 1 && sh <= 3) {
         static const u16 sa[] = {ADDQ, S4ADDQ, S8ADDQ};
         u32 ra = reg(a);
-        put(mR(sa[sh - 1], v(i), ra, sh == 1 ? ra : ZERO));
+        putR(sa[sh - 1], v(i), ra, sh == 1 ? ra : ZERO);
         break;
       }
       if (isC(b))
-        put(mI(op, v(i), reg(a), b->imm & 63));
+        putI(op, v(i), reg(a), b->imm & 63);
       else {
         u32 ra = reg(a), rb = reg(b);
-        put(mR(op, v(i), ra, rb));
+        putR(op, v(i), ra, rb);
       }
       break;
     }
@@ -819,17 +819,17 @@ struct Sel : ISel {
     case ::Op::Clz: {
       u32 n = (u32)i->imm, x = reg(a);
       if (n == 64) {
-        put(mR(CTLZ, v(i), ZERO, x));
+        putR(CTLZ, v(i), ZERO, x);
         break;
       }
       u32 z = newV(), c = newV();
       put(n == 8 ? mI(AND, z, x, 255) : mI(ZAPNOT, z, x, n == 16 ? 3 : 15));
-      put(mR(CTLZ, c, ZERO, z));
-      put(mI(SUBQ, v(i), c, 64 - n));
+      putR(CTLZ, c, ZERO, z);
+      putI(SUBQ, v(i), c, 64 - n);
       break;
     }
-    case ::Op::Neg: put(mR(SUBQ, v(i), ZERO, reg(a))); break;
-    case ::Op::Not: put(mR(ORNOT, v(i), ZERO, reg(a))); break;
+    case ::Op::Neg: putR(SUBQ, v(i), ZERO, reg(a)); break;
+    case ::Op::Not: putR(ORNOT, v(i), ZERO, reg(a)); break;
     case ::Op::Eq:
     case ::Op::Ne:
     case ::Op::LtS:
@@ -844,17 +844,17 @@ struct Sel : ISel {
       }
       // 0 <u x, or not equal
       if (isC(b) && !b->imm) {
-        put(mR(CMPULT, v(i), ZERO, reg(a)));
+        putR(CMPULT, v(i), ZERO, reg(a));
         break;
       }
       if (isC(a) && !a->imm) {
-        put(mR(CMPULT, v(i), ZERO, reg(b)));
+        putR(CMPULT, v(i), ZERO, reg(b));
         break;
       }
       {
         u32 t = newV();
         cmpInto(t, ::Op::Eq, a, b);
-        put(mI(CMPEQ, v(i), t, 0));
+        putI(CMPEQ, v(i), t, 0);
       }
       break;
     // d = y, then cmov d = x where the condition holds
@@ -931,9 +931,9 @@ struct Sel : ISel {
       l.r[0] = t;
       l.sym = table(i->bb);
       put(l);
-      put(mR(S4ADDQ, p, reg(a), t));
-      put(mI(LDL, e, p, 0));
-      put(mR(ADDQ, q, t, e));
+      putR(S4ADDQ, p, reg(a), t);
+      putI(LDL, e, p, 0);
+      putR(ADDQ, q, t, e);
       MInst j = mP(P_JR);
       j.nu = 1;
       j.r[0] = q;

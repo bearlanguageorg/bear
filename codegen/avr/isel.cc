@@ -49,7 +49,7 @@ struct Sel : ISel {
     if (isC(a))
       put(mI(dst, a->imm));
     else
-      put(mMV(dst, reg(a)));
+      putI(P_MV, dst, reg(a));
   }
 
   // --- memory: a register base plus a displacement (Z, Y), a frame slot
@@ -216,8 +216,8 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return bit(l.reg); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { put(mSt(l.byte ? ST8 : ST16, Y, val, 1 + l.off)); }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mMV(l.reg, val)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mMV(dst, l.reg)); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putI(P_MV, l.reg, val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putI(P_MV, dst, l.reg); }
   u32 abiRetReg(const ArgLoc& l) override { return l.reg; }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
@@ -241,7 +241,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mMV(v(i), l.reg));
+        putI(P_MV, v(i), l.reg);
         break;
       }
       MInst m = mLd(l.byte ? LD8U : LD16, v(i), Y, l.off);
@@ -249,7 +249,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mMV(v(i), callSig(a).rets[(u32)i->imm].reg)); break;
+    case ::Op::CallRes: putI(P_MV, v(i), callSig(a).rets[(u32)i->imm].reg); break;
     case ::Op::Sp: {
       MInst m = mP(RDSP);
       m.nd = 1;

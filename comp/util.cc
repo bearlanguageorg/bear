@@ -42,6 +42,102 @@ VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz) 
   return m;
 }
 
+void vecGrowRaw(VecRaw* v, u32 c, size_t sz) {
+  VecMem m = vecGrow(v->p, v->cap, c, sz);
+  v->p = m.p;
+  v->cap = m.cap;
+}
+
+void vecReserveRaw(VecRaw* v, u32 c, size_t sz) {
+  if (c > v->cap)
+    vecGrowRaw(v, c, sz);
+}
+
+void vecPushRaw(VecRaw* v, const void* elem, size_t sz) {
+  const u8* e = (const u8*)elem;
+  const u8* base = (const u8*)v->p;
+  bool inside = base && e >= base && e < base + (size_t)v->n * sz;
+  size_t off = inside ? (size_t)(e - base) : 0;
+  vecGrowRaw(v, v->n + 1, sz);
+  memcpy((u8*)v->p + (size_t)v->n * sz, inside ? (const u8*)v->p + off : e, sz);
+  v->n++;
+}
+
+void vecPush1(VecRaw* v, u8 val) {
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, 1);
+  ((u8*)v->p)[v->n++] = val;
+}
+
+void vecPush2(VecRaw* v, u16 val) {
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, 2);
+  ((u16*)v->p)[v->n++] = val;
+}
+
+void vecPush4(VecRaw* v, u32 val) {
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, 4);
+  ((u32*)v->p)[v->n++] = val;
+}
+
+void vecPush8(VecRaw* v, u64 val) {
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, 8);
+  ((u64*)v->p)[v->n++] = val;
+}
+
+void vecPushBytes(VecRaw* v, const void* elem, size_t sz) {
+  if (v->n == v->cap) {
+    vecPushRaw(v, elem, sz);
+    return;
+  }
+  memcpy((u8*)v->p + (size_t)v->n * sz, elem, sz);
+  v->n++;
+}
+
+void vecResetRaw(VecRaw* v) {
+  free(v->p);
+  v->p = nullptr;
+  v->n = v->cap = 0;
+}
+
+void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
+  if (m < v->n) {
+    v->n = m;
+    return;
+  }
+  if (m > v->cap)
+    vecGrowRaw(v, m, sz);
+  if (m > v->n)
+    memset((u8*)v->p + (size_t)v->n * sz, 0, (size_t)(m - v->n) * sz);
+  v->n = m;
+}
+
+void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz) {
+  const u8* e = (const u8*)elem;
+  const u8* base = (const u8*)v->p;
+  bool inside = base && e >= base && e < base + (size_t)v->n * sz;
+  size_t off = inside ? (size_t)(e - base) : 0;
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, sz);
+  u8* dst = (u8*)v->p + (size_t)i * sz;
+  if (i < v->n) {
+    if (inside && off >= (size_t)i * sz)
+      off += sz;
+    memmove(dst + sz, dst, (size_t)(v->n - i) * sz);
+  }
+  memcpy(dst, inside ? (const u8*)v->p + off : e, sz);
+  v->n++;
+}
+
+void vecEraseRaw(VecRaw* v, u32 i, size_t sz) {
+  u8* dst = (u8*)v->p + (size_t)i * sz;
+  if (i + 1 < v->n)
+    memmove(dst, dst + sz, (size_t)(v->n - i - 1) * sz);
+  v->n--;
+}
+
 void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
   b.reserve(b.n + bytes);
   setN(b.p + b.n, v, bytes, be);

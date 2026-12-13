@@ -5,6 +5,14 @@
 #include "codegen/cfg.h"
 #include "codegen/target.h"
 
+void Emitter::b8(u32 v) { buf->push((u8)v); }
+void Emitter::b16(u32 v) { putN(*buf, v, 2, be); }
+void Emitter::b32(u32 v) { putN(*buf, v, 4, be); }
+void Emitter::b64(u64 v) { putN(*buf, v, 8, be); }
+void Emitter::reloc(u16 kind, u8 skind, u32 sym, i64 addend) {
+  rel->push(Reloc{buf->n, kind, skind, sym, addend});
+}
+
 // Branches to a block of only a jump go to its target, such blocks nobody
 // reaches any more are dropped, then jumps to the following block (past
 // empty ones) disappear and conditional branches over one are inverted.

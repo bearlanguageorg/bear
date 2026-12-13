@@ -85,6 +85,53 @@ void ISel::put(const MInst& m) {
   n.site = (u16)site;
 }
 
+void ISel::putP(u16 op) {
+  MInst m;
+  m.op = op;
+  put(m);
+}
+
+void ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  put(m);
+}
+
+void ISel::putR(u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  put(m);
+}
+
+void ISel::putS(u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  put(m);
+}
+
+void ISel::putU(u16 op, u32 d, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.r[0] = d;
+  m.imm = imm;
+  put(m);
+}
+
 bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;

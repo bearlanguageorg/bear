@@ -35,7 +35,7 @@ struct Legalizer {
     lgH = H == 32 ? 5 : 4;
   }
 
-  Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
+  __attribute__((noinline)) Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;

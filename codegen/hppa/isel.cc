@@ -125,7 +125,7 @@ struct Sel : ISel {
   void fconst(u32 d, u64 bits, bool single) {
     u32 t = newV();
     la(t, poolEntry(bits, single ? 4 : 8));
-    put(mI(single ? FLDW : FLDD, d, t, 0));
+    putI(single ? FLDW : FLDD, d, t, 0);
   }
 
   u32 reg(Inst* i) {
@@ -174,7 +174,7 @@ struct Sel : ISel {
 
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
     u32 ra = reg(a), rb = reg(b);
-    put(mR(op, v(d), ra, rb));
+    putR(op, v(d), ra, rb);
   }
 
   // add, addi, sub and subi setting the carry of the AddC or SubC after them
@@ -278,7 +278,7 @@ struct Sel : ISel {
     fpMem = false;
     put(m);
     if (!f && i->sign && i->size * 8u < W)
-      put(mI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8));
+      putI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8);
   }
 
   void store(Inst* i) {
@@ -331,7 +331,7 @@ struct Sel : ISel {
     bool stack = false;
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) {
-        put(mS(stOp(i->args[k + first]->ty), SP, av[k], block + al[k].off));
+        putS(stOp(i->args[k + first]->ty), SP, av[k], block + al[k].off);
         stack = true;
       }
     for (u32 k = 0; k < av.n; k++)
@@ -340,11 +340,11 @@ struct Sel : ISel {
         c.aux |= mask(argReg(al[k]));
       }
     if (w64 && (stack || first)) {
-      put(mI(LDO, RET1, SP, block + 64));
+      putI(LDO, RET1, SP, block + 64);
       c.aux |= mask(RET1);
     }
     if (first)
-      put(mMV(w64 ? R31 : R22, tgt));
+      putI(P_MV, w64 ? R31 : R22, tgt);
     else
       c.sym = (u32)i->imm;
     put(c);
@@ -367,7 +367,7 @@ struct Sel : ISel {
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack) {
         if (w64) {
-          put(mS(stOp(i->args[k]->ty), ap, av[k], al[k].off - 64));
+          putS(stOp(i->args[k]->ty), ap, av[k], al[k].off - 64);
         } else {
           MInst s = mS(stOp(i->args[k]->ty), SP, av[k], al[k].off);
           s.flags = MF_INARG;
@@ -382,7 +382,7 @@ struct Sel : ISel {
         c.aux |= mask(argReg(al[k]));
       }
     if (w64 && stack) {
-      put(mMV(RET1, ap));
+      putI(P_MV, RET1, ap);
       c.aux |= mask(RET1);
     }
     c.sym = (u32)i->imm;
@@ -465,24 +465,24 @@ struct Sel : ISel {
     u32 s = newV(), t = newV();
     put(atSlot(mI(LDW, s, SP, 0), 12));
     put(atSlot(mI(LDW, t, SP, 0), 20));
-    put(mR(ADD, s, s, t));
+    putR(ADD, s, s, t);
     if (lo) {
       u32 p0 = newV(), sh = newV();
       put(atSlot(mI(LDD, p0, SP, 0), 0));
-      put(mI(SHLI, sh, s, 32));
-      put(mR(ADD, v(lo), p0, sh));
+      putI(SHLI, sh, s, 32);
+      putR(ADD, v(lo), p0, sh);
     }
     if (hi) {
       u32 m = newV(), x = newV(), y = newV(), z = newV(), h = newV(), c = newV();
       put(atSlot(mI(LDW, m, SP, 0), 0));
-      put(mR(ADD, m, m, s));
+      putR(ADD, m, m, s);
       put(atSlot(mI(LDD, h, SP, 0), 24));
       put(atSlot(mI(LDW, x, SP, 0), 8));
       put(atSlot(mI(LDW, y, SP, 0), 16));
-      put(mR(ADD, z, x, y));
-      put(mR(ADD, h, h, z));
-      put(mI(SHRLI, c, m, 32));
-      put(mR(ADD, v(hi), h, c));
+      putR(ADD, z, x, y);
+      putR(ADD, h, h, z);
+      putI(SHRLI, c, m, 32);
+      putR(ADD, v(hi), h, c);
     }
     if (o)
       folded[o->id] = 2;
@@ -507,7 +507,7 @@ struct Sel : ISel {
     // PA 1.1 has no fneg: a product with -1 flips the sign of zeros too
     case ::Op::FNeg: {
       if (ext & EXT_PA20) {
-        put(mI(FNEG, v(i), reg(a), dbl));
+        putI(FNEG, v(i), reg(a), dbl);
         break;
       }
       u32 ra = reg(a), m1 = newV(RC_FP);
@@ -526,8 +526,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FAbs: put(mI(FABS, v(i), reg(a), dbl)); break;
-    case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), dbl)); break;
+    case ::Op::FAbs: putI(FABS, v(i), reg(a), dbl); break;
+    case ::Op::FSqrt: putI(FSQRT, v(i), reg(a), dbl); break;
     case ::Op::FEq:
     case ::Op::FNe:
     case ::Op::FLt:
@@ -545,16 +545,16 @@ struct Sel : ISel {
       if (w64) {
         put(atSlot(mS(STD, SP, x, 0), 0));
         put(atSlot(mI(FLDD, t, SP, 0), 0));
-        put(mI(FCNV, v(i), t, (i->sign ? 1 : 5) | 1 << 4 | df << 6));
+        putI(FCNV, v(i), t, (i->sign ? 1 : 5) | 1 << 4 | df << 6);
       } else if (i->sign) {
         put(atSlot(mS(STW, SP, x, 0), 0));
         put(atSlot(mI(FLDW, t, SP, 0), 0));
-        put(mI(FCNV, v(i), t, 1 | df << 6));
+        putI(FCNV, v(i), t, 1 | df << 6);
       } else {
         put(atSlot(mS(STW, SP, R0, 0), 0));
         put(atSlot(mS(STW, SP, x, 0), 4));
         put(atSlot(mI(FLDD, t, SP, 0), 0));
-        put(mI(FCNV, v(i), t, 1 | 1 << 4 | df << 6));
+        putI(FCNV, v(i), t, 1 | 1 << 4 | df << 6);
       }
       break;
     }
@@ -563,17 +563,17 @@ struct Sel : ISel {
     case ::Op::FToI: {
       u32 t = newV(RC_FP);
       if (w64) {
-        put(mI(FCNV, t, reg(a), (i->sign ? 3 : 7) | dbl << 4 | 1 << 6));
+        putI(FCNV, t, reg(a), (i->sign ? 3 : 7) | dbl << 4 | 1 << 6);
         put(atSlot(mS(FSTD, SP, t, 0), 0));
         put(atSlot(mI(LDD, v(i), SP, 0), 0));
         break;
       }
-      put(mI(FCNV, t, reg(a), 3 | dbl << 4));
+      putI(FCNV, t, reg(a), 3 | dbl << 4);
       put(atSlot(mS(FSTW, SP, t, 0), 0));
       put(atSlot(mI(LDW, v(i), SP, 0), 0));
       break;
     }
-    case ::Op::FConv: put(mI(FCNV, v(i), reg(a), dbl << 4 | (i->ty == IT_F64) << 6)); break;
+    case ::Op::FConv: putI(FCNV, v(i), reg(a), dbl << 4 | (i->ty == IT_F64) << 6); break;
     default: fatal("internal: bad float operation");
     }
   }
@@ -584,13 +584,13 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mMV(26 - (k - 1), av[k]));
-    put(mMV(R20, av[0]));
+      putI(P_MV, 26 - (k - 1), av[k]);
+    putI(P_MV, R20, av[0]);
     MInst c = mP(P_SC);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mMV(v(i), RET0));
+      putI(P_MV, v(i), RET0);
   }
 
   // fmpynfadd: a negated product
@@ -734,11 +734,11 @@ struct Sel : ISel {
     l.r[0] = t;
     l.sym = table(i->bb);
     put(l);
-    put(mR(SH2ADD, a, reg(i->args[0]), t));
-    put(mI(LDW, e, a, 0));
+    putR(SH2ADD, a, reg(i->args[0]), t);
+    putI(LDW, e, a, 0);
     if (w64)
-      put(mI(EXTRS, e, e, 63 | 32 << 8));
-    put(mR(ADD, q, t, e));
+      putI(EXTRS, e, e, 63 | 32 << 8);
+    putR(ADD, q, t, e);
     MInst j = mP(P_JR);
     j.nu = 1;
     j.r[0] = q;
@@ -801,15 +801,15 @@ struct Sel : ISel {
           li(v(i), (i64)((u64)(u8)a->imm * (w64 ? 0x0101010101010101ull : 0x01010101ull)));
         } else {
           u32 d = v(i), s = reg(a);
-          put(mI(EXTRU, d, s, fieldImm(0, 8)));
-          put(mR(DEP, d, d, s));
+          putI(EXTRU, d, s, fieldImm(0, 8));
+          putR(DEP, d, d, s);
           cb->insts.back().imm = fieldImm(8, 8);
-          put(mI(HSPLAT, d, d, 0));
+          putI(HSPLAT, d, d, 0);
         }
       } else if (isC(a)) {
         li(v(i), (i64)((u64)(u16)a->imm * (w64 ? 0x0001000100010001ull : 0x00010001ull)));
       } else {
-        put(mI(HSPLAT, v(i), reg(a), 0));
+        putI(HSPLAT, v(i), reg(a), 0);
       }
       break;
     default: fatal("internal: no PA-RISC form of vector '%s'", opName(i->op));
@@ -829,19 +829,19 @@ struct Sel : ISel {
     u32 s = r.y ? reg(r.y) : 0;
     if (r.y && r.off) {
       u32 t = newV();
-      put(mI(EXTRU, t, s, fieldImm(r.off, r.width)));
+      putI(EXTRU, t, s, fieldImm(r.off, r.width));
       s = t;
     }
-    put(mMV(v(i), reg(r.x)));
+    putI(P_MV, v(i), reg(r.x));
     if (!r.y && depImm(r)) {
-      put(mI(DEPI, v(i), v(i), fieldImm(r.lsb, r.width) | (r.k & 31) << 16));
+      putI(DEPI, v(i), v(i), fieldImm(r.lsb, r.width) | (r.k & 31) << 16);
       return;
     }
     if (!r.y) {
       s = newV();
       li(s, r.k);
     }
-    put(mR(DEP, v(i), v(i), s));
+    putR(DEP, v(i), v(i), s);
     cb->insts.back().imm = fieldImm(r.lsb, r.width);
   }
 
@@ -870,7 +870,7 @@ struct Sel : ISel {
       }
       // hppa64: the slots below the argument pointer, the home area at -64
       if (w64) {
-        put(mI(ldOp(i->ty), v(i), ap, l.off - 64));
+        putI(ldOp(i->ty), v(i), ap, l.off - 64);
         break;
       }
       MInst m = mI(ldOp(i->ty), v(i), SP, l.off);
@@ -907,18 +907,18 @@ struct Sel : ISel {
         break;
       }
       if (isC(b) && fits14(cval(b))) {
-        put(mI(LDO, v(i), reg(a), cval(b)));
+        putI(LDO, v(i), reg(a), cval(b));
         break;
       }
       u32 n = 0;
       if (Inst* x = shAdd(a, n)) {
         u32 rx = reg(x), rb = reg(b);
-        put(mR((u16)(SH1ADD + n - 1), v(i), rx, rb));
+        putR((u16)(SH1ADD + n - 1), v(i), rx, rb);
         break;
       }
       if (Inst* x = shAdd(b, n)) {
         u32 rx = reg(x), ra = reg(a);
-        put(mR((u16)(SH1ADD + n - 1), v(i), rx, ra));
+        putR((u16)(SH1ADD + n - 1), v(i), rx, ra);
         break;
       }
       rr(ADD, i, a, b);
@@ -928,9 +928,9 @@ struct Sel : ISel {
       if (carryUser(i))
         carry(i, a, b);
       else if (isC(b) && fits14(-cval(b)))
-        put(mI(LDO, v(i), reg(a), -cval(b)));
+        putI(LDO, v(i), reg(a), -cval(b));
       else if (isC(a) && fits11(cval(a)))
-        put(mI(SUBI, v(i), reg(b), cval(a)));
+        putI(SUBI, v(i), reg(b), cval(a));
       else
         rr(SUB, i, a, b);
       break;
@@ -944,10 +944,10 @@ struct Sel : ISel {
       if (w64)
         fatal("internal: division on hppa64");
       u32 ra = reg(a), rb = reg(b);
-      put(mMV(R26, ra));
-      put(mMV(25, rb));
-      put(mP((u16)(DIVS + ((int)i->op - (int)::Op::DivS))));
-      put(mMV(v(i), RET0));
+      putI(P_MV, R26, ra);
+      putI(P_MV, 25, rb);
+      putP((u16)(DIVS + ((int)i->op - (int)::Op::DivS)));
+      putI(P_MV, v(i), RET0);
       break;
     }
     case ::Op::Mul:
@@ -964,9 +964,9 @@ struct Sel : ISel {
       u64 c = isC(b) ? (u64)b->imm : 0;
       u64 clr = ~c & (a->zeroAbove && a->zeroAbove < W ? (1ull << a->zeroAbove) - 1 : ~0ull);
       if (isC(b) && field(c, lsb, len) && !lsb)
-        put(mI(EXTRU, v(i), reg(a), fieldImm(0, len)));
+        putI(EXTRU, v(i), reg(a), fieldImm(0, len));
       else if (isC(b) && field(clr, lsb, len))
-        put(mI(DEPI0, v(i), reg(a), fieldImm(lsb, len)));
+        putI(DEPI0, v(i), reg(a), fieldImm(lsb, len));
       else
         rr(AND, i, a, b);
       break;
@@ -976,7 +976,7 @@ struct Sel : ISel {
         std::swap(a, b);
       u32 lsb, len;
       if (isC(b) && field((u64)b->imm, lsb, len))
-        put(mI(DEPI1, v(i), reg(a), fieldImm(lsb, len)));
+        putI(DEPI1, v(i), reg(a), fieldImm(lsb, len));
       else
         rr(OR, i, a, b);
       break;
@@ -989,9 +989,9 @@ struct Sel : ISel {
       if (isC(b)) {
         u32 s = (u32)b->imm & (W - 1);
         if (!s)
-          put(mMV(v(i), reg(a)));
+          putI(P_MV, v(i), reg(a));
         else
-          put(mI((u16)(SHLI + k), v(i), reg(a), s));
+          putI((u16)(SHLI + k), v(i), reg(a), s);
       } else {
         u32 ra = reg(a), rb = reg(b);
         MInst m = mR((u16)(SHLV + k), v(i), ra, rb);
@@ -1010,7 +1010,7 @@ struct Sel : ISel {
         if (!s)
           put(w64 && wb == 32 ? mI(EXTRU, v(i), reg(a), 63 | 32 << 8) : mMV(v(i), reg(a)));
         else
-          put(mI(ROTRI, v(i), reg(a), s | (wb == 64 ? 64 << 8 : 0)));
+          putI(ROTRI, v(i), reg(a), s | (wb == 64 ? 64 << 8 : 0));
       } else {
         u32 ra = reg(a), rb = reg(b);
         MInst m = mR(i->op == ::Op::RotL ? ROTLV : ROTRV, v(i), ra, rb);
@@ -1019,13 +1019,13 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::Abs: put(mI(ABS, v(i), reg(a), 0)); break;
-    case ::Op::Neg: put(mR(SUB, v(i), R0, reg(a))); break;
-    case ::Op::Not: put(mI(SUBI, v(i), reg(a), -1)); break;
+    case ::Op::Abs: putI(ABS, v(i), reg(a), 0); break;
+    case ::Op::Neg: putR(SUB, v(i), R0, reg(a)); break;
+    case ::Op::Not: putI(SUBI, v(i), reg(a), -1); break;
     case ::Op::Bswap:
-      put(mI(i->imm == 16 ? BSWAP16 : i->imm == 32 ? BSWAP32
-                                                   : BSWAP64,
-             v(i), reg(a), 0));
+      putI(i->imm == 16 ? BSWAP16 : i->imm == 32 ? BSWAP32
+                                                 : BSWAP64,
+           v(i), reg(a), 0);
       break;
     case ::Op::Eq:
     case ::Op::Ne:
@@ -1053,15 +1053,15 @@ struct Sel : ISel {
     }
     case ::Op::SExt:
       if (i->imm >= W)
-        put(mMV(v(i), reg(a)));
+        putI(P_MV, v(i), reg(a));
       else
-        put(mI(EXTRS, v(i), reg(a), (W - 1) | i->imm << 8));
+        putI(EXTRS, v(i), reg(a), (W - 1) | i->imm << 8);
       break;
     case ::Op::ZExt:
       if (i->imm >= W)
-        put(mMV(v(i), reg(a)));
+        putI(P_MV, v(i), reg(a));
       else
-        put(mI(EXTRU, v(i), reg(a), (W - 1) | i->imm << 8));
+        putI(EXTRU, v(i), reg(a), (W - 1) | i->imm << 8);
       break;
     case ::Op::Select: select(i); break;
     case ::Op::Load: load(i); break;
@@ -1086,9 +1086,9 @@ struct Sel : ISel {
     }
     case ::Op::CondBr: branch(i); break;
     // counted loops (32-bit): the decrement and its test become addib,uv in the emitter
-    case ::Op::CountSet: put(mMV(counter(), reg(a))); break;
+    case ::Op::CountSet: putI(P_MV, counter(), reg(a)); break;
     case ::Op::CountBr: {
-      put(mI(LDO, counter(), counter(), -1));
+      putI(LDO, counter(), counter(), -1);
       MInst m;
       m.op = CMPIB;
       m.nu = 1;
@@ -1121,7 +1121,7 @@ struct Sel : ISel {
     put(e);
     if (w64 && stack) {
       ap = newV();
-      put(mMV(ap, RET1));
+      putI(P_MV, ap, RET1);
     }
   }
 };

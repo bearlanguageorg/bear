@@ -39,8 +39,24 @@ struct VecMem {
   void* p;
   u32 cap;
 };
-VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz);
-VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz);
+struct VecRaw {
+  void* p;
+  u32 n, cap;
+};
+VecMem vecGrow(void* p, u32 cap, u32 c, size_t sz) __attribute__((cold));
+VecMem smallVecGrow(void* p, const void* inl, u32 n, u32 cap, u32 c, size_t sz) __attribute__((cold));
+void vecGrowRaw(VecRaw* v, u32 c, size_t sz) __attribute__((cold));
+void vecReserveRaw(VecRaw* v, u32 c, size_t sz);
+void vecPushRaw(VecRaw* v, const void* elem, size_t sz) __attribute__((cold));
+void vecPush1(VecRaw* v, u8 val);
+void vecPush2(VecRaw* v, u16 val);
+void vecPush4(VecRaw* v, u32 val);
+void vecPush8(VecRaw* v, u64 val);
+void vecPushBytes(VecRaw* v, const void* elem, size_t sz);
+void vecResetRaw(VecRaw* v);
+void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz);
+void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
+void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
@@ -79,73 +95,140 @@ struct Vec {
     }
     return *this;
   }
-  ~Vec() { reset(); }
-
-  void clear() {
+  __attribute__((noinline)) void resetObj() {
     for (u32 i = 0; i < n; i++)
       p[i].~T();
+    vecResetRaw(raw());
+  }
+  ~Vec() {
+    if constexpr (std::is_trivially_destructible<T>::value)
+      free((void*)p);
+    else
+      resetObj();
+  }
+
+  VecRaw* raw() {
+    static_assert(sizeof(Vec<T>) == sizeof(VecRaw), "VecRaw layout");
+    return (VecRaw*)this;
+  }
+  void clear() {
+    if constexpr (!std::is_trivially_destructible<T>::value)
+      for (u32 i = 0; i < n; i++)
+        p[i].~T();
     n = 0;
   }
   void reset() {
-    clear();
-    free((void*)p);
-    p = nullptr;
-    cap = 0;
+    if constexpr (std::is_trivially_destructible<T>::value)
+      vecResetRaw(raw());
+    else
+      resetObj();
   }
   // c > cap
   void grow(u32 c) {
     static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
     static_assert(IsRelocatable<T>::value, "Vec<T> requires trivially copyable or relocatable T");
-    VecMem m = vecGrow((void*)p, cap, c, sizeof(T));
-    p = (T*)m.p;
-    cap = m.cap;
+    vecGrowRaw(raw(), c, sizeof(T));
   }
   void reserve(u32 c) {
-    if (c > cap)
-      grow(c);
+    static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
+    static_assert(IsRelocatable<T>::value, "Vec<T> requires trivially copyable or relocatable T");
+    vecReserveRaw(raw(), c, sizeof(T));
+  }
+  template <class U>
+  __attribute__((noinline, cold)) void pushSlow(U&& v) {
+    T tmp(std::forward<U>(v));
+    grow(n + 1);
+    new (p + n) T(std::move(tmp));
+    n++;
   }
   template <class U>
   void push(U&& v) {
-    if (n == cap) {
-      T tmp(std::forward<U>(v));
-      grow(n + 1);
-      new (p + n) T(std::move(tmp));
-    } else
-      new (p + n) T(std::forward<U>(v));
-    n++;
+    if constexpr (std::is_trivially_copyable<T>::value) {
+      static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
+      if constexpr (sizeof(T) == 1) {
+        T t(std::forward<U>(v));
+        u8 b;
+        memcpy(&b, &t, 1);
+        vecPush1(raw(), b);
+      } else if constexpr (sizeof(T) == 2) {
+        T t(std::forward<U>(v));
+        u16 b;
+        memcpy(&b, &t, 2);
+        vecPush2(raw(), b);
+      } else if constexpr (sizeof(T) == 4) {
+        T t(std::forward<U>(v));
+        u32 b;
+        memcpy(&b, &t, 4);
+        vecPush4(raw(), b);
+      } else if constexpr (sizeof(T) == 8) {
+        T t(std::forward<U>(v));
+        u64 b;
+        memcpy(&b, &t, 8);
+        vecPush8(raw(), b);
+      } else if constexpr (std::is_same<std::decay_t<U>, T>::value && std::is_lvalue_reference<U>::value) {
+        vecPushBytes(raw(), &v, sizeof(T));
+      } else {
+        T tmp(std::forward<U>(v));
+        vecPushBytes(raw(), &tmp, sizeof(T));
+      }
+    } else {
+      if (n == cap)
+        pushSlow(std::forward<U>(v));
+      else {
+        new (p + n) T(std::forward<U>(v));
+        n++;
+      }
+    }
   }
   T& add() {
-    reserve(n + 1);
+    if (n == cap)
+      grow(n + 1);
     new (p + n) T();
     return p[n++];
   }
-  void resize(u32 m) {
+  __attribute__((noinline)) void resizeObj(u32 m) {
     if (m < n) {
       for (u32 i = m; i < n; i++)
         p[i].~T();
       n = m;
       return;
     }
-    reserve(m);
+    if (m > cap)
+      grow(m);
     for (u32 i = n; i < m; i++)
       new (p + i) T();
     n = m;
+  }
+  void resize(u32 m) {
+    if constexpr (std::is_scalar<T>::value)
+      vecResizeZeroRaw(raw(), m, sizeof(T));
+    else
+      resizeObj(m);
   }
   void fill(const T& v) {
     for (u32 i = 0; i < n; i++)
       p[i] = v;
   }
   void insert(u32 i, const T& v) {
-    T tmp(v);
-    reserve(n + 1);
-    memmove((void*)(p + i + 1), (void*)(p + i), (size_t)(n - i) * sizeof(T));
-    new (p + i) T(std::move(tmp));
-    n++;
+    if constexpr (std::is_trivially_copyable<T>::value) {
+      static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
+      vecInsertRaw(raw(), i, &v, sizeof(T));
+    } else {
+      T tmp(v);
+      reserve(n + 1);
+      memmove((void*)(p + i + 1), (void*)(p + i), (size_t)(n - i) * sizeof(T));
+      new (p + i) T(std::move(tmp));
+      n++;
+    }
   }
   void erase(u32 i) {
-    p[i].~T();
-    memmove((void*)(p + i), (void*)(p + i + 1), (size_t)(n - i - 1) * sizeof(T));
-    n--;
+    if constexpr (std::is_trivially_copyable<T>::value) {
+      vecEraseRaw(raw(), i, sizeof(T));
+    } else {
+      p[i].~T();
+      memmove((void*)(p + i), (void*)(p + i + 1), (size_t)(n - i - 1) * sizeof(T));
+      n--;
+    }
   }
   void pop() { p[--n].~T(); }
   T& back() { return p[n - 1]; }

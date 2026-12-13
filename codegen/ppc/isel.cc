@@ -242,9 +242,9 @@ struct Sel : ISel {
       std::swap(x, y);
     if (folded[y->id] != F_NOT || y->op != ::Op::Not)
       return false;
-    put(mR(i->op == ::Op::And ? ANDC : i->op == ::Op::Or ? ORC
-                                                         : EQV,
-           v(i), reg(x), reg(y->args[0])));
+    putR(i->op == ::Op::And ? ANDC : i->op == ::Op::Or ? ORC
+                                                       : EQV,
+         v(i), reg(x), reg(y->args[0]));
     return true;
   }
 
@@ -303,7 +303,7 @@ struct Sel : ISel {
   u32 toFpr(u32 x) {
     u32 t = newV(RC_FP);
     if (fmove())
-      put(mI(MTVSRD, t, x, 0));
+      putI(MTVSRD, t, x, 0);
     else {
       u32 s = cvtSlot();
       put(atSlot(mS(STD, R1, x, 0), 0, s));
@@ -313,7 +313,7 @@ struct Sel : ISel {
   }
   u32 toGpr(u32 f, u32 t) {
     if (fmove())
-      put(mI(MFVSRD, t, f, 0));
+      putI(MFVSRD, t, f, 0);
     else {
       u32 s = cvtSlot();
       put(atSlot(mS(STFD, R1, f, 0), 0, s));
@@ -324,9 +324,9 @@ struct Sel : ISel {
   // d = m ? y : x for a mask m of all zeros or ones
   void blend(u32 d, u32 x, u32 y, u32 m) {
     u32 t = newV(), u = newV();
-    put(mR(XOR, t, x, y));
-    put(mR(AND, u, t, m));
-    put(mR(XOR, d, x, u));
+    putR(XOR, t, x, y);
+    putR(AND, u, t, m);
+    putR(XOR, d, x, u);
   }
 
   // 64-bit conversions to f32 or from u64 without ISA 2.06's fcfids,
@@ -339,39 +339,39 @@ struct Sel : ISel {
     // bit, doubled after the conversion
     if (!i->sign) {
       u32 h = newV(), l = newV(), hs = newV(), m = newV();
-      put(mI(SRDI, h, x, 1));
-      put(mI(CLRLDI, l, x, 63));
-      put(mR(OR, hs, h, l));
-      put(mI(SRADI, m, x, 63));
+      putI(SRDI, h, x, 1);
+      putI(CLRLDI, l, x, 63);
+      putR(OR, hs, h, l);
+      putI(SRADI, m, x, 63);
       y = newV();
       blend(y, x, hs, m);
       e = newV();
-      put(mI(SRDI, e, x, 63));
+      putI(SRDI, e, x, 63);
     }
     // singles: outside [-2^53, 2^53) rounded to odd at bit 11, so fcfid is
     // exact and the rounding to single the only one (rounding to odd: Boldo
     // and Melquiond, IEEE Trans. Computers 57(4), 2008)
     if (sg) {
       u32 t = newV(), t1 = newV(), t2 = newV(), t3 = newV(), m = newV();
-      put(mI(SRADI, t, y, 53));
-      put(mI(ADDI, t1, t, 1));
-      put(mI(SRDI, t2, t1, 1));
-      put(mI(NEG, t3, t2, 0));
-      put(mI(SRADI, m, t3, 63));
+      putI(SRADI, t, y, 53);
+      putI(ADDI, t1, t, 1);
+      putI(SRDI, t2, t1, 1);
+      putI(NEG, t3, t2, 0);
+      putI(SRADI, m, t3, 63);
       u32 s = newV(), s1 = newV(), s2 = newV(), s3 = newV(), s4 = newV(), z = newV();
-      put(mI(CLRLDI, s, y, 53));
-      put(mI(ADDI, s1, s, 2047));
-      put(mR(OR, s2, s1, y));
-      put(mI(SRDI, s3, s2, 11));
-      put(mI(SLDI, s4, s3, 11));
+      putI(CLRLDI, s, y, 53);
+      putI(ADDI, s1, s, 2047);
+      putR(OR, s2, s1, y);
+      putI(SRDI, s3, s2, 11);
+      putI(SLDI, s4, s3, 11);
       blend(z, y, s4, m);
       y = z;
     }
     u32 c = newV(RC_FP);
-    put(mI(FCFID, c, toFpr(y), 0));
+    putI(FCFID, c, toFpr(y), 0);
     if (!i->sign) {
       u32 ec = newV(RC_FP);
-      put(mI(FCFID, ec, toFpr(e), 0));
+      putI(FCFID, ec, toFpr(e), 0);
       // c * e + c: doubled from 2^63 on, exact, rounded once to single
       MInst m = mR(FMADD, v(i), c, ec);
       m.nu = 3;
@@ -379,23 +379,23 @@ struct Sel : ISel {
       m.imm = sg;
       put(m);
     } else
-      put(mI(FRSP, v(i), c, 0));
+      putI(FRSP, v(i), c, 0);
   }
   // unsigned: from 2^63 on fctidz saturates to 2^63 - 1, then the
   // conversion of x - 2^63 plus 2^63
   void ftou(Inst* i) {
     u32 x = reg(i->args[0]), a = newV(RC_FP), c = newV(RC_FP), s = newV(RC_FP), b = newV(RC_FP);
-    put(mI(FCTIDZ, a, x, 0));
+    putI(FCTIDZ, a, x, 0);
     poolLoad(c, 0x43e0000000000000ull, false);
-    put(mR(FSUB, s, x, c));
-    put(mI(FCTIDZ, b, s, 0));
+    putR(FSUB, s, x, c);
+    putI(FCTIDZ, b, s, 0);
     u32 ga = toGpr(a, newV()), gb = toGpr(b, newV()), t = newV(), m = newV(), u = newV(), u1 = newV(), u2 = newV();
-    put(mI(ADDI, t, ga, 1));
-    put(mI(SRADI, m, t, 63));
-    put(mR(ADD, u, gb, t));
-    put(mR(SUBF, u1, ga, u));
-    put(mR(AND, u2, u1, m));
-    put(mR(ADD, v(i), u2, ga));
+    putI(ADDI, t, ga, 1);
+    putI(SRADI, m, t, 63);
+    putR(ADD, u, gb, t);
+    putR(SUBF, u1, ga, u);
+    putR(AND, u2, u1, m);
+    putR(ADD, v(i), u2, ga);
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -424,7 +424,7 @@ struct Sel : ISel {
     l.sym = table(i->bb);
     put(l);
     mf.hasCalls |= w32;
-    put(mI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2));
+    putI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2);
     MInst ld = mI(w32 || sx ? LWZ : LWA, e, t, 0);
     ld.nu = 2;
     ld.r[2] = s;
@@ -432,8 +432,8 @@ struct Sel : ISel {
     ld.index = 2;
     put(ld);
     if (sx && !w32)
-      put(mI(EXTSW, e, e, 0));
-    put(mR(ADD, q, t, e));
+      putI(EXTSW, e, e, 0);
+    putR(ADD, q, t, e);
     MInst j = mP(P_JR);
     j.nu = 1;
     j.r[0] = q;
@@ -482,7 +482,7 @@ struct Sel : ISel {
     }
     u32 t = newV();
     li(cb->insts, t, (i64)bits);
-    put(mI(MTVSRD, d, t, 0));
+    putI(MTVSRD, d, t, 0);
   }
 
   u32 reg(Inst* i) {
@@ -521,7 +521,7 @@ struct Sel : ISel {
   void copyTo(u32 dst, Inst* a) override {
     if (isVecTy(a->ty)) {
       u32 s = reg(a);
-      put(mR(VOR, dst, s, s));
+      putR(VOR, dst, s, s);
       return;
     }
     if (isC(a) && isFloatTy(a->ty))
@@ -534,7 +534,7 @@ struct Sel : ISel {
 
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
     u32 ra = reg(a), rb = reg(b);
-    put(mR(op, v(d), ra, rb));
+    putR(op, v(d), ra, rb);
   }
 
   // addc, addic and subfc setting CA for the AddC or SubC after them (kept
@@ -654,7 +654,7 @@ struct Sel : ISel {
     if (!r.y)
       li(cb->insts, s, r.k);
     if (r.bits == 32 && !w32 && !r.upx)
-      put(mI(CLRLDI, v(i), reg(r.x), 32));
+      putI(CLRLDI, v(i), reg(r.x), 32);
     else
       put(mov(v(i), reg(r.x)));
     MInst m = mR(r.bits == 64 ? RLDIMI : RLWIMI, v(i), v(i), s);
@@ -683,26 +683,26 @@ struct Sel : ISel {
           len -= c - n;
           n = c;
         }
-        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | c << 16));
+        putI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | c << 16);
         return true;
       }
       if (n + len + c <= 32) {
-        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16));
+        putI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16);
         return true;
       }
       if (w32 && a->op == ::Op::ShrL && n < 32 - c) {
         len = 32 - c - n;
-        put(mI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16));
+        putI(RLWINM, v(i), rx, ((32 - n - len) & 31) | ((31 - n) & 31) << 8 | ((32 - c) & 31) << 16);
         return true;
       }
     }
     if (!w32 && !n && a->op != ::Op::Shl) {
       if (len + c <= 64) {
-        put(mI(CLRLDI, v(i), rx, (64 - len) | ((64 - c) & 63) << 8));
+        putI(CLRLDI, v(i), rx, (64 - len) | ((64 - c) & 63) << 8);
         return true;
       }
       if (a->op == ::Op::ShrL) {
-        put(mI(CLRLDI, v(i), rx, c | ((64 - c) & 63) << 8));
+        putI(CLRLDI, v(i), rx, c | ((64 - c) & 63) << 8);
         return true;
       }
     }
@@ -819,7 +819,7 @@ struct Sel : ISel {
       addrMode(i->args[0], m, 1, i->size);
     put(m);
     if (ext)
-      put(mI(ext, v(i), v(i), 0));
+      putI(ext, v(i), v(i), 0);
   }
 
   void store(Inst* i) {
@@ -892,13 +892,13 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::FNeg: put(mI(FNEG, v(i), reg(a), 0)); break;
-    case ::Op::FAbs: put(mI(FABS, v(i), reg(a), 0)); break;
-    case ::Op::FSqrt: put(mI(FSQRT, v(i), reg(a), single)); break;
+    case ::Op::FNeg: putI(FNEG, v(i), reg(a), 0); break;
+    case ::Op::FAbs: putI(FABS, v(i), reg(a), 0); break;
+    case ::Op::FSqrt: putI(FSQRT, v(i), reg(a), single); break;
     // friz, frim, frip, frin (halves away from zero); no mode to even
     case ::Op::FRound: {
       static const u8 k[] = {1, 3, 2, 0};
-      put(mI(FRI, v(i), reg(a), k[i->imm]));
+      putI(FRI, v(i), reg(a), k[i->imm]);
       break;
     }
     case ::Op::FMA: {
@@ -953,7 +953,7 @@ struct Sel : ISel {
         u32 x = reg(a), lo = x, hi = newV();
         if (i->sign) {
           lo = newV();
-          put(mI(XORIS, lo, x, 0x8000));
+          putI(XORIS, lo, x, 0x8000);
         }
         li(cb->insts, hi, 0x43300000);
         u32 sl = cvtSlot();
@@ -962,22 +962,22 @@ struct Sel : ISel {
         u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
         put(atSlot(mI(LFD, d, R1, 0), 0, sl));
         poolLoad(c, i->sign ? 0x4330000080000000ull : 0x4330000000000000ull, false);
-        put(mR(FSUB, r, d, c));
+        putR(FSUB, r, d, c);
         if (i->ty == IT_F32)
-          put(mI(FRSP, v(i), r, 0));
+          putI(FRSP, v(i), r, 0);
         break;
       } else if (!fpcvt() && (!i->sign || i->ty == IT_F32)) {
         itof(i);
         break;
       } else {
-        put(mI(FCFID, v(i), toFpr(reg(a)), (i->ty == IT_F32) | (i->sign ? 0 : 2)));
+        putI(FCFID, v(i), toFpr(reg(a)), (i->ty == IT_F32) | (i->sign ? 0 : 2));
         break;
       }
     // 32-bit: signed only, unsigned conversions are runtime helpers
     case ::Op::FToI:
       if (w32) {
         u32 t = newV(RC_FP), sl = cvtSlot();
-        put(mI(FCTIWZ, t, reg(a), 0));
+        putI(FCTIWZ, t, reg(a), 0);
         put(atSlot(mS(STFD, R1, t, 0), 0, sl));
         put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0, sl));
         break;
@@ -986,14 +986,14 @@ struct Sel : ISel {
         break;
       } else {
         u32 t = newV(RC_FP);
-        put(mI(FCTIDZ, t, reg(a), i->sign ? 0 : 2));
+        putI(FCTIDZ, t, reg(a), i->sign ? 0 : 2);
         toGpr(t, v(i));
         break;
       }
     // singles already are in double format
     case ::Op::FConv:
       if (i->ty == IT_F32)
-        put(mI(FRSP, v(i), reg(a), 0));
+        putI(FRSP, v(i), reg(a), 0);
       else
         put(mov(v(i), reg(a)));
       break;
@@ -1006,14 +1006,14 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mMV(R3 + k - 1, av[k]));
+      putI(P_MV, R3 + k - 1, av[k]);
     MInst c = mP(SC);
     c.nu = 1;
     c.r[0] = av[0];
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mMV(v(i), R3));
+      putI(P_MV, v(i), R3);
   }
 
   // A compare's 0/1 value without mfcr (slow: 5 cycles on the e6500's CFX,
@@ -1043,31 +1043,31 @@ struct Sel : ISel {
         return reg(a);
       u32 t = newV(), ra = reg(a);
       if (isC(b) && b->imm > 0 && b->imm < 0x10000)
-        put(mI(XORI, t, ra, b->imm));
+        putI(XORI, t, ra, b->imm);
       else
-        put(mR(XOR, t, ra, reg(b)));
+        putR(XOR, t, ra, reg(b));
       return t;
     };
     if (i->op == ::Op::Eq || (i->op == ::Op::Ne && !full)) {
       u32 x = diff(), z = newV();
-      put(mI(w ? CNTLZW : CNTLZD, z, x, 0));
-      put(mI(w32 ? SRWI : SRDI, i->op == ::Op::Ne ? z : d, z, w ? 5 : 6));
+      putI(w ? CNTLZW : CNTLZD, z, x, 0);
+      putI(w32 ? SRWI : SRDI, i->op == ::Op::Ne ? z : d, z, w ? 5 : 6);
       if (i->op == ::Op::Ne)
-        put(mI(XORI, d, z, 1));
+        putI(XORI, d, z, 1);
       return;
     }
     if (i->op == ::Op::Ne) {
       u32 x = diff(), t = newV();
-      put(mI(ADDIC, t, x, -1));
-      put(mR(SUBFE, d, t, x));
+      putI(ADDIC, t, x, -1);
+      putR(SUBFE, d, t, x);
       return;
     }
     // a - b borrows (CA clear) exactly for a < b: -(a < b) is CA - 1
     if (uns && full) {
       u32 t = newV(), m = newV(), ra = reg(a), rb = reg(b);
       bool lt = i->op == ::Op::LtU;
-      put(mR(SUBFC, t, lt ? rb : ra, lt ? ra : rb));
-      put(mR(SUBFE, m, t, t));
+      putR(SUBFC, t, lt ? rb : ra, lt ? ra : rb);
+      putR(SUBFE, m, t, t);
       put(lt ? mI(NEG, d, m, 0) : mI(ADDI, d, m, 1));
       return;
     }
@@ -1077,10 +1077,10 @@ struct Sel : ISel {
       u32 x = reg(neg ? a : b);
       if (nonneg) {
         u32 n = newV();
-        put(mR(NOR, n, x, x));
+        putR(NOR, n, x, x);
         x = n;
       }
-      put(mI(w ? SRWI : SRDI, d, x, w ? 31 : 63));
+      putI(w ? SRWI : SRDI, d, x, w ? 31 : 63);
       return;
     }
     // a < b of low words: the sign of their extensions' difference, which
@@ -1088,22 +1088,22 @@ struct Sel : ISel {
     bool lt = i->op == ::Op::LtS || i->op == ::Op::LtU;
     if (!full) {
       u32 t = wideDiff(i), s = lt ? d : newV();
-      put(mI(SRDI, s, t, 63));
+      putI(SRDI, s, t, 63);
       if (!lt)
-        put(mI(XORI, d, s, 1));
+        putI(XORI, d, s, 1);
       return;
     }
     // signed a >= b is (a >> 63) + (b >>> 63) + CA of a - b; a < b its
     // complement, a <= b is b >= a
     u32 rx = reg(lt ? a : b), ry = reg(lt ? b : a), sx = newV(), sy = newV(), t = newV(), g = lt ? newV() : d;
-    put(mI(w ? SRAWI : SRADI, sx, rx, w ? 31 : 63));
-    put(mI(w ? SRWI : SRDI, sy, ry, w ? 31 : 63));
+    putI(w ? SRAWI : SRADI, sx, rx, w ? 31 : 63);
+    putI(w ? SRWI : SRDI, sy, ry, w ? 31 : 63);
     MInst s = mR(SUBFC, t, ry, rx);
     s.flags |= MF_VOL;
     put(s);
-    put(mR(ADDE, g, sx, sy));
+    putR(ADDE, g, sx, sy);
     if (lt)
-      put(mI(XORI, d, g, 1));
+      putI(XORI, d, g, 1);
   }
   // x + c, x - c and -c of an unsigned compare take the carry of its subfc
   // (PowerPC Compiler Writer's Guide D.5): addze adds CA, subfe gives CA - 1
@@ -1126,7 +1126,7 @@ struct Sel : ISel {
     bool uns = c->op == ::Op::LtU || c->op == ::Op::LeU, lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
     Inst *a = c->args[lt ? 0 : 1], *b = c->args[lt ? 1 : 0];
     u32 x = ext32(a, uns), y = ext32(b, uns), t = newV();
-    put(mR(SUBF, t, y, x));
+    putR(SUBF, t, y, x);
     return t;
   }
   // -(a < b) of low words: the wide difference's sign mask (sradi), taken by
@@ -1157,11 +1157,11 @@ struct Sel : ISel {
     if (signForm(c)) {
       bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
       u32 m = x || !lt ? newV() : v(d);
-      put(mI(SRADI, m, wideDiff(c), 63));
+      putI(SRADI, m, wideDiff(c), 63);
       if (x)
         put(sub ? mR(ADD, v(d), reg(x), m) : mR(SUBF, v(d), m, reg(x)));
       else if (!lt)
-        put(mR(NOR, v(d), m, m));
+        putR(NOR, v(d), m, m);
       return;
     }
     u32 rx = x ? reg(x) : 0, ra = reg(c->args[0]), rb = reg(c->args[1]), t = newV();
@@ -1171,15 +1171,15 @@ struct Sel : ISel {
     s.flags |= MF_VOL;
     put(s);
     if (x && !lt) {
-      put(mI(ADDZE, v(d), rx, 0));
+      putI(ADDZE, v(d), rx, 0);
       return;
     }
     u32 m = x || !lt ? newV() : v(d);
-    put(mR(SUBFE, m, t, t));
+    putR(SUBFE, m, t, t);
     if (x)
       put(sub ? mR(ADD, v(d), rx, m) : mR(SUBF, v(d), m, rx));
     else if (!lt)
-      put(mR(NOR, v(d), m, m));
+      putR(NOR, v(d), m, m);
   }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || (isFCmp(c->op) && c->op != ::Op::FLe && isFloatTy(c->args[0]->ty)); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
@@ -1306,7 +1306,7 @@ struct Sel : ISel {
   // 0x80000000 in every word: -1 shifted by 31, the low bits of -1
   u32 signMask() {
     u32 o = vsplti(2, -1), t = newV(RC_VEC);
-    put(mR(VSLW, t, o, o));
+    putR(VSLW, t, o, o);
     return t;
   }
   // a shift count in every lane: vspltis with counts modulo the lane width
@@ -1322,8 +1322,8 @@ struct Sel : ISel {
       return m.r[0];
     }
     u32 r = kreg(c), t = newV(RC_VEC);
-    put(mI(MTVSRD, t, r, 0));
-    put(mR(XXPERMDI, t, t, t));
+    putI(MTVSRD, t, r, 0);
+    putR(XXPERMDI, t, t, t);
     return t;
   }
 
@@ -1384,7 +1384,7 @@ struct Sel : ISel {
       return reg(x->args[1]);
     }
     u32 a = emitOrTree(x->args[0], negOne), b = emitOrTree(x->args[1], negOne), d = newV(RC_VEC);
-    put(mR(VOR, d, a, b));
+    putR(VOR, d, a, b);
     return d;
   }
   // vcmpequ, vcmpgts with the operands swapped, vcmpgtu of unflipped ones
@@ -1481,9 +1481,9 @@ struct Sel : ISel {
     for (; s < L; s++, hi = be) {
       u32 t = s + 1 == L ? d : newV(RC_VEC);
       if (sign)
-        put(mI((u16)((hi ? VUPKHSB : VUPKLSB) + s), t, x, 0));
+        putI((u16)((hi ? VUPKHSB : VUPKLSB) + s), t, x, 0);
       else
-        put(mR((u16)((hi ? VMRGHB : VMRGLB) + s), t, z, x));
+        putR((u16)((hi ? VMRGHB : VMRGLB) + s), t, z, x);
       x = t;
     }
   }
@@ -1496,9 +1496,9 @@ struct Sel : ISel {
       bool hi = (be != bit) ^ (!be && !isa3() && !swapLE && l == s);
       u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
       if (i->sign)
-        put(mI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0));
+        putI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0);
       else
-        put(mR((u16)((hi ? VMRGHB : VMRGLB) + l), t, z, x));
+        putR((u16)((hi ? VMRGHB : VMRGLB) + l), t, z, x);
       x = t;
     }
   }
@@ -1517,20 +1517,20 @@ struct Sel : ISel {
       put(m);
       if (be && n < 8) {
         u32 h = newV();
-        put(mI(SLDI, h, g, 64 - 8 * n));
+        putI(SLDI, h, g, 64 - 8 * n);
         g = h;
       }
-      put(mI(MTVSRD, x, g, 0));
+      putI(MTVSRD, x, g, 0);
     } else {
       u32 ra = reg(a), lo = newV(RC_VEC), hi = lo, c = newV(RC_VEC);
-      put(mI(LVX, lo, ra, 0));
+      putI(LVX, lo, ra, 0);
       if (!(i->aux & 2)) {
         u32 e = newV();
         hi = newV(RC_VEC);
-        put(mI(ADDI, e, ra, n - 1));
-        put(mI(LVX, hi, e, 0));
+        putI(ADDI, e, ra, n - 1);
+        putI(LVX, hi, e, 0);
       }
-      put(mI(be ? LVSL : LVSR, c, ra, 0));
+      putI(be ? LVSL : LVSR, c, ra, 0);
       MInst m = mR(VPERM, x, be ? lo : hi, be ? hi : lo);
       m.nu = 3;
       m.r[3] = c;
@@ -1545,12 +1545,12 @@ struct Sel : ISel {
     u32 L = lg(laneBytes(b->ty)), s = lg(i->size), n = 16u >> (L - s), x = reg(b);
     for (u32 w = L; w > s; w--) {
       u32 t = newV(RC_VEC);
-      put(mR((u16)(VPKUHUM + w - 1), t, x, x));
+      putR((u16)(VPKUHUM + w - 1), t, x, x);
       x = t;
     }
     if (vsx()) {
       u32 g = newV();
-      put(mI(MFVSRD, g, x, 0));
+      putI(MFVSRD, g, x, 0);
       MInst m = mS(n == 8 ? STD : n == 4 ? STW
                                          : STH,
                    0, g, 0);
@@ -1609,17 +1609,17 @@ struct Sel : ISel {
           r = sw;
         }
         g[dw] = newV();
-        put(mI(MFVSRD, g[dw], r, 0));
+        putI(MFVSRD, g[dw], r, 0);
       }
       u32 v = g[dw], sh = 8 * (be ? 8 - b - n : b);
       if (sh) {
         v = newV();
-        put(mI(SRDI, v, g[dw], sh));
+        putI(SRDI, v, g[dw], sh);
       }
-      put(mS(n == 8 ? STD : n == 4 ? STW
-                        : n == 2   ? STH
-                                   : STB,
-             ra, v, o));
+      putS(n == 8 ? STD : n == 4 ? STW
+                      : n == 2   ? STH
+                                 : STB,
+           ra, v, o);
       o += n;
     }
   }
@@ -1683,7 +1683,7 @@ struct Sel : ISel {
           s.imm = 2;
           put(s);
         }
-        put(mR(VNOR, v(i), c, c));
+        putR(VNOR, v(i), c, c);
         break;
       }
       MInst m = mI(!vsx() ? LVX : isa3() ? LXV
@@ -1709,12 +1709,12 @@ struct Sel : ISel {
         bool firstHi = be || (!isa3() && !swapLE);
         u32 x = newV(RC_VEC);
         if (len == 2) {
-          put(mR((u16)(VPKUHUM + s), x, firstHi ? g.vals[0] : g.vals[1], firstHi ? g.vals[1] : g.vals[0]));
+          putR((u16)(VPKUHUM + s), x, firstHi ? g.vals[0] : g.vals[1], firstHi ? g.vals[1] : g.vals[0]);
         } else {
           u32 q01 = newV(RC_VEC), q23 = newV(RC_VEC);
-          put(mR((u16)(VPKUHUM + s + 1), q01, be ? g.vals[0] : g.vals[1], be ? g.vals[1] : g.vals[0]));
-          put(mR((u16)(VPKUHUM + s + 1), q23, be ? g.vals[2] : g.vals[3], be ? g.vals[3] : g.vals[2]));
-          put(mR((u16)(VPKUHUM + s), x, firstHi ? q01 : q23, firstHi ? q23 : q01));
+          putR((u16)(VPKUHUM + s + 1), q01, be ? g.vals[0] : g.vals[1], be ? g.vals[1] : g.vals[0]);
+          putR((u16)(VPKUHUM + s + 1), q23, be ? g.vals[2] : g.vals[3], be ? g.vals[3] : g.vals[2]);
+          putR((u16)(VPKUHUM + s), x, firstHi ? q01 : q23, firstHi ? q23 : q01);
         }
         if (swapLE) {
           u32 sw = newV(RC_VEC);
@@ -1768,21 +1768,21 @@ struct Sel : ISel {
       if (!vsx())
         fatal("internal: VFirst without VSX");
       u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC), n = newV(RC_VEC), g = newV(RC_VEC), r = newV(), q = newV(), ra = reg(a);
-      put(mI(LVSL, c, z, 0));
+      putI(LVSL, c, z, 0);
       if (!be) {
         u32 f = vsplti(0, (swapLE || isa3()) ? 15 : 7), d = newV(RC_VEC);
-        put(mR(VXOR, d, c, f));
+        putR(VXOR, d, c, f);
         c = d;
       }
-      put(mR(VSLB, p, c, vsplti(0, 3)));
-      put(mR(VNOR, n, ra, ra));
-      put(mR(VBPERMQ, g, n, p));
-      put(mI(MFVSRD, r, g, 0));
-      put(mI(CNTLZD, q, r, 0));
+      putR(VSLB, p, c, vsplti(0, 3));
+      putR(VNOR, n, ra, ra);
+      putR(VBPERMQ, g, n, p);
+      putI(MFVSRD, r, g, 0);
+      putI(CNTLZD, q, r, 0);
       u32 e = k ? newV() : v(i);
-      put(mI(ADDI, e, q, -48));
+      putI(ADDI, e, q, -48);
       if (k)
-        put(mI(SRWI, v(i), e, k));
+        putI(SRWI, v(i), e, k);
       break;
     }
     case ::Op::VSplat: {
@@ -1825,16 +1825,16 @@ struct Sel : ISel {
         ad.flags = MF_FRAME;
         ad.sym = mf.slots.n - 1;
         put(ad);
-        put(mS(t == IT_VF32 ? STFS : STW, sa, x, 0));
-        put(mI(LVX, tv, sa, 0));
+        putS(t == IT_VF32 ? STFS : STW, sa, x, 0);
+        putI(LVX, tv, sa, 0);
         u32 e = k == 0 ? 3 : k == 1 ? 1
                                     : 0;
-        put(mI((u16)(VSPLTB + k), v(i), tv, be ? e : (16u >> k) - 1));
+        putI((u16)(VSPLTB + k), v(i), tv, be ? e : (16u >> k) - 1);
         break;
       }
       if (t == IT_VF32) {
-        put(mI(XSCVDPSPN, tv, x, 0));
-        put(mI(XXSPLTW, v(i), tv, 0));
+        putI(XSCVDPSPN, tv, x, 0);
+        putI(XXSPLTW, v(i), tv, 0);
         break;
       }
       if (t == IT_VF64) {
@@ -1843,20 +1843,20 @@ struct Sel : ISel {
         break;
       }
       if (k == 3) {
-        put(mI(MTVSRD, tv, x, 0));
-        put(mR(XXPERMDI, v(i), tv, tv));
+        putI(MTVSRD, tv, x, 0);
+        putR(XXPERMDI, v(i), tv, tv);
         break;
       }
       // the word lands in element 1 (big-endian numbering): its low byte, half or word
-      put(mI(MTVSRWZ, tv, x, 0));
-      put(mI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3
-                                                              : 1));
+      putI(MTVSRWZ, tv, x, 0);
+      putI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3
+                                                            : 1);
       break;
     }
     case ::Op::VPack: {
       bool firstHi = be || (!isa3() && !swapLE);
       u32 ra = reg(a), rb = reg(b);
-      put(mR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra));
+      putR(XXPERMDI, v(i), firstHi ? ra : rb, firstHi ? rb : ra);
       break;
     }
     case ::Op::VSwap: {
@@ -1871,8 +1871,8 @@ struct Sel : ISel {
     // little endian reverses the bytes, the control and the operands
     case ::Op::VAlignCtl: {
       u32 n = newV();
-      put(mI(NEG, n, reg(a), 0));
-      put(mI(be ? LVSR : LVSL, v(i), n, 0));
+      putI(NEG, n, reg(a), 0);
+      putI(be ? LVSR : LVSL, v(i), n, 0);
       break;
     }
     case ::Op::VUnpack: unpack(i, reg(a)); break;
@@ -1885,12 +1885,12 @@ struct Sel : ISel {
       m.r[3] = reg(b);
       put(m);
       if (i->args.n > 2)
-        put(mR(VOR, v(i), d, reg(i->args[2])));
+        putR(VOR, v(i), d, reg(i->args[2]));
       break;
     }
     case ::Op::VNarrow: {
       u32 ra = reg(a), rb = reg(b);
-      put(mR((u16)(VPKUHUM + k), v(i), be ? ra : rb, be ? rb : ra));
+      putR((u16)(VPKUHUM + k), v(i), be ? ra : rb, be ? rb : ra);
       break;
     }
     case ::Op::VRealign: {
@@ -1905,7 +1905,7 @@ struct Sel : ISel {
     // none where both high halves are zero
     case ::Op::Mul: {
       if (k == 2 && ((i->aux & 1) || (laneMax(a) <= 0xffff && laneMax(b) <= 0xffff))) {
-        put(mR((i->aux & 1) ? VMULOSH : VMULOUH, v(i), reg(a), reg(b)));
+        putR((i->aux & 1) ? VMULOSH : VMULOUH, v(i), reg(a), reg(b));
         break;
       }
       u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0), x = v(i), lo = 0, s = 0;
@@ -1914,8 +1914,8 @@ struct Sel : ISel {
         s = vsplti(2, -16);
         lo = newV(RC_VEC);
         x = newV(RC_VEC);
-        put(mR(VMULOUH, lo, ra, rb));
-        put(mR(VRLW, r, rb, s));
+        putR(VMULOUH, lo, ra, rb);
+        putR(VRLW, r, rb, s);
         rb = r;
       }
       MInst m = mR(k == 2 ? VMSUMUHM : VMLADDUHM, x, ra, rb);
@@ -1924,15 +1924,15 @@ struct Sel : ISel {
       put(m);
       if (k == 2) {
         u32 h = newV(RC_VEC);
-        put(mR(VSLW, h, x, s));
-        put(mR(VADDUWM, v(i), lo, h));
+        putR(VSLW, h, x, s);
+        putR(VADDUWM, v(i), lo, h);
       }
       break;
     }
     // VSX: the addend copied into d, xvmadda d, a, b (xvmsuba)
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
-      put(mR(VOR, v(i), rc, rc));
+      putR(VOR, v(i), rc, rc);
       MInst m = mR(XVMADDA, v(i), v(i), ra);
       m.nu = 3;
       m.r[3] = rb;
@@ -1952,13 +1952,13 @@ struct Sel : ISel {
     }
     case ::Op::FNeg: {
       u32 ra = reg(a);
-      put(mR(VXOR, v(i), ra, signMask()));
+      putR(VXOR, v(i), ra, signMask());
       break;
     }
     case ::Op::FAbs: {
       u32 ra = reg(a), s = signMask(), m = newV(RC_VEC);
-      put(mR(VNOR, m, s, s));
-      put(mR(VAND, v(i), ra, m));
+      putR(VNOR, m, s, s);
+      putR(VAND, v(i), ra, m);
       break;
     }
     default: fatal("internal: no VSX form of vector '%s'", opName(i->op));
@@ -2020,20 +2020,20 @@ struct Sel : ISel {
         u32 x = reg(a);
         if (i->ty == IT_F32) {
           u32 t = newV(), f = newV(RC_FP);
-          put(mI(SLDI, t, x, 32));
-          put(mI(MTVSRD, f, t, 0));
-          put(mI(XSCVSPDPN, v(i), f, 0));
+          putI(SLDI, t, x, 32);
+          putI(MTVSRD, f, t, 0);
+          putI(XSCVSPDPN, v(i), f, 0);
         } else
-          put(mI(MTVSRD, v(i), x, 0));
+          putI(MTVSRD, v(i), x, 0);
       } else {
         u32 x = reg(a);
         if (a->ty == IT_F32) {
           u32 f = newV(RC_FP);
-          put(mI(XSCVDPSPN, f, x, 0));
-          put(mI(MFVSRD, v(i), f, 0));
-          put(mI(SRDI, v(i), v(i), 32));
+          putI(XSCVDPSPN, f, x, 0);
+          putI(MFVSRD, v(i), f, 0);
+          putI(SRDI, v(i), v(i), 32);
         } else
-          put(mI(MFVSRD, v(i), x, 0));
+          putI(MFVSRD, v(i), x, 0);
       }
       break;
     case ::Op::Add:
@@ -2049,9 +2049,9 @@ struct Sel : ISel {
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fits16(b->imm))
-        put(mI(ADDI, v(i), reg(a), b->imm));
+        putI(ADDI, v(i), reg(a), b->imm);
       else if (isC(b) && !(b->imm & 0xffff) && fits16(b->imm >> 16))
-        put(mI(ADDIS, v(i), reg(a), b->imm >> 16));
+        putI(ADDIS, v(i), reg(a), b->imm >> 16);
       else
         rr(ADD, i, a, b);
       break;
@@ -2067,9 +2067,9 @@ struct Sel : ISel {
         break;
       }
       if (isC(b) && fits16(-(u64)b->imm))
-        put(mI(ADDI, v(i), reg(a), -(i64)(u64)b->imm));
+        putI(ADDI, v(i), reg(a), -(i64)(u64)b->imm);
       else if (isC(b) && !(-(u64)b->imm & 0xffff) && fits16((i64) - (u64)b->imm >> 16))
-        put(mI(ADDIS, v(i), reg(a), (i64) - (u64)b->imm >> 16));
+        putI(ADDIS, v(i), reg(a), (i64) - (u64)b->imm >> 16);
       else
         rr(SUBF, i, b, a);
       break;
@@ -2077,7 +2077,7 @@ struct Sel : ISel {
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fits16(b->imm))
-        put(mI(MULLI, v(i), reg(a), b->imm));
+        putI(MULLI, v(i), reg(a), b->imm);
       else
         rr(w32 || (i->lowBits && i->lowBits <= 32) ? MULLW : MULLD, i, a, b);
       break;
@@ -2091,14 +2091,14 @@ struct Sel : ISel {
       bool ext = !w32 && w && !(i->lowBits && i->lowBits <= 32);
       u32 ra = reg(a), rb = reg(b), d = ext ? newV() : v(i);
       if (i->op >= ::Op::RemS && isa3()) {
-        put(mR(w ? (s ? MODSW : MODUW) : (s ? MODSD : MODUD), d, ra, rb));
+        putR(w ? (s ? MODSW : MODUW) : (s ? MODSD : MODUD), d, ra, rb);
       } else {
         u32 q = newV();
-        put(mR(w ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), i->op <= ::Op::DivU ? d : q, ra, rb));
+        putR(w ? (s ? DIVW : DIVWU) : (s ? DIVD : DIVDU), i->op <= ::Op::DivU ? d : q, ra, rb);
         if (i->op >= ::Op::RemS) {
           u32 p = newV();
-          put(mR(w ? MULLW : MULLD, p, q, rb));
-          put(mR(SUBF, d, p, ra));
+          putR(w ? MULLW : MULLD, p, q, rb);
+          putR(SUBF, d, p, ra);
         }
       }
       if (ext)
@@ -2113,7 +2113,7 @@ struct Sel : ISel {
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm) && !sr && cmpZeroInBlock(i)) {
-        put(mI(ANDI, v(i), reg(a), b->imm));
+        putI(ANDI, v(i), reg(a), b->imm);
         break;
       }
       if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32 || (i->lowBits && i->lowBits <= 32), n, len)) {
@@ -2123,7 +2123,7 @@ struct Sel : ISel {
         break;
       }
       if (isC(b) && fitsU16(b->imm) && !sr) {
-        put(mI(ANDI, v(i), reg(a), b->imm));
+        putI(ANDI, v(i), reg(a), b->imm);
         break;
       }
       rr(AND, i, a, b);
@@ -2134,9 +2134,9 @@ struct Sel : ISel {
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm))
-        put(mI(ORI, v(i), reg(a), b->imm));
+        putI(ORI, v(i), reg(a), b->imm);
       else if (isC(b) && fitsU16Sh(b->imm, w32))
-        put(mI(ORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff));
+        putI(ORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff);
       else
         rr(OR, i, a, b);
       break;
@@ -2146,9 +2146,9 @@ struct Sel : ISel {
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fitsU16(b->imm))
-        put(mI(XORI, v(i), reg(a), b->imm));
+        putI(XORI, v(i), reg(a), b->imm);
       else if (isC(b) && fitsU16Sh(b->imm, w32))
-        put(mI(XORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff));
+        putI(XORIS, v(i), reg(a), ((u64)b->imm >> 16) & 0xffff);
       else
         rr(XOR, i, a, b);
       break;
@@ -2160,9 +2160,9 @@ struct Sel : ISel {
       if (isC(b)) {
         u32 s = (u32)(b->imm & (bits - 1));
         if (!s)
-          put(mMV(v(i), reg(a)));
+          putI(P_MV, v(i), reg(a));
         else
-          put(mI((u16)((w32 ? SLWI : SLDI) + k), v(i), reg(a), s));
+          putI((u16)((w32 ? SLWI : SLDI) + k), v(i), reg(a), s);
       } else {
         // shift amounts are taken modulo the word size like on the other targets
         u32 ra = reg(a), rb = reg(b), mb = w32 ? 5 : 6;
@@ -2171,7 +2171,7 @@ struct Sel : ISel {
           put(maskRot(t, rb, 0, mb));
           rb = t;
         }
-        put(mR((u16)((w32 ? SLW : SLD) + k), v(i), ra, rb));
+        putR((u16)((w32 ? SLW : SLD) + k), v(i), ra, rb);
       }
       break;
     }
@@ -2184,44 +2184,44 @@ struct Sel : ISel {
         u32 s = (u32)b->imm & (bits - 1);
         if (i->op == ::Op::RotR)
           s = (bits - s) & (bits - 1);
-        put(mI(w ? ROTLWI : ROTLDI, v(i), reg(a), s));
+        putI(w ? ROTLWI : ROTLDI, v(i), reg(a), s);
       } else {
         u32 ra = reg(a), rb = reg(b);
         if (i->op == ::Op::RotR) {
           u32 t = newV();
-          put(mI(NEG, t, rb, 0));
+          putI(NEG, t, rb, 0);
           rb = t;
         }
-        put(mR(w ? ROTLW : ROTLD, v(i), ra, rb));
+        putR(w ? ROTLW : ROTLD, v(i), ra, rb);
       }
       break;
     }
     case ::Op::Clz: {
       u32 n = (u32)i->imm, ra = reg(a);
       if (n == 64 || n == 32) {
-        put(mI(n == 64 ? CNTLZD : CNTLZW, v(i), ra, 0));
+        putI(n == 64 ? CNTLZD : CNTLZW, v(i), ra, 0);
       } else {
         u32 t = ra, c = newV();
         if (!a->zeroAbove || a->zeroAbove > n) {
           t = newV();
-          put(mI(CLRLWI, t, ra, 32 - n));
+          putI(CLRLWI, t, ra, 32 - n);
         }
-        put(mI(CNTLZW, c, t, 0));
-        put(mI(ADDI, v(i), c, -(i64)(32 - n)));
+        putI(CNTLZW, c, t, 0);
+        putI(ADDI, v(i), c, -(i64)(32 - n));
       }
       break;
     }
     case ::Op::Popcnt: {
       u32 n = (u32)i->imm, ra = reg(a);
       if (n == 64) {
-        put(mI(POPCNTD, v(i), ra, 0));
+        putI(POPCNTD, v(i), ra, 0);
       } else if (a->zeroAbove && a->zeroAbove <= n) {
-        put(mI(POPCNTW, v(i), ra, 0));
+        putI(POPCNTW, v(i), ra, 0);
       } else {
         // popcntw counts both 32-bit halves independently, so zero-extend through clrlwi first
         u32 t = newV();
-        put(mI(CLRLWI, t, ra, 32 - n));
-        put(mI(POPCNTW, v(i), t, 0));
+        putI(CLRLWI, t, ra, 32 - n);
+        putI(POPCNTW, v(i), t, 0);
       }
       break;
     }
@@ -2229,18 +2229,18 @@ struct Sel : ISel {
       if (folded[a->id] == F_COND)
         carryOp(i, nullptr, a, true);
       else
-        put(mI(NEG, v(i), reg(a), 0));
+        putI(NEG, v(i), reg(a), 0);
       break;
     case ::Op::Not: {
       // nand, nor, eqv of the logical operation the not inverts
       if (folded[a->id] == F_NOT) {
-        put(mR(a->op == ::Op::And ? NAND : a->op == ::Op::Or ? NOR
-                                                             : EQV,
-               v(i), reg(a->args[0]), reg(a->args[1])));
+        putR(a->op == ::Op::And ? NAND : a->op == ::Op::Or ? NOR
+                                                           : EQV,
+             v(i), reg(a->args[0]), reg(a->args[1]));
         break;
       }
       u32 ra = reg(a);
-      put(mR(NOR, v(i), ra, ra));
+      putR(NOR, v(i), ra, ra);
       break;
     }
     case ::Op::Eq:
@@ -2280,14 +2280,14 @@ struct Sel : ISel {
       break;
     }
     case ::Op::SExt:
-      put(mI(i->imm == 8 ? EXTSB : i->imm == 16 ? EXTSH
-                                                : EXTSW,
-             v(i), reg(a), 0));
+      putI(i->imm == 8 ? EXTSB : i->imm == 16 ? EXTSH
+                                              : EXTSW,
+           v(i), reg(a), 0);
       break;
     case ::Op::ZExt:
       if (emitShiftMask(i, a, 0, (u32)i->imm))
         break;
-      put(mI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm));
+      putI(w32 ? CLRLWI : CLRLDI, v(i), reg(a), (w32 ? 32 : 64) - i->imm);
       break;
     // byte swaps exist only within loads and stores (see expand.cc)
     case ::Op::Load: {
@@ -2306,11 +2306,11 @@ struct Sel : ISel {
         // without ldbrx: two lwbrx, the word at the lower address the high
         // half on little endian
         u32 p = reg(a->args[0]), p4 = newV(), x = newV(), y = newV(), h = newV();
-        put(mI(ADDI, p4, p, 4));
-        put(mI(LWBRX, x, p, 0));
-        put(mI(LWBRX, y, p4, 0));
-        put(mI(SLDI, h, be ? y : x, 32));
-        put(mR(OR, v(i), h, be ? x : y));
+        putI(ADDI, p4, p, 4);
+        putI(LWBRX, x, p, 0);
+        putI(LWBRX, y, p4, 0);
+        putI(SLDI, h, be ? y : x, 32);
+        putR(OR, v(i), h, be ? x : y);
       } else if (swapLoad(i)) {
         MInst m = mI((u16)(LHBRX + k), v(i), 0, 0);
         vmem(m, a->args[0], 1);
@@ -2322,10 +2322,10 @@ struct Sel : ISel {
     case ::Op::Store:
       if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b) && i->size == 8 && !(ext & EXT_LDBRX)) {
         u32 ra = reg(a), rv = reg(b->args[0]), p4 = newV(), h = newV();
-        put(mI(ADDI, p4, ra, 4));
-        put(mI(SRDI, h, rv, 32));
-        put(mS(STWBRX, ra, be ? rv : h, 0));
-        put(mS(STWBRX, p4, be ? h : rv, 0));
+        putI(ADDI, p4, ra, 4);
+        putI(SRDI, h, rv, 32);
+        putS(STWBRX, ra, be ? rv : h, 0);
+        putS(STWBRX, p4, be ? h : rv, 0);
       } else if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         u32 k = i->size == 2 ? 0 : i->size == 4 ? 1
                                                 : 2;

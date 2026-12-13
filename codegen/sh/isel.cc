@@ -55,7 +55,7 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      put(mI(P_MV, t, SP, 0));
+      putI(P_MV, t, SP, 0);
       MInst m = m2i(ADDI, t, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
@@ -308,7 +308,7 @@ struct Sel : ISel {
       mf.outArgs = g.argStack;
     for (u32 k = 0; k < av.n; k++)
       if (al[k].stack)
-        put(mS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off));
+        putS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off);
     MInst c = mP(first ? P_CALLR : P_CALL);
     Vec<u32> regs;
     for (u32 k = 0; k < av.n; k++)
@@ -416,7 +416,7 @@ struct Sel : ISel {
     ld.base = 1;
     ld.index = 2;
     put(ld);
-    put(mR(ADD, q, t, e));
+    putR(ADD, q, t, e);
     MInst j = mP(P_JR);
     j.nu = 1;
     j.r[0] = q;
@@ -439,7 +439,7 @@ struct Sel : ISel {
         if (dot(a))
           std::swap(a, b);
         if (dot(a)) {
-          put(mI(VEXT, v(a), dotQ[a->id], 0));
+          putI(VEXT, v(a), dotQ[a->id], 0);
           dotQ[a->id] = 0;
         }
         copyTo(v(i), a);
@@ -488,7 +488,7 @@ struct Sel : ISel {
     // where negative; a single is the double rounded once
     case ::Op::IToF: {
       u32 ra = reg(a), d = i->ty == IT_F64 ? v(i) : newV(RC_FP);
-      put(mI(FLOAT, d, ra, 0));
+      putI(FLOAT, d, ra, 0);
       if (!i->sign) {
         u32 c = newV(RC_FP);
         fbits(c, 0x41f0000000000000ull);
@@ -498,7 +498,7 @@ struct Sel : ISel {
         put(m);
       }
       if (i->ty == IT_F32)
-        put(mI(FCNVDS, v(i), d, 0));
+        putI(FCNVDS, v(i), d, 0);
       break;
     }
     // signed words (unsigned ones are a helper), truncated in double
@@ -507,17 +507,17 @@ struct Sel : ISel {
       u32 ra = reg(a);
       if (!dbl) {
         u32 t = newV(RC_FP);
-        put(mI(FCNVSD, t, ra, 0));
+        putI(FCNVSD, t, ra, 0);
         ra = t;
       }
-      put(mI(FTRC, v(i), ra, 0));
+      putI(FTRC, v(i), ra, 0);
       break;
     }
     case ::Op::FConv:
       if (i->ty == a->ty)
         put(mov(v(i), reg(a), !dbl));
       else
-        put(mI(i->ty == IT_F64 ? FCNVSD : FCNVDS, v(i), reg(a), 0));
+        putI(i->ty == IT_F64 ? FCNVSD : FCNVDS, v(i), reg(a), 0);
       break;
     default: fatal("internal: bad float operation");
     }
@@ -581,7 +581,7 @@ struct Sel : ISel {
     case ::Op::FConv:
       fop(i);
       break;
-    case ::Op::Bitcast: put(mI(isFloatTy(i->ty) ? FMOVSR : FMOVRS, v(i), reg(a), 0)); break;
+    case ::Op::Bitcast: putI(isFloatTy(i->ty) ? FMOVSR : FMOVRS, v(i), reg(a), 0); break;
     case ::Op::Add:
       if (isC(a))
         std::swap(a, b);
@@ -614,12 +614,12 @@ struct Sel : ISel {
         break;
       }
       u32 ra = reg(a), rb = reg(b);
-      put(mR(MUL, v(i), ra, rb));
+      putR(MUL, v(i), ra, rb);
       break;
     }
     case ::Op::MulHU: {
       u32 ra = reg(a), rb = reg(b);
-      put(mR(MULHU, v(i), ra, rb));
+      putR(MULHU, v(i), ra, rb);
       break;
     }
     case ::Op::And: {
@@ -627,15 +627,15 @@ struct Sel : ISel {
         std::swap(a, b);
       u32 c = isC(b) ? (u32)b->imm : 0;
       if (isC(b) && c == 0xff) {
-        put(mI(EXTUB, v(i), reg(a), 0));
+        putI(EXTUB, v(i), reg(a), 0);
         break;
       }
       if (isC(b) && c == 0xffff) {
-        put(mI(EXTUW, v(i), reg(a), 0));
+        putI(EXTUW, v(i), reg(a), 0);
         break;
       }
       if (isC(b) && c <= 0xff) {
-        put(mI(ANDI, v(i), reg(a), c));
+        putI(ANDI, v(i), reg(a), c);
         break;
       }
       two(AND, i, a, b, true);
@@ -647,7 +647,7 @@ struct Sel : ISel {
         std::swap(a, b);
       bool o = i->op == ::Op::Or;
       if (isC(b) && (u32)b->imm <= 0xff) {
-        put(mI(o ? ORI : XORI, v(i), reg(a), (u32)b->imm));
+        putI(o ? ORI : XORI, v(i), reg(a), (u32)b->imm);
         break;
       }
       two(o ? OR : XOR, i, a, b, true);
@@ -656,17 +656,17 @@ struct Sel : ISel {
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: shift(i); break;
-    case ::Op::Neg: put(mI(NEG, v(i), reg(a), 0)); break;
-    case ::Op::Not: put(mI(NOT, v(i), reg(a), 0)); break;
+    case ::Op::Neg: putI(NEG, v(i), reg(a), 0); break;
+    case ::Op::Not: putI(NOT, v(i), reg(a), 0); break;
     // swap.b exchanges the low bytes, swap.w the halves
     case ::Op::Bswap: {
       u32 ra = reg(a);
-      put(mI(SWAPB, v(i), ra, 0));
+      putI(SWAPB, v(i), ra, 0);
       if (i->imm == 16)
-        put(mI(EXTUW, v(i), v(i), 0));
+        putI(EXTUW, v(i), v(i), 0);
       else {
-        put(mI(SWAPW, v(i), v(i), 0));
-        put(mI(SWAPB, v(i), v(i), 0));
+        putI(SWAPW, v(i), v(i), 0);
+        putI(SWAPB, v(i), v(i), 0);
       }
       break;
     }
@@ -696,18 +696,18 @@ struct Sel : ISel {
       if (w >= 32)
         copyTo(v(i), a);
       else if (w == 8)
-        put(mI(s ? EXTSB : EXTUB, v(i), reg(a), 0));
+        putI(s ? EXTSB : EXTUB, v(i), reg(a), 0);
       else if (w == 16)
-        put(mI(s ? EXTSW : EXTUW, v(i), reg(a), 0));
+        putI(s ? EXTSW : EXTUW, v(i), reg(a), 0);
       else if (s) {
         twoImm(SHLI, i, a, 32 - w);
         put(m2i(SHRAI, v(i), 32 - w));
       } else if (w < 8)
-        put(mI(ANDI, v(i), reg(a), (1u << w) - 1));
+        putI(ANDI, v(i), reg(a), (1u << w) - 1);
       else {
         u32 m = newV(), ra = reg(a);
         li(m, (i64)((1u << w) - 1));
-        put(mR(AND, v(i), ra, m));
+        putR(AND, v(i), ra, m);
       }
       break;
     }
@@ -727,7 +727,7 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::VSplat: put(mI(VSPLAT, v(i), reg(a), 0)); break;
+    case ::Op::VSplat: putI(VSPLAT, v(i), reg(a), 0); break;
     // fipr FVm, FVn puts the inner product into lane 3 of FVn: a copy of the
     // operand that dies here, read by its one FAdd onto a scalar or moved out
     case ::Op::VDot: {
@@ -735,8 +735,8 @@ struct Sel : ISel {
       if (realUsers(a) > 1 && realUsers(b) == 1)
         std::swap(a, b);
       u32 q = newV(RC_VEC), rb = reg(b);
-      put(mI(VMV, q, reg(a), 0));
-      put(mR(FIPR, q, q, rb));
+      putI(VMV, q, reg(a), 0);
+      putR(FIPR, q, q, rb);
       Inst* u = nullptr;
       for (Inst* x : i->users)
         if (x->op != ::Op::DbgValue)
@@ -745,7 +745,7 @@ struct Sel : ISel {
         dotQ[i->id] = q;
         break;
       }
-      put(mI(VEXT, v(i), q, 0));
+      putI(VEXT, v(i), q, 0);
       break;
     }
     case ::Op::Call:

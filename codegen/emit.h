@@ -90,13 +90,11 @@ struct Emitter {
   // at the start of every sizing pass and the final emission pass
   virtual void startPass() {}
 
-  void b8(u32 v) { buf->push((u8)v); }
-  void b16(u32 v) { putN(*buf, v, 2, be); }
-  void b32(u32 v) { putN(*buf, v, 4, be); }
-  void b64(u64 v) { putN(*buf, v, 8, be); }
-  void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0) {
-    rel->push(Reloc{buf->n, kind, skind, sym, addend});
-  }
+  void b8(u32 v);
+  void b16(u32 v);
+  void b32(u32 v);
+  void b64(u64 v);
+  void reloc(u16 kind, u8 skind, u32 sym, i64 addend = 0);
   i64 dest(const MInst& m) { return boff[m.sym] + (m.ds & DS_SKIP ? slotBytes() : 0); }
 
   void fallthrough();

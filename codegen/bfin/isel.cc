@@ -100,7 +100,7 @@ struct Sel : ISel {
     if (rc(r) == RC_INT)
       return r;
     u32 d = newV(RC_INT);
-    put(mMV(d, r));
+    putI(P_MV, d, r);
     return d;
   }
 
@@ -114,7 +114,7 @@ struct Sel : ISel {
     if (rc(r) == RC_ADDR)
       return r;
     u32 d = newV(RC_ADDR);
-    put(mMV(d, r));
+    putI(P_MV, d, r);
     return d;
   }
 
@@ -123,7 +123,7 @@ struct Sel : ISel {
       put(mLI(dst, (i32)x->imm));
       return;
     }
-    put(mMV(dst, v(x)));
+    putI(P_MV, dst, v(x));
   }
 
   bool foldsSelect(Inst* c) override { return isCmp(c->op); }
@@ -184,7 +184,7 @@ struct Sel : ISel {
       m.flags |= MF_VOL;
     put(m);
     if (ldDst != d)
-      put(mMV(d, ldDst));
+      putI(P_MV, d, ldDst);
   }
 
   void emitStore(const Addr& r, Inst* val, u32 size, bool vol, const Update* up = nullptr) {
@@ -409,14 +409,14 @@ struct Sel : ISel {
       u32 d = --left ? newV() : v(i);
       i64 c = isC(x) ? (terms[k].neg ? -(i64)(i32)x->imm : (i32)x->imm) : 64;
       if (neg) {
-        put(mR(SUB, d, toR(x), cur));
+        putR(SUB, d, toR(x), cur);
         neg = false;
       } else if (fits7(c)) {
-        put(mMV(d, cur));
+        putI(P_MV, d, cur);
         if (c)
-          put(mI(ADDI, d, d, c));
+          putI(ADDI, d, d, c);
       } else {
-        put(mR(terms[k].neg ? SUB : ADD, d, cur, toR(x)));
+        putR(terms[k].neg ? SUB : ADD, d, cur, toR(x));
       }
       cur = d;
     }
@@ -427,14 +427,14 @@ struct Sel : ISel {
   // counts its width; a whole word's 0 is counted by a compare
   void clz(Inst* i) {
     u32 n = (u32)i->imm, x = toR(i->args[0]), t = newV(), c = newV();
-    put(mMV(t, x));
+    putI(P_MV, t, x);
     if (n < 32) {
-      put(mI(SHLI, t, t, 1));
-      put(mI(ADDI, t, t, 1));
+      putI(SHLI, t, t, 1);
+      putI(ADDI, t, t, 1);
       if (n < 31)
-        put(mI(SHLI, t, t, 31 - n));
+        putI(SHLI, t, t, 31 - n);
     }
-    put(mI(SHRLI, t, t, 1));
+    putI(SHRLI, t, t, 1);
     put(m2(SIGNBITS, c, t));
     if (n < 32) {
       put(m2(ZEXTW, v(i), c));
@@ -451,27 +451,27 @@ struct Sel : ISel {
     m.nd = 1;
     m.r[0] = z;
     put(m);
-    put(mR(ADD, v(i), lo, z));
+    putR(ADD, v(i), lo, z);
   }
 
   void addP(u32 d, Inst* a, Inst* b) {
     if (isC(b) && fits7((i32)b->imm)) {
-      put(mMV(d, toP(a)));
+      putI(P_MV, d, toP(a));
       if ((i32)b->imm != 0)
-        put(mI(ADDI, d, d, (i32)b->imm));
+        putI(ADDI, d, d, (i32)b->imm);
       return;
     }
     // Check P + (x << 1) or P + (x << 2)
     auto shAdd = [&](Inst* base, Inst* off) -> bool {
       if (off->op == ::Op::Shl && isC(off->args[1]) && (off->args[1]->imm == 1 || off->args[1]->imm == 2)) {
-        put(mR(off->args[1]->imm == 1 ? PADD1 : PADD2, d, toP(base), toP(off->args[0])));
+        putR(off->args[1]->imm == 1 ? PADD1 : PADD2, d, toP(base), toP(off->args[0]));
         return true;
       }
       return false;
     };
     if (shAdd(a, b) || shAdd(b, a))
       return;
-    put(mR(PADD, d, toP(a), toP(b)));
+    putR(PADD, d, toP(a), toP(b));
   }
 
   void inst(Inst* i) override {
@@ -497,7 +497,7 @@ struct Sel : ISel {
         m.flags = MF_INARG;
         put(m);
       } else {
-        put(mMV(v(i), argRegs[l.reg]));
+        putI(P_MV, v(i), argRegs[l.reg]);
       }
       break;
     }
@@ -525,41 +525,41 @@ struct Sel : ISel {
     case ::Op::Add: {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
-        put(mR(VADD16, d, toR(a), toR(b)));
+        putR(VADD16, d, toR(a), toR(b));
       } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
         mac(i);
       } else if (rc(d) == RC_ADDR) {
         addP(d, a, b);
       } else if (isC(b) && fits7((i32)b->imm)) {
-        put(mMV(d, toR(a)));
+        putI(P_MV, d, toR(a));
         if ((i32)b->imm != 0)
-          put(mI(ADDI, d, d, (i32)b->imm));
+          putI(ADDI, d, d, (i32)b->imm);
       } else {
-        put(mR(ADD, d, toR(a), toR(b)));
+        putR(ADD, d, toR(a), toR(b));
       }
       break;
     }
     case ::Op::Sub: {
       u32 d = v(i);
       if (isVecTy(i->ty)) {
-        put(mR(VSUB16, d, toR(a), toR(b)));
+        putR(VSUB16, d, toR(a), toR(b));
       } else if (folded[a->id] == F_MAC || folded[b->id] == F_MAC) {
         mac(i);
       } else if (rc(d) == RC_ADDR) {
         if (isC(b) && fits7(-(i32)b->imm)) {
-          put(mMV(d, toP(a)));
+          putI(P_MV, d, toP(a));
           if ((i32)b->imm != 0)
-            put(mI(ADDI, d, d, -(i32)b->imm));
+            putI(ADDI, d, d, -(i32)b->imm);
         } else {
-          put(mMV(d, toP(a)));
+          putI(P_MV, d, toP(a));
           put(m2T(PSUB, d, toP(b)));
         }
       } else if (isC(b) && fits7(-(i32)b->imm)) {
-        put(mMV(d, toR(a)));
+        putI(P_MV, d, toR(a));
         if ((i32)b->imm != 0)
-          put(mI(ADDI, d, d, -(i32)b->imm));
+          putI(ADDI, d, d, -(i32)b->imm);
       } else {
-        put(mR(SUB, d, toR(a), toR(b)));
+        putR(SUB, d, toR(a), toR(b));
       }
       break;
     }
@@ -571,13 +571,13 @@ struct Sel : ISel {
         mul16(d, ra, rb, 0, sgn);
         break;
       }
-      put(mMV(d, ra));
+      putI(P_MV, d, ra);
       put(m2T(MUL, d, rb));
       break;
     }
     case ::Op::MulHU: {
       u32 ra = toR(i->args[0]);
-      put(mR(MULHU, v(i), ra, toR(i->args[1])));
+      putR(MULHU, v(i), ra, toR(i->args[1]));
       break;
     }
     case ::Op::Clz:
@@ -588,27 +588,27 @@ struct Sel : ISel {
     case ::Op::Xor: {
       Op op = i->op == ::Op::And ? AND : i->op == ::Op::Or ? OR
                                                            : XOR;
-      put(mR(op, v(i), toR(a), toR(b)));
+      putR(op, v(i), toR(a), toR(b));
       break;
     }
     case ::Op::Shl:
     case ::Op::ShrL:
     case ::Op::ShrA: {
       u32 d = v(i);
-      put(mMV(d, toR(a)));
+      putI(P_MV, d, toR(a));
       if (isC(b)) {
         u32 sh = (u32)b->imm & 31;
         if (sh) {
           Op op = i->op == ::Op::Shl ? SHLI : i->op == ::Op::ShrL ? SHRLI
                                                                   : SHRAI;
-          put(mI(op, d, d, sh));
+          putI(op, d, d, sh);
         }
       } else {
         // Mask count to 0..31 (Blackfin ALU2op shifts saturate at >=32)
         u32 cnt = newV();
         u32 m31 = newV();
         put(mLI(m31, 31));
-        put(mR(AND, cnt, toR(b), m31));
+        putR(AND, cnt, toR(b), m31);
         Op op = i->op == ::Op::Shl ? SHL : i->op == ::Op::ShrL ? SHRL
                                                                : SHRA;
         put(m2T(op, d, cnt));
@@ -619,7 +619,7 @@ struct Sel : ISel {
       if (isVecTy(i->ty)) {
         u32 z = newV();
         put(mLI(z, 0));
-        put(mR(VSUB16, v(i), z, toR(a)));
+        putR(VSUB16, v(i), z, toR(a));
       } else {
         put(m2(NEG, v(i), toR(a)));
       }
@@ -631,10 +631,10 @@ struct Sel : ISel {
       put(m2(VABS16, v(i), toR(a)));
       break;
     case ::Op::SMin:
-      put(mR(VMIN16, v(i), toR(a), toR(b)));
+      putR(VMIN16, v(i), toR(a), toR(b));
       break;
     case ::Op::SMax:
-      put(mR(VMAX16, v(i), toR(a), toR(b)));
+      putR(VMAX16, v(i), toR(a), toR(b));
       break;
     case ::Op::SExt:
     case ::Op::ZExt: {
@@ -645,7 +645,7 @@ struct Sel : ISel {
       else if (i->imm == 16)
         put(m2(i->op == ::Op::SExt ? SEXTW : ZEXTW, d, ra));
       else
-        put(mMV(d, ra));
+        putI(P_MV, d, ra);
       break;
     }
     case ::Op::Eq:
@@ -656,7 +656,7 @@ struct Sel : ISel {
     case ::Op::LeU: {
       u8 sense = emitCmp(i);
       if (!sense)
-        put(mP(CCNOT));
+        putP(CCNOT);
       MInst m = mP(CC2D);
       m.nd = 1;
       m.r[0] = v(i);
@@ -668,7 +668,7 @@ struct Sel : ISel {
       u8 sense = emitCond(a);
       u32 tv = rc(d) == RC_ADDR ? toP(b) : toR(b);
       u32 fv = rc(d) == RC_ADDR ? toP(i->args[2]) : toR(i->args[2]);
-      put(mMV(d, fv));
+      putI(P_MV, d, fv);
       MInst m = m2T(CCMV, d, tv);
       m.imm = sense;
       put(m);
@@ -725,12 +725,12 @@ struct Sel : ISel {
       put(c);
       if (i->ty != IT_VOID) {
         u32 rr = sig.rets.n ? R0 + sig.rets[0].reg : R0;
-        put(mMV(v(i), rr));
+        putI(P_MV, v(i), rr);
       }
       for (Inst* u : i->users)
         if (u->op == ::Op::CallRes && !u->dead) {
           u32 rr = R0 + sig.rets[u->imm].reg;
-          put(mMV(v(u), rr));
+          putI(P_MV, v(u), rr);
         }
       break;
     }
@@ -743,7 +743,7 @@ struct Sel : ISel {
       m.aux = nargs;
       put(m);
       if (i->ty != IT_VOID)
-        put(mMV(v(i), R0));
+        putI(P_MV, v(i), R0);
       break;
     }
     case ::Op::Br:
@@ -768,7 +768,7 @@ struct Sel : ISel {
       la.sym = tb;
       put(la);
       u32 pEntry = newV(RC_ADDR);
-      put(mR(PADD2, pEntry, pTab, toP(a)));
+      putR(PADD2, pEntry, pTab, toP(a));
       u32 pOff = newV(RC_ADDR);
       MInst ld;
       ld.op = LD32;
@@ -778,7 +778,7 @@ struct Sel : ISel {
       ld.r[1] = pEntry;
       put(ld);
       u32 pDest = newV(RC_ADDR);
-      put(mR(PADD, pDest, pTab, pOff));
+      putR(PADD, pDest, pTab, pOff);
       MInst j = mP(JMPX);
       j.nu = 1;
       j.r[0] = pDest;
@@ -813,19 +813,19 @@ struct Sel : ISel {
     }
     case ::Op::VSplat: {
       u32 s = toR(a);
-      put(mR(VPACKLL, v(i), s, s));
+      putR(VPACKLL, v(i), s, s);
       break;
     }
     case ::Op::VRed: {
       u32 ra = toR(a), hi = newV(), sum = newV();
-      put(mMV(hi, ra));
-      put(mI(SHRLI, hi, hi, 16));
-      put(mR(ADD, sum, ra, hi));
+      putI(P_MV, hi, ra);
+      putI(SHRLI, hi, hi, 16);
+      putR(ADD, sum, ra, hi);
       put(m2(i->sign ? SEXTW : ZEXTW, v(i), sum));
       break;
     }
     case ::Op::Sp:
-      put(mMV(v(i), SP));
+      putI(P_MV, v(i), SP);
       break;
     case ::Op::DbgValue:
       dbg(i);
