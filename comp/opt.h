@@ -935,6 +935,8 @@ struct Opt {
   bool memoryAt(KnownMem& km);
   bool unroll(Block* H);
   bool unrollLoops();
+  bool recognizeCrc32Bit(bool& hasCrc);
+  bool widenCrc32Loops();
   bool recognizeCrc32();
   bool rotate(Block* H);
   Block* splitEdge(Block* S, u32 k);
@@ -1240,7 +1242,7 @@ struct Opt {
   static bool invariant(const Loop& L, Inst* v) { return fixedAddr(v) || !L.in[v->bb->id]; }
   static bool sameAddr(Inst* a, Inst* b);
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
-  bool affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth = 0);
+  Inst* affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j);
   void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
@@ -1270,7 +1272,10 @@ struct Opt {
     bool down;
   };
   void nest(Loop& L, Inst* i0, Inst* n, bool down, Vec<Level>& ls);
-  bool nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth = 0);
+  bool affineOf(const Loop* single, const Vec<Level>* ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth = 0);
+  bool nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth = 0) {
+    return affineOf(nullptr, &ls, m, x, a, s, emit, G, j, depth);
+  }
   bool nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad);
   bool promoteLoop(Loop& L);
   bool promoteLoops();

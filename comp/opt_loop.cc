@@ -1936,6 +1936,20 @@ Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
   return c;
 }
 
+// Peel a constant Mul/Shl scale factor from e into inner * fac.
+static bool constScale(const Inst* e, Inst*& inner, i64& fac, u32 maxSh, bool commMul, bool maskSh = false) {
+  if ((e->op != Op::Shl && e->op != Op::Mul) || e->args.n != 2)
+    return false;
+  Inst *a = e->args[0], *b = e->args[1];
+  if (commMul && e->op == Op::Mul && Opt::isC(a))
+    std::swap(a, b);
+  if (!Opt::isC(b) || (!maskSh && e->op == Op::Shl && (u64)b->imm >= maxSh))
+    return false;
+  inner = a;
+  fac = e->op == Op::Shl ? 1ll << (maskSh ? b->imm & 31 : b->imm) : b->imm;
+  return true;
+}
+
 bool Opt::linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const Loop* L, Vec<Sym>* sym,
                  u32 depth) {
   if (e == iv || e == x) {
@@ -1966,9 +1980,7 @@ bool Opt::linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const 
     return false;
   Inst* b = e->args[1];
   u32 n1 = sym ? sym->n : 0;
-  switch (e->op) {
-  case Op::Add:
-  case Op::Sub:
+  if (e->op == Op::Add || e->op == Op::Sub) {
     if (!linear(b, iv, x, m2, k2, extra, L, sym, depth + 1))
       return false;
     if (e->op == Op::Sub) {
@@ -1980,18 +1992,16 @@ bool Opt::linear(Inst* e, Inst* iv, Inst* x, i64& m, i64& k, bool& extra, const 
     m = (i64)((u64)m1 + (u64)m2);
     k = (i64)((u64)k1 + (u64)k2);
     return true;
-  case Op::Shl:
-  case Op::Mul:
-    if (!isC(b) || (e->op == Op::Shl && (u64)b->imm >= 32))
-      return false;
-    m2 = e->op == Op::Shl ? 1ll << b->imm : b->imm;
+  }
+  Inst* inner;
+  if (constScale(e, inner, m2, 32, false)) {
     m = (i64)((u64)m1 * (u64)m2);
     k = (i64)((u64)k1 * (u64)m2);
     for (u32 j = n0; j < (sym ? sym->n : 0); j++)
       (*sym)[j].f = (i64)((u64)(*sym)[j].f * (u64)m2);
     return true;
-  default: return false;
   }
+  return false;
 }
 
 // an index term of iv: m * iv + k + sym with m > 0, sym sorted by value
@@ -2833,61 +2843,17 @@ Inst* Opt::fixedCopy(Inst* v, Block* b, u32& j) {
 
 // x in iteration t of L as a + t * s, a and s invariant (s null: 0); with
 // emit computed before instruction j of G (constants of the loop copied)
-bool Opt::affine(const Loop& L, Inst* x, Inst*& a, Inst*& s, bool emit, Block* G, u32& j, u32 depth) {
-  auto op = [&](Op o, Inst* p, Inst* q) {
-    if (!emit)
-      return x;
-    // constant strides fold, so their sign is known
-    i64 r;
-    bool k = p && isC(p) && (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r) : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
-    Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
-    y->imm = k ? r : 0;
-    return y;
-  };
-  auto inv = [&](Inst* v) { return !emit || !L.in[v->bb->id] ? v : fixedCopy(v, G, j); };
-  if (x->ty != IT_W)
-    return false;
-  if (invariant(L, x)) {
-    a = inv(x);
-    s = nullptr;
-    return true;
-  }
-  if (x->op == Op::Phi) {
-    Inst* n = x->bb == L.H && L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
-    if (!n || n->op != Op::Add || n->args[0] != x || !invariant(L, n->args[1]))
-      return false;
-    a = x->args[L.pk];
-    s = inv(n->args[1]);
-    return true;
-  }
-  if (depth > 8 || x->args.n != 2)
-    return false;
-  Inst *e = x->args[0], *b = x->args[1], *a2, *s2;
-  if (x->op == Op::Mul && invariant(L, e)) {
-    e = b;
-    b = x->args[0];
-  }
-  if ((x->op == Op::Mul && !invariant(L, b)) || (x->op == Op::Shl && (!isC(b) || (u64)b->imm >= M.wordBits)) ||
-      !affine(L, e, a, s, emit, G, j, depth + 1))
-    return false;
-  switch (x->op) {
-  case Op::Add:
-  case Op::Sub:
-    if (!affine(L, b, a2, s2, emit, G, j, depth + 1))
-      return false;
-    a = op(x->op, a, a2);
-    if (s2)
-      s = s ? op(x->op, s, s2) : x->op == Op::Add ? s2
-                                                  : op(Op::Neg, s2, nullptr);
-    return true;
-  case Op::Shl:
-  case Op::Mul:
-    b = inv(b);
-    a = op(x->op, a, b);
-    s = s ? op(x->op, s, b) : nullptr;
-    return true;
-  default: return false;
-  }
+[[gnu::noinline]] Inst* Opt::affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j) {
+  if (!emit)
+    return x;
+  // constant strides fold, so their sign is known
+  i64 r;
+  bool k = p && isC(p) &&
+           (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r)
+              : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
+  Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
+  y->imm = k ? r : 0;
+  return y;
 }
 
 // the loads of X in blocks bs become the value reaching them, its stores
@@ -3215,20 +3181,11 @@ void Opt::nest(Loop& L, Inst* i0, Inst* n, bool down, Vec<Level>& ls) {
   }
 }
 
-// x as a + the sum of s[l] times the iteration of ls[l] for l < m, a and
-// s[l] invariant in ls[m - 1]; with emit computed before instruction j of G
-bool Opt::nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth) {
-  const Loop& top = ls[m - 1].L;
-  auto op = [&](Op o, Inst* p, Inst* q) {
-    if (!emit)
-      return x;
-    i64 r;
-    bool k = p && isC(p) && (q ? isC(q) && foldBinary(o, IT_W, p->imm, q->imm, M.wordBits, r) : foldUnary(o, IT_W, IT_W, p->imm, 0, false, M.wordBits, r));
-    Inst* y = op2(k ? Op::Const : o, k ? nullptr : p, k ? nullptr : q, G, j, x->loc);
-    y->imm = k ? r : 0;
-    return y;
-  };
-  auto inv = [&](Inst* v) { return emit && fixedAddr(v) ? fixedCopy(v, G, j) : v; };
+// x as a + the sum of s[l] times the iteration of ls[l] (or *single) for l < m,
+// a and s[l] invariant in the outermost loop; with emit computed before j of G
+bool Opt::affineOf(const Loop* single, const Vec<Level>* ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth) {
+  const Loop& top = single ? *single : (*ls)[m - 1].L;
+  auto inv = [&](Inst* v) { return emit && (single ? top.in[v->bb->id] : fixedAddr(v)) ? fixedCopy(v, G, j) : v; };
   s.resize(m);
   s.fill(nullptr);
   if (x->ty != IT_W)
@@ -3237,23 +3194,26 @@ bool Opt::nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>&
     a = inv(x);
     return true;
   }
-  if (depth > 8)
+  if (!single && depth > 8)
     return false;
   if (x->op == Op::Phi) {
     for (u32 l = 0; l < m; l++) {
-      const Loop& L = ls[l].L;
+      const Loop& L = single ? *single : (*ls)[l].L;
       if (x->bb != L.H)
         continue;
       Inst* nx = L.H->preds.n == 2 ? x->args[!L.pk] : nullptr;
-      if (!nx || nx->op != Op::Add || nx->args[0] != x || !invariant(top, nx->args[1]) ||
-          !nestAffine(ls, m, x->args[L.pk], a, s, emit, G, j, depth + 1) || s[l])
+      if (!nx || nx->op != Op::Add || nx->args[0] != x || !invariant(top, nx->args[1]))
+        return false;
+      if (single)
+        a = x->args[L.pk];
+      else if (!affineOf(nullptr, ls, m, x->args[L.pk], a, s, emit, G, j, depth + 1) || s[l])
         return false;
       s[l] = inv(nx->args[1]);
       return true;
     }
     return false;
   }
-  if (x->args.n != 2)
+  if (depth > 8 || x->args.n != 2)
     return false;
   Inst *e = x->args[0], *b = x->args[1], *a2;
   if (x->op == Op::Mul && invariant(top, e)) {
@@ -3261,27 +3221,28 @@ bool Opt::nestAffine(const Vec<Level>& ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>&
     b = x->args[0];
   }
   if ((x->op == Op::Mul && !invariant(top, b)) || (x->op == Op::Shl && (!isC(b) || (u64)b->imm >= M.wordBits)) ||
-      !nestAffine(ls, m, e, a, s, emit, G, j, depth + 1))
+      !affineOf(single, ls, m, e, a, s, emit, G, j, depth + 1))
     return false;
   switch (x->op) {
   case Op::Add:
   case Op::Sub: {
     Vec<Inst*> s2;
-    if (!nestAffine(ls, m, b, a2, s2, emit, G, j, depth + 1))
+    if (!affineOf(single, ls, m, b, a2, s2, emit, G, j, depth + 1))
       return false;
-    a = op(x->op, a, a2);
+    a = affineOp(x->op, a, a2, x, emit, G, j);
     for (u32 l = 0; l < m; l++)
       if (s2[l])
-        s[l] = s[l] ? op(x->op, s[l], s2[l]) : x->op == Op::Add ? s2[l]
-                                                                : op(Op::Neg, s2[l], nullptr);
+        s[l] = s[l]               ? affineOp(x->op, s[l], s2[l], x, emit, G, j)
+               : x->op == Op::Add ? s2[l]
+                                  : affineOp(Op::Neg, s2[l], nullptr, x, emit, G, j);
     return true;
   }
   case Op::Shl:
   case Op::Mul:
     b = inv(b);
-    a = op(x->op, a, b);
+    a = affineOp(x->op, a, b, x, emit, G, j);
     for (u32 l = 0; l < m; l++)
-      s[l] = s[l] ? op(x->op, s[l], b) : nullptr;
+      s[l] = s[l] ? affineOp(x->op, s[l], b, x, emit, G, j) : nullptr;
     return true;
   default: return false;
   }
@@ -3438,9 +3399,10 @@ bool Opt::promoteLoop(Loop& L) {
     // affine accesses of every iteration, at most 8 checks (LLVM's
     // runtime-memory-check-threshold)
     u32 j = 0;
+    Vec<Inst*> st;
     for (u32 k = p.c0; k < chk.n; k++) {
-      Inst *i = chk[k], *a, *st;
-      ok &= counted && dominates(i->bb, L.latches[0]) && affine(L, i->args[0], a, st, false, nullptr, j);
+      Inst *i = chk[k], *a;
+      ok &= counted && dominates(i->bb, L.latches[0]) && affineOf(&L, nullptr, 1, i->args[0], a, st, false, nullptr, j);
     }
     p.cn = chk.n - p.c0;
     if (ok && sure && chk.n <= 8)
@@ -3690,16 +3652,12 @@ bool Opt::ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i6
     return true;
   }
   Inst *a = e->args.n == 2 ? e->args[0] : nullptr, *b = a ? e->args[1] : nullptr;
-  switch (e->op) {
-  case Op::Add: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, s, B, m, k, depth + 1);
-  case Op::Sub: return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, -s, B, m, k, depth + 1);
-  case Op::Shl: return isC(b) && (u64)b->imm < 16 && ivAffine(L, a, iv, (i64)((u64)s << b->imm), B, m, k, depth + 1);
-  case Op::Mul:
-    if (isC(a))
-      std::swap(a, b);
-    return isC(b) && b->imm > -(1 << 16) && b->imm < (1 << 16) && ivAffine(L, a, iv, s * b->imm, B, m, k, depth + 1);
-  default: return false;
-  }
+  if (e->op == Op::Add || e->op == Op::Sub)
+    return ivAffine(L, a, iv, s, B, m, k, depth + 1) && ivAffine(L, b, iv, e->op == Op::Add ? s : -s, B, m, k, depth + 1);
+  i64 fac;
+  if (constScale(e, a, fac, 16, true) && (e->op == Op::Shl || (fac > -(1 << 16) && fac < (1 << 16))))
+    return ivAffine(L, a, iv, (i64)((u64)s * (u64)fac), B, m, k, depth + 1);
+  return false;
 }
 
 // the value type of a word (or narrow integer load) or full-width float access, else IT_VOID
@@ -4208,10 +4166,9 @@ i64 Opt::stride(Inst* x, Block* H, const Vec<u8>& in) {
       t = a;
     else
       return 0;
-    if ((t->op == Op::Shl || t->op == Op::Mul) && isC(t->args[1])) {
-      scale = t->op == Op::Shl ? (i64)1 << (t->args[1]->imm & 31) : t->args[1]->imm;
-      t = t->args[0];
-    }
+    Inst* inner;
+    if (constScale(t, inner, scale, 32, false, true))
+      t = inner;
     if ((t->op == Op::SExt || t->op == Op::ZExt) && t->imm == 32)
       t = t->args[0];
   }
@@ -4534,91 +4491,208 @@ bool Opt::countedLoops() {
 // rodata table lookup, reflected CRC-16 (8-bit or 16-bit) loops into a
 // 256-entry u16 rodata table lookup, and widen hardware byte loops into
 // 8-byte Op::Crc32(8) + tail.
-bool Opt::recognizeCrc32() {
-  dominators();
-  if (!loopHeaders.n)
-    return false;
-  const u32 POLY_IEEE = 0xedb88320u, POLY_C = 0x82f63b78u;
-  bool hasShr1 = false, hasXor = false, hasCrc = false;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts) {
-      if (i->dead)
-        continue;
-      if (i->op == Op::ShrL && isC(i->args[1]) && i->args[1]->imm == 1)
-        hasShr1 = true;
-      else if (i->op == Op::Xor)
-        hasXor = true;
-      else if (i->op == Op::Crc32)
-        hasCrc = true;
-    }
-  bool hasBit = hasShr1 && hasXor;
-  if (!hasBit && !hasCrc)
-    return false;
-  auto stripExt = [](Inst* x) {
-    while ((x->op == Op::SExt || x->op == Op::ZExt) && x->imm == 32)
-      x = x->args[0];
-    return x;
-  };
-  auto stripZ32 = [](Inst* x) {
-    while (x->op == Op::ZExt && x->imm == 32)
-      x = x->args[0];
-    return x;
-  };
-  auto stripZ16 = [](Inst* x) {
-    while (x->op == Op::ZExt && (x->imm == 16 || x->imm == 32))
-      x = x->args[0];
-    return x;
-  };
-  auto stripZData = [](Inst* x) {
-    while (x->op == Op::ZExt && (x->imm == 8 || x->imm == 16 || x->imm == 32))
-      x = x->args[0];
-    return x;
-  };
-  auto crc32Table = [&]() {
-    ::Sym nm = strtab.intern(".Lcrc32_ieee");
-    for (u32 g = 0; g < M.globals.n; g++)
-      if (M.globals[g].name == nm)
-        return g;
-    Global& g = M.globals.add();
-    g.name = nm;
-    g.align = 4;
-    g.size = 1024;
-    for (u32 i = 0; i < 256; i++) {
-      u32 c = i;
-      for (u32 b = 0; b < 8; b++)
-        c = (c >> 1) ^ ((c & 1) ? POLY_IEEE : 0u);
-      for (u32 k = 0; k < 4; k++)
-        g.data.push((u8)(c >> (8 * (M.bigEndian ? 3 - k : k))));
-    }
-    if (M.escapes.n)
-      M.escapes.push((u8)0);
-    return M.globals.n - 1;
-  };
-  auto crc16Table = [&](u16 poly16) {
-    char buf[32];
-    snprintf(buf, sizeof(buf), ".Lcrc16_%04x", poly16);
-    ::Sym nm = strtab.intern(buf);
-    for (u32 g = 0; g < M.globals.n; g++)
-      if (M.globals[g].name == nm)
-        return g;
-    Global& g = M.globals.add();
-    g.name = nm;
-    g.align = 2;
-    g.size = 512;
-    for (u32 i = 0; i < 256; i++) {
-      u16 c = (u16)i;
-      for (u32 b = 0; b < 8; b++)
-        c = (u16)((c >> 1) ^ ((c & 1) ? poly16 : 0u));
-      for (u32 k = 0; k < 2; k++)
-        g.data.push((u8)(c >> (8 * (M.bigEndian ? 1 - k : k))));
-    }
-    if (M.escapes.n)
-      M.escapes.push((u8)0);
-    return M.globals.n - 1;
-  };
+static constexpr u32 CRC_POLY_IEEE = 0xedb88320u, CRC_POLY_C = 0x82f63b78u;
 
+static Inst* stripCrcExt(Inst* x, u32 minW, bool allowSExt = false) {
+  while ((x->op == Op::ZExt || (allowSExt && x->op == Op::SExt)) &&
+         (x->imm == 8 || x->imm == 16 || x->imm == 32) && x->imm >= (i64)minW)
+    x = x->args[0];
+  return x;
+}
+
+[[gnu::noinline]] static u32 crcTable(IRModule& M, u32 poly, u32 es) {
+  char buf[32];
+  if (es == 4)
+    snprintf(buf, sizeof(buf), ".Lcrc32_ieee");
+  else
+    snprintf(buf, sizeof(buf), ".Lcrc16_%04x", poly);
+  ::Sym nm = strtab.intern(buf);
+  for (u32 g = 0; g < M.globals.n; g++)
+    if (M.globals[g].name == nm)
+      return g;
+  Global& g = M.globals.add();
+  g.name = nm;
+  g.align = es;
+  g.size = 256 * es;
+  for (u32 i = 0; i < 256; i++) {
+    u32 c = i;
+    for (u32 b = 0; b < 8; b++)
+      c = (c >> 1) ^ ((c & 1) ? poly : 0u);
+    for (u32 k = 0; k < es; k++)
+      g.data.push((u8)(c >> (8 * (M.bigEndian ? es - 1 - k : k))));
+  }
+  if (M.escapes.n)
+    M.escapes.push((u8)0);
+  return M.globals.n - 1;
+}
+
+static bool crcHasCycle(Block* H, const Vec<u8>& in, Vec<u8>& color, Block* b) {
+  color[b->id] = 1;
+  for (Block* s : b->succs) {
+    if (s == H || !in[s->id])
+      continue;
+    if (color[s->id] == 1 || (color[s->id] == 0 && crcHasCycle(H, in, color, s)))
+      return true;
+  }
+  color[b->id] = 2;
+  return false;
+}
+
+[[gnu::noinline]] static u32 crcCountIters(Inst* iv, Inst* t, u32 pk, u32 lk, u32 bk, u32 wordBits) {
+  if (!Opt::isC(iv->args[pk]))
+    return 0;
+  Inst* c = t->args[0];
+  if (c->args.n != 2)
+    return 0;
+  auto evalCond = [&](i64 v, bool& takeBody) {
+    i64 a, b, r = 0;
+    if (c->args[0] == iv && Opt::isC(c->args[1])) {
+      a = v;
+      b = c->args[1]->imm;
+    } else if (c->args[1] == iv && Opt::isC(c->args[0])) {
+      a = c->args[0]->imm;
+      b = v;
+    } else
+      return false;
+    if (!foldBinary(c->op, c->args[0]->ty, a, b, wordBits, r, (u32)c->imm))
+      return false;
+    takeBody = (r != 0) == (bk == 0);
+    return true;
+  };
+  auto evalStep = [&](Inst* x, i64 v, i64& out) {
+    Vec<Inst*> exts;
+    while (x->op == Op::SExt || x->op == Op::ZExt) {
+      exts.push(x);
+      x = x->args[0];
+    }
+    if ((x->op != Op::Add && x->op != Op::Sub) || x->args.n != 2)
+      return false;
+    i64 a, b;
+    if (x->args[0] == iv && Opt::isC(x->args[1])) {
+      a = v;
+      b = x->args[1]->imm;
+    } else if (x->op == Op::Add && x->args[1] == iv && Opt::isC(x->args[0])) {
+      a = x->args[0]->imm;
+      b = v;
+    } else
+      return false;
+    if (!foldBinary(x->op, x->ty, a, b, wordBits, out))
+      return false;
+    for (u32 k = exts.n; k-- > 0;) {
+      Inst* e = exts[k];
+      if (!foldUnary(e->op, e->ty, e->args[0]->ty, out, e->imm, false, wordBits, out))
+        return false;
+    }
+    return true;
+  };
+  i64 v = iv->args[pk]->imm;
+  for (u32 iter = 0; iter < 16; iter++) {
+    bool takeBody = false;
+    if (!evalCond(v, takeBody))
+      return 0;
+    if (!takeBody)
+      return iter == 8 ? 8 : 0;
+    if (!evalStep(iv->args[lk], v, v))
+      return 0;
+  }
+  bool takeBody = false;
+  return evalCond(v, takeBody) && !takeBody ? 16 : 0;
+}
+
+static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u32& p, bool& p16) {
+  if (!Opt::isC(x))
+    return false;
+  u64 v = mw ? (u64)(u32)x->imm : (u64)x->imm;
+  if (iters == 8 && (v == CRC_POLY_IEEE || v == CRC_POLY_C)) {
+    p = (u32)v;
+    p16 = false;
+    return true;
+  }
+  if (!can16)
+    return false;
+  if (mw) {
+    if (mw <= 16 && (u16)x->imm > 0) {
+      p = (u16)x->imm;
+      p16 = true;
+      return true;
+    }
+  } else if (v > 0 && v <= 0xffffu) {
+    p = (u32)v;
+    p16 = true;
+    return true;
+  }
+  return false;
+}
+
+[[gnu::noinline]] static bool crcIsBit0(Inst* x, Inst* cPhi, Inst* dPhi, bool& inv) {
+  inv = false;
+  auto and1Of = [](Inst* y, Inst* target) {
+    return y->op == Op::And &&
+           ((stripCrcExt(y->args[0], 8) == target && Opt::isK(y->args[1], 1)) ||
+            (stripCrcExt(y->args[1], 8) == target && Opt::isK(y->args[0], 1)));
+  };
+  auto and1 = [&](Inst* y) {
+    if (!dPhi)
+      return and1Of(y, cPhi);
+    if (y->op == Op::And) {
+      for (u32 k = 0; k < 2; k++)
+        if (Opt::isK(y->args[k], 1)) {
+          Inst* xr = stripCrcExt(y->args[1 - k], 8);
+          if (xr->op == Op::Xor) {
+            Inst *sa = stripCrcExt(xr->args[0], 8), *sb = stripCrcExt(xr->args[1], 8);
+            if ((sa == cPhi && sb == dPhi) || (sa == dPhi && sb == cPhi))
+              return true;
+          }
+        }
+      return false;
+    }
+    if (y->op == Op::Xor)
+      return (and1Of(y->args[0], cPhi) && and1Of(y->args[1], dPhi)) ||
+             (and1Of(y->args[0], dPhi) && and1Of(y->args[1], cPhi));
+    return false;
+  };
+  if (and1(x))
+    return true;
+  if (x->op == Op::Ne || x->op == Op::Eq) {
+    for (u32 k = 0; k < 2; k++) {
+      if ((and1(x->args[0]) && Opt::isK(x->args[1], k)) || (and1(x->args[1]) && Opt::isK(x->args[0], k))) {
+        inv = (x->op == Op::Eq) ^ (k != 0);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+[[gnu::noinline]] static bool crcMatchDiamond(Inst* phi, Inst* cPhi, Inst* dPhi, Inst*& tVal, Inst*& fVal) {
+  if (phi->op != Op::Phi || phi->args.n != 2)
+    return false;
+  Block* J = phi->bb;
+  auto climb = [](Block* p) {
+    return p->preds.n == 1 && p->preds[0]->term() && p->preds[0]->term()->op == Op::CondBr ? p->preds[0] : p;
+  };
+  Block *p0 = J->preds[0], *p1 = J->preds[1];
+  Block* brB = climb(p0);
+  if (brB != climb(p1))
+    return false;
+  Inst* bt = brB->term();
+  if (!bt || bt->op != Op::CondBr)
+    return false;
+  bool inv = false;
+  if (!crcIsBit0(bt->args[0], cPhi, dPhi, inv))
+    return false;
+  bool p0True = p0 == bt->tgt[0];
+  bool p1True = p1 == bt->tgt[0];
+  if (p0True == p1True)
+    return false;
+  tVal = (p0True ^ inv) ? phi->args[0] : phi->args[1];
+  fVal = (p0True ^ inv) ? phi->args[1] : phi->args[0];
+  return true;
+}
+
+[[gnu::noinline]] bool Opt::recognizeCrc32Bit(bool& hasCrc) {
   bool anyBit = false;
-  for (bool progress = hasBit; progress;) {
+  for (bool progress = true; progress;) {
     progress = false;
     dominators();
     for (u32 bi = 1; bi < f->blocks.n; bi++) {
@@ -4661,19 +4735,8 @@ bool Opt::recognizeCrc32() {
       // reject internal control-flow cycles (body minus back-edges to H must be a DAG)
       Vec<u8> color;
       color.resize(f->blocks.n);
-      auto hasCycle = [&](auto& self, Block* b) -> bool {
-        color[b->id] = 1;
-        for (Block* s : b->succs) {
-          if (s == H || !in[s->id])
-            continue;
-          if (color[s->id] == 1 || (color[s->id] == 0 && self(self, s)))
-            return true;
-        }
-        color[b->id] = 2;
-        return false;
-      };
       for (Block* b : body)
-        if (b != H && color[b->id] == 0 && hasCycle(hasCycle, b)) {
+        if (b != H && color[b->id] == 0 && crcHasCycle(H, in, color, b)) {
           pure = false;
           break;
         }
@@ -4687,71 +4750,9 @@ bool Opt::recognizeCrc32() {
       if (phis.n < 2 || phis.n > 3)
         continue;
 
-      auto countIters = [&](Inst* iv) -> u32 {
-        if (!isC(iv->args[pk]))
-          return 0;
-        Inst* c = t->args[0];
-        if (c->args.n != 2)
-          return 0;
-        auto evalCond = [&](i64 v, bool& takeBody) {
-          i64 a, b, r = 0;
-          if (c->args[0] == iv && isC(c->args[1])) {
-            a = v;
-            b = c->args[1]->imm;
-          } else if (c->args[1] == iv && isC(c->args[0])) {
-            a = c->args[0]->imm;
-            b = v;
-          } else
-            return false;
-          if (!foldBinary(c->op, c->args[0]->ty, a, b, M.wordBits, r, (u32)c->imm))
-            return false;
-          takeBody = (r != 0) == (bk == 0);
-          return true;
-        };
-        auto evalStep = [&](Inst* x, i64 v, i64& out) {
-          Vec<Inst*> exts;
-          while (x->op == Op::SExt || x->op == Op::ZExt) {
-            exts.push(x);
-            x = x->args[0];
-          }
-          if ((x->op != Op::Add && x->op != Op::Sub) || x->args.n != 2)
-            return false;
-          i64 a, b;
-          if (x->args[0] == iv && isC(x->args[1])) {
-            a = v;
-            b = x->args[1]->imm;
-          } else if (x->op == Op::Add && x->args[1] == iv && isC(x->args[0])) {
-            a = x->args[0]->imm;
-            b = v;
-          } else
-            return false;
-          if (!foldBinary(x->op, x->ty, a, b, M.wordBits, out))
-            return false;
-          for (u32 k = exts.n; k-- > 0;) {
-            Inst* e = exts[k];
-            if (!foldUnary(e->op, e->ty, e->args[0]->ty, out, e->imm, false, M.wordBits, out))
-              return false;
-          }
-          return true;
-        };
-        i64 v = iv->args[pk]->imm;
-        for (u32 iter = 0; iter < 16; iter++) {
-          bool takeBody = false;
-          if (!evalCond(v, takeBody))
-            return 0;
-          if (!takeBody)
-            return iter == 8 ? 8 : 0;
-          if (!evalStep(iv->args[lk], v, v))
-            return 0;
-        }
-        bool takeBody = false;
-        return evalCond(v, takeBody) && !takeBody ? 16 : 0;
-      };
-
-      u32 iters = 0;
-      u32 ivIdx = ~0u;
+      u32 iters = 0, ivIdx = ~0u;
       for (u32 k = 0; k < phis.n; k++)
-        if (u32 n = countIters(phis[k])) {
+        if (u32 n = crcCountIters(phis[k], t, pk, lk, bk, M.wordBits)) {
           iters = n;
           ivIdx = k;
           break;
@@ -4764,12 +4765,12 @@ bool Opt::recognizeCrc32() {
         cPhi = phis[1 - ivIdx];
       } else {
         Inst *p0 = phis[ivIdx == 0 ? 1 : 0], *p1 = phis[ivIdx == 2 ? 1 : 2];
-        auto stripZD = [&](Inst* x) { return iters == 16 ? stripZ16(x) : stripZData(x); };
+        u32 dMin = iters == 16 ? 16 : 8;
         auto isDataPhi = [&](Inst* p) {
           if (width(p->args[pk]) > iters)
             return false;
-          Inst* nx = stripZD(p->args[lk]);
-          return nx->op == Op::ShrL && stripZD(nx->args[0]) == p && isK(nx->args[1], 1);
+          Inst* nx = stripCrcExt(p->args[lk], dMin);
+          return nx->op == Op::ShrL && stripCrcExt(nx->args[0], dMin) == p && isK(nx->args[1], 1);
         };
         if (isDataPhi(p0)) {
           dPhi = p0;
@@ -4777,9 +4778,8 @@ bool Opt::recognizeCrc32() {
         } else if (isDataPhi(p1)) {
           dPhi = p1;
           cPhi = p0;
-        } else {
+        } else
           continue;
-        }
       }
       if (cPhi->ty != IT_W || (dPhi && dPhi->ty != IT_W))
         continue;
@@ -4801,207 +4801,80 @@ bool Opt::recognizeCrc32() {
       bool can16 = width(cIn) <= 16;
       if (width(cIn) > 32 || (iters == 16 && !can16))
         continue;
-      auto stripZ = [&](Inst* x) { return can16 ? stripZ16(x) : stripZ32(x); };
-      Inst* cNext = stripZ(cPhi->args[lk]);
+      u32 cMin = can16 ? 16 : 32;
+      Inst* cNext = stripCrcExt(cPhi->args[lk], cMin);
 
-      auto matchPoly = [&](Inst* x, u32& p, bool& p16) {
-        if (!isC(x))
-          return false;
-        u64 v = (u64)x->imm;
-        if (iters == 8 && (v == POLY_IEEE || v == POLY_C)) {
-          p = (u32)v;
-          p16 = false;
-          return true;
-        }
-        if (can16 && v > 0 && v <= 0xffffu) {
-          p = (u32)v;
-          p16 = true;
-          return true;
-        }
-        return false;
-      };
-      auto matchPolyLow = [&](Inst* x, u32& p, bool& p16, u32 mw) {
-        if (!isC(x))
-          return false;
-        u32 v = (u32)x->imm;
-        if (iters == 8 && (v == POLY_IEEE || v == POLY_C)) {
-          p = v;
-          p16 = false;
-          return true;
-        }
-        if (can16 && mw <= 16) {
-          u16 v16 = (u16)x->imm;
-          if (v16 > 0) {
-            p = v16;
-            p16 = true;
-            return true;
-          }
-        }
-        return false;
-      };
       auto isShr1 = [&](Inst* x) {
-        x = stripZ(x);
-        return x->op == Op::ShrL && stripZ(x->args[0]) == cPhi && isK(x->args[1], 1);
-      };
-      auto isBit0 = [&](Inst* x, bool& inv) {
-        inv = false;
-        auto isPair = [&](Inst* a, Inst* b) {
-          Inst *sa = stripZData(a), *sb = stripZData(b);
-          return (sa == cPhi && sb == dPhi) || (sa == dPhi && sb == cPhi);
-        };
-        auto and1Of = [&](Inst* y, Inst* target) {
-          return y->op == Op::And &&
-                 ((stripZData(y->args[0]) == target && isK(y->args[1], 1)) ||
-                  (stripZData(y->args[1]) == target && isK(y->args[0], 1)));
-        };
-        auto and1 = [&](Inst* y) {
-          if (!dPhi)
-            return and1Of(y, cPhi);
-          if (y->op == Op::And) {
-            for (u32 k = 0; k < 2; k++)
-              if (isK(y->args[k], 1)) {
-                Inst* xr = stripZData(y->args[1 - k]);
-                if (xr->op == Op::Xor && isPair(xr->args[0], xr->args[1]))
-                  return true;
-              }
-            return false;
-          }
-          if (y->op == Op::Xor)
-            return (and1Of(y->args[0], cPhi) && and1Of(y->args[1], dPhi)) ||
-                   (and1Of(y->args[0], dPhi) && and1Of(y->args[1], cPhi));
-          return false;
-        };
-        if (and1(x))
-          return true;
-        if (x->op == Op::Ne || x->op == Op::Eq) {
-          if ((and1(x->args[0]) && isK(x->args[1], 0)) || (and1(x->args[1]) && isK(x->args[0], 0))) {
-            inv = x->op == Op::Eq;
-            return true;
-          }
-          if ((and1(x->args[0]) && isK(x->args[1], 1)) || (and1(x->args[1]) && isK(x->args[0], 1))) {
-            inv = x->op == Op::Ne;
-            return true;
-          }
-        }
-        return false;
+        x = stripCrcExt(x, cMin);
+        return x->op == Op::ShrL && stripCrcExt(x->args[0], cMin) == cPhi && isK(x->args[1], 1);
       };
       auto isXorPoly = [&](Inst* x, u32& p, bool& p16) {
-        x = stripZ(x);
+        x = stripCrcExt(x, cMin);
         return x->op == Op::Xor &&
-               ((isShr1(x->args[0]) && matchPoly(x->args[1], p, p16)) ||
-                (isShr1(x->args[1]) && matchPoly(x->args[0], p, p16)));
-      };
-      // match a 2-way diamond phi from CondBr(bit0, T, F)
-      auto matchDiamond = [&](Inst* phi, Inst*& tVal, Inst*& fVal) {
-        if (phi->op != Op::Phi || phi->args.n != 2)
-          return false;
-        Block* J = phi->bb;
-        auto climb = [&](Block* p) { return p->preds.n == 1 && p->preds[0]->term() && p->preds[0]->term()->op == Op::CondBr ? p->preds[0] : p; };
-        Block *p0 = J->preds[0], *p1 = J->preds[1];
-        Block* brB = climb(p0);
-        if (brB != climb(p1))
-          return false;
-        Inst* bt = brB->term();
-        if (!bt || bt->op != Op::CondBr)
-          return false;
-        bool inv = false;
-        if (!isBit0(bt->args[0], inv))
-          return false;
-        bool p0True = (p0 == bt->tgt[0] || (p0->preds.n == 1 && p0->preds[0] == brB && bt->tgt[0] == p0));
-        bool p1True = (p1 == bt->tgt[0] || (p1->preds.n == 1 && p1->preds[0] == brB && bt->tgt[0] == p1));
-        if (p0True == p1True)
-          return false;
-        tVal = (p0True ^ inv) ? phi->args[0] : phi->args[1];
-        fVal = (p0True ^ inv) ? phi->args[1] : phi->args[0];
-        return true;
+               ((isShr1(x->args[0]) && crcMatchPoly(x->args[1], iters, can16, 0, p, p16)) ||
+                (isShr1(x->args[1]) && crcMatchPoly(x->args[0], iters, can16, 0, p, p16)));
       };
 
       u32 poly = 0;
-      bool p16 = false;
-      bool matched = false;
+      bool p16 = false, matched = false;
       if (cNext->op == Op::Xor) {
         for (u32 s = 0; s < 2 && !matched; s++) {
           if (!isShr1(cNext->args[s]))
             continue;
-          Inst* m = stripZ(cNext->args[1 - s]);
+          Inst* m = stripCrcExt(cNext->args[1 - s], cMin);
           bool inv = false;
           if (m->op == Op::And && width(m) <= 32) {
             u32 mw = width(m);
             for (u32 k = 0; k < 2; k++) {
-              if (!matchPolyLow(m->args[k], poly, p16, mw))
+              if (!crcMatchPoly(m->args[k], iters, can16, mw, poly, p16))
                 continue;
-              Inst* neg = stripExt(m->args[1 - k]);
+              Inst* neg = stripCrcExt(m->args[1 - k], 32, true);
               Inst* b0 = neg->op == Op::Neg ? neg->args[0] : (neg->op == Op::Sub && isK(neg->args[0], 0) ? neg->args[1] : nullptr);
-              if (b0 && isBit0(b0, inv) && !inv)
+              if (b0 && crcIsBit0(b0, cPhi, dPhi, inv) && !inv)
                 matched = true;
             }
           } else if (m->op == Op::Mul) {
             for (u32 k = 0; k < 2; k++)
-              if (matchPoly(m->args[k], poly, p16) && isBit0(m->args[1 - k], inv) && !inv)
+              if (crcMatchPoly(m->args[k], iters, can16, 0, poly, p16) && crcIsBit0(m->args[1 - k], cPhi, dPhi, inv) && !inv)
                 matched = true;
-          } else if (m->op == Op::Select && isBit0(m->args[0], inv)) {
+          } else if (m->op == Op::Select && crcIsBit0(m->args[0], cPhi, dPhi, inv)) {
             Inst *tv = inv ? m->args[2] : m->args[1], *fv = inv ? m->args[1] : m->args[2];
-            matched = matchPoly(tv, poly, p16) && isK(fv, 0);
+            matched = crcMatchPoly(tv, iters, can16, 0, poly, p16) && isK(fv, 0);
           } else {
             Inst *tv = nullptr, *fv = nullptr;
-            if (matchDiamond(m, tv, fv))
-              matched = matchPoly(tv, poly, p16) && isK(fv, 0);
+            if (crcMatchDiamond(m, cPhi, dPhi, tv, fv))
+              matched = crcMatchPoly(tv, iters, can16, 0, poly, p16) && isK(fv, 0);
           }
         }
       } else if (cNext->op == Op::Select) {
         bool inv = false;
-        if (isBit0(cNext->args[0], inv)) {
+        if (crcIsBit0(cNext->args[0], cPhi, dPhi, inv)) {
           Inst *tv = inv ? cNext->args[2] : cNext->args[1], *fv = inv ? cNext->args[1] : cNext->args[2];
           matched = isXorPoly(tv, poly, p16) && isShr1(fv);
         }
       } else {
         Inst *tv = nullptr, *fv = nullptr;
-        if (matchDiamond(cNext, tv, fv))
+        if (crcMatchDiamond(cNext, cPhi, dPhi, tv, fv))
           matched = isXorPoly(tv, poly, p16) && isShr1(fv);
       }
       if (!matched)
         continue;
 
-      bool castagnoli = !p16 && poly == POLY_C;
+      bool castagnoli = !p16 && poly == CRC_POLY_C;
       bool hasHw = !p16 && (M.features & (castagnoli ? FT_CRC32C : FT_CRC32)) != 0;
       if (p16 && (lean() || M.level < 2))
         continue;
       if (!p16 && !hasHw && (castagnoli || lean() || M.level < 2))
         continue;
 
+      auto emitH = [&](Op o, Inst* a, Inst* b, i64 imm = 0) {
+        Inst* x = make(o, a, b, H, t->loc);
+        x->imm = imm;
+        H->insts.insert(H->insts.n - 1, x);
+        return x;
+      };
       Inst* res = nullptr;
-      if (p16) {
-        // Software 256-entry u16 rodata table lookup (1 step for 8-bit, 2 for 16-bit)
-        Inst* cur = cIn;
-        if (dPhi) {
-          cur = make(Op::Xor, cIn, dPhi->args[pk], H, t->loc);
-          H->insts.insert(H->insts.n - 1, cur);
-        }
-        u32 gi = crc16Table((u16)poly);
-        Inst* kff = make(Op::Const, nullptr, nullptr, H, t->loc);
-        kff->imm = 255;
-        Inst* k1 = make(Op::Const, nullptr, nullptr, H, t->loc);
-        k1->imm = 1;
-        Inst* k8 = make(Op::Const, nullptr, nullptr, H, t->loc);
-        k8->imm = 8;
-        Inst* tab = make(Op::Global, nullptr, nullptr, H, t->loc);
-        tab->imm = gi;
-        for (Inst* x : {kff, k1, k8, tab})
-          H->insts.insert(H->insts.n - 1, x);
-        for (u32 step = 0; step < iters / 8; step++) {
-          Inst* idx = make(Op::And, cur, kff, H, t->loc);
-          Inst* off = make(Op::Shl, idx, k1, H, t->loc);
-          Inst* addr = make(Op::Add, tab, off, H, t->loc);
-          Inst* ent = make(Op::Load, addr, nullptr, H, t->loc);
-          ent->size = 2;
-          ent->tc = TC_ANY;
-          Inst* hi = make(Op::ShrL, cur, k8, H, t->loc);
-          cur = make(Op::Xor, hi, ent, H, t->loc);
-          for (Inst* x : {idx, off, addr, ent, hi, cur})
-            H->insts.insert(H->insts.n - 1, x);
-        }
-        res = cur;
-      } else if (hasHw) {
+      if (hasHw) {
         Inst *crcArg = cIn, *byteArg = dPhi ? dPhi->args[pk] : nullptr;
         if (!byteArg) {
           if (cIn->op == Op::Xor && width(cIn->args[1]) <= 8) {
@@ -5010,43 +4883,33 @@ bool Opt::recognizeCrc32() {
           } else if (cIn->op == Op::Xor && width(cIn->args[0]) <= 8) {
             crcArg = cIn->args[1];
             byteArg = cIn->args[0];
-          } else {
-            byteArg = make(Op::Const, nullptr, nullptr, H, t->loc);
-            byteArg->imm = 0;
-            H->insts.insert(H->insts.n - 1, byteArg);
-          }
+          } else
+            byteArg = emitH(Op::Const, nullptr, nullptr, 0);
         }
-        res = make(Op::Crc32, crcArg, byteArg, H, t->loc);
+        res = emitH(Op::Crc32, crcArg, byteArg);
         res->size = 1;
         res->aux = castagnoli ? 1 : 0;
-        H->insts.insert(H->insts.n - 1, res);
         hasCrc = true;
       } else {
-        // Software 256-entry rodata table lookup: (cIn >> 8) ^ T[cIn & 0xff]
-        Inst* s0 = cIn;
-        if (dPhi) {
-          s0 = make(Op::Xor, cIn, dPhi->args[pk], H, t->loc);
-          H->insts.insert(H->insts.n - 1, s0);
+        // Software 256-entry rodata table lookup (u16 for CRC-16, u32 for CRC-32)
+        Inst* cur = dPhi ? emitH(Op::Xor, cIn, dPhi->args[pk]) : cIn;
+        u32 es = p16 ? 2 : 4;
+        u32 gi = crcTable(M, p16 ? poly : CRC_POLY_IEEE, es);
+        Inst* kff = emitH(Op::Const, nullptr, nullptr, 255);
+        Inst* ksh = emitH(Op::Const, nullptr, nullptr, p16 ? 1 : 2);
+        Inst* k8 = emitH(Op::Const, nullptr, nullptr, 8);
+        Inst* tab = emitH(Op::Global, nullptr, nullptr, gi);
+        for (u32 step = 0; step < iters / 8; step++) {
+          Inst* idx = emitH(Op::And, cur, kff);
+          Inst* off = emitH(Op::Shl, idx, ksh);
+          Inst* addr = emitH(Op::Add, tab, off);
+          Inst* ent = emitH(Op::Load, addr, nullptr);
+          ent->size = (u8)es;
+          ent->tc = TC_ANY;
+          Inst* hi = emitH(Op::ShrL, cur, k8);
+          cur = emitH(Op::Xor, hi, ent);
         }
-        u32 gi = crc32Table();
-        Inst* kff = make(Op::Const, nullptr, nullptr, H, t->loc);
-        kff->imm = 255;
-        Inst* idx = make(Op::And, s0, kff, H, t->loc);
-        Inst* k2 = make(Op::Const, nullptr, nullptr, H, t->loc);
-        k2->imm = 2;
-        Inst* off = make(Op::Shl, idx, k2, H, t->loc);
-        Inst* tab = make(Op::Global, nullptr, nullptr, H, t->loc);
-        tab->imm = gi;
-        Inst* addr = make(Op::Add, tab, off, H, t->loc);
-        Inst* ent = make(Op::Load, addr, nullptr, H, t->loc);
-        ent->size = 4;
-        ent->tc = TC_ANY;
-        Inst* k8 = make(Op::Const, nullptr, nullptr, H, t->loc);
-        k8->imm = 8;
-        Inst* hi = make(Op::ShrL, s0, k8, H, t->loc);
-        res = make(Op::Xor, hi, ent, H, t->loc);
-        for (Inst* x : {kff, idx, k2, off, tab, addr, ent, k8, hi, res})
-          H->insts.insert(H->insts.n - 1, x);
+        res = cur;
       }
 
       Vec<Inst*> outUsers;
@@ -5071,14 +4934,10 @@ bool Opt::recognizeCrc32() {
       break;
     }
   }
+  return anyBit;
+}
 
-  if (anyBit) {
-    irCleanup(f);
-    fixpoint();
-  }
-  if (!hasCrc || lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
-    return anyBit;
-
+[[gnu::noinline]] bool Opt::widenCrc32Loops() {
   bool anyWide = false;
   dominators();
   u32 nb0 = f->blocks.n;
@@ -5184,62 +5043,50 @@ bool Opt::recognizeCrc32() {
     E8->preds.push(P);
     H->preds[pk] = E8;
 
-    Inst* enter = make(cond->op, i0, n, E8, loc);
-    Inst* ebr = make(Op::CondBr, enter, nullptr, E8, loc);
-    ebr->ty = IT_VOID;
-    ebr->tgt[0] = G8;
-    ebr->tgt[1] = H;
-    E8->insts.push(enter);
-    E8->insts.push(ebr);
-    E8->succs.push(G8);
-    E8->succs.push(H);
+    auto emit = [&](Block* blk, Op o, Inst* a, Inst* b, i64 imm = 0) {
+      Inst* x = make(o, a, b, blk, loc);
+      x->imm = imm;
+      blk->insts.push(x);
+      return x;
+    };
+    auto emitBr = [&](Block* blk, Inst* c, Block* t0, Block* t1) {
+      Inst* br = emit(blk, c ? Op::CondBr : Op::Br, c, nullptr);
+      br->ty = IT_VOID;
+      br->tgt[0] = t0;
+      br->tgt[1] = t1;
+      blk->succs.push(t0);
+      if (t1)
+        blk->succs.push(t1);
+    };
+
+    Inst* enter = emit(E8, cond->op, i0, n);
+    emitBr(E8, enter, G8, H);
 
     G8->preds.push(E8);
-    Inst* avail = make(Op::Sub, n, i0, G8, loc);
-    Inst* m8 = make(Op::Const, nullptr, nullptr, G8, loc);
-    m8->imm = -8;
-    Inst* bytes8 = make(Op::And, avail, m8, G8, loc);
-    Inst* end8 = make(Op::Add, i0, bytes8, G8, loc);
-    Inst* gbr = make(Op::Br, nullptr, nullptr, G8, loc);
-    gbr->ty = IT_VOID;
-    gbr->tgt[0] = H8;
-    for (Inst* x : {avail, m8, bytes8, end8, gbr})
-      G8->insts.push(x);
-    G8->succs.push(H8);
+    Inst* avail = emit(G8, Op::Sub, n, i0);
+    Inst* m8 = emit(G8, Op::Const, nullptr, nullptr, -8);
+    Inst* bytes8 = emit(G8, Op::And, avail, m8);
+    Inst* end8 = emit(G8, Op::Add, i0, bytes8);
+    emitBr(G8, nullptr, H8, nullptr);
 
     H8->preds.push(G8);
     H8->preds.push(B8);
-    Inst* i8 = make(Op::Phi, i0, nullptr, H8, loc);
-    Inst* c8 = make(Op::Phi, c0, nullptr, H8, loc);
-    Inst* cond8 = make(Op::Ne, i8, end8, H8, loc);
-    Inst* hbr = make(Op::CondBr, cond8, nullptr, H8, loc);
-    hbr->ty = IT_VOID;
-    hbr->tgt[0] = B8;
-    hbr->tgt[1] = H;
-    for (Inst* x : {i8, c8, cond8, hbr})
-      H8->insts.push(x);
-    H8->succs.push(B8);
-    H8->succs.push(H);
+    Inst* i8 = emit(H8, Op::Phi, i0, nullptr);
+    Inst* c8 = emit(H8, Op::Phi, c0, nullptr);
+    Inst* cond8 = emit(H8, Op::Ne, i8, end8);
+    emitBr(H8, cond8, B8, H);
 
     B8->preds.push(H8);
-    Inst* addr8 = base ? make(Op::Add, base, i8, B8, loc) : i8;
-    if (base)
-      B8->insts.push(addr8);
-    Inst* val8 = make(Op::Load, addr8, nullptr, B8, loc);
+    Inst* addr8 = base ? emit(B8, Op::Add, base, i8) : i8;
+    Inst* val8 = emit(B8, Op::Load, addr8, nullptr);
     val8->size = 8;
     val8->tc = TC_ANY;
-    Inst* c8n = make(Op::Crc32, c8, val8, B8, loc);
+    Inst* c8n = emit(B8, Op::Crc32, c8, val8);
     c8n->size = 8;
     c8n->aux = cNext->aux;
-    Inst* k8 = make(Op::Const, nullptr, nullptr, B8, loc);
-    k8->imm = 8;
-    Inst* i8n = make(Op::Add, i8, k8, B8, loc);
-    Inst* bbr = make(Op::Br, nullptr, nullptr, B8, loc);
-    bbr->ty = IT_VOID;
-    bbr->tgt[0] = H8;
-    for (Inst* x : {val8, c8n, k8, i8n, bbr})
-      B8->insts.push(x);
-    B8->succs.push(H8);
+    Inst* k8 = emit(B8, Op::Const, nullptr, nullptr, 8);
+    Inst* i8n = emit(B8, Op::Add, i8, k8);
+    emitBr(B8, nullptr, H8, nullptr);
 
     addArg(i8, i8n);
     addArg(c8, c8n);
@@ -5253,5 +5100,34 @@ bool Opt::recognizeCrc32() {
     anyWide = true;
     dominators();
   }
-  return anyBit || anyWide;
+  return anyWide;
+}
+
+bool Opt::recognizeCrc32() {
+  dominators();
+  if (!loopHeaders.n)
+    return false;
+  bool hasShr1 = false, hasXor = false, hasCrc = false;
+  for (Block* b : f->blocks)
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op == Op::ShrL && isC(i->args[1]) && i->args[1]->imm == 1)
+        hasShr1 = true;
+      else if (i->op == Op::Xor)
+        hasXor = true;
+      else if (i->op == Op::Crc32)
+        hasCrc = true;
+    }
+  bool hasBit = hasShr1 && hasXor;
+  if (!hasBit && !hasCrc)
+    return false;
+  bool anyBit = hasBit ? recognizeCrc32Bit(hasCrc) : false;
+  if (anyBit) {
+    irCleanup(f);
+    fixpoint();
+  }
+  if (!hasCrc || lean() || M.wordBits != 64 || M.bigEndian || !(M.features & FT_MISALIGNED))
+    return anyBit;
+  return widenCrc32Loops() || anyBit;
 }

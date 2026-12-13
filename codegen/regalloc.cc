@@ -45,7 +45,7 @@ struct Ranges {
     n = 0;
     ext.clear();
   }
-  void push(Range x) {
+  [[gnu::noinline]] void push(Range x) {
     if (!ext.n) {
       if (n < 2) {
         inl[n++] = x;
@@ -121,7 +121,7 @@ struct Ranges {
     return cur ? rp[cur - 1].e : 0;
   }
   // first position both cover, NONE if disjoint
-  u32 intersect(const Ranges& o) const {
+  [[gnu::noinline]] u32 intersect(const Ranges& o) const {
     const Range *rp = data(), *op = o.data();
     if (!n || !o.n || rp[n - 1].e < op[0].s || op[o.n - 1].e < rp[0].s)
       return NONE;
@@ -159,7 +159,7 @@ struct Ranges {
     return NONE;
   }
   // first position both cover from o[cur] onward, advancing cur past ranges ending before r[0].s
-  u32 intersectFrom(const Ranges& o, u32& cur) const {
+  [[gnu::noinline]] u32 intersectFrom(const Ranges& o, u32& cur) const {
     const Range *rp = data(), *op = o.data();
     u32 s0 = rp[0].s, on = o.n;
     while (cur < on && op[cur].e < s0)
@@ -628,18 +628,141 @@ struct AllocScratch {
   Vec<u32> active, inactive, inactHit, liveCur, liveEnd;
 };
 
-// one linear scan; false after rewriting spilled vregs, to run again
-bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
-  static AllocScratch sc;
-  const RegInfo& ri = T.ri;
-  auto shares = [&](u32 a, u32 b) {
+struct AddrCand {
+  u32 x, b;
+  MInst m;
+};
+
+struct Allocator {
+  MFunc& f;
+  Target& T;
+  const RegInfo& ri;
+  Split& sp;
+  AllocScratch& sc;
+  Ranges (&fixed)[NPHYS];
+  Ranges (&fixedNoCall)[NPHYS];
+  Ranges& calls;
+  RegSet& prevAlloc;
+  u32 nb, nv, W, slots0;
+  u8 withScratch[RC_COUNT] = {};
+  Vec<AddrCand> addresses;
+  static constexpr double bias = 25;
+
+  Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
+            Ranges& cl, RegSet& pa)
+      : f(fn), T(t), ri(t.ri), sp(s), sc(scr), fixed(fx), fixedNoCall(fxNC), calls(cl), prevAlloc(pa),
+        nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), slots0(fn.slots.n) {}
+
+  bool shares(u32 a, u32 b) const {
     for (u32 r : ri.alias[a])
       if (r == b)
         return true;
     return false;
-  };
-  auto overlaps = [&](u32 a, u32 b) { return a == b || shares(a, b); };
-  u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
+  }
+  bool overlaps(u32 a, u32 b) const { return a == b || shares(a, b); }
+  bool vecCall(u8 c, u32 r) const { return c == RC_VEC && calls.n && ri.vecClobbered.has(r); }
+  const Vec<u32>& ord(u8 c) const {
+    return withScratch[c] ? sc.ordS[c] : f.order[c].n ? f.order[c]
+                                                      : ri.order[c];
+  }
+  bool allowed(u32 x, u32 r) const {
+    u8 k = x < f.vsub.n ? f.vsub[x] : 0;
+    return !k || (k < countof(ri.sub) && ri.sub[k].has(r));
+  }
+  bool inSub(u32 r) const { return ri.sub[1].has(r); }
+  bool spilled(u32 r) const { return isVreg(r) && sc.assign[r - VREG0] < 0; }
+  u32 loc(u32 r) const { return isVreg(r) ? (u32)sc.assign[r - VREG0] : r; }
+  static double pow8(u32 d) {
+    double q = 1;
+    for (u32 k = 0; k < d && k < 8; k++)
+      q *= 8;
+    return q;
+  }
+  u32 blockOf(u32 p) const {
+    u32 lo = 0, hi = nb;
+    while (lo + 1 < hi) {
+      u32 mid = (lo + hi) / 2;
+      if (2 * sc.first[mid] <= p)
+        lo = mid;
+      else
+        hi = mid;
+    }
+    return lo;
+  }
+  bool local(const Ranges& r) const { return blockOf(r.start()) == blockOf(r.end()); }
+  [[gnu::noinline]] void spillTo(u32 x) {
+    if (sc.remat[x])
+      return;
+    // scalable vectors have no fixed size spill slot yet
+    if (f.vclass[x] == RC_VEC && !T.vecSpills())
+      fatal("internal: vector register spill not supported yet in '%s'", S(f.name));
+    f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
+    sc.spill[x] = (i32)f.slots.n - 1;
+  }
+  [[gnu::noinline]] static void emitAt(Vec<MInst>& out, MInst x, const MInst& at) {
+    x.line = at.line;
+    x.file = at.file;
+    x.site = at.site;
+    out.push(x);
+  }
+  [[gnu::noinline]] MInst reload(u32 reg, u32 r, const MInst& at) const {
+    u32 x = r - VREG0;
+    MInst ld = sc.remat[x] ? sc.rematDefs[(u32)sc.rdefIdx[x]] : T.spillLoad(reg, (u32)sc.spill[x], f.vclass[x]);
+    if (sc.remat[x])
+      ld.r[0] = reg;
+    ld.line = at.line;
+    ld.file = at.file;
+    ld.site = at.site;
+    return ld;
+  }
+  [[gnu::noinline]] void emitStore(Vec<MInst>& out, u32 reg, u32 slot, u8 cls, const MInst& at) const {
+    emitAt(out, T.spillStore(reg, slot, cls), at);
+  }
+  [[gnu::noinline]] void emitLoad(Vec<MInst>& out, u32 reg, u32 slot, u8 cls, const MInst& at) const {
+    emitAt(out, T.spillLoad(reg, slot, cls), at);
+  }
+  [[gnu::noinline]] bool mapDbg(MInst& d, const Vec<u32>* preSplits, const Vec<u32>& callSlot) const {
+    bool changed = false;
+    for (u32 p = 0; p < dbgPieces(d); p++) {
+      if (dbgKind(d, p) != DK_REG || !isVreg(d.r[p]))
+        continue;
+      u32 x = d.r[p] - VREG0;
+      if (preSplits) {
+        bool inSplit = false;
+        for (u32 sx : *preSplits)
+          if (sx == x) {
+            inSplit = true;
+            break;
+          }
+        if (inSplit && !sc.remat[x]) {
+          setDbgKind(d, p, DK_SPILL);
+          d.r[p] = callSlot[x];
+          changed = true;
+          continue;
+        }
+      }
+      if (sc.assign[x] >= 0)
+        d.r[p] = (u32)sc.assign[x];
+      else if (sc.spill[x] >= 0 || sp.home[x] >= 0) {
+        setDbgKind(d, p, DK_SPILL);
+        d.r[p] = (u32)(sc.spill[x] >= 0 ? sc.spill[x] : sp.home[x]);
+      } else
+        setDbgKind(d, p, DK_NONE);
+    }
+    return changed;
+  }
+
+  [[gnu::noinline]] void buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill);
+  [[gnu::noinline]] i32 pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid,
+                                             const RegSet (&inOrd)[RC_COUNT], u32* fixedCur, u32* fixedNoCallCur,
+                                             u32& callsCur, double* cost);
+  [[gnu::noinline]] void linearScan();
+  [[gnu::noinline]] void rewriteLoopSpills(Vec<u8>& split);
+  [[gnu::noinline]] void computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i32>>& dbgIn, u32& nsv);
+  [[gnu::noinline]] void rewriteOperands();
+};
+
+void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
   Vec<u32>& first = sc.first;
   first.resize(nb + 1);
   // positions count instructions, not debug markers: -g must not change
@@ -691,19 +814,11 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             bfreq[mb.succs[k]] += mb.weight[k];
     }
     for (u32 b = 0; b < nb; b++)
-      if (bfreq[b] <= 0) {
-        double q = 1;
-        for (u32 d = 0; d < depth[b] && d < 8; d++)
-          q *= 8;
-        bfreq[b] = q;
-      }
+      if (bfreq[b] <= 0)
+        bfreq[b] = pow8(depth[b]);
   } else {
-    for (u32 b = 0; b < nb; b++) {
-      double q = 1;
-      for (u32 d = 0; d < depth[b] && d < 8; d++)
-        q *= 8;
-      bfreq[b] = q;
-    }
+    for (u32 b = 0; b < nb; b++)
+      bfreq[b] = pow8(depth[b]);
   }
 
   // live ranges by a backward walk of each block; spill weights; copy hints
@@ -726,11 +841,6 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
-  struct AddrCand {
-    u32 x, b;
-    MInst m;
-  };
-  Vec<AddrCand> addresses;
   Vec<u8>& pinned = sc.pinned;
   ndefs.resize(nv);
   ndefs.fill(0);
@@ -741,8 +851,6 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   pinned.fill(0);
   Vec<CallSite>& callSites = sc.callSites;
   callSites.clear();
-  static Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
-  static RegSet prevAlloc;
   RegSet allocSet = ri.allocatable;
   for (u32 c = 0; c < RC_COUNT; c++)
     for (u32 k = 0; k < countof(ri.scratch[c]); k++)
@@ -771,9 +879,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
-    double freq = 1;
-    for (u32 d = 0; d < depth[b] && d < 8; d++)
-      freq *= 8;
+    double freq = pow8(depth[b]);
     opened.clear();
     for (u32 w = 0; w < W; w++)
       for (u64 m = lout[b * W + w]; m; m &= m - 1) {
@@ -887,7 +993,6 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   }
   // weights per instruction covered, plus 25 so short intervals count by
   // their uses (LLVM's normalizeSpillWeight; Chaitin's cost / degree)
-  constexpr double bias = 25;
   Vec<double>& raw = sc.raw;
   raw.resize(nv);
   for (u32 x = 0; x < nv; x++)
@@ -900,7 +1005,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       starts[f.vclass[x]].push(live[x].start());
   for (u32 c = 0; c < RC_COUNT; c++)
     msort(starts[c], [](u32 a, u32 b) { return a < b; });
-  auto startsUpTo = [&](const Vec<u32>& s, u32 p) {
+  auto startsUpTo = [](const Vec<u32>& s, u32 p) {
     u32 lo = 0, hi = s.n;
     while (lo < hi) {
       u32 mid = (lo + hi) / 2;
@@ -936,22 +1041,6 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       fixedNoCall[r].finish();
     }
   calls.finish();
-  // a vector in r would lose all but the part calls preserve (RegInfo::vecClobbered)
-  auto vecCall = [&](u8 c, u32 r) { return c == RC_VEC && calls.n && ri.vecClobbered.has(r); };
-
-  // the block of position p; intervals within one block
-  auto blockOf = [&](u32 p) {
-    u32 lo = 0, hi = nb;
-    while (lo + 1 < hi) {
-      u32 mid = (lo + hi) / 2;
-      if (2 * first[mid] <= p)
-        lo = mid;
-      else
-        hi = mid;
-    }
-    return lo;
-  };
-  auto local = [&](const Ranges& r) { return blockOf(r.start()) == blockOf(r.end()); };
 
   // copy partners by vreg (CSR) with their block frequencies
   Vec<u32>& hintAt = sc.hintAt;
@@ -965,20 +1054,175 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     hintAt[x + 1] += hintAt[x];
   hints.resize(copies.n);
   hintW.resize(copies.n);
-  {
-    Vec<u32>& fill = sc.fill;
-    fill.resize(nv);
-    for (u32 x = 0; x < nv; x++)
-      fill[x] = hintAt[x];
-    for (auto& c : copies) {
-      u32 at = fill[c.x]++;
-      hints[at] = c.p;
-      hintW[at] = c.w;
+  Vec<u32>& fill = sc.fill;
+  fill.resize(nv);
+  for (u32 x = 0; x < nv; x++)
+    fill[x] = hintAt[x];
+  for (auto& c : copies) {
+    u32 at = fill[c.x]++;
+    hints[at] = c.p;
+    hintW[at] = c.w;
+  }
+}
+
+i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, const RegSet (&inOrd)[RC_COUNT],
+                                    u32* fixedCur, u32* fixedNoCallCur, u32& callsCur, double* cost) {
+  Vec<Ranges>& live = sc.live;
+  Vec<u32>& active = sc.active;
+  Vec<u32>& inactive = sc.inactive;
+  Vec<u32>& inactHit = sc.inactHit;
+  Vec<u32>& liveCur = sc.liveCur;
+  Vec<i32>& assign = sc.assign;
+  Vec<u8>& callSplit = sc.callSplit;
+  Vec<double>& weight = sc.weight;
+  Vec<double>& effWeight = sc.effWeight;
+  Vec<u32>& hintAt = sc.hintAt;
+  Vec<u32>& hints = sc.hints;
+  Vec<CallSite>& callSites = sc.callSites;
+  const Ranges& ix = live[x];
+
+  inactHit.clear();
+  for (u32 y : inactive) {
+    if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
+      continue;
+    if (ix.intersectFrom(live[y], liveCur[y]) != NONE)
+      inactHit.push(y);
+  }
+  // Charge each register for all overlapping intervals it would evict.
+  for (u32 r : ord(c))
+    cost[r] = allowed(x, r) ? 0 : -1;
+  auto charge = [&](u32 y) {
+    u32 r = (u32)assign[y];
+    if (f.vclass[y] == c) {
+      if (cost[r] >= 0)
+        cost[r] += effWeight[y];
+    } else {
+      if (inOrd[c].has(r))
+        cost[r] = -1;
+      for (u32 a : ri.alias[r])
+        cost[a] = -1;
+    }
+  };
+  for (u32 y : active)
+    charge(y);
+  for (u32 y : inactHit)
+    charge(y);
+
+  auto conflict = [&](u32 r, Ranges* ranges, u32* cur) {
+    if (ranges[r].n && ix.intersectFrom(ranges[r], cur[r]) != NONE)
+      return true;
+    for (u32 a : ri.alias[r])
+      if (ranges[a].n && ix.intersectFrom(ranges[a], cur[a]) != NONE)
+        return true;
+    return false;
+  };
+  i32 pick = -1;
+  double budget = weight[x];
+  for (u32 r : ord(c))
+    if (cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
+        !(vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)) {
+      pick = (i32)r;
+      budget = cost[r];
+    }
+
+  // A split around calls competes with both spilling x and evicting
+  // the cheapest occupants of a register preserved across the calls.
+  if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL)) {
+    if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
+        (sc.remat[x] || c != RC_VEC || T.vecSpills())) {
+      u32 lo = 0, hi = callSites.n;
+      while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (callSites[mid].pd < pos)
+          lo = mid + 1;
+        else
+          hi = mid;
+      }
+      double callFreq = 0;
+      u32 nCrossed = 0;
+      for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
+        if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
+          callFreq += callSites[k].freq;
+          nCrossed++;
+        }
+      double spillCost = sc.remat[x] ? sc.useFreq[x] : sc.useFreq[x] + sc.defFreq[x];
+      double callCost = sc.remat[x] ? sc.defFreq[x] + callFreq : 2.0 * callFreq;
+      if (nCrossed && callCost < spillCost) {
+        double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
+        i32 csPick = -1, csBest = -1;
+        double limit = budget - saveCost;
+        RegSet freeNoCall;
+        for (u32 r : ord(c)) {
+          if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
+            continue;
+          if (cost[r] == 0)
+            freeNoCall.set(r);
+          if (csBest < 0 || cost[r] < cost[csBest])
+            csBest = (i32)r;
+        }
+        // prefer copy partners so loop phis and return values coalesce
+        auto tryHintNC = [&](u32 p) {
+          i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
+                                                                  : -1;
+          if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r))
+            csPick = r;
+        };
+        for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
+          tryHintNC(hints[h]);
+        for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
+          u32 p = hints[h];
+          if (isVreg(p) && assign[p - VREG0] < 0) {
+            u32 q = p - VREG0;
+            for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
+              u32 p2 = hints[g];
+              i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
+                                                                         : -1;
+              if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r) && allowed(q, (u32)r) &&
+                  (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
+                csPick = r;
+            }
+          }
+        }
+        for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
+          for (u32 r : ord(c))
+            if (freeNoCall.has(r) && (pass || !inSub(r))) {
+              csPick = (i32)r;
+              break;
+            }
+        if (csPick < 0)
+          csPick = csBest;
+        if (csPick >= 0) {
+          pick = csPick;
+          callSplit[x] = 1;
+          effWeight[x] = weight[x] - saveCost;
+        }
+      }
     }
   }
+  if (pick < 0) {
+    spillTo(x);
+    return -1;
+  }
+  auto evict = [&](Vec<u32>& set, bool activeNow) {
+    for (u32 k = 0; k < set.n;) {
+      u32 y = set[k];
+      if (assign[y] == pick && (activeNow || ix.intersectFrom(live[y], liveCur[y]) != NONE)) {
+        assign[y] = -1;
+        callSplit[y] = 0;
+        spillTo(y);
+        set[k] = set.back();
+        set.pop();
+      } else
+        k++;
+    }
+  };
+  evict(active, true);
+  evict(inactive, false);
+  return pick;
+}
 
-  // linear scan with active (live at the position) and inactive (in a hole)
-  // intervals; each vreg only competes for registers of its class
+void Allocator::linearScan() {
+  Vec<Ranges>& live = sc.live;
   Vec<u32>& order = sc.order;
   order.clear();
   for (u32 x = 0; x < nv; x++)
@@ -996,7 +1240,6 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
   // RegInfo::scratchFree: a class's scratch registers are allocated too,
   // unless a value of the class spills, then it runs again without them;
   // caller saved ones before the first callee saved register, the others last
-  u8 withScratch[RC_COUNT] = {};
   Vec<u32>* ordS = sc.ordS;
   for (u32 c = 0; c < RC_COUNT; c++) {
     ordS[c].clear();
@@ -1018,35 +1261,19 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         ordS[c].push(ri.scratch[c][k]);
     withScratch[c] = 1;
   }
-  auto ord = [&](u8 c) -> const Vec<u32>& { return withScratch[c] ? ordS[c] : f.order[c].n ? f.order[c]
-                                                                                           : ri.order[c]; };
-  u32 slots0 = f.slots.n;
-  // a vreg restricted to a subset of its class (MFunc::vsub)
-  auto allowed = [&](u32 x, u32 r) {
-    u8 k = x < f.vsub.n ? f.vsub[x] : 0;
-    return !k || (k < countof(ri.sub) && ri.sub[k].has(r));
-  };
-  auto inSub = [&](u32 r) { return ri.sub[1].has(r); };
   Vec<u32>& restricted = sc.restricted;
   restricted.clear();
   if (f.vsub.n)
     for (u32 x : order)
       if (x < f.vsub.n && f.vsub[x])
         restricted.push(x);
-  auto spillTo = [&](u32 x) {
-    if (remat[x])
-      return;
-    // scalable vectors have no fixed size spill slot yet
-    if (f.vclass[x] == RC_VEC && !T.vecSpills())
-      fatal("internal: vector register spill not supported yet in '%s'", S(f.name));
-    f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
-    spill[x] = (i32)f.slots.n - 1;
-  };
   Vec<u32>& active = sc.active;
   Vec<u32>& inactive = sc.inactive;
-  Vec<u32>& inactHit = sc.inactHit;
   Vec<u32>& liveCur = sc.liveCur;
   Vec<u32>& liveEnd = sc.liveEnd;
+  Vec<u32>& hintAt = sc.hintAt;
+  Vec<u32>& hints = sc.hints;
+  Vec<double>& hintW = sc.hintW;
   liveCur.resize(nv);
   liveEnd.resize(nv);
   for (u32 x = 0; x < nv; x++)
@@ -1065,7 +1292,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
     callSplit.fill(0);
     liveCur.fill(0);
     for (u32 x = 0; x < nv; x++)
-      effWeight[x] = weight[x];
+      effWeight[x] = sc.weight[x];
     f.slots.resize(slots0);
     active.clear();
     inactive.clear();
@@ -1230,7 +1457,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         for (u32 h = hintAt[x]; h < hintAt[x + 1] && spread; h++)
           spread = isVreg(hints[h]) && assign[hints[h] - VREG0] < 0 && local(live[hints[h] - VREG0]) &&
                    blockOf(live[hints[h] - VREG0].start()) == blockOf(pos);
-        bool inLoop = spread && depth[blockOf(pos)] > 0;
+        bool inLoop = spread && sc.depth[blockOf(pos)] > 0;
         for (u32 pass = avoid || hasInact ? 0 : 1; pass < 2 && pick < 0; pass++) {
           i32 lru = -1, lruSave = -1;
           u32 at = 0, atSave = 0;
@@ -1281,142 +1508,9 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         }
       }
       if (pick < 0) {
-        inactHit.clear();
-        for (u32 y : inactive) {
-          if (f.vclass[y] != c && !ri.alias[assign[y]].n && !inOrd[c].has(assign[y]))
-            continue;
-          if (ix.intersectFrom(live[y], liveCur[y]) != NONE)
-            inactHit.push(y);
-        }
-        // Charge each register for all overlapping intervals it would evict.
-        for (u32 r : ord(c))
-          cost[r] = allowed(x, r) ? 0 : -1;
-        auto charge = [&](u32 y) {
-          u32 r = (u32)assign[y];
-          if (f.vclass[y] == c) {
-            if (cost[r] >= 0)
-              cost[r] += effWeight[y];
-          } else {
-            if (inOrd[c].has(r))
-              cost[r] = -1;
-            for (u32 a : ri.alias[r])
-              cost[a] = -1;
-          }
-        };
-        for (u32 y : active)
-          charge(y);
-        for (u32 y : inactHit)
-          charge(y);
-
-        auto conflict = [&](u32 r, Ranges* ranges, u32* cur) {
-          if (ranges[r].n && ix.intersectFrom(ranges[r], cur[r]) != NONE)
-            return true;
-          for (u32 a : ri.alias[r])
-            if (ranges[a].n && ix.intersectFrom(ranges[a], cur[a]) != NONE)
-              return true;
-          return false;
-        };
-        double budget = weight[x];
-        for (u32 r : ord(c))
-          if (cost[r] >= 0 && cost[r] < budget && !conflict(r, fixed, fixedCur) &&
-              !(vecCall(c, r) && ix.intersectFrom(calls, callsCur) != NONE)) {
-            pick = (i32)r;
-            budget = cost[r];
-          }
-
-        // A split around calls competes with both spilling x and evicting
-        // the cheapest occupants of a register preserved across the calls.
-        if (budget > 0 && (pick < 0 || weight[x] != HUGE_VAL)) {
-          if (f.level > 0 && !sp.temp[x] && callSites.n && ix.intersectFrom(calls, callsCur) != NONE &&
-              (remat[x] || c != RC_VEC || T.vecSpills())) {
-            u32 lo = 0, hi = callSites.n;
-            while (lo < hi) {
-              u32 mid = (lo + hi) / 2;
-              if (callSites[mid].pd < pos)
-                lo = mid + 1;
-              else
-                hi = mid;
-            }
-            double callFreq = 0;
-            u32 nCrossed = 0;
-            for (u32 k = lo; k < callSites.n && callSites[k].pd <= end; k++)
-              if (ix.covers(callSites[k].pu) && ix.covers(callSites[k].pd)) {
-                callFreq += callSites[k].freq;
-                nCrossed++;
-              }
-            double spillCost = remat[x] ? useFreq[x] : useFreq[x] + defFreq[x];
-            double callCost = remat[x] ? defFreq[x] + callFreq : 2.0 * callFreq;
-            if (nCrossed && callCost < spillCost) {
-              double saveCost = weight[x] == HUGE_VAL ? 0 : weight[x] * (callCost / spillCost);
-              i32 csPick = -1, csBest = -1;
-              double limit = budget - saveCost;
-              RegSet freeNoCall;
-              for (u32 r : ord(c)) {
-                if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
-                  continue;
-                if (cost[r] == 0)
-                  freeNoCall.set(r);
-                if (csBest < 0 || cost[r] < cost[csBest])
-                  csBest = (i32)r;
-              }
-              // prefer copy partners so loop phis and return values coalesce
-              auto tryHintNC = [&](u32 p) {
-                i32 r = isVreg(p) ? assign[p - VREG0] : inOrd[c].has(p) ? (i32)p
-                                                                        : -1;
-                if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r))
-                  csPick = r;
-              };
-              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++)
-                tryHintNC(hints[h]);
-              for (u32 h = hintAt[x]; h < hintAt[x + 1] && csPick < 0; h++) {
-                u32 p = hints[h];
-                if (isVreg(p) && assign[p - VREG0] < 0) {
-                  u32 q = p - VREG0;
-                  for (u32 g = hintAt[q]; g < hintAt[q + 1] && csPick < 0; g++) {
-                    u32 p2 = hints[g];
-                    i32 r = isVreg(p2) ? assign[p2 - VREG0] : inOrd[c].has(p2) ? (i32)p2
-                                                                               : -1;
-                    if (r >= 0 && inOrd[c].has((u32)r) && freeNoCall.has(r) && allowed(q, (u32)r) &&
-                        (!fixedNoCall[r].n || live[q].intersect(fixedNoCall[r]) == NONE))
-                      csPick = r;
-                  }
-                }
-              }
-              for (u32 pass = avoid ? 0 : 1; pass < 2 && csPick < 0; pass++)
-                for (u32 r : ord(c))
-                  if (freeNoCall.has(r) && (pass || !inSub(r))) {
-                    csPick = (i32)r;
-                    break;
-                  }
-              if (csPick < 0)
-                csPick = csBest;
-              if (csPick >= 0) {
-                pick = csPick;
-                callSplit[x] = 1;
-                effWeight[x] = weight[x] - saveCost;
-              }
-            }
-          }
-        }
-        if (pick < 0) {
-          spillTo(x);
+        pick = pickSpillOrCallSplit(x, c, pos, end, avoid, inOrd, fixedCur, fixedNoCallCur, callsCur, cost);
+        if (pick < 0)
           continue;
-        }
-        auto evict = [&](Vec<u32>& set, bool activeNow) {
-          for (u32 k = 0; k < set.n;) {
-            u32 y = set[k];
-            if (assign[y] == pick && (activeNow || ix.intersectFrom(live[y], liveCur[y]) != NONE)) {
-              assign[y] = -1;
-              callSplit[y] = 0;
-              spillTo(y);
-              set[k] = set.back();
-              set.pop();
-            } else
-              k++;
-          }
-        };
-        evict(active, true);
-        evict(inactive, false);
       }
       assign[x] = pick;
       used.set((u32)pick);
@@ -1446,214 +1540,301 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             }
   }
   for (u32 x : order)
-    if (assign[x] < 0 && pinned[x])
+    if (assign[x] < 0 && sc.pinned[x])
       fatal("internal: no register for the def of a branch in '%s'", S(f.name));
-  Vec<u8> split;
-  split.resize(nv);
-  split.fill(0);
-  bool rewrite = false;
-  for (u32 x : order)
-    if (assign[x] < 0 && withScratch[f.vclass[x]])
-      rewrite = (split[x] = 1);
-  if (rewrite) {
-    f.slots.resize(slots0);
-    // a spilled vreg that a loop reads but does not define is loaded once
-    // before the loop into a temporary of its own, the outermost such loop
-    // around each read (of a loop temporary spilled again, within its loop)
-    // with a register whose values there weigh less than the reloads saved,
-    // the heaviest vregs first (spill code at loop boundaries: Callahan and
-    // Koblenz, "Register allocation via hierarchical graph coloring", PLDI 1991)
-    Loops L(f, T);
-    Vec<Vec<u32>> at, defAt, useAt;  // by vreg: loops, definition positions, use blocks
-    at.resize(nv);
-    defAt.resize(nv);
-    useAt.resize(nv);
-    Vec<u32> us, ds, cand, chain;
-    Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
-    Vec<u8> input;
-    if (addresses.n && L.body.n) {
-      input.resize(nv);
-      input.fill(0);
-      rebuild.resize(L.body.n);
-      u32 n = 0;
-      for (const AddrCand& ac : addresses) {
-        u32 x = ac.x;
-        if (ndefs[x] != 1 || assign[x] < 0 || useFreq[x] >= defFreq[x] || sp.temp[x])
-          continue;
-        input[ac.m.r[1] - VREG0] = input[ac.m.r[2] - VREG0] = 1;
-        addresses[n++] = ac;
-      }
-      addresses.resize(n);
+}
+
+void Allocator::rewriteLoopSpills(Vec<u8>& split) {
+  Vec<Ranges>& live = sc.live;
+  Vec<i32>& assign = sc.assign;
+  Vec<u8>& remat = sc.remat;
+  Vec<i32>& rdefIdx = sc.rdefIdx;
+  Vec<MInst>& rematDefs = sc.rematDefs;
+  Vec<double>& weight = sc.weight;
+  Vec<double>& raw = sc.raw;
+  Vec<u32>& first = sc.first;
+
+  f.slots.resize(slots0);
+  // a spilled vreg that a loop reads but does not define is loaded once
+  // before the loop into a temporary of its own, the outermost such loop
+  // around each read (of a loop temporary spilled again, within its loop)
+  // with a register whose values there weigh less than the reloads saved,
+  // the heaviest vregs first (spill code at loop boundaries: Callahan and
+  // Koblenz, "Register allocation via hierarchical graph coloring", PLDI 1991)
+  Loops L(f, T);
+  Vec<Vec<u32>> at, defAt, useAt;  // by vreg: loops, definition positions, use blocks
+  at.resize(nv);
+  defAt.resize(nv);
+  useAt.resize(nv);
+  Vec<u32> us, ds, cand, chain;
+  Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
+  Vec<u8> input;
+  if (addresses.n && L.body.n) {
+    input.resize(nv);
+    input.fill(0);
+    rebuild.resize(L.body.n);
+    u32 n = 0;
+    for (const AddrCand& ac : addresses) {
+      u32 x = ac.x;
+      if (sc.ndefs[x] != 1 || assign[x] < 0 || sc.useFreq[x] >= sc.defFreq[x] || sp.temp[x])
+        continue;
+      input[ac.m.r[1] - VREG0] = input[ac.m.r[2] - VREG0] = 1;
+      addresses[n++] = ac;
     }
-    u32 pos = 1;
-    bool clob;
-    for (u32 b = 0; b < nb && L.body.n; b++)
-      for (const MInst& m : f.blocks[b].insts) {
-        if (m.flags & MF_DBG)
-          continue;
-        us.clear();
-        ds.clear();
-        instOperands(T, f, m, us, ds, clob);
-        for (u32 d : ds)
-          if (isVreg(d)) {
-            u32 x = d - VREG0;
-            if (split[x] || (input.n && input[x]))
-              defAt[x].push(pos);
-          }
-        pos += 2;
-        for (u32 u : us)
-          if (isVreg(u) && split[u - VREG0])
-            useAt[u - VREG0].push(b);
-      }
-    // Rebuild a cheap address at its less frequent uses if neither input
-    // is spilled or redefined while the address is live (Briggs et al. 1992).
-    if (input.n)
-      for (u32 idx = 0; idx < addresses.n; idx++) {
-        const AddrCand& ac = addresses[idx];
-        u32 x = ac.x, b = ac.b;
-        const MInst& m = ac.m;
-        i32 l = L.inner[b];
-        if (input[x] || l < 0 || L.body[l][0] != b)
-          continue;
-        bool safe = true;
-        for (u32 j = 1; j <= m.nu; j++) {
-          u32 y = m.r[j] - VREG0;
-          if (assign[y] < 0)
-            safe = false;
-          else
-            for (u32 p : defAt[y])
-              if (live[x].covers(p))
-                safe = false;
-        }
-        if (safe)
-          rebuild[l].push(idx);
-      }
-    while (sp.within.n < nv)
-      sp.within.push(-1);
-    for (u32 x = 0; x < nv; x++)
-      if (split[x] && (!remat[x] || (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG)) && !sp.temp[x] && useAt[x].n)
-        cand.push(x);
-    msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
-    auto freq = [&](u32 b) {
-      double q = 1;
-      for (u32 d = 0; d < depth[b] && d < 8; d++)
-        q *= 8;
-      return q;
-    };
-    // per loop and register the weight of the values it holds in the loop or
-    // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
-    Vec<double> held;
-    Vec<u8> known, defd, callIn;
-    held.resize(L.body.n * NPHYS);
-    known.resize(L.body.n);
-    known.fill(0);
-    defd.resize(L.body.n);
-    callIn.resize(L.body.n);
-    auto add = [&](double* c, u32 r, double w) {
-      c[r] += w;
-      for (u32 a : ri.alias[r])
-        c[a] += w;
-    };
-    auto heldIn = [&](u32 l) {
-      double* c = &held[l * NPHYS];
-      if (known[l])
-        return c;
-      known[l] = 1;
-      for (u32 r = 0; r < NPHYS; r++)
-        c[r] = 0;
-      Ranges span;
-      for (u32 b : L.body[l])
-        span.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
-      if (L.pre[l] >= 0) {
-        u32 P = (u32)L.pre[l];
-        if (first[P + 1] > first[P])
-          span.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
-      }
-      span.finish();
-      callIn[l] = calls.intersect(span) != NONE;
-      for (u32 r = 0; r < NPHYS; r++)
-        if (fixed[r].n && fixed[r].intersect(span) != NONE)
-          add(c, r, HUGE_VAL);
-      for (u32 y = 0; y < nv; y++)
-        if (assign[y] >= 0 && live[y].n && live[y].intersect(span) != NONE)
-          add(c, (u32)assign[y], weight[y] == HUGE_VAL ? HUGE_VAL : raw[y]);
-      return c;
-    };
-    auto nested = [&](u32 a, u32 b) { return L.has(a, L.body[b][0]) || L.has(b, L.body[a][0]); };
-    for (u32 x : cand) {
-      defd.fill(0);
-      for (u32 p : defAt[x])
-        for (i32 l = L.inner[blockOf(p)]; l >= 0; l = L.parent[(u32)l])
-          defd[(u32)l] = 1;
-      i32 w = sp.within[x];
-      for (u32 b : useAt[x]) {
-        // Trade a header address for an invariant read every iteration.
-        // Price one avoided reload over the header for the remaining scans.
-        i32 l = L.inner[b];
-        if (rebuild.n && l >= 0 && rebuild[l].n && L.body[l][0] == b && !defd[l] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
-          double reload = bfreq[b] / (first[b + 1] - first[b] + bias);
-          if (reload > weight[x]) {
-            const AddrCand& ac = addresses[rebuild[l].back()];
-            rebuild[l].pop();
-            u32 y = ac.x;
-            rdefIdx[y] = (i32)rematDefs.n;
-            rematDefs.push(ac.m);
-            remat[y] = split[y] = 1;
-            split[x] = 0;
-            sp.retry.push(std::make_pair(x, reload));
-            break;
-          }
-        }
-        bool covered = false, inside = w < 0;
-        for (u32 l : at[x])
-          covered |= L.has(l, b);
-        chain.clear();
-        for (i32 l = L.inner[b]; l >= 0 && !defd[(u32)l] && !covered; l = L.parent[(u32)l]) {
-          if ((i32)L.body[(u32)l][0] == w) {
-            inside = true;
-            break;
-          }
-          chain.push((u32)l);
-        }
-        for (u32 k = chain.n; k-- > 0 && inside && !covered;) {
-          u32 l = chain[k];
-          bool clash = L.pre[l] < 0;
-          for (u32 o : at[x])
-            clash |= nested(l, o);
-          if (clash)
-            continue;
-          double gain = -freq((u32)L.pre[l]);
-          for (u32 u : useAt[x])
-            gain += L.has(l, u) ? freq(u) : 0;
-          double* c = heldIn(l);
-          i32 r = -1;
-          for (u32 q : ord(f.vclass[x]))
-            if (allowed(x, q) && !(callIn[l] && vecCall(f.vclass[x], q)) && c[q] < gain && (r < 0 || c[q] < c[r]))
-              r = (i32)q;
-          if (r < 0)
-            continue;
-          at[x].push(l);
-          for (u32 o = 0; o < L.body.n; o++)
-            if (L.pre[o] >= 0 && nested(l, o))
-              add(heldIn(o), (u32)r, HUGE_VAL);
-          covered = true;
-        }
-      }
-    }
-    // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
-    Vec<i32> slot;
-    slot.resize(nv);
-    slot.fill(-1);
-    for (u32 x = 0; x < nv; x++)
-      if (split[x] && !remat[x] && sp.home[x] >= 0)
-        slot[x] = sp.home[x];
-      else if (split[x] && !remat[x]) {
-        f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
-        slot[x] = (i32)f.slots.n - 1;
-      }
-    spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at);
-    return false;
+    addresses.resize(n);
   }
+  u32 pos = 1;
+  bool clob;
+  for (u32 b = 0; b < nb && L.body.n; b++)
+    for (const MInst& m : f.blocks[b].insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      us.clear();
+      ds.clear();
+      instOperands(T, f, m, us, ds, clob);
+      for (u32 d : ds)
+        if (isVreg(d)) {
+          u32 x = d - VREG0;
+          if (split[x] || (input.n && input[x]))
+            defAt[x].push(pos);
+        }
+      pos += 2;
+      for (u32 u : us)
+        if (isVreg(u) && split[u - VREG0])
+          useAt[u - VREG0].push(b);
+    }
+  // Rebuild a cheap address at its less frequent uses if neither input
+  // is spilled or redefined while the address is live (Briggs et al. 1992).
+  if (input.n)
+    for (u32 idx = 0; idx < addresses.n; idx++) {
+      const AddrCand& ac = addresses[idx];
+      u32 x = ac.x, b = ac.b;
+      const MInst& m = ac.m;
+      i32 l = L.inner[b];
+      if (input[x] || l < 0 || L.body[l][0] != b)
+        continue;
+      bool safe = true;
+      for (u32 j = 1; j <= m.nu; j++) {
+        u32 y = m.r[j] - VREG0;
+        if (assign[y] < 0)
+          safe = false;
+        else
+          for (u32 p : defAt[y])
+            if (live[x].covers(p))
+              safe = false;
+      }
+      if (safe)
+        rebuild[l].push(idx);
+    }
+  while (sp.within.n < nv)
+    sp.within.push(-1);
+  for (u32 x = 0; x < nv; x++)
+    if (split[x] && (!remat[x] || (rematDefs[(u32)rdefIdx[x]].flags & MF_INARG)) && !sp.temp[x] && useAt[x].n)
+      cand.push(x);
+  msort(cand, [&](u32 a, u32 b) { return weight[a] > weight[b]; });
+  // per loop and register the weight of the values it holds in the loop or
+  // at its preheader's jump (fixed uses and claimed ones: HUGE_VAL)
+  Vec<double> held;
+  Vec<u8> known, defd, callIn;
+  held.resize(L.body.n * NPHYS);
+  known.resize(L.body.n);
+  known.fill(0);
+  defd.resize(L.body.n);
+  callIn.resize(L.body.n);
+  auto add = [&](double* c, u32 r, double w) {
+    c[r] += w;
+    for (u32 a : ri.alias[r])
+      c[a] += w;
+  };
+  auto heldIn = [&](u32 l) {
+    double* c = &held[l * NPHYS];
+    if (known[l])
+      return c;
+    known[l] = 1;
+    for (u32 r = 0; r < NPHYS; r++)
+      c[r] = 0;
+    Ranges span;
+    for (u32 b : L.body[l])
+      span.push(Range{2 * first[b], first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : 2 * first[b]});
+    if (L.pre[l] >= 0) {
+      u32 P = (u32)L.pre[l];
+      if (first[P + 1] > first[P])
+        span.push(Range{2 * first[P + 1] - 2, 2 * first[P + 1] - 1});
+    }
+    span.finish();
+    callIn[l] = calls.intersect(span) != NONE;
+    for (u32 r = 0; r < NPHYS; r++)
+      if (fixed[r].n && fixed[r].intersect(span) != NONE)
+        add(c, r, HUGE_VAL);
+    for (u32 y = 0; y < nv; y++)
+      if (assign[y] >= 0 && live[y].n && live[y].intersect(span) != NONE)
+        add(c, (u32)assign[y], weight[y] == HUGE_VAL ? HUGE_VAL : raw[y]);
+    return c;
+  };
+  auto nested = [&](u32 a, u32 b) { return L.has(a, L.body[b][0]) || L.has(b, L.body[a][0]); };
+  for (u32 x : cand) {
+    defd.fill(0);
+    for (u32 p : defAt[x])
+      for (i32 l = L.inner[blockOf(p)]; l >= 0; l = L.parent[(u32)l])
+        defd[(u32)l] = 1;
+    i32 w = sp.within[x];
+    for (u32 b : useAt[x]) {
+      // Trade a header address for an invariant read every iteration.
+      // Price one avoided reload over the header for the remaining scans.
+      i32 l = L.inner[b];
+      if (rebuild.n && l >= 0 && rebuild[l].n && L.body[l][0] == b && !defd[l] && !at[x].n && !remat[x] && f.vclass[x] == RC_INT) {
+        double reload = sc.bfreq[b] / (first[b + 1] - first[b] + bias);
+        if (reload > weight[x]) {
+          const AddrCand& ac = addresses[rebuild[l].back()];
+          rebuild[l].pop();
+          u32 y = ac.x;
+          rdefIdx[y] = (i32)rematDefs.n;
+          rematDefs.push(ac.m);
+          remat[y] = split[y] = 1;
+          split[x] = 0;
+          sp.retry.push(std::make_pair(x, reload));
+          break;
+        }
+      }
+      bool covered = false, inside = w < 0;
+      for (u32 l : at[x])
+        covered |= L.has(l, b);
+      chain.clear();
+      for (i32 l = L.inner[b]; l >= 0 && !defd[(u32)l] && !covered; l = L.parent[(u32)l]) {
+        if ((i32)L.body[(u32)l][0] == w) {
+          inside = true;
+          break;
+        }
+        chain.push((u32)l);
+      }
+      for (u32 k = chain.n; k-- > 0 && inside && !covered;) {
+        u32 l = chain[k];
+        bool clash = L.pre[l] < 0;
+        for (u32 o : at[x])
+          clash |= nested(l, o);
+        if (clash)
+          continue;
+        double gain = -pow8(sc.depth[(u32)L.pre[l]]);
+        for (u32 u : useAt[x])
+          gain += L.has(l, u) ? pow8(sc.depth[u]) : 0;
+        double* c = heldIn(l);
+        i32 r = -1;
+        for (u32 q : ord(f.vclass[x]))
+          if (allowed(x, q) && !(callIn[l] && vecCall(f.vclass[x], q)) && c[q] < gain && (r < 0 || c[q] < c[r]))
+            r = (i32)q;
+        if (r < 0)
+          continue;
+        at[x].push(l);
+        for (u32 o = 0; o < L.body.n; o++)
+          if (L.pre[o] >= 0 && nested(l, o))
+            add(heldIn(o), (u32)r, HUGE_VAL);
+        covered = true;
+      }
+    }
+  }
+  // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
+  Vec<i32> slot;
+  slot.resize(nv);
+  slot.fill(-1);
+  for (u32 x = 0; x < nv; x++)
+    if (split[x] && !remat[x] && sp.home[x] >= 0)
+      slot[x] = sp.home[x];
+    else if (split[x] && !remat[x]) {
+      f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
+      slot[x] = (i32)f.slots.n - 1;
+    }
+  spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at);
+}
+
+static i32 internDbg(Vec<MInst>& dbgPool, const MInst& dm) {
+  for (u32 k = 0; k < dbgPool.n; k++) {
+    const MInst& o = dbgPool[k];
+    if (o.sym == dm.sym && o.aux == dm.aux && o.r[0] == dm.r[0] && o.r[1] == dm.r[1] &&
+        o.imm == dm.imm && o.coff == dm.coff)
+      return (i32)k;
+  }
+  dbgPool.push(dm);
+  return (i32)dbgPool.n - 1;
+}
+
+void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i32>>& dbgIn, u32& nsv) {
+  u32 maxVar = 0;
+  for (const MBlock& mb : f.blocks)
+    for (const MInst& m : mb.insts)
+      if (m.flags & MF_DBG)
+        for (u32 p = 0; p < dbgPieces(m); p++)
+          if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && sc.callSplit[m.r[p] - VREG0] && sc.assign[m.r[p] - VREG0] >= 0)
+            if (m.sym + 1 > maxVar)
+              maxVar = m.sym + 1;
+  if (!maxVar)
+    return;
+  varMap.resize(maxVar);
+  varMap.fill(-1);
+  for (const MBlock& mb : f.blocks)
+    for (const MInst& m : mb.insts)
+      if ((m.flags & MF_DBG) && m.sym < maxVar && varMap[m.sym] < 0)
+        for (u32 p = 0; p < dbgPieces(m); p++)
+          if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && sc.callSplit[m.r[p] - VREG0] && sc.assign[m.r[p] - VREG0] >= 0) {
+            varMap[m.sym] = (i32)nsv++;
+            break;
+          }
+  Vec<Vec<u32>> preds;
+  blockPreds(f, preds);
+  dbgIn.resize(nb);
+  Vec<Vec<i32>> dbgOut;
+  dbgOut.resize(nb);
+  Vec<u8> done;
+  done.resize(nb);
+  for (u32 b = 0; b < nb; b++) {
+    dbgIn[b].resize(nsv);
+    dbgIn[b].fill(-1);
+    dbgOut[b].resize(nsv);
+    dbgOut[b].fill(-1);
+  }
+  Vec<i32> st;
+  st.resize(nsv);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (u32 b = 0; b < nb; b++) {
+      st.fill(-1);
+      bool first = true;
+      if (b)
+        for (u32 p : preds[b]) {
+          if (!done[p])
+            continue;
+          for (u32 k = 0; k < nsv; k++)
+            st[k] = first ? dbgOut[p][k] : st[k] == dbgOut[p][k] ? st[k]
+                                                                 : -1;
+          first = false;
+        }
+      if (b && first)
+        continue;
+      for (u32 k = 0; k < nsv; k++)
+        dbgIn[b][k] = st[k];
+      for (const MInst& m : f.blocks[b].insts)
+        if ((m.flags & MF_DBG) && m.sym < varMap.n && varMap[m.sym] >= 0)
+          st[(u32)varMap[m.sym]] = internDbg(dbgPool, m);
+      bool diff = !done[b];
+      for (u32 k = 0; k < nsv && !diff; k++)
+        diff = dbgOut[b][k] != st[k];
+      if (diff) {
+        for (u32 k = 0; k < nsv; k++)
+          dbgOut[b][k] = st[k];
+        done[b] = 1;
+        changed = true;
+      }
+    }
+  }
+}
+
+void Allocator::rewriteOperands() {
+  Vec<i32>& assign = sc.assign;
+  Vec<i32>& spill = sc.spill;
+  Vec<u8>& remat = sc.remat;
+  Vec<i32>& rdefIdx = sc.rdefIdx;
+  Vec<MInst>& rematDefs = sc.rematDefs;
+  Vec<Ranges>& live = sc.live;
+  Vec<CallSite>& callSites = sc.callSites;
 
   // rewrite operands, insert spill code; spilled operands use the scratch
   // registers of their class, a spilled def the first one like its first use
@@ -1663,24 +1844,11 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       f.usedRegs.set((u32)assign[x]);
     else
       anySpill = true;
-  auto spilled = [&](u32 r) { return isVreg(r) && assign[r - VREG0] < 0; };
-  // the load of spilled vreg r into reg: its constant again, or from its slot
-  auto reload = [&](u32 reg, u32 r, const MInst& at) {
-    u32 x = r - VREG0;
-    MInst ld = remat[x] ? rematDefs[(u32)rdefIdx[x]] : T.spillLoad(reg, (u32)spill[x], f.vclass[x]);
-    if (remat[x])
-      ld.r[0] = reg;
-    ld.line = at.line;
-    ld.file = at.file;
-    ld.site = at.site;
-    return ld;
-  };
-  auto loc = [&](u32 r) { return isVreg(r) ? (u32)assign[r - VREG0] : r; };
   Vec<i32> emergency;  // the slots of registers borrowed for spilled uses
   Vec<u32> impUses, impDefs;
   Vec<u32> splitVregs, liveSplits;
   for (u32 x = 0; x < nv; x++)
-    if (callSplit[x] && assign[x] >= 0)
+    if (sc.callSplit[x] && assign[x] >= 0)
       splitVregs.push(x);
 
   // Call saves live only from the store to the reload around one call.
@@ -1696,120 +1864,13 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       group[c] = g;
     }
   }
-  auto mapDbg = [&](MInst& d, const Vec<u32>* preSplits) -> bool {
-    bool changed = false;
-    for (u32 p = 0; p < dbgPieces(d); p++) {
-      if (dbgKind(d, p) != DK_REG || !isVreg(d.r[p]))
-        continue;
-      u32 x = d.r[p] - VREG0;
-      if (preSplits) {
-        bool inSplit = false;
-        for (u32 sx : *preSplits)
-          if (sx == x) {
-            inSplit = true;
-            break;
-          }
-        if (inSplit && !remat[x]) {
-          setDbgKind(d, p, DK_SPILL);
-          d.r[p] = callSlot[x];
-          changed = true;
-          continue;
-        }
-      }
-      if (assign[x] >= 0)
-        d.r[p] = (u32)assign[x];
-      else if (spill[x] >= 0 || sp.home[x] >= 0) {
-        setDbgKind(d, p, DK_SPILL);
-        d.r[p] = (u32)(spill[x] >= 0 ? spill[x] : sp.home[x]);
-      } else
-        setDbgKind(d, p, DK_NONE);
-    }
-    return changed;
-  };
   // track active OP_DBG markers for variables referencing callSplit vregs
   Vec<i32> varMap;
   Vec<MInst> dbgPool;
   Vec<Vec<i32>> dbgIn;
   u32 nsv = 0;
-  auto dbgId = [&](const MInst& dm) -> i32 {
-    for (u32 k = 0; k < dbgPool.n; k++) {
-      const MInst& o = dbgPool[k];
-      if (o.sym == dm.sym && o.aux == dm.aux && o.r[0] == dm.r[0] && o.r[1] == dm.r[1] &&
-          o.imm == dm.imm && o.coff == dm.coff)
-        return (i32)k;
-    }
-    dbgPool.push(dm);
-    return (i32)dbgPool.n - 1;
-  };
-  if (splitVregs.n) {
-    u32 maxVar = 0;
-    for (const MBlock& mb : f.blocks)
-      for (const MInst& m : mb.insts)
-        if (m.flags & MF_DBG)
-          for (u32 p = 0; p < dbgPieces(m); p++)
-            if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && callSplit[m.r[p] - VREG0] && assign[m.r[p] - VREG0] >= 0)
-              if (m.sym + 1 > maxVar)
-                maxVar = m.sym + 1;
-    if (maxVar) {
-      varMap.resize(maxVar);
-      varMap.fill(-1);
-      for (const MBlock& mb : f.blocks)
-        for (const MInst& m : mb.insts)
-          if ((m.flags & MF_DBG) && m.sym < maxVar && varMap[m.sym] < 0)
-            for (u32 p = 0; p < dbgPieces(m); p++)
-              if (dbgKind(m, p) == DK_REG && isVreg(m.r[p]) && callSplit[m.r[p] - VREG0] && assign[m.r[p] - VREG0] >= 0) {
-                varMap[m.sym] = (i32)nsv++;
-                break;
-              }
-      Vec<Vec<u32>> preds;
-      blockPreds(f, preds);
-      dbgIn.resize(nb);
-      Vec<Vec<i32>> dbgOut;
-      dbgOut.resize(nb);
-      Vec<u8> done;
-      done.resize(nb);
-      for (u32 b = 0; b < nb; b++) {
-        dbgIn[b].resize(nsv);
-        dbgIn[b].fill(-1);
-        dbgOut[b].resize(nsv);
-        dbgOut[b].fill(-1);
-      }
-      Vec<i32> st;
-      st.resize(nsv);
-      for (bool changed = true; changed;) {
-        changed = false;
-        for (u32 b = 0; b < nb; b++) {
-          st.fill(-1);
-          bool first = true;
-          if (b)
-            for (u32 p : preds[b]) {
-              if (!done[p])
-                continue;
-              for (u32 k = 0; k < nsv; k++)
-                st[k] = first ? dbgOut[p][k] : st[k] == dbgOut[p][k] ? st[k]
-                                                                     : -1;
-              first = false;
-            }
-          if (b && first)
-            continue;
-          for (u32 k = 0; k < nsv; k++)
-            dbgIn[b][k] = st[k];
-          for (const MInst& m : f.blocks[b].insts)
-            if ((m.flags & MF_DBG) && m.sym < varMap.n && varMap[m.sym] >= 0)
-              st[(u32)varMap[m.sym]] = dbgId(m);
-          bool diff = !done[b];
-          for (u32 k = 0; k < nsv && !diff; k++)
-            diff = dbgOut[b][k] != st[k];
-          if (diff) {
-            for (u32 k = 0; k < nsv; k++)
-              dbgOut[b][k] = st[k];
-            done[b] = 1;
-            changed = true;
-          }
-        }
-      }
-    }
-  }
+  if (splitVregs.n)
+    computeSplitDbg(varMap, dbgPool, dbgIn, nsv);
   if (!anySpill && !splitVregs.n && !sp.isHome.n) {
     for (u32 b = 0; b < nb; b++) {
       MBlock& mb = f.blocks[b];
@@ -1817,7 +1878,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       for (u32 i = 0; i < mb.insts.n; i++) {
         MInst& m = mb.insts[i];
         if (m.flags & MF_DBG) {
-          mapDbg(m, nullptr);
+          mapDbg(m, nullptr, callSlot);
           if (w != i)
             mb.insts[w] = m;
           w++;
@@ -1835,7 +1896,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       }
       mb.insts.resize(w);
     }
-    return true;
+    return;
   }
   Vec<i32> curDbg, splitDbg;
   u32 csIdx = 0;
@@ -1848,13 +1909,13 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       for (u32 k = 0; k < nsv; k++)
         curDbg[k] = dbgIn[b][k];
     }
-    u32 instIdx = first[b];
+    u32 instIdx = sc.first[b];
     for (MInst m : mb.insts) {
       // debug markers are no uses, their vregs map to the final location
       if (m.flags & MF_DBG) {
         if (nsv && m.sym < varMap.n && varMap[m.sym] >= 0)
-          curDbg[(u32)varMap[m.sym]] = dbgId(m);
-        mapDbg(m, nullptr);
+          curDbg[(u32)varMap[m.sym]] = internDbg(dbgPool, m);
+        mapDbg(m, nullptr, callSlot);
         out.push(m);
         continue;
       }
@@ -1907,21 +1968,12 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
         continue;
       if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
         MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0], f.vregClass(cd));
-        x.line = m.line;
-        x.file = m.file;
-        x.site = m.site;
-        out.push(x);
+        emitAt(out, x, m);
         continue;
       }
-      for (u32 x : liveSplits) {
-        if (remat[x])
-          continue;
-        MInst st = T.spillStore((u32)assign[x], callSlot[x], f.vclass[x]);
-        st.line = m.line;
-        st.file = m.file;
-        st.site = m.site;
-        out.push(st);
-      }
+      for (u32 x : liveSplits)
+        if (!remat[x])
+          emitStore(out, (u32)assign[x], callSlot[x], f.vclass[x], m);
       splitDbg.clear();
       if (nsv && liveSplits.n) {
         for (u32 k = 0; k < nsv; k++) {
@@ -1940,11 +1992,8 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             continue;
           splitDbg.push(curDbg[k]);
           MInst pre = dm;
-          pre.line = m.line;
-          pre.file = m.file;
-          pre.site = m.site;
-          if (mapDbg(pre, &liveSplits))
-            out.push(pre);
+          if (mapDbg(pre, &liveSplits, callSlot))
+            emitAt(out, pre, m);
         }
       }
       u32 k[RC_COUNT] = {};
@@ -1965,11 +2014,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
               continue;
             out.push(reload(rb[p], r, m));
           }
-          MInst add = T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift);
-          add.line = m.line;
-          add.file = m.file;
-          add.site = m.site;
-          out.push(add);
+          emitAt(out, T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift), m);
           m.r[m.base] = ri.scratch[RC_INT][0];
           m.nu--;
           m.index = m.base = m.shift = 0;
@@ -2079,11 +2124,7 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
             f.slots.push(MSlot{sz, al, 0});
             emergency[nb] = (i32)f.slots.n - 1;
           }
-          MInst st = T.spillStore(fbSave, (u32)emergency[nb], fbCls);
-          st.line = m.line;
-          st.file = m.file;
-          st.site = m.site;
-          out.push(st);
+          emitStore(out, fbSave, (u32)emergency[nb], fbCls, m);
           bsave[nb] = fbSave;
           bcls[nb] = fbCls;
           return borrowed[nb++] = fbP;
@@ -2166,40 +2207,46 @@ bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, con
       u32 d, s;
       if (!(T.isCopy(m, d, s) && d == s))
         out.push(m);
-      for (u32 p = 0; p < np; p++) {
-        MInst st = T.spillStore(m.r[posts[p]], (u32)spill[orig.r[posts[p]] - VREG0], f.vregClass(orig.r[posts[p]]));
-        st.line = m.line;
-        st.file = m.file;
-        st.site = m.site;
-        out.push(st);
-      }
-      for (u32 q = 0; q < nb; q++) {
-        MInst ld = T.spillLoad(bsave[q], (u32)emergency[q], bcls[q]);
-        ld.line = m.line;
-        ld.file = m.file;
-        ld.site = m.site;
-        out.push(ld);
-      }
+      for (u32 p = 0; p < np; p++)
+        emitStore(out, m.r[posts[p]], (u32)spill[orig.r[posts[p]] - VREG0], f.vregClass(orig.r[posts[p]]), m);
+      for (u32 q = 0; q < nb; q++)
+        emitLoad(out, bsave[q], (u32)emergency[q], bcls[q], m);
       for (u32 x : liveSplits) {
         MInst ld = remat[x] ? rematDefs[(u32)rdefIdx[x]] : T.spillLoad((u32)assign[x], callSlot[x], f.vclass[x]);
         if (remat[x])
           ld.r[0] = (u32)assign[x];
-        ld.line = m.line;
-        ld.file = m.file;
-        ld.site = m.site;
-        out.push(ld);
+        emitAt(out, ld, m);
       }
       for (i32 id : splitDbg) {
         MInst post = dbgPool[(u32)id];
-        post.line = m.line;
-        post.file = m.file;
-        post.site = m.site;
-        mapDbg(post, nullptr);
-        out.push(post);
+        mapDbg(post, nullptr, callSlot);
+        emitAt(out, post, m);
       }
     }
     mb.insts = std::move(out);
   }
+}
+
+// one linear scan; false after rewriting spilled vregs, to run again
+[[gnu::noinline]] bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
+  static AllocScratch sc;
+  static Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
+  static RegSet prevAlloc;
+  Allocator A(f, T, sp, sc, fixed, fixedNoCall, calls, prevAlloc);
+  A.buildLiveRanges(gen, kill);
+  A.linearScan();
+  Vec<u8> split;
+  split.resize(A.nv);
+  split.fill(0);
+  bool rewrite = false;
+  for (u32 x : sc.order)
+    if (sc.assign[x] < 0 && A.withScratch[f.vclass[x]])
+      rewrite = (split[x] = 1);
+  if (rewrite) {
+    A.rewriteLoopSpills(split);
+    return false;
+  }
+  A.rewriteOperands();
   return true;
 }
 
