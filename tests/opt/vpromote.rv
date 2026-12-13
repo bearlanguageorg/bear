@@ -1,0 +1,35 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// The vectorized arms update the same private array. Carry it through
+// the outer loop and store it once on exit.
+// ir: :vf32 = phi
+// ir-count: 1 vstore
+
+const isize LANES = 4;
+
+fn f32 alternate(*f32 src, isize n, isize lane) {
+    [LANES]f32 sums;
+    for (isize k = 0; k < n; k += 1) {
+        *f32 row = &src[k * countof(sums)];
+        for (isize j = 0; j < countof(sums); j += 1)
+            sums[j] += if ((k & 1) == 0) row[j] * 2.0 else row[j] * 3.0;
+    }
+    sums[lane]
+}
+
+fn isize main() {
+    [3][LANES]f32 src = [[1.0, 2.0, 3.0, 4.0], [4.0, 3.0, 2.0, 1.0], [3.0, 4.0, 1.0, 2.0]];
+    fn f32(*f32, isize, isize) run = alternate;
+    for (isize j = 0; j < countof(src[0]); j += 1) {
+        f32 expected = 0.0;
+        for (isize k = 0; k <= countof(src); k += 1) {
+            if (run(&src[0][0], k, j) != expected)
+                return 1;
+            if (k < countof(src))
+                expected += src[k][j] * (if ((k & 1) == 0) 2.0 else 3.0);
+        }
+    }
+    0
+}

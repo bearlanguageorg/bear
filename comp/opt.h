@@ -1225,7 +1225,8 @@ struct Opt {
   // as a store of X runs before every exit (its block dominates the exiting
   // blocks; rotated loops run their header once entered): the loop wrote X
   // on every path, the preheader's load reads what that store could. No
-  // calls, system calls, volatile or vector accesses in the loop.
+  // calls, system calls or volatile accesses in the loop. In vector loops
+  // only full, private stack slots of one fixed vector type qualify.
   // Accesses that may alias X but are affine in the iteration t, a + t * s
   // with invariant a and s, in blocks of every iteration (so within one
   // object, without wrapping), in a loop left only by its counted exit test

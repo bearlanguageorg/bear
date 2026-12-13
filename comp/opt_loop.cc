@@ -2912,27 +2912,33 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
     }
   u32 j = pre->insts.n - 1;
   Inst* A = fixedAddr(X) ? fixedCopy(X, pre, j) : X;
-  Inst* v0 = insertAt(pre, j, Op::Load, ty, pre->term()->loc);
+  Op load = isVecTy(ty) ? Op::VLoad : Op::Load, store = isVecTy(ty) ? Op::VStore : Op::Store;
+  Inst* v0 = insertAt(pre, j, load, ty, pre->term()->loc);
   v0->size = (u8)sz;
   v0->tc = tc;
   v0->aux = aux;
   addArg(v0, A);
+  Inst* vl = isVecTy(ty) ? constBefore(v0, M.vec.bytes / sz, IT_W) : nullptr;
+  if (vl)
+    addArg(v0, vl);
   Repair r(*this, ty);
   r.define(pre, v0);
   auto at = [&](Inst* i) {
-    return !i->dead && (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X);
+    return !i->dead && (i->op == load || i->op == store) && sameAddr(i->args[0], X);
   };
   for (Block* b : bs)
     for (Inst* i : b->insts)
-      if (at(i) && i->op == Op::Store)
+      if (at(i) && i->op == store)
         r.define(b, i->args[1]);
   for (Block* E : exits) {
-    Inst* st = insertAt(E, 0, Op::Store, IT_VOID, E->term()->loc);
+    Inst* st = insertAt(E, 0, store, IT_VOID, E->term()->loc);
     st->size = (u8)sz;
     st->tc = tc;
     st->aux = aux;
     addArg(st, A);
     addArg(st, r.atEnd(E));
+    if (vl)
+      addArg(st, vl);
   }
   for (Block* b : bs) {
     Inst* cur = nullptr;
@@ -2942,14 +2948,14 @@ void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u
       if (i->dead || i->op == Op::DbgValue)
         continue;
       if (at(i)) {
-        if (i->op == Op::Store) {
+        if (i->op == store) {
           cur = i->args[1];
           kill(i);
           continue;
         }
         Inst* v = cur ? cur : r.atEntry(b);
         k = indexOf(b, i);
-        if (i->size * 8u >= M.wordBits || isFloatTy(ty)) {
+        if (vl || i->size * 8u >= M.wordBits || isFloatTy(ty)) {
           r.subst(i, v);
           replace(i, v);
         } else
@@ -3353,6 +3359,7 @@ bool Opt::promoteLoop(Loop& L) {
   Block* H = L.H;
   const Vec<Block*>& body = L.blocks;
   Vec<Inst*> acc;
+  bool vectors = false;
   u32 ops = 0;
   for (Block* b : body) {
     for (Block* p : b->preds)
@@ -3362,10 +3369,11 @@ bool Opt::promoteLoop(Loop& L) {
       if (i->dead || i->op == Op::DbgValue)
         continue;
       ops += i->op != Op::Phi && !isC(i);
-      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::VLoad || i->op == Op::VStore ||
-          i->op == Op::SlotEnd || i->vol)
+      if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->op == Op::SlotEnd || i->vol)
         return false;
-      if (i->op == Op::Load || i->op == Op::Store)
+      bool vec = i->op == Op::VLoad || i->op == Op::VStore;
+      vectors |= vec;
+      if (vec || i->op == Op::Load || i->op == Op::Store)
         acc.push(i);
     }
   }
@@ -3381,9 +3389,30 @@ bool Opt::promoteLoop(Loop& L) {
     bool seen = false, sure = false;
     for (Promo& p : ps)
       seen |= sameAddr(p.X, X);
-    if (s->op != Op::Store || !invariant(L, X) || seen)
+    if (s->op != (vectors ? Op::VStore : Op::Store) || !invariant(L, X) || seen)
       continue;
     Promo p{X, s->size, s->args[1]->ty, chk.n, 0, s->tc, (u8)s->aux};
+    // A full private slot can carry a vector across either arm of an unswitched loop.
+    // Writing its original value on paths without a store is unobservable.
+    if (vectors) {
+      u32 bytes = M.vec.bytes;
+      if (!bytes || X->op != Op::Slot || !privateObject(X) || f->slots[X->imm].size != bytes || p.sz != laneBytes(p.ty))
+        continue;
+      bool ok = true, reads = false;
+      for (Inst* i : acc) {
+        if (!sameAddr(i->args[0], X)) {
+          ok &= !mayAlias(X, 0, i->args[0], 0);
+          continue;
+        }
+        reads |= i->op == Op::VLoad;
+        ok &= (i->op == Op::VLoad ? i->ty == p.ty : i->op == Op::VStore && i->args[1]->ty == p.ty) &&
+              !i->imm && !i->aux && i->size == p.sz && isK(i->args.back(), bytes / p.sz);
+      }
+      p.tc = TC_ANY;
+      if (ok && reads)
+        ps.push(p);
+      continue;
+    }
     for (Inst* i : acc)
       if (sameAddr(i->args[0], X)) {
         if (i->tc != p.tc)

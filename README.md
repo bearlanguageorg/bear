@@ -34,6 +34,8 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The vectorizer can process both arms of a counted loop after the optimizer
 moves an invariant branch outside it. Early and late loop unswitching
 share one code growth budget.
+Loop promotion keeps full-width vector accumulators in registers across
+branches when they occupy a private stack slot.
 
 ## Targets
 
