@@ -1,0 +1,40 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// Contiguous rows with a common base are disjoint at exactly the trip
+// count. Moving the second row back one element creates a dependence.
+// ir: :vf32 = fsub
+// ir-not: :vf32 = fmul
+
+const isize WIDTH = 18;
+
+fn butterfly(*f32 a) {
+    for (isize i = 0; i < WIDTH; i += 1) {
+        f32 x = a[i], y = a[WIDTH + i];
+        a[i] = x + y;
+        a[WIDTH + i] = x - y;
+    }
+}
+
+fn overlap(*f32 a) {
+    for (isize i = 0; i < WIDTH; i += 1)
+        a[WIDTH - 1 + i] = a[i] * 3.0;
+}
+
+fn isize main() {
+    [2 * WIDTH]f32 a;
+    for (isize i = 0; i < WIDTH; i += 1) {
+        a[i] = i as f32 + 1.0;
+        a[WIDTH + i] = i as f32;
+    }
+    fn (*f32) transform = butterfly, shift = overlap;
+    transform(&a[0]);
+    for (isize i = 0; i < WIDTH; i += 1)
+        if (a[i] != (2 * i + 1) as f32 || a[WIDTH + i] != 1.0)
+            return 1;
+    shift(&a[0]);
+    if (a[countof(a) - 2] != 9.0 || a[countof(a) - 1] != 1.0)
+        return 2;
+    0
+}

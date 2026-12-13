@@ -36,6 +36,8 @@ moves an invariant branch outside it. Early and late loop unswitching
 share one code growth budget.
 Loop promotion keeps full-width vector accumulators in registers across
 branches when they occupy a private stack slot.
+For accesses to adjacent array rows, the vectorizer uses the loop bounds
+to prove that the rows do not overlap.
 
 ## Targets
 

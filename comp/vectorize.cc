@@ -2313,6 +2313,15 @@ struct Vectorizer : VecBase {
     i64 B = (i64)(q.st * q.sz);
     if (B != (i64)(p.st * p.sz))
       return false;
+    // Same-base rows cannot overlap if even the nearest displacement in
+    // the target address space spans the entire range of iterations.
+    if (q.st == 1 && p.st == 1 && q.disp != p.disp) {
+      Range r = range(iv);
+      i64 d = canonW((i64)((u64)q.disp - (u64)p.disp), M.wordBits);
+      u64 gap = d < 0 ? -(u64)d : (u64)d;
+      if (r.ok && (u64)r.hi - (u64)r.lo < gap / q.sz)
+        return true;
+    }
     i64 lo = floorDiv(q.disp - p.disp - (i64)p.sz, B) + 1, hi = -floorDiv(p.disp - q.disp - (i64)q.sz, B) - 1;
     if (lo > hi)
       return true;
