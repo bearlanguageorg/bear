@@ -14,14 +14,35 @@
 #endif
 #endif
 
-struct Opt {
-  IRModule& M;
-  IRFunc* f;
+// Per-function epoch and scalar state reset by Opt::resetEpochs() in getOpt().
+struct OptEpochs {
+  u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
+  u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
+  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
+  u64 domEpoch = 0;
+  u64 escEpoch = 0, escCfgEpoch = 0;
+  u64 aoEpoch = 0;
+  u64 memOpsEpoch = 0;
+  u64 loadsEpoch = 0, loadsCfgEpoch = 0;
   bool changed = false;
   bool expanded = false;
+  bool stale = false;    // unrollLoops: the CFG changed since its analyses
+  bool wKeep = false;    // inside simplify(): value-preserving rules keep widths sound
+  i32 threadBudget = 0;  // copied operations for decisions by known ranges, -1: not yet counted
+  Block* evalP = nullptr;
+  const Vec<Block*>* evalLoop = nullptr;
+  i8 mainCalled = -1;
+  u32 globalEscGen = 0;
+  u32 slotReachW = 0;
+  bool loadsStable = false;
+};
+
+struct Opt : OptEpochs {
+  IRModule& M;
+  IRFunc* f;
 
   Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
-  bool stale = false;  // unrollLoops: the CFG changed since its analyses
+  void resetEpochs() { static_cast<OptEpochs&>(*this) = {}; }
   // -Os and -O1: no transformations that copy code
   bool lean() const { return M.size || M.level < 2; }
 
@@ -48,10 +69,6 @@ struct Opt {
   // known unsigned and signed widths of the words of f, cached by irEpoch
   // (optimistic fixpoint over RPO for wtab and stab)
   Vec<u8> wtab, stab;
-  u64 wEpoch = 0, sEpoch = 0, zeroEpoch = 0;
-  u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
-  u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
-  bool wKeep = false;  // inside simplify(): value-preserving rules keep widths sound
   u32 inductionWidth(Inst* p);
   void knownWidths();
   void signWidths();
@@ -152,7 +169,6 @@ struct Opt {
   Vec<i32> order, idom;        // by block id
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
   Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree
-  u64 domEpoch = 0;
   void dominators();
 
   // chained hash table, scopes undo their insertions in LIFO order
@@ -273,7 +289,6 @@ struct Opt {
   // predecessor p already decides: p goes to the known target through a
   // copy of the block, which folds to a jump. Loop headers stay, their
   // shape is the vectorizer's and loop rotation's.
-  i32 threadBudget = 0;  // copied operations for decisions by known ranges, -1: not yet counted
   void thread();
   void threadEdge(Block* T, u32 k, Block* S);
 
@@ -397,9 +412,6 @@ struct Opt {
     Vec<i16> bytes;
   };
   Vec<KnownMem> knownMem;
-  Block* evalP = nullptr;
-  const Vec<Block*>* evalLoop = nullptr;
-  i8 mainCalled = -1;
   bool isMainEntry();
   bool known(const EVal& a, u32 n, u64& v);
   bool writes(Inst* i, bool slot, u32 obj, i64& off);
@@ -433,15 +445,11 @@ struct Opt {
   Vec<u8> slotEscapes;
   static inline Vec<u32> globalEscapes;
   static inline u32 globalEscSeq = 0;
-  u32 globalEscGen = 0;
   Vec<u64> slotReachBits;  // [b->id * slotReachW + (bit >> 6)]
   Vec<i32> slotBit;        // by slot: bit index in slotReachBits, -1 if none
-  u32 slotReachW = 0;
-  u64 escEpoch = 0, escCfgEpoch = 0;
   Vec<Inst*> aoVal;
   Vec<u32> aoSeen;
   u32 aoGen = 0;
-  u64 aoEpoch = 0;
   Inst* addrObj(Inst* a);
   void slotEscapeAnalysis();
   bool slotPrivateAt(u32 s, Block* b);
@@ -469,7 +477,6 @@ struct Opt {
   };
   Vec<MemOp> scrMemOps;
   Vec<u32> memOpIdx;
-  u64 memOpsEpoch = 0;
   void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply);
   bool loads();
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
@@ -803,8 +810,6 @@ struct Opt {
   Vec<Vec<Bytes>> dseIn;
   Vec<DseOp> dseOps;
   Vec<Vec<Inst*>> loadIn, loadOut;
-  u64 loadsEpoch = 0, loadsCfgEpoch = 0;
-  bool loadsStable = false;
   Vec<u32> availSeen;
   u32 availGen = 0;
   Vec<EVal> unrollEnv;

@@ -244,7 +244,7 @@ u32 addStr(Vec<u8>& tab, const char* s) {
   return o;
 }
 
-std::string mName(const Target& T, const char* s) {
+std::string mName(const ObjTarget& T, const char* s) {
   return *s == '.' ? std::string(s) : std::string(T.symPrefix) + s;
 }
 
@@ -585,7 +585,7 @@ const char* baseName(const char* path) {
 }
 
 // Shared builder for MH_EXECUTE (isExec = true) and MH_DYLIB (isExec = false)
-bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec, const char* soname, bool debug) {
+bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug) {
   const bool x64 = T.elfMachine == 62;
   const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);
@@ -927,15 +927,15 @@ bool writeMachoImage(const char* path, Obj& o, Target& T, u64 base, bool isExec,
 
 }  // namespace
 
-bool writeMachoExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
+bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
   return writeMachoImage(path, o, T, base, true, nullptr, debug);
 }
 
-bool writeMachoShared(const char* path, Obj& o, Target& T, const char* soname, bool debug) {
+bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug) {
   return writeMachoImage(path, o, T, 0, false, soname, debug);
 }
 
-bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug) {
+bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   const bool x64 = T.elfMachine == 62;
   bool hasRo = o.rodata.n != 0;
   bool hasData = o.relro.n || o.data.n;

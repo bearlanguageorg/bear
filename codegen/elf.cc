@@ -115,14 +115,14 @@ struct Seg {
 
 // sections and symbols of one ELF file; locals precede globals in .symtab
 struct ElfFile {
-  Target& T;
+  ObjTarget& T;
   bool be, is64;
   Vec<Sec> secs;
   Vec<u8> shstr, str;
   Vec<Sym> locals, globals;
   Vec<Vec<u8>> owned;  // generated section contents
 
-  explicit ElfFile(Target& t) : T(t), be(t.bigEndian), is64(t.is64) {
+  explicit ElfFile(ObjTarget& t) : T(t), be(t.bigEndian), is64(t.is64) {
     shstr.push((u8)0);
     str.push((u8)0);
     secs.push(Sec{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr, false});
@@ -286,7 +286,7 @@ void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
 
 // one RELA entry: offset, symbol and type, addend; a REL entry instead
 // keeps the addend in the size bytes at off of the section's data
-void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& sec, u32 size) {
+void rela(Out& r, ObjTarget& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& sec, u32 size) {
   r.word(off);
   r.word(T.elfRelInfo(sym, type));
   if (T.elfRel)
@@ -298,7 +298,7 @@ void rela(Out& r, Target& T, u64 off, u32 sym, u32 type, i64 addend, Vec<u8>& se
 }  // namespace
 
 // page-aligned file offsets for text, read-only and writable data
-void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
+void buildElf(Vec<u8>& out, Obj& o, ObjTarget& T, const Layout& L, bool debug) {
   ElfFile e(T);
   u64 textOff = T.pageSize;
   u64 roOff = textOff + alignUp(o.text.n, T.pageSize);
@@ -369,7 +369,7 @@ void buildElf(Vec<u8>& out, Obj& o, Target& T, const Layout& L, bool debug) {
 // the target keeps the addends in the fields, written into the bytes as
 // link() writes values; text fields of 4 bytes). Objects with
 // main carry a weak _start, so they link standalone and a C runtime's wins.
-void buildElfObject(Vec<u8>& out, Obj& o, Target& T, bool debug) {
+void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   ElfFile e(T);
   Vec<DebugSection> dbg;
   Layout L0;
@@ -511,7 +511,7 @@ static u32 elfHash(const char* s) {
 // writable data. Exported functions bind locally (STV_PROTECTED);
 // exported data is preemptible (an executable's copy relocation moves
 // it), the code reaches it through words with symbolic relocations.
-void buildElfShared(Vec<u8>& out, Obj& o, Target& T, const char* soname, bool debug) {
+void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool debug) {
   ElfFile e(T);
   bool rel = T.elfRel || T.dynRel;
   u32 W = T.is64 ? 8 : 4, symEnt = T.is64 ? 24 : 16, relEnt = W * (rel ? 2 : 3);
@@ -769,7 +769,7 @@ static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
   return ok;
 }
 
-bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
+bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
   Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutAt(o, base + T.pageSize, T.pageSize);
   link(o, T, L);
   Vec<u8> img;
@@ -777,13 +777,13 @@ bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug) {
   return writeFile(path, img, true);
 }
 
-bool writeElfObject(const char* path, Obj& o, Target& T, bool debug) {
+bool writeElfObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   Vec<u8> img;
   buildElfObject(img, o, T, debug);
   return writeFile(path, img, false);
 }
 
-bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, bool debug) {
+bool writeElfShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug) {
   Vec<u8> img;
   buildElfShared(img, o, T, soname, debug);
   return writeFile(path, img, true);

@@ -25,7 +25,7 @@ Layout harvardLayout(const Obj& o, u64 textVA, u64 dataVA, u32 align) {
   return L;
 }
 
-void link(Obj& o, Target& T, const Layout& L) {
+void link(Obj& o, ObjTarget& T, const Layout& L) {
   for (const Reloc& r : o.relocs) {
     u64 P = L.textVA + r.off;
     u64 S = symAddr(o, L, r.skind, r.sym) + r.addend;

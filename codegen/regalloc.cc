@@ -22,6 +22,7 @@
 #include <cmath>
 #include "codegen/cfg.h"
 #include "codegen/frame.h"
+#include "codegen/target.h"
 
 namespace {
 

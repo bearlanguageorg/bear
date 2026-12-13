@@ -668,7 +668,7 @@ struct ObjSect {
 // import's convention is unknown: named as stdcall by the bytes its calls
 // pass, with the C name as the linker's alternative (/ALTERNATENAME).
 // @feat.00 says that no exception handler is in the code (/SAFESEH)
-bool writePeObject(const char* path, Obj& o, Target& T, bool debug) {
+bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   bool w64 = T.is64;
   u32 w = w64 ? 8 : 4;
   const char* pre = w64 ? "" : "_";
@@ -897,7 +897,7 @@ bool writePeObject(const char* path, Obj& o, Target& T, bool debug) {
 }
 
 // an executable or a DLL (shared) at base; fixed: not to be moved
-static bool writeImage(const char* path, Obj& o, Target& T, u64 base, bool debug, bool fixed, bool shared) {
+static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed, bool shared) {
   u64 page = T.pageSize;
   bool w64 = T.is64;
   u32 w = w64 ? 8 : 4, optHeader = OPT_HEADER + (w64 ? OPT_WIDE : 0);
@@ -1138,10 +1138,10 @@ static bool writeImage(const char* path, Obj& o, Target& T, u64 base, bool debug
   return writeFile(path, img, true);
 }
 
-bool writePeExec(const char* path, Obj& o, Target& T, u64 base, bool debug, bool fixed) {
+bool writePeExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed) {
   return writeImage(path, o, T, base, debug, fixed, false);
 }
 
-bool writePeShared(const char* path, Obj& o, Target& T, bool debug) {
+bool writePeShared(const char* path, Obj& o, ObjTarget& T, bool debug) {
   return writeImage(path, o, T, T.is64 ? DLL_BASE64 : DLL_BASE, debug, false, true);
 }

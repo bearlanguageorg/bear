@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/frame.h"
+#include "codegen/target.h"
 
 void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
   preds.clear();

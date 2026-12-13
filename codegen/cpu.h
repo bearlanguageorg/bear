@@ -3,7 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "codegen/target.h"
+#include "codegen/mir.h"
 
 // an operation class's result latency, the cycles its unit stays busy, the
 // cycles it holds the issue stage, the units it issues to (one of the mask),

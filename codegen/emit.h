@@ -2,7 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "codegen/target.h"
+#include "codegen/mir.h"
+
+struct Target;
 
 // ways a transfer's delay slot may be filled (codegen/delay.cc): from
 // before it, by a copy of its target's first instruction (a conditional

@@ -12,6 +12,7 @@
 // move out of blocks not run each iteration and keep a callee-saved register.
 // Then equal chains merge across the function (Licm::cse).
 #include "codegen/cfg.h"
+#include "codegen/target.h"
 
 namespace {
 

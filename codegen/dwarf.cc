@@ -298,7 +298,7 @@ void abbrev(Vec<u8>& out, bool be) {
 
 struct Ctx {
   Obj& o;
-  Target& T;
+  ObjTarget& T;
   const Layout& L;
   bool be;
   u32 asz;
@@ -629,7 +629,7 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   w.lengthEnd(len);
 }
 
-void line(DebugSection& s, Obj& o, Target& T, const Layout& L) {
+void line(DebugSection& s, Obj& o, ObjTarget& T, const Layout& L) {
   W w{s.data, T.bigEndian, T.is64 ? 8u : 4u, &s.fixes, &L, &o};
   u32 len = w.lengthStart();
   w.u16_(4);
@@ -711,7 +711,7 @@ void advance(W& w, u64 d) {
 // one CIE with the entry state, then an FDE per function from its events
 // (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
 // 5.0, "Exception Frames"), the functions' start words at eh's offsets
-void frame(W& w, Obj& o, Target& T, Vec<std::pair<u32, u32>>* eh) {
+void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* eh) {
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;
@@ -798,12 +798,12 @@ void frame(W& w, Obj& o, Target& T, Vec<std::pair<u32, u32>>* eh) {
 
 }  // namespace
 
-void buildEhFrame(Obj& o, Target& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts) {
+void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts) {
   W w{out, T.bigEndian, T.is64 ? 8u : 4u};
   frame(w, o, T, &starts);
 }
 
-void buildDwarf(Obj& o, Target& T, const Layout& L, Vec<DebugSection>& out) {
+void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out) {
   Ctx c{o, T, L, T.bigEndian, T.is64 ? 8u : 4u};
   // sized up front, references stay valid
   out.resize(DS_COUNT);

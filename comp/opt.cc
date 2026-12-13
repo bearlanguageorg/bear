@@ -6927,20 +6927,7 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
   }
   Opt& o = *pool;
   o.f = f;
-  o.changed = false;
-  o.expanded = false;
-  o.stale = false;
-  o.wEpoch = 0;
-  o.sEpoch = 0;
-  o.zeroEpoch = 0;
-  o.narrowEpoch = 0;
-  o.narrowCfgEpoch = 0;
-  o.sroaEpoch = 0;
-  o.cseEpoch = 0;
-  o.cseCfgEpoch = 0;
-  o.promoteEpoch = 0;
-  o.deadSlotsEpoch = 0;
-  o.wKeep = false;
+  o.resetEpochs();
   if (o.stamp > 0x7fffffffu) {
     o.fedAt.fill(0);
     o.seenAt.fill(0);
@@ -6950,22 +6937,8 @@ static Opt& getOpt(IRModule& m, IRFunc* f) {
     o.treeAt.fill(0);
     o.tree = 0;
   }
-  o.domEpoch = 0;
-  o.threadBudget = 0;
   o.extPath.clear();
   o.knownMem.clear();
-  o.evalP = nullptr;
-  o.evalLoop = nullptr;
-  o.mainCalled = -1;
-  o.globalEscGen = 0;
-  o.slotReachW = 0;
-  o.escEpoch = 0;
-  o.escCfgEpoch = 0;
-  o.aoEpoch = 0;
-  o.memOpsEpoch = 0;
-  o.loadsEpoch = 0;
-  o.loadsCfgEpoch = 0;
-  o.loadsStable = false;
   return o;
 }
 

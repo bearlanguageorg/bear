@@ -2,7 +2,9 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "codegen/target.h"
+#include "codegen/mir.h"
+
+struct Target;
 
 // the predecessors of each block
 void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds);

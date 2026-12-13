@@ -3,7 +3,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "codegen/target.h"
+#include "codegen/obj.h"
 
 // addresses of the code, the read-only data following it (relocated data
 // last), the writable data on the next page and the zeroed data after that
@@ -38,33 +38,33 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
                                                                     : dataAddr(o, L, sym);
 }
 // resolves all relocations of o for the layout
-void link(Obj& o, Target& T, const Layout& L);
+void link(Obj& o, ObjTarget& T, const Layout& L);
 
 // a linked ELF image: executable with its _start stub, or a symbol file of
 // JIT code at its run time addresses
-void buildElf(Vec<u8>& img, Obj& o, Target& T, const Layout& L, bool debug);
-bool writeElfExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
+void buildElf(Vec<u8>& img, Obj& o, ObjTarget& T, const Layout& L, bool debug);
+bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
 // a relocatable object of unlinked code, with RELA relocations
-void buildElfObject(Vec<u8>& img, Obj& o, Target& T, bool debug);
-bool writeElfObject(const char* path, Obj& o, Target& T, bool debug);
-// a shared object of position-independent code (Target::elfRelative), DT_SONAME soname if not null
-void buildElfShared(Vec<u8>& img, Obj& o, Target& T, const char* soname, bool debug);
-bool writeElfShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);
+void buildElfObject(Vec<u8>& img, Obj& o, ObjTarget& T, bool debug);
+bool writeElfObject(const char* path, Obj& o, ObjTarget& T, bool debug);
+// a shared object of position-independent code (ObjTarget::elfRelative), DT_SONAME soname if not null
+void buildElfShared(Vec<u8>& img, Obj& o, ObjTarget& T, const char* soname, bool debug);
+bool writeElfShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug);
 
 // Mach-O 64-bit output for macOS (arm64-macos): PIE executable with ad-hoc
 // code signature, relocatable object, and shared library (.dylib)
-bool writeMachoExec(const char* path, Obj& o, Target& T, u64 base, bool debug);
-bool writeMachoObject(const char* path, Obj& o, Target& T, bool debug);
-bool writeMachoShared(const char* path, Obj& o, Target& T, const char* soname, bool debug);
+bool writeMachoExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug);
+bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug);
+bool writeMachoShared(const char* path, Obj& o, ObjTarget& T, const char* soname, bool debug);
 
 // PE32+ or PE32 executable for Windows (x86-64-windows, i386-windows): fixed base, an import
 // table of the functions the system calls name
 // fixed: at base only (--image-base), else the loader may move the image
-bool writePeExec(const char* path, Obj& o, Target& T, u64 base, bool debug, bool fixed);
+bool writePeExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug, bool fixed);
 // a DLL (-shared): the exported functions and data by name
-bool writePeShared(const char* path, Obj& o, Target& T, bool debug);
+bool writePeShared(const char* path, Obj& o, ObjTarget& T, bool debug);
 // a COFF object of unlinked code for the system linker (link.exe, lld-link)
-bool writePeObject(const char* path, Obj& o, Target& T, bool debug);
+bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug);
 // x86-64: the unwind infos at rva and the function table of the code at
 // textRva; chains: where the infos hold a table entry of their own (an
 // object's relocations)

@@ -7,6 +7,7 @@
 #include "codegen/emit.h"
 #include "codegen/cpu.h"
 #include "codegen/dwarf.h"
+#include "codegen/target.h"
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>

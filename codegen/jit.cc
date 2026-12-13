@@ -143,7 +143,7 @@ static void bindImports(const Obj& o, u8* iat) {
 }
 #endif
 
-void JitImage::load(Obj& o, Target& T, bool debug) {
+void JitImage::load(Obj& o, ObjTarget& T, bool debug) {
   if (base)
     fatal("internal: JitImage already loaded");
   u64 page = std::max<u64>((u64)sysconf(_SC_PAGESIZE), T.pageSize);

@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "comp/ir.h"
-#include "codegen/target.h"
+
+struct CpuModel;
+struct Obj;
+struct Target;
 
 struct CompileOptions {
   // -O1 without the transformations that copy code, -O2 with them, -O3

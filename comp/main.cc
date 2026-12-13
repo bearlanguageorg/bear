@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "comp/compile.h"
 #include "codegen/jit.h"
+#include "codegen/target.h"
 #include "comp/diag.h"
 #include "codegen/cpu.h"
 #include <cerrno>

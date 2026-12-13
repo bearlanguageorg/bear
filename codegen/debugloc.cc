@@ -9,6 +9,7 @@
 // agree. The result is explicit: markers at block starts and unavailable
 // markers where a location ends, so emission only follows them in order.
 #include "codegen/cfg.h"
+#include "codegen/target.h"
 
 namespace {
 

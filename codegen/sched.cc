@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/cfg.h"
 #include "codegen/cpu.h"
+#include "codegen/target.h"
 
 // List scheduling (Gibbons and Muchnick, "Efficient Instruction Scheduling
 // for a Pipelined Architecture", SIGPLAN 1986; Muchnick, "Advanced Compiler
