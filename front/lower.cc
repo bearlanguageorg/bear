@@ -10,6 +10,8 @@
 #include "simplify.h"
 #include "abi.h"
 
+namespace {
+
 struct Lower {
   IRModule& M;
   Module& mod;
@@ -2749,6 +2751,8 @@ struct Lower {
     return f;
   }
 };
+
+}  // namespace
 
 void lowerModule(Module& m, IRModule& M) {
   Lower L(M, m);

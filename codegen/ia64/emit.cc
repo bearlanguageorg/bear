@@ -807,6 +807,8 @@ enum MemKind : u8 { MK_ANY,
                     MK_GLOBAL,
                     MK_BASE };
 
+namespace {
+
 struct PendingRel {
   u16 kind;
   u8 skind;
@@ -4993,6 +4995,8 @@ struct IaEmitter : Emitter {
     of.file = f.file;
   }
 };
+
+}  // namespace
 
 void IA64::emit(MFunc& f, Obj& o) {
   while (o.text.n % 16)

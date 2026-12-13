@@ -88,21 +88,79 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   return false;
 }
 
-// shared IR builder helpers for Vectorizer and EarlyExit
+// shared IR builder and lowering helpers for Vectorizer and EarlyExit
 struct VecBase {
   IRModule& M;
   IRFunc* f;
   const VecUnit& U;
+  Block *H = nullptr, *L = nullptr, *P = nullptr, *preB = nullptr;
+  Inst *iv = nullptr, *inc = nullptr;
+  u8 lane = IT_VOID;  // vector type of the loop
+  u32 S = 0;          // lane bytes
+  Vec<u8> role;
+  Vec<Inst*> vmap, splats;
+  Inst* signSplat = nullptr;
+  Loc loc{};
 
   VecBase(IRModule& m, IRFunc* fn) : M(m), f(fn), U(m.vec) {}
+  virtual ~VecBase() = default;
 
   static bool isC(Inst* x) { return x->op == Op::Const; }
   static bool constLike(Inst* x) { return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global; }
+  static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
+                                           : sz == 4   ? 2
+                                                       : 3; }
   static void edge(Block* a, Block* b) {
     a->succs.push(b);
     b->preds.push(a);
   }
-  Inst* makeAt(Block* b, bool beforeTerm, Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
+  u32 caps() const { return U.caps[lane - IT_V8]; }
+
+  virtual bool inLoop(Inst* x) = 0;
+  virtual Inst* vec(Inst* x) = 0;
+  virtual bool isRemat(Inst*) const { return false; }
+  virtual bool fitsVal(Inst* x, u32 bits, bool sign) { return fitsBits(x, bits, sign); }
+
+  // whether word x is known to fit in b bits (signed or unsigned)
+  static bool fitsBits(Inst* x, u32 b, bool sign) {
+    if (b >= 64)
+      return true;
+    if (x->op == Op::Const)
+      return sign ? x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)) : x->imm >= 0 && (u64)x->imm < (1ull << b);
+    if (x->op == Op::Load || x->op == Op::Arg) {
+      u32 w = x->size * 8u;
+      return w && (w < b ? (!x->sign || sign) : w == b && x->sign == sign);
+    }
+    if (x->op == Op::SExt || x->op == Op::ZExt) {
+      u32 w = (u32)x->imm;
+      return w < b ? (x->op == Op::ZExt || sign) : w == b && (x->op == Op::SExt) == sign;
+    }
+    if (x->op == Op::And && !sign)
+      for (Inst* a : x->args)
+        if (a->op == Op::Const && a->imm >= 0 && (u64)a->imm < (1ull << b))
+          return true;
+    return false;
+  }
+  // a compare's operands as the lanes hold them: a 32-bit compare (imm 32)
+  // of values that fit in 32 bits is the word compare
+  [[gnu::noinline]] bool cmpFits(Inst* x) {
+    if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
+      return false;
+    bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
+    auto both = [&](u32 bits, bool sign) { return fitsVal(x->args[0], bits, sign) && fitsVal(x->args[1], bits, sign); };
+    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
+      return false;
+    u32 bits = 8 * S;
+    return eq ? both(bits, false) || both(bits, true) : both(bits, !uns);
+  }
+  void stripDisp(Inst*& a, i64& disp) {
+    while (a->op == Op::Add && isC(a->args[1]) && inLoop(a)) {
+      disp = (i64)((u64)disp + (u64)a->args[1]->imm);
+      role[a->id] = 2;
+      a = a->args[0];
+    }
+  }
+  [[gnu::noinline]] Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
     Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
@@ -112,33 +170,102 @@ struct VecBase {
     for (Inst* x : {a, c, d})
       if (x)
         addArg(i, x);
-    if (beforeTerm)
+    if (b == preB)
       b->insts.insert(b->insts.n - 1, i);
     else
       b->insts.push(i);
     return i;
   }
-  Inst* makeConst(Block* b, bool beforeTerm, i64 v, Loc loc) {
-    Inst* c = makeAt(b, beforeTerm, Op::Const, IT_W, loc);
+  [[gnu::noinline]] Inst* k(Block* b, i64 v) {
+    Inst* c = make(b, Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
     return c;
   }
-  void emitBr(Block* a, Block* t, Loc loc) {
-    Inst* x = makeAt(a, false, Op::Br, IT_VOID, loc);
+  [[gnu::noinline]] void br(Block* a, Block* t) {
+    Inst* x = make(a, Op::Br, IT_VOID);
     x->tgt[0] = t;
     edge(a, t);
   }
-  void emitCondBr(Block* a, Inst* c, Block* t, Block* e, Loc loc) {
-    Inst* x = makeAt(a, false, Op::CondBr, IT_VOID, loc, c);
+  [[gnu::noinline]] void condbr(Block* a, Inst* c, Block* t, Block* e) {
+    Inst* x = make(a, Op::CondBr, IT_VOID, c);
     x->tgt[0] = t;
     x->tgt[1] = e;
     edge(a, t);
     edge(a, e);
   }
+  Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, lg(sz))); }
+  Inst* splatKAt(Block* b, Inst*& s, i64 v) {
+    if (!s)
+      s = make(b, Op::VSplat, lane, k(b, v));
+    return s;
+  }
+  Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : make(b, Op::Not, lane, m); }
+  // integer compare as a lane mask (Eq/Ne/LtS/LeS/LtU/LeU); unsigned without
+  // VC_LTU flips the sign bits unless both operands fit below them
+  [[gnu::noinline]] Inst* emitIntCmpMask(Block* b, Block* hoistB, Inst* x, bool hoistXor) {
+    Inst *a = x->args[0], *c = x->args[1];
+    if (x->op == Op::Eq || x->op == Op::Ne) {
+      Inst* e = make(b, Op::Eq, lane, vec(a), vec(c));
+      return x->op == Op::Ne ? make(b, Op::Not, lane, e) : e;
+    }
+    u32 bits = 8 * S;
+    u64 half = 1ull << (bits - 1);
+    i64 smin = bits == 64 ? INT64_MIN : -(i64)half, smax = (i64)(half - 1);
+    u64 umax = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    auto splatAdj = [&](Inst* orig, i64 v) {
+      if (isRemat(orig))
+        return make(b, Op::VSplat, lane, k(b, v));
+      if (!splats[x->id])
+        splats[x->id] = make(hoistB, Op::VSplat, lane, k(hoistB, v));
+      return splats[x->id];
+    };
+    if (x->op == Op::LeS) {
+      if (a->op == Op::Const && a->imm > smin)
+        return make(b, Op::LtS, lane, splatAdj(a, a->imm - 1), vec(c));
+      if (c->op == Op::Const && c->imm < smax)
+        return make(b, Op::LtS, lane, vec(a), splatAdj(c, c->imm + 1));
+    }
+    if (x->op == Op::LtU || x->op == Op::LeU) {
+      bool le = x->op == Op::LeU;
+      if (caps() & VC_LTU) {
+        if (le && a->op == Op::Const && (u64)a->imm > 0)
+          return make(b, Op::LtU, lane, splatAdj(a, (i64)((u64)a->imm - 1)), vec(c));
+        if (le && c->op == Op::Const && (u64)c->imm < umax)
+          return make(b, Op::LtU, lane, vec(a), splatAdj(c, (i64)((u64)c->imm + 1)));
+        Inst *p = vec(a), *q = vec(c);
+        Inst* m = le ? make(b, Op::LtU, lane, q, p) : make(b, Op::LtU, lane, p, q);
+        return le ? make(b, Op::Not, lane, m) : m;
+      }
+      // unsigned compare at the sign bit boundary: x <u half is x >=s 0, x >=u half is x <s 0
+      if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half))
+        return make(b, Op::LtS, lane, splatAdj(c, -1), vec(a));
+      if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1))
+        return make(b, Op::LtS, lane, vec(c), splatAdj(a, 0));
+      bool flip = !(fitsVal(a, bits - 1, false) && fitsVal(c, bits - 1, false));
+      auto xored = [&](Inst* v) {
+        if (!flip)
+          return v;
+        return make(hoistXor && v->bb == hoistB ? hoistB : b, Op::Xor, lane, v, splatKAt(hoistB, signSplat, (i64)half));
+      };
+      auto adjC = [&](Inst* orig, u64 v) { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
+      if (le && a->op == Op::Const && (u64)a->imm > 0)
+        return make(b, Op::LtS, lane, adjC(a, (u64)a->imm - 1), xored(vec(c)));
+      if (le && c->op == Op::Const && (u64)c->imm < umax)
+        return make(b, Op::LtS, lane, xored(vec(a)), adjC(c, (u64)c->imm + 1));
+      Inst* p = a->op == Op::Const ? adjC(a, (u64)a->imm) : xored(vec(a));
+      Inst* q = c->op == Op::Const ? adjC(c, (u64)c->imm) : xored(vec(c));
+      Inst* m = le ? make(b, Op::LtS, lane, q, p) : make(b, Op::LtS, lane, p, q);
+      return le ? make(b, Op::Not, lane, m) : m;
+    }
+    bool le = x->op == Op::LeS;
+    Inst *p = vec(a), *q = vec(c);
+    Inst* m = le ? make(b, Op::LtS, lane, q, p) : make(b, Op::LtS, lane, p, q);
+    return le ? make(b, Op::Not, lane, m) : m;
+  }
 };
 
 struct Vectorizer : VecBase {
-  Block *H = nullptr, *E = nullptr, *L = nullptr, *P = nullptr, *X = nullptr;
+  Block *E = nullptr, *X = nullptr;
   Vec<Inst*> headerHoist;  // invariant header ops deferred until transform()
   // the body: blocks from E to the latch L in reverse postorder, by block id
   // their index (~0u outside), on every path from E to L (no lane mask),
@@ -156,12 +283,10 @@ struct Vectorizer : VecBase {
   // edges by successor (null: all lanes), the merged stores' values
   Vec<Inst*> bmask, emask, sval;
   Vec<u32> chain;  // by id: the reduction of a chain node (role 5)
-  Inst *iv = nullptr, *inc = nullptr, *step = nullptr, *n = nullptr, *i0 = nullptr, *cmp = nullptr;
+  Inst *step = nullptr, *n = nullptr, *i0 = nullptr, *cmp = nullptr;
   // the counter (and its step iv + 1, then also the counter) as lane values:
   // lane j of a vector of elements idx.. holds idx + j
   bool ivLane = false, stepLane = false, ivOut = false;
-  u8 lane = IT_VOID;    // vector type of the loop
-  u32 S = 0;            // lane bytes
   u8 flane = IT_VOID;   // float loops: the lane type of their accesses
   bool f16Max = false;  // f16 max(x, k >= 0) lowered to signed i16 SMax lanes
   // float loops with integer accesses of the float lanes' width (VC_CVT):
@@ -180,12 +305,10 @@ struct Vectorizer : VecBase {
   };
   Vec<Mem> mem;  // loads and stores in body order
   bool reverse = false;
-  // by id: 1 lane value, 2 address, 3 increment, 4 reduction, 5 its chain
-  Vec<u8> role;
-  Vec<Inst*> vmap, splats, inG;  // by original id
-  Vec<Inst*> masks;              // by original id: the lane masks of compares
-  Block* curB = nullptr;         // the body being emitted
-  Inst *signSplat = nullptr, *zeroSplat = nullptr, *oneSplat = nullptr;
+  Vec<Inst*> inG;         // by original id
+  Vec<Inst*> masks;       // by original id: the lane masks of compares
+  Block* curB = nullptr;  // the body being emitted
+  Inst *zeroSplat = nullptr, *oneSplat = nullptr;
   // reductions r = phi(init, root), root r op x1 op x2 ... on each path by
   // operations of one kind (op: Add, Sub, Xor, Or or And), phis and selects,
   // maybe extended (ext); acc their accumulator in the loops being emitted,
@@ -223,7 +346,6 @@ struct Vectorizer : VecBase {
   u32 nchecks = 0, nsplats = 0;  // runtime overlap checks, invariants' splats
   u32 pb = 0;                    // the header's predecessor index of the latch
   Block* G = nullptr;            // the guard: checks and splats
-  Loc loc;
   // the scaled index and the addresses of the body being emitted, one per
   // array and displacement
   Block* bodyB = nullptr;
@@ -314,11 +436,12 @@ struct Vectorizer : VecBase {
     return false;
   }
   bool inBody(Inst* x) { return x->bb->id < ri.n && ri[x->bb->id] != ~0u; }
-  bool inLoop(Inst* x) { return x->bb == H || inBody(x); }
+  bool inLoop(Inst* x) override { return x->bb == H || inBody(x); }
+  bool isRemat(Inst* x) const override { return x->id < remat.n && remat[x->id]; }
+  bool fitsVal(Inst* x, u32 bits, bool sign) override { return fits(range(x), bits, sign); }
   bool always(Block* b) { return every[ri[b->id]]; }
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x) || isHoisted(x); }
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
-  u32 caps() const { return U.caps[lane - IT_V8]; }
   // the vector type of x's lanes: the loop's, integers of mixed loops in
   // integer lanes of its width
   u8 vty(Inst* x) const { return mixed && !isFloatTy(x->ty) ? laneType(S) : lane; }
@@ -384,11 +507,7 @@ struct Vectorizer : VecBase {
   }
   // address = base + ((ix +/- iv) << log2 sz) + disp, with an invariant base
   bool address(Inst* a, Mem& m) {
-    while (a->op == Op::Add && a->args[1]->op == Op::Const && inLoop(a)) {
-      m.disp = (i64)((u64)m.disp + (u64)a->args[1]->imm);
-      role[a->id] = 2;
-      a = a->args[0];
-    }
+    stripDisp(a, m.disp);
     if ((a->op != Op::Add && a->op != Op::Sub) || !inLoop(a))
       return false;
     for (u32 k = a->op == Op::Sub; k < 2; k++) {
@@ -448,11 +567,7 @@ struct Vectorizer : VecBase {
   // address = base + iv * st * sz + disp, st from 1 to 8 elements
   bool strided(Inst* a, u32 sz, Inst*& base, i64& disp, u32& st) {
     disp = 0;
-    while (a->op == Op::Add && a->args[1]->op == Op::Const && inLoop(a)) {
-      disp += a->args[1]->imm;
-      role[a->id] = 2;
-      a = a->args[0];
-    }
+    stripDisp(a, disp);
     if (a->op != Op::Add || !inLoop(a))
       return false;
     for (u32 k = 0; k < 2; k++) {
@@ -936,19 +1051,6 @@ struct Vectorizer : VecBase {
       if (!dbg(u) && u->op != Op::CondBr)
         return false;
     return true;
-  }
-  // a compare's operands as the lanes hold them: a 32-bit compare (imm 32)
-  // of values that fit in 32 bits is the word compare
-  bool cmpFits(Inst* x) {
-    if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
-      return false;
-    Range a = range(x->args[0]), b = range(x->args[1]);
-    bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
-    auto both = [&](u32 bits, bool sign) { return fits(a, bits, sign) && fits(b, bits, sign); };
-    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
-      return false;
-    u32 bits = 8 * S;
-    return eq ? both(bits, false) || both(bits, true) : both(bits, !uns);
   }
   // a select's or branch's condition as a lane mask: a compare's, or the
   // nonzero lanes of a value that fits them
@@ -2249,10 +2351,6 @@ struct Vectorizer : VecBase {
 
   // --- transformation ---
 
-  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    return makeAt(b, false, op, ty, loc, a, c, d);
-  }
-  Inst* k(Block* b, i64 v) { return makeConst(b, false, v, loc); }
   Block* block() {
     Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
@@ -2261,8 +2359,6 @@ struct Vectorizer : VecBase {
     f->cfgEpoch++;
     return b;
   }
-  void br(Block* a, Block* t) { emitBr(a, t, loc); }
-  void condbr(Block* a, Inst* c, Block* t, Block* e) { emitCondBr(a, c, t, e, loc); }
   // an invariant value in block b: constants, slots and globals of the loop are copied
   Inst* use(Inst* x, Block* b) {
     if (!inLoop(x))
@@ -2298,7 +2394,7 @@ struct Vectorizer : VecBase {
   }
   // a compare's value is 0 or 1: the negated mask; the counter of a scalable
   // unit is VIota of the body's index; both made where first used
-  Inst* vec(Inst* x) {
+  Inst* vec(Inst* x) override {
     if (!laneValue(x))
       return splat(x);
     if (isCmp(x->op) && !vmap[x->id])
@@ -2307,15 +2403,7 @@ struct Vectorizer : VecBase {
       vmap[x->id] = make(curB, Op::VIota, lane, curIdx, curVl);
     return vmap[x->id];
   }
-  Inst* splatK(Inst*& s, i64 v) {
-    if (!s)
-      s = make(G, Op::VSplat, lane, k(G, v));
-    return s;
-  }
-  static u32 lg(u32 sz) { return sz == 1 ? 0 : sz == 2 ? 1
-                                           : sz == 4   ? 2
-                                                       : 3; }
-  Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, lg(sz))); }
+  Inst* splatK(Inst*& s, i64 v) { return splatKAt(G, s, v); }
   // m's array in block b: its base, with an index term base + (ix << log2
   // sz) computed once in G
   Inst* arr(Block* b, const Mem& m) {
@@ -3035,59 +3123,7 @@ struct Vectorizer : VecBase {
       Inst* m = make(b, x->op == Op::FNe ? Op::FEq : x->op, lane, p, q);
       return x->op == Op::FNe ? make(b, Op::Not, lane, m) : m;
     }
-    if (x->op == Op::Eq || x->op == Op::Ne) {
-      Inst* e = make(b, Op::Eq, lane, vec(a), vec(c));
-      return x->op == Op::Ne ? make(b, Op::Not, lane, e) : e;
-    }
-    u32 bits = 8 * S;
-    u64 half = 1ull << (bits - 1);
-    i64 smin = bits == 64 ? INT64_MIN : -(i64)half, smax = (i64)(half - 1);
-    u64 umax = bits == 64 ? ~0ull : (1ull << bits) - 1;
-    auto splatAdj = [&](Inst* orig, i64 v) {
-      if (orig->id < remat.n && remat[orig->id])
-        return make(b, Op::VSplat, lane, k(b, v));
-      if (!splats[x->id])
-        splats[x->id] = make(G, Op::VSplat, lane, k(G, v));
-      return splats[x->id];
-    };
-    if (x->op == Op::LeS) {
-      if (a->op == Op::Const && a->imm > smin)
-        return make(b, Op::LtS, lane, splatAdj(a, a->imm - 1), vec(c));
-      if (c->op == Op::Const && c->imm < smax)
-        return make(b, Op::LtS, lane, vec(a), splatAdj(c, c->imm + 1));
-    }
-    if (x->op == Op::LtU || x->op == Op::LeU) {
-      bool le = x->op == Op::LeU;
-      if (caps() & VC_LTU) {
-        if (le && a->op == Op::Const && (u64)a->imm > 0)
-          return make(b, Op::LtU, lane, splatAdj(a, (i64)((u64)a->imm - 1)), vec(c));
-        if (le && c->op == Op::Const && (u64)c->imm < umax)
-          return make(b, Op::LtU, lane, vec(a), splatAdj(c, (i64)((u64)c->imm + 1)));
-        Inst *p = vec(a), *q = vec(c);
-        Inst* m = le ? make(b, Op::LtU, lane, q, p) : make(b, Op::LtU, lane, p, q);
-        return le ? make(b, Op::Not, lane, m) : m;
-      }
-      // unsigned compare at the sign bit boundary: x <u half is x >=s 0, x >=u half is x <s 0
-      if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half))
-        return make(b, Op::LtS, lane, splatAdj(c, -1), vec(a));
-      if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1))
-        return make(b, Op::LtS, lane, vec(c), splatAdj(a, 0));
-      bool flip = !(fits(range(a), bits - 1, false) && fits(range(c), bits - 1, false));
-      auto xored = [&](Inst* v) { return flip ? make(v->bb == G ? G : b, Op::Xor, lane, v, splatK(signSplat, (i64)half)) : v; };
-      auto adjC = [&](Inst* orig, u64 v) { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
-      if (le && a->op == Op::Const && (u64)a->imm > 0)
-        return make(b, Op::LtS, lane, adjC(a, (u64)a->imm - 1), xored(vec(c)));
-      if (le && c->op == Op::Const && (u64)c->imm < umax)
-        return make(b, Op::LtS, lane, xored(vec(a)), adjC(c, (u64)c->imm + 1));
-      Inst* p = a->op == Op::Const ? adjC(a, (u64)a->imm) : xored(vec(a));
-      Inst* q = c->op == Op::Const ? adjC(c, (u64)c->imm) : xored(vec(c));
-      Inst* m = le ? make(b, Op::LtS, lane, q, p) : make(b, Op::LtS, lane, p, q);
-      return le ? make(b, Op::Not, lane, m) : m;
-    }
-    bool le = x->op == Op::LeS;
-    Inst *p = vec(a), *q = vec(c);
-    Inst* m = le ? make(b, Op::LtS, lane, q, p) : make(b, Op::LtS, lane, p, q);
-    return le ? make(b, Op::Not, lane, m) : m;
+    return emitIntCmpMask(b, G, x, true);
   }
   // the lane mask of condition c: a compare's, or a value's nonzero lanes
   Inst* condMask(Block* b, Inst* c) {
@@ -3095,7 +3131,6 @@ struct Vectorizer : VecBase {
       return masks[c->id];
     return make(b, Op::Not, lane, make(b, Op::Eq, lane, vec(c), splatK(zeroSplat, 0)));
   }
-  Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : make(b, Op::Not, lane, m); }
   // t where mask m is set, else e (or the vector ev): e ^ ((t ^ e) & m), an
   // and when one side is 0, the mask itself for all ones and 0
   Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
@@ -4622,37 +4657,27 @@ struct Vectorizer : VecBase {
 // for the first lane; the vector covers the lanes all loads read. Their
 // vector attempts cost more (words from lanes): scalar steps first (rent).
 struct EarlyExit : VecBase {
-  Block *H = nullptr, *L = nullptr, *P = nullptr;
   Vec<Block*> chain;
   Vec<u8> in;
-  Inst *iv = nullptr, *inc = nullptr, *bound = nullptr;
-  u32 S = 0;
-  u8 lane = IT_VOID;
-  Vec<u8> role;  // 1 lane value, 2 address, 3 increment, 4 bound compare
+  Inst* bound = nullptr;
   struct Mem {
     Inst* op;
     Inst* base;
     i64 disp;
   };
   Vec<Mem> mem;
-  Vec<Inst*> vmap, splats, inP;
-  Inst* signSplat = nullptr;
+  Vec<Inst*> inP;
   static const u32 PAGE = 4096;  // the smallest page of every target
 
   bool ff;  // first-faulting loads: lane 0 safe is enough
   EarlyExit(IRModule& m, IRFunc* fn) : VecBase(m, fn), ff(m.vec.partial && m.vec.ff) {}
 
-  bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
+  bool inLoop(Inst* x) override { return x->bb->id < in.n && in[x->bb->id]; }
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
-  u32 caps() const { return U.caps[lane - IT_V8]; }
 
   bool address(Inst* a, Inst*& base, i64& disp) {
     disp = 0;
-    while (a->op == Op::Add && isC(a->args[1]) && inLoop(a)) {
-      disp = (i64)((u64)disp + (u64)a->args[1]->imm);
-      role[a->id] = 2;
-      a = a->args[0];
-    }
+    stripDisp(a, disp);
     if (a->op != Op::Add || !inLoop(a))
       return false;
     for (u32 k = 0; k < 2; k++) {
@@ -4671,36 +4696,6 @@ struct EarlyExit : VecBase {
     return false;
   }
 
-  // whether word x is known to fit in b bits (signed or unsigned)
-  bool fitsBits(Inst* x, u32 b, bool sign) {
-    if (b >= 64)
-      return true;
-    if (x->op == Op::Const)
-      return sign ? x->imm >= -(1ll << (b - 1)) && x->imm < (1ll << (b - 1)) : x->imm >= 0 && (u64)x->imm < (1ull << b);
-    if (x->op == Op::Load || x->op == Op::Arg) {
-      u32 w = x->size * 8u;
-      return w && (w < b ? (!x->sign || sign) : w == b && x->sign == sign);
-    }
-    if (x->op == Op::SExt || x->op == Op::ZExt) {
-      u32 w = (u32)x->imm;
-      return w < b ? (x->op == Op::ZExt || sign) : w == b && (x->op == Op::SExt) == sign;
-    }
-    if (x->op == Op::And && !sign)
-      for (Inst* a : x->args)
-        if (a->op == Op::Const && a->imm >= 0 && (u64)a->imm < (1ull << b))
-          return true;
-    return false;
-  }
-  bool cmpFits(Inst* x) {
-    if (x->args[0]->ty != IT_W || x->args[1]->ty != IT_W)
-      return false;
-    bool uns = x->op == Op::LtU || x->op == Op::LeU, eq = x->op == Op::Eq || x->op == Op::Ne;
-    auto both = [&](u32 bits, bool sign) { return fitsBits(x->args[0], bits, sign) && fitsBits(x->args[1], bits, sign); };
-    if (x->imm == 32 && !(eq ? both(32, false) || both(32, true) : both(32, !uns)))
-      return false;
-    u32 bits = 8 * S;
-    return eq ? both(bits, false) || both(bits, true) : both(bits, !uns);
-  }
   bool laneOp(Inst* x) {
     u32 c = caps();
     switch (x->op) {
@@ -4980,10 +4975,6 @@ struct EarlyExit : VecBase {
 
   // --- transformation ---
 
-  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    return makeAt(b, b == P, op, ty, H->term()->loc, a, c);
-  }
-  Inst* k(Block* b, i64 v) { return makeConst(b, b == P, v, H->term()->loc); }
   // ski rental (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
   // caching", 1988): scalar steps until they cost what a vector attempt
   // does (made's blocks but skip0..skip1), its words from lanes at the unit's xfer
@@ -5017,7 +5008,6 @@ struct EarlyExit : VecBase {
     f->cfgEpoch++;
     return b;
   }
-  void condbr(Block* a, Inst* c, Block* t, Block* e) { emitCondBr(a, c, t, e, H->term()->loc); }
   // an invariant in P: constants, slots and globals of the loop are copied
   Inst* inv(Inst* x) {
     if (!inLoop(x))
@@ -5028,7 +5018,7 @@ struct EarlyExit : VecBase {
     y->imm = x->imm;
     return inP[x->id] = y;
   }
-  Inst* vec(Inst* x) {
+  Inst* vec(Inst* x) override {
     if (laneValue(x))
       return vmap[x->id];
     if (!splats[x->id])
@@ -5036,13 +5026,12 @@ struct EarlyExit : VecBase {
     return splats[x->id];
   }
   Inst* elem(Block* b, const Mem& m, Inst* idx) {
-    Inst* s = S == 1 ? idx : make(b, Op::Shl, IT_W, idx, k(b, S == 2 ? 1 : S == 4 ? 2
-                                                                                  : 3));
-    Inst* a = make(b, Op::Add, IT_W, inv(m.base), s);
+    Inst* a = make(b, Op::Add, IT_W, inv(m.base), scaled(b, idx, S));
     return m.disp ? make(b, Op::Add, IT_W, a, k(b, m.disp)) : a;
   }
 
   void transform() {
+    loc = H->term()->loc;
     // first-faulting units check one lane, the vector holds the lanes all loads read
     u32 lanes = ff ? 1 : U.bytes / S;
     // a preheader for the splats as the Vectorizer's
@@ -5052,7 +5041,8 @@ struct EarlyExit : VecBase {
         ks.push(k);
     P = H->preds[ks[0]];
     if (ks.n > 1 || (P->succs.n != 1 && otherLoop(f, P, H)))
-      P = splitEdges(M, f, H, ks, nullptr, H->term()->loc);
+      P = splitEdges(M, f, H, ks, nullptr, loc);
+    preB = P;
     vmap.resize(f->nextId);
     splats.resize(f->nextId);
     inP.resize(f->nextId);
@@ -5153,12 +5143,9 @@ struct EarlyExit : VecBase {
       if (VC) {
         if (!aligned) {
           Inst* m = misalign(VC, vn);
-          vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, S == 2 ? 1 : S == 4 ? 2
-                                                                                                              : 3)));
+          vn = make(VC, Op::Sub, IT_W, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, lg(S))));
         }
-        Inst* j = make(VC, Op::Br, IT_VOID);
-        j->tgt[0] = back;
-        edge(VC, back);
+        br(VC, back);
       }
       addArg(x, vn);
       // a lane that stops: the scalar step at its index leaves the loop, as
@@ -5175,17 +5162,13 @@ struct EarlyExit : VecBase {
           if (nxt)
             condbr(curX, make(curX, Op::VAll, IT_W, m), nxt, hit);
           Inst* at = make(hit, Op::Add, IT_W, base, make(hit, Op::VFirst, IT_W, m));
-          Inst* j = make(hit, Op::Br, IT_VOID);
-          j->tgt[0] = H;
-          edge(hit, H);
+          br(hit, H);
           addArg(iv, at);
           curX = nxt;
         }
       } else {
         Inst* at = make(VX, Op::Add, IT_W, vi, make(VX, Op::VFirst, IT_W, ff || U.partial ? body(VX, vi, got) : all));
-        Inst* j = make(VX, Op::Br, IT_VOID);
-        j->tgt[0] = H;
-        edge(VX, H);
+        br(VX, H);
         addArg(iv, at);
       }
     };
@@ -5290,9 +5273,7 @@ struct EarlyExit : VecBase {
       bool on = in[t->tgt[0]->id];
       condbr(d, mapped(t->args[0]), on ? copy[c + 1] : X, on ? X : copy[c + 1]);
     }
-    Inst* x = make(X, Op::Br, IT_VOID);
-    x->tgt[0] = H;
-    edge(X, H);
+    br(X, H);
     addArg(iv, j);
   }
 
@@ -5346,69 +5327,8 @@ struct EarlyExit : VecBase {
               vmap[x->id] = vec(x->args[0]);
               continue;
             }
-            if (x->op == Op::Eq || x->op == Op::Ne) {
-              Inst* e = make(VB, Op::Eq, lane, vec(x->args[0]), vec(x->args[1]));
-              vmap[x->id] = x->op == Op::Ne ? make(VB, Op::Not, lane, e) : e;
-              continue;
-            }
-            if (x->op == Op::LtS || x->op == Op::LeS || x->op == Op::LtU || x->op == Op::LeU) {
-              Inst *a = x->args[0], *c = x->args[1];
-              u32 bits = 8 * S;
-              u64 half = 1ull << (bits - 1);
-              i64 smin = bits == 64 ? INT64_MIN : -(i64)half, smax = (i64)(half - 1);
-              u64 umax = bits == 64 ? ~0ull : (1ull << bits) - 1;
-              auto splatAdj = [&](i64 v) {
-                if (!splats[x->id])
-                  splats[x->id] = make(P, Op::VSplat, lane, k(P, v));
-                return splats[x->id];
-              };
-              if (x->op == Op::LeS && a->op == Op::Const && a->imm > smin) {
-                vmap[x->id] = make(VB, Op::LtS, lane, splatAdj(a->imm - 1), vec(c));
-              } else if (x->op == Op::LeS && c->op == Op::Const && c->imm < smax) {
-                vmap[x->id] = make(VB, Op::LtS, lane, vec(a), splatAdj(c->imm + 1));
-              } else if (x->op == Op::LtU || x->op == Op::LeU) {
-                bool le = x->op == Op::LeU;
-                if (caps() & VC_LTU) {
-                  if (le && a->op == Op::Const && (u64)a->imm > 0)
-                    vmap[x->id] = make(VB, Op::LtU, lane, splatAdj((i64)((u64)a->imm - 1)), vec(c));
-                  else if (le && c->op == Op::Const && (u64)c->imm < umax)
-                    vmap[x->id] = make(VB, Op::LtU, lane, vec(a), splatAdj((i64)((u64)c->imm + 1)));
-                  else {
-                    Inst *p = vec(a), *q = vec(c);
-                    Inst* m = le ? make(VB, Op::LtU, lane, q, p) : make(VB, Op::LtU, lane, p, q);
-                    vmap[x->id] = le ? make(VB, Op::Not, lane, m) : m;
-                  }
-                } else if (c->op == Op::Const && (u64)c->imm == (le ? half - 1 : half)) {
-                  vmap[x->id] = make(VB, Op::LtS, lane, splatAdj(-1), vec(a));
-                } else if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1)) {
-                  vmap[x->id] = make(VB, Op::LtS, lane, vec(c), splatAdj(0));
-                } else {
-                  bool flip = !(fitsBits(a, bits - 1, false) && fitsBits(c, bits - 1, false));
-                  auto xored = [&](Inst* v) {
-                    if (!flip)
-                      return v;
-                    if (!signSplat)
-                      signSplat = make(P, Op::VSplat, lane, k(P, (i64)half));
-                    return make(VB, Op::Xor, lane, v, signSplat);
-                  };
-                  auto adjC = [&](u64 v) { return splatAdj((i64)(flip ? (v ^ half) : v)); };
-                  if (le && a->op == Op::Const && (u64)a->imm > 0) {
-                    vmap[x->id] = make(VB, Op::LtS, lane, adjC((u64)a->imm - 1), xored(vec(c)));
-                  } else if (le && c->op == Op::Const && (u64)c->imm < umax) {
-                    vmap[x->id] = make(VB, Op::LtS, lane, xored(vec(a)), adjC((u64)c->imm + 1));
-                  } else {
-                    Inst* p = a->op == Op::Const ? adjC((u64)a->imm) : xored(vec(a));
-                    Inst* q = c->op == Op::Const ? adjC((u64)c->imm) : xored(vec(c));
-                    Inst* m = le ? make(VB, Op::LtS, lane, q, p) : make(VB, Op::LtS, lane, p, q);
-                    vmap[x->id] = le ? make(VB, Op::Not, lane, m) : m;
-                  }
-                }
-              } else {
-                Inst *p = vec(a), *q = vec(c);
-                bool le = x->op == Op::LeS;
-                Inst* m = le ? make(VB, Op::LtS, lane, q, p) : make(VB, Op::LtS, lane, p, q);
-                vmap[x->id] = le ? make(VB, Op::Not, lane, m) : m;
-              }
+            if (isCmp(x->op)) {
+              vmap[x->id] = emitIntCmpMask(VB, P, x, false);
               continue;
             }
             vmap[x->id] = make(VB, x->op, lane, vec(x->args[0]), x->args.n > 1 ? vec(x->args[1]) : nullptr);
@@ -5418,8 +5338,7 @@ struct EarlyExit : VecBase {
             if (role[c->id] == 4)
               continue;
             Inst* vm = vmap[c->id];
-            Inst* m = onTrue ? vm : vm->op == Op::Not && vm->bb == VB ? vm->args[0]
-                                                                      : make(VB, Op::Not, lane, vm);
+            Inst* m = onTrue ? vm : notMask(VB, vm);
             all = all ? make(VB, Op::And, lane, all, m) : m;
           }
         }
@@ -5928,7 +5847,7 @@ struct SLP {
     return 0;
   }
 
-  Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
+  [[gnu::noinline]] Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
     Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;

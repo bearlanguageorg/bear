@@ -55,7 +55,7 @@ struct Expander {
                             (W < 64 && n == "__muldi3"));
   }
 
-  Inst* raw(Op op, Inst* a, Inst* b) {
+  [[gnu::noinline]] Inst* raw(Op op, Inst* a, Inst* b) {
     Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = IT_W;
@@ -69,13 +69,13 @@ struct Expander {
     out.push(i);
     return i;
   }
-  Inst* k(i64 v) {
+  [[gnu::noinline]] Inst* k(i64 v) {
     Inst* c = raw(Op::Const, nullptr, nullptr);
     c->imm = canonW(v, W);
     return c;
   }
   // word operation, folded when its operands allow
-  Inst* w(Op op, Inst* a, Inst* b = nullptr) {
+  [[gnu::noinline]] Inst* w(Op op, Inst* a, Inst* b = nullptr) {
     if (b) {
       Simplified s;
       if (simplifyBinary(op, a, b, W, s))
@@ -87,7 +87,7 @@ struct Expander {
     }
     return raw(op, a, b);
   }
-  Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
+  [[gnu::noinline]] Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
   static u64 mask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 
   u32 helper(const char* name) {
