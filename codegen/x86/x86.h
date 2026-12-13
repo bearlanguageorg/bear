@@ -293,6 +293,7 @@ enum Op : u16 {
   VCVTPS2PH,
   VPINSRW,
   VPEXTRW,
+  PEXTRW,  // general d from 16-bit lane imm of s
   PCMPGTB,
   PCMPGTW,
   PCMPGTQ,    // like PCMPGTD (PCMPGTQ: AVX2)
@@ -310,6 +311,7 @@ enum Op : u16 {
   PABSW,
   PABSD,
   PABSQ,
+  CVTTPS2DQ,
   SQRTPS,
   SQRTPD,
   PMINSB,

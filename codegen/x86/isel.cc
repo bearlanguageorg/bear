@@ -75,6 +75,7 @@ static const VecForm vecForms[] = {
     {::Op::ShrA, VL_32 | VL_64, VS_SHIFT, PSRAD},
     {::Op::RotL, VL_32 | VL_64, VS_ROTL, VPROLI},
     {::Op::RotR, VL_32 | VL_64, VS_ROTL, VPROLI},
+    {::Op::FToI, VL_32, VS_UN, CVTTPS2DQ},
     {::Op::FAdd, VL_F32, VS_BIN, ADDPS},
     {::Op::FAdd, VL_F64, VS_BIN, ADDPD},
     {::Op::FSub, VL_F32, VS_BIN, SUBPS},
@@ -88,7 +89,7 @@ static const VecForm vecForms[] = {
     {::Op::FMax, VL_F32, VS_BIN, MAXPS},
     {::Op::FMax, VL_F64, VS_BIN, MAXPD},
 };
-const u32 N3DNOW = 13, NSSEF = 12, NVEC = countof(vecForms);
+const u32 N3DNOW = 13, NSSEF = 13, NVEC = countof(vecForms);
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out) : ISel(m, fn, out) {
@@ -3004,6 +3005,7 @@ struct Sel : ISel {
       }
       break;
     }
+    case ::Op::VExtract: put(vm(mRRi(PEXTRW, v(i), reg(a), i->imm))); break;
     case ::Op::VReverse: {
       // Reverse subword lanes inside each dword first.
       u32 src = reg(a);
@@ -3641,7 +3643,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if (muxFold.n && muxFold[i->id])
       return;
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed) {
       vinst(i);
       return;

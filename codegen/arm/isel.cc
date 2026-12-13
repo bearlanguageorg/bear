@@ -66,6 +66,7 @@ static const VecForm neonForms[] = {
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, VFNEG},
     {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, VFABS},
     {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, VFSQRT},
+    {::Op::FToI, VL_32, VS_UN, VFCVTZS},
     {::Op::Shl, VL_INT, VS_SHIFT, VSHL},
     {::Op::ShrL, VL_INT, VS_SHIFT, VUSHR},
     {::Op::ShrA, VL_INT, VS_SHIFT, VSSHR},
@@ -2173,6 +2174,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VPack: put(vm(VZIP1, v(i), reg(a), reg(b), sz)); break;
+    case ::Op::VExtract: put(mI(VUMOV, v(i), reg(a), (2 * i->imm + 1) * i->size)); break;
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);
@@ -2445,7 +2447,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (isVecTy(i->ty) || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
+    if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VLen || i->op == ::Op::VStore || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VLoaded || i->op == ::Op::VLanes || i->op == ::Op::VRed) {
       vinst(i);
       return;

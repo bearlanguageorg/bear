@@ -172,6 +172,7 @@ enum class Op : u8 {
   // signed; aux 1: coeff unsigned, v signed (biased by 0x80)
   VDotB,
   VReverse,  // reverse all lanes of a full fixed-width vector
+  VExtract,  // element imm of the vector viewed as size-byte lanes, zero extended
   // VPack(a, b) (units with slp): lane 0 = a, lane 1 = b (2-wide SLP);
   // VSwap(v): swaps lanes 0 and 1 of v
   VPack,
@@ -589,6 +590,9 @@ enum VecCap : u32 {
   VC_DOTB = 1u << 27,    // VDotB: packed byte dot-product into i16 lanes
   VC_FSQRT = 1u << 28,   // exact IEEE-754 FSqrt of float lanes
   VC_OREDF = 1u << 29,   // ordered IEEE-754 float sum reduction (VRed aux 2 with scalar acc)
+
+  VC_FTOI = 1u << 30,     // signed truncation to integer lanes of the same width
+  VC_EXTRACT = 1u << 31,  // VExtract to a word
 };
 const u32 VC_INT = VC_ADD | VC_LOGIC | VC_SHL | VC_SHRL | VC_SHRA;
 const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;

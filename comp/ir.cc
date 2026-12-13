@@ -104,6 +104,7 @@ static const char* opNames[] = {
     "vnarrow",
     "vdotb",
     "vreverse",
+    "vextract",
     "vpack",
     "vswap",
     "prefetch",
@@ -842,6 +843,7 @@ void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
           if (i->imm)
             fprintf(out, i->aux == 4 ? ".blocks%lld.%u" : ".seg%lld", (long long)i->imm, i->size);
           break;
+        case Op::VExtract: fprintf(out, "%u.%lld", i->size * 8, (long long)i->imm); break;
         case Op::VUnpack:
         case Op::VField: fprintf(out, "%lld.%c", (long long)i->imm, i->sign ? 's' : 'u'); break;
         case Op::VNarrow:

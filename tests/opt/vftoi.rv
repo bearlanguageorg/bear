@@ -1,0 +1,93 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: x86-64
+// ir: :v32 = ftoi.s
+// ir: :v32 = shra
+// ir: :v32 = add
+// ir: vextract16.
+// asm: cvttps2dq
+// asm: pextrw
+
+inline fn f32 bias(f32 x) {
+    x = if (x < -32767.5) -32767.5 else x;
+    x = if (x > 32766.5) 32766.5 else x;
+    x + 0.5
+}
+
+inline fn i32 adjust(f32 x) {
+    i32 v = x as i32;
+    if (v < 0)
+        v -= 1;
+    v
+}
+
+fn convert(*i16 dst, *f32 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = adjust(bias(src[i])) as i16;
+}
+
+// The bias takes the upper bound past the packed signed conversion range.
+fn wide(*i32 dst, *f32 src, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 x = if (src[i] < 0.0) 0.0 else src[i];
+        x = if (x > 2147483520.0) 2147483520.0 else x;
+        dst[i] = (x + 384.0) as isize as i32;
+    }
+}
+
+// The destination order differs from the vector order and stores can alias.
+const isize LANES = 4;
+
+fn scatter(*i16 dst, *f32 src, isize stride) {
+    [LANES]f32 tmp;
+    for (isize i = 0; i < countof(tmp); i += 1)
+        tmp[i] = bias(src[i]);
+    dst[0] = adjust(tmp[1]) as i16;
+    dst[stride] = adjust(tmp[0]) as i16;
+    dst[2 * stride] = adjust(tmp[3]) as i16;
+    dst[3 * stride] = adjust(tmp[2]) as i16;
+}
+
+fn isize main() {
+    const [16]f32 input = [-40000.0, -32767.5, -32766.75, -2.5, -1.75, -1.5, -1.25, -0.5, -0.25,
+        0.0, 0.5, 1.25, 1.5, 32766.25, 32766.5, 40000.0];
+    const [countof(input)]i16 expected = [-32768, -32768, -32767, -3, -2, -2, 0, 0, 0, 0, 1, 1, 2,
+        32766, 32767, 32767];
+    const isize N = 5 * countof(input);
+    [N]f32 src;
+    [N + 1]i16 dst;
+    for (isize i = 0; i < N; i += 1)
+        src[i] = input[i % countof(input)];
+    fn (*i16, *f32, isize) linear = convert, permute = scatter;
+    for (isize n = 0; n <= N; n += 1) {
+        dst[n] = 42;
+        linear(&dst[0], &src[0], n);
+        if (dst[n] != 42)
+            return 1;
+        for (isize i = 0; i < n; i += 1)
+            if (dst[i] != expected[i % countof(expected)])
+                return 2;
+    }
+    for (isize i = 0; i <= countof(input) - LANES; i += 1) {
+        permute(&dst[0], &src[i], 2);
+        for (isize j = 0; j < LANES; j += 1)
+            if (dst[2 * j] != expected[i + (j ^ 1)])
+                return 3;
+        permute(&dst[0], &src[i], 0);
+        if (dst[0] != expected[i + 2])
+            return 4;
+    }
+    if sizeof(isize) > sizeof(i32) {
+        [N]i32 words;
+        for (isize i = 0; i < countof(src); i += 1)
+            src[i] = 2147483648.0;
+        fn (*i32, *f32, isize) run = wide;
+        run(&words[0], &src[0], countof(src));
+        for (isize i = 0; i < countof(words); i += 1)
+            if (words[i] != -2147483392)
+                return 5;
+    }
+    0
+}

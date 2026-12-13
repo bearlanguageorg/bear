@@ -153,6 +153,7 @@ enum Op : u16 {
   VFNEG,  // d, n
   VFABS,
   VFSQRT,
+  VFCVTZS,
   VSHL,
   VUSHR,
   VSSHR,  // d, n; imm = count, aux = lane bits

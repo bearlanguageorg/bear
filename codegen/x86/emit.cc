@@ -200,6 +200,7 @@ static const char* names[] = {
     "vcvtps2ph",
     "vpinsrw",
     "vpextrw",
+    "pextrw",
     "pcmpgtb",
     "pcmpgtw",
     "pcmpgtq",
@@ -216,6 +217,7 @@ static const char* names[] = {
     "pabsw",
     "pabsd",
     "pabsq",
+    "cvttps2dq",
     "sqrtps",
     "sqrtpd",
     "pminsb",
@@ -411,6 +413,8 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   for (u32 k = 0; k < 3; k++)
     vec.caps[k] |= VC_LT | VC_NARROW;
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
+  vec.caps[4] |= VC_FTOI;
+  vec.caps[1] |= VC_EXTRACT;
   abiExt = ABI_EXT_NONE;
   elfAbs32 = 10;    // R_X86_64_32
   elfAbsWord = 1;   // R_X86_64_64
@@ -712,6 +716,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FMAX:
   case CVTSI2F:
   case CVTTF2SI:
+  case CVTTPS2DQ:
   case CVTF2F:
   case ROUNDS: s.cls = OC_FADD; break;
   case FMUL: s.cls = OC_FMUL; break;
@@ -776,6 +781,7 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
   case FZERO:
   case MOVQ_FX:
   case MOVQ_XF:
+  case PEXTRW:
   case P_FMV:
   case PADDB:
   case PADDW:
@@ -1327,7 +1333,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[2] = vec.caps[3] =
         VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
     vec.caps[2] |= VC_NARROW;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
@@ -1336,12 +1342,13 @@ bool X86::enableExt64(std::string_view name) {
     features |= FT_FMA | FT_FROUND | FT_CRC32C;
     ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL;
     vec.bytes = 32;
+    vec.caps[1] &= ~VC_EXTRACT;
     vec.regs = 16;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] |= VC_DOTB;
     vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
     return true;
   }
@@ -2957,6 +2964,7 @@ struct X64Emitter : Emitter {
     case PABSW:
     case PABSD:
     case PABSQ: vx(m, 0x66, 2, (u8)(0x1C + (m.op - PABSB)), r0, 0, r1, false); break;
+    case CVTTPS2DQ: vx(m, 0xF3, 1, 0x5B, r0, 0, r1, false); break;
     case SQRTPS: vx(m, 0, 1, 0x51, r0, 0, r1, false); break;
     case SQRTPD: vx(m, 0x66, 1, 0x51, r0, 0, r1, false); break;
     case PMINSB:
@@ -3040,6 +3048,10 @@ struct X64Emitter : Emitter {
       tail = 1;
       vx(m, 0x66, 1, 0xC4, r0, r1, r2, true, m.imm);
       b8(0);
+      break;
+    case PEXTRW:
+      vx(m, 0x66, 1, 0xC5, r0, 0, r1, false);
+      b8((u8)m.imm);
       break;
     case VPEXTRW:
       tail = 1;

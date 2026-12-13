@@ -28,6 +28,47 @@ namespace {
 
 constexpr u32 ELEM_SIZES = 4;  // element sizes of 1, 2, 4 and 8 bytes, by log2
 
+// A scalar cast truncates to a machine word before narrowing. On a wider
+// machine prove a clamp (and optional bias) fits the packed conversion.
+bool fitsI32(Inst* x) {
+  auto constant = [](Inst* c, float& v) {
+    if (c->op == Op::VSplat)
+      c = c->args[0];
+    if (c->op != Op::Const || c->ty != IT_F32)
+      return false;
+    v = (float)decodeFloat(IT_F32, c->imm);
+    return true;
+  };
+  auto bound = [&](float& v) {
+    for (u32 k = 0; k < 2; k++)
+      if (constant(x->args[k], v)) {
+        x = x->args[1 - k];
+        return true;
+      }
+    return false;
+  };
+  float bias = 0, lo, hi;
+  if (x->op == Op::FAdd && !bound(bias))
+    return false;
+  bool min = x->op == Op::FMin;
+  if ((!min && x->op != Op::FMax) || !bound(min ? hi : lo) ||
+      x->op != (min ? Op::FMax : Op::FMin) || !bound(min ? lo : hi))
+    return false;
+  return lo <= hi && lo + bias > -0x1p31f && hi + bias < 0x1p31f;
+}
+
+// (s < 0 ? s - 1 : s) is s + (s >> 31) in signed 32-bit lanes.
+bool decrementNegative(Inst* x) {
+  if (x->op != Op::Select)
+    return false;
+  Inst *c = x->args[0], *t = x->args[1], *s = x->args[2];
+  if (c->op != Op::LtS || c->args[1]->op != Op::Const || c->args[1]->imm || s->op != Op::FToI ||
+      t->op != Op::Add || t->args[0] != s || t->args[1]->op != Op::Const || t->args[1]->imm != -1)
+    return false;
+  Inst* a = c->args[0];
+  return (a == s && c->imm == 32) || (a->op == Op::SExt && a->imm == 32 && a->args[0] == s);
+}
+
 // whether p is in a loop without h (one before h's loop, not one around it):
 // code placed in p for h's loop would run in that loop. Natural loops of
 // the back edges t -> d (d dominates t): d and what reaches t avoiding d
@@ -822,6 +863,13 @@ struct Vectorizer : VecBase {
     case Op::Ne:
       return !fl && !mixed && cmpFits(x) && (c & VC_CMP) && (c & VC_LOGIC) && (c & VC_ADD);
     case Op::LtS:
+      if (mixed && bits == 32 && (fc & VC_FTOI) && (c & VC_SHRA)) {
+        for (Inst* u : x->users)
+          if (!dbg(u) && (!decrementNegative(u) || !laneValue(u->args[2])))
+            return false;
+        return true;
+      }
+      [[fallthrough]];
     case Op::LeS:
     case Op::LtU:
     case Op::LeU:
@@ -838,7 +886,8 @@ struct Vectorizer : VecBase {
              (x->args[0]->ty == laneTy(lane) || (x->args[0]->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF))) &&
              (c & VC_LOGIC) && (c & (x->op == Op::FEq || x->op == Op::FNe ? VC_CMP : VC_LT)) && branchesOnly(x);
     // selects by their condition's mask, phis of joins by their edges'
-    case Op::Select: return !fl && !mixed && x->ty == IT_W && cond(x->args[0]);
+    case Op::Select: return !fl && x->ty == IT_W && cond(x->args[0]) &&
+                            (!mixed || (bits == 32 && (fc & VC_FTOI) && (c & VC_ADD) && decrementNegative(x)));
     case Op::Phi: return !mixed && (f16Max ? x->ty == IT_F16 : fl ? ft || (x->ty == IT_F16 && lane == IT_VF32 && (c & VC_HALF))
                                                                   : x->ty == IT_W) &&
                          (c & VC_LOGIC);
@@ -852,8 +901,7 @@ struct Vectorizer : VecBase {
     case Op::FSqrt: return ft && ((c & VC_FSQRT) || (M.fast && (c & VC_FAPPROX)));
     case Op::FMin: return ft && (c & VC_FMIN);
     case Op::FMax: return f16Max ? (x->ty == IT_F16 && (c & VC_SMIN)) : (ft && (c & VC_FMIN));
-    // integer lanes of the float lanes' width: signed (VC_CVT), IToF of
-    // values the unit rounds correctly, FToI of words of the lanes' width
+    // Signed conversions between lanes of equal width.
     case Op::IToF: {
       Inst* a = x->args[0];
       u32 w = U.cvtBits ? U.cvtBits : bits;
@@ -861,7 +909,8 @@ struct Vectorizer : VecBase {
              ((x->sign && w == bits && M.wordBits == bits) || fits(range(a), w, true));
     }
     case Op::FToI:
-      return mixed && x->ty == IT_W && x->sign && !x->imm && M.wordBits == bits && x->args[0]->ty == laneTy(lane) && (fc & VC_CVT);
+      return mixed && x->ty == IT_W && x->sign && !x->imm && x->args[0]->ty == laneTy(lane) &&
+             (M.wordBits == bits ? (fc & (VC_CVT | VC_FTOI)) : (fc & VC_FTOI) && fitsI32(x->args[0]));
     // f16 to and from f32 lanes: the accesses convert
     case Op::FConv:
       return lane == IT_VF32 && (c & VC_HALF) &&
@@ -977,18 +1026,18 @@ struct Vectorizer : VecBase {
         return false;
       if (mem[j].sz != S && !isVecFloat(lane) && !(caps() & VC_WIDEN) && (grp[j] == ~0u || groups[grp[j]].seg))
         return false;
-      if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
-        return false;
-    }
-    // mixed: integer accesses of the lanes' width, no masks, counter lanes,
-    // structures or streams
-    if (mixed) {
-      if (!(caps() & VC_CVT) || masked || ivLane || groups.n || U.realign || U.unpack)
-        return false;
-      for (const Mem& m : mem)
-        if (!isFloatTy(m.op->op == Op::Store ? m.op->args[1]->ty : m.op->ty) && (m.sz != S || m.st != 1))
+      if (mixed) {
+        const Mem& m = mem[j];
+        bool narrow = m.op->op == Op::Store && m.op->args[1]->ty == IT_W && m.sz < S &&
+                      (caps() & VC_FTOI) && (U.caps[laneType(S) - IT_V8] & VC_WIDEN);
+        if (m.st != 1 || (m.sz != S && !narrow))
           return false;
+      } else if (mem[j].sz != S && isVecFloat(lane) && !(caps() & VC_HALF))
+        return false;
     }
+    // Mixed loops use full-width loads and may truncate integer stores.
+    if (mixed && (!(caps() & (VC_CVT | VC_FTOI)) || masked || ivLane || groups.n || U.realign))
+      return false;
     // lane masks: the logic of the lanes
     if (masked && !(caps() & VC_LOGIC))
       return false;
@@ -2127,8 +2176,10 @@ struct Vectorizer : VecBase {
     if (x->op == Op::Load || x->op == Op::Store) {
       c += find(x)->rev;
       u32 sz = x->size;
-      for (u32 w = sz; w && w < S && !isVecFloat(lane); w *= 2)
+      for (u32 w = sz; w && w < S && (!isVecFloat(lane) || mixed); w *= 2)
         c += U.widenCost;
+    } else if (x->op == Op::FToI && M.wordBits > 8 * S) {
+      c += U.cmpCost + 1;
     } else if (anyCmp(x->op)) {
       c = U.cmpCost;
     } else if (x->op == Op::Select || (x->op == Op::Phi && x->bb != H)) {
@@ -2875,6 +2926,9 @@ struct Vectorizer : VecBase {
       return sh ? make(b, Op::Shl, t, vec(y), k(b, sh)) : vec(y);
     }
     Inst* a = vec(x->args[0]);
+    // A NaN converted to a signed 64-bit word has zero low bits on these units.
+    if (x->op == Op::FToI && M.wordBits > 8 * S)
+      a = make(b, Op::And, lane, make(b, Op::FEq, lane, a, a), a);
     if (x->op == Op::UAddSat && x->imm < 8 * S) {
       Inst* s = make(b, Op::Add, t, a, vec(x->args[1]));
       Inst*& m = splats[x->id];
@@ -2966,6 +3020,8 @@ struct Vectorizer : VecBase {
   // with the sign bits flipped unless both fit below them
   Inst* cmpMask(Block* b, Inst* x) {
     Inst *a = x->args[0], *c = x->args[1];
+    if (mixed)
+      return make(b, Op::ShrA, vty(x), vec(a), k(b, 8 * S - 1));
     // floats: a != b (true unordered) as not a == b (ordered)
     if (isFCmp(x->op)) {
       Inst *p = vec(a), *q = vec(c);
@@ -3073,7 +3129,10 @@ struct Vectorizer : VecBase {
     }
     return make(b, Op::Xor, lane, ev, make(b, Op::And, lane, make(b, Op::Xor, lane, tv, ev), m));
   }
-  Inst* select(Block* b, Inst* x) { return blend(b, condMask(b, x->args[0]), x->args[1], x->args[2]); }
+  Inst* select(Block* b, Inst* x) {
+    Inst* m = condMask(b, x->args[0]);
+    return mixed ? make(b, Op::Add, vty(x), vec(x->args[2]), m) : blend(b, m, x->args[1], x->args[2]);
+  }
 
   // the mask of the edges from p to s in the body being emitted
   Inst* edgeMask(Block* p, Block* s) {
@@ -5478,7 +5537,8 @@ bool vectorize(IRModule& m, IRFunc* f) {
 
 namespace {
 
-// Bottom-up 2-wide f64 SLP vectorizer (Larsen & Amarasinghe, PLDI 2000):
+// SLP (Larsen & Amarasinghe, PLDI 2000) extends f32 vectors to their
+// integer consumers. The bottom-up 2-wide f64 vectorizer below
 // seeds from adjacent f64 store pairs in a basic block, builds isomorphic
 // 2-lane trees (handling splats, adjacent/swapped loads, and opposite-sign
 // FAdd/FSub pairs over FMul), and emits VLoad/VStore/VSplat/VPack/VSwap
@@ -5963,6 +6023,151 @@ struct SLP {
     return res;
   }
 
+  static Inst* singleUse(Inst* x) {
+    Inst* use = nullptr;
+    for (Inst* u : x->users)
+      if (u->op != Op::DbgValue) {
+        if (use)
+          return nullptr;
+        use = u;
+      }
+    return use;
+  }
+
+  // Extend a vector producer across a private temporary to its scalar
+  // consumers. The destination stores may be in any order, even overlapping.
+  bool convertSlot(Inst* st) {
+    Inst *slot = st->args[0], *v = st->args[1], *vl = st->args.back();
+    if (st->imm || st->vol || st->size != 4 || !isC(vl) || vl->imm != M.vec.bytes / 4 ||
+        f->slots[slot->imm].size != M.vec.bytes || !fitsI32(v))
+      return false;
+    Vec<Inst*> loads, results;
+    loads.resize((u32)vl->imm);
+    loads.fill(nullptr);
+    auto load = [&](Inst* l, u32 k) {
+      if (l->op != Op::Load || l->ty != IT_F32 || l->vol || l->size != 4 || l->bb != B ||
+          pos[l->id] <= pos[st->id] || loads[k])
+        return false;
+      loads[k] = l;
+      return true;
+    };
+    for (Inst* u : slot->users) {
+      if (u == st || u->op == Op::DbgValue)
+        continue;
+      if (u->op == Op::Add && u->args[0] == slot && isC(u->args[1])) {
+        u64 off = (u64)u->args[1]->imm;
+        if (off >= M.vec.bytes || off % 4)
+          return false;
+        for (Inst* l : u->users)
+          if (l->op != Op::DbgValue && !load(l, (u32)off / 4))
+            return false;
+      } else if (!load(u, 0))
+        return false;
+    }
+
+    bool adjust = false, extract = M.vec.caps[IT_V16 - IT_V8] & VC_EXTRACT;
+    for (Inst* l : loads) {
+      Inst* c = l ? singleUse(l) : nullptr;
+      if (!c || c->op != Op::FToI || !c->sign || c->imm || c->ty != IT_W || c->bb != B)
+        return false;
+      Inst* r = c;
+      for (Inst* u : c->users)
+        if (decrementNegative(u) && u->args[2] == c)
+          r = u;
+      if (r != c) {
+        if (r->args[0]->args[0] != c || singleUse(r->args[0]) != r || singleUse(r->args[1]) != r)
+          return false;
+        for (Inst* u : c->users)
+          if (u->op != Op::DbgValue && u != r && u != r->args[0] && u != r->args[1])
+            return false;
+      }
+      if (results.n && adjust != (r != c))
+        return false;
+      adjust = r != c;
+      Inst* dst = singleUse(r);
+      if (!dst || dst->bb != B || dst->op != Op::Store || dst->size > 4 || dst->args[0] == r)
+        return false;
+      extract &= dst->size <= 2;
+      results.push(r);
+    }
+
+    // Do not move conversions across calls or inline assembly.
+    u32 end = 0;
+    for (Inst* r : results)
+      if (pos[r->id] > end)
+        end = pos[r->id];
+    for (u32 j = pos[st->id] + 1; j < end; j++) {
+      Op op = B->insts[j]->op;
+      if (isCall(op) || op == Op::Syscall || op == Op::Asm)
+        return false;
+    }
+    Loc loc = results[0]->loc;
+    auto emit = [&](Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
+      Inst* i = newInst(op, ty, loc, a, b);
+      insertBefore(st, i);
+      return i;
+    };
+    if (M.wordBits > 32)
+      v = emit(Op::And, IT_VF32, emit(Op::FEq, IT_VF32, v, v), v);
+    v = emit(Op::FToI, IT_V32, v);
+    v->sign = true;
+    if (adjust) {
+      Inst* n = emit(Op::Const, IT_W);
+      n->imm = 31;
+      v = emit(Op::Add, IT_V32, v, emit(Op::ShrA, IT_V32, v, n));
+    }
+    if (extract) {
+      for (u32 k = 0; k < results.n; k++) {
+        Inst* e = newInst(Op::VExtract, IT_W, results[k]->loc, v);
+        e->size = 2;
+        e->imm = 2 * k + M.bigEndian;
+        insertBefore(loads[k], e);
+        Inst* dst = singleUse(results[k]);
+        removeUser(results[k], dst);
+        dst->args[1] = e;
+        e->users.push(dst);
+      }
+      killInst(st);
+      return true;
+    }
+    removeUser(st->args[1], st);
+    st->args[1] = v;
+    v->users.push(st);
+    st->tc = TC_ANY;
+    for (u32 k = 0; k < loads.n; k++) {
+      Inst* l = newInst(Op::Load, IT_W, results[k]->loc, loads[k]->args[0]);
+      l->size = 4;
+      l->sign = true;
+      insertBefore(loads[k], l);
+      replaceAllUses(results[k], l);
+    }
+    return true;
+  }
+
+  bool convertSlots() {
+    if (!f->slots.n || !(M.vec.caps[IT_VF32 - IT_V8] & VC_FTOI))
+      return false;
+    Vec<u32> refs;
+    refs.resize(f->slots.n);
+    refs.fill(0);
+    Vec<Inst*> stores;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->op == Op::Slot)
+          refs[i->imm]++;
+        if (i->op == Op::VStore && i->args[0]->op == Op::Slot && i->args[1]->ty == IT_VF32)
+          stores.push(i);
+      }
+    bool any = false;
+    for (Inst* st : stores)
+      if (refs[st->args[0]->imm] == 1) {
+        B = st->bb;
+        reindex();
+        any |= convertSlot(st);
+      }
+    return any;
+  }
+
   bool runBlock(Block* b) {
     Vec<Inst*> stores;
     for (Inst* a : b->insts)
@@ -6028,11 +6233,12 @@ struct SLP {
 }  // namespace
 
 bool slpVectorize(IRModule& m, IRFunc* f) {
-  if (!(m.features & FT_VEC) || !m.vec.slp ||
-      (m.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) != (VC_FADD | VC_FMUL))
+  if (!(m.features & FT_VEC))
     return false;
   SLP slp(m, f);
-  bool any = false;
+  bool any = slp.convertSlots();
+  if (!m.vec.slp || (m.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) != (VC_FADD | VC_FMUL))
+    return any;
   for (Block* b : f->blocks)
     any |= slp.runBlock(b);
   return any;

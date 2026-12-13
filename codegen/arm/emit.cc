@@ -128,6 +128,7 @@ static const char* names[] = {
     "fneg.v",
     "fabs.v",
     "fsqrt.v",
+    "fcvtzs.v",
     "shl.v",
     "ushr.v",
     "sshr.v",
@@ -333,6 +334,8 @@ ARM::ARM(bool macos, bool krnl) {
   for (u32 k = 0; k < 4; k++)
     vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
+  vec.caps[4] |= VC_FTOI;
+  vec.caps[1] |= VC_EXTRACT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64
@@ -740,6 +743,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
   case VFABS:
   case VFMLA:
   case VFMLAL:
+  case VFCVTZS:
   case VFCVTL:
   case VFCVTN:
   case ZFADD:
@@ -1511,6 +1515,7 @@ struct A64Emitter : Emitter {
     case VFNEG: b32((m.imm == 3 ? 0x6EF8F800 : 0x6EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFABS: b32((m.imm == 3 ? 0x4EF8F800 : 0x4EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFSQRT: b32((m.imm == 3 ? 0x6EF9F800 : 0x6EA1F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
+    case VFCVTZS: b32(0x4EA1B800u | E(m.r[1]) << 5 | E(m.r[0])); break;
     // immh:immb is lane bits + count left, 2 * lane bits - count right
     case VSHL: b32(0x4F005400 | (m.aux + (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VUSHR: b32(0x6F000400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
