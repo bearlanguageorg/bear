@@ -109,6 +109,7 @@ static const char* names[OP_COUNT] = {
     "vneg.s",
     "vabs.s",
     "vneg.f32",
+    "vabs.f32",
     "vmin.s",
     "vceq.i0",
     "vclt.s0",
@@ -547,7 +548,8 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   case NFMUL:
   case NFMLA:
   case NFMLS:
-  case NFNEG: s.cls = OC_VFP; break;
+  case NFNEG:
+  case NFABS: s.cls = OC_VFP; break;
   default: break;
   }
   if (m.pred)
@@ -1520,6 +1522,7 @@ struct A32Emitter : Emitter {
     case NNEG: nq(0xF3B10380 | (u32)m.imm << 18, d, Q0, a); break;
     case NABS: nq(0xF3B10300 | (u32)m.imm << 18, d, Q0, a); break;
     case NFNEG: nq(0xF3B90780, d, Q0, a); break;
+    case NFABS: nq(0xF3B90700, d, Q0, a); break;
     case NMIN: nq(0xF2000610 | (u32)m.imm << 20, d, a, b); break;
     case NCEQZ: nq(0xF3B10100 | (u32)m.imm << 18, d, Q0, a); break;
     case NCLTZ: nq(0xF3B10200 | (u32)m.imm << 18, d, Q0, a); break;

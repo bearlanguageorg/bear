@@ -41,6 +41,7 @@ static const VecForm neonForms[] = {
     {::Op::FSub, VL_F32, VS_BIN, NFSUB},
     {::Op::FMul, VL_F32, VS_BIN, NFMUL},
     {::Op::FNeg, VL_F32, VS_UN, NFNEG},
+    {::Op::FAbs, VL_F32, VS_UN, NFABS},
 };
 
 struct Shrn {
