@@ -232,8 +232,11 @@ settled: follow them, do not re-ask. README.md describes the current state.
 - New files carry `Copyright (C) 2026 René Rebe <rene@exactco.de>` and
   `SPDX-License-Identifier: GPL-2.0-only`; the project is GPL-2.
 - Tooling: bigger test harness tools in lightweight C++, not Python.
-- Environment: source `/etc/profile` for `PATH`. `/tmp` is noexec: keep
-  temporary files, scripts and test output in the project's `tmp/`, build
+- Environment: source `/etc/profile` for `PATH`. `/tmp` is `noexec` on
+  modern distros (both locally and on remote target hosts): keep
+  temporary files, scripts, executables and test output in the project's
+  `tmp/` locally and under `~/` (e.g. `mktemp -d ~/.rivr-XXXXXX`) on
+  remote hosts — never try to execute binaries from `/tmp`. Keep build
   trees in `objs/`. Clean up stale logs and artifacts.
 - Work in a temporary git worktree under `tmp/` (e.g.
   `git worktree add -d tmp/wt-<name> HEAD`) so multiple agents can edit,
