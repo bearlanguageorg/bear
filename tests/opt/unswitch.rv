@@ -9,7 +9,7 @@
 // A condition that changes inside the loop (alt) stays; a
 // loop that runs zero times takes no side effect of either copy; exit
 // values of both copies meet after the loop
-// ir-count: 10 p880
+// ir-count: 11 p880
 // ir-count: 1 les %0, %2
 // ir-count: 1 ne %3, %4
 i64 calls;

@@ -2906,7 +2906,7 @@ bool Opt::unswitchLoops() {
       if (!loopAt(H, L))
         continue;
       const Vec<Block*>& body = L.blocks;
-      Inst* c = nullptr;
+      Inst *c = nullptr, *cs = nullptr;
       i32 ops = 0;
       for (Block* b : body)
         for (Inst* i : b->insts) {
@@ -2916,7 +2916,12 @@ bool Opt::unswitchLoops() {
           if (!c && i->op == Op::CondBr && i->tgt[0] != i->tgt[1] && !isC(i->args[0]) &&
               liftable(L, i->args[0]))
             c = i->args[0];
+          else if (!cs && i->op == Op::Select && i->args[0]->ty == IT_W && !isC(i->args[0]) &&
+                   liftable(L, i->args[0]) && (!liftable(L, i->args[1]) || !liftable(L, i->args[2])))
+            cs = i->args[0];
         }
+      if (!c)
+        c = cs;
       if (!c || ops > (i32)limit || ops > budget)
         continue;
       budget -= ops;
@@ -2932,9 +2937,13 @@ bool Opt::unswitchLoops() {
       // the copies' tests of c decided
       for (u32 side = 0; side < 2; side++)
         for (Block* b : side ? cb : body)
-          for (Inst* i : b->insts)
-            if (!i->dead && i->op == Op::CondBr && i->args[0] == c)
+          for (u32 j = 0; j < b->insts.n; j++) {
+            Inst* i = b->insts[j];
+            if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select) && i->args[0] == c) {
               setArg(i, 0, constBefore(i, side ? 0 : 1, IT_W));
+              j++;
+            }
+          }
       any = again = changed = true;
       break;
     }

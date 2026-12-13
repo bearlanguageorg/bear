@@ -2976,13 +2976,14 @@ struct X64Emitter : Emitter {
       b8((u8)m.imm);
       break;
     case KCMPF: {
+      u32 kr = 2u + ((m.aux >> X_KREG) & 3u);
       MInst e = m;
       e.aux = X_EVEX | (m.aux & X_W);
-      vx(e, m.aux & X_W ? 0x66 : 0, 1, 0xC2, 2, r0, r1, false);
+      vx(e, m.aux & X_W ? 0x66 : 0, 1, 0xC2, kr, r0, r1, false);
       b8((u8)m.imm);
       break;
     }
-    // k2 is register 2 in the reg or r/m field
+    // k2..k5 (2 + (aux >> X_KREG & 3)) in the reg or r/m field
     case KCMPEQ:
     case KCMPGT:
     case KCMPLT:
@@ -2994,6 +2995,7 @@ struct X64Emitter : Emitter {
       MInst e = m;
       bool mem = m.aux & X_MEM;
       u32 lg = mem ? (m.aux >> X_LANE & 3) : (u32)m.imm;
+      u32 kr = 2u + ((m.aux >> X_KREG) & 3u);
       e.aux = X_EVEX;
       if (m.op == KCMPLT || m.op == KCMPULT || m.op == KCMPUGT) {
         if (lg & 1)
@@ -3001,18 +3003,18 @@ struct X64Emitter : Emitter {
         if (mem)
           tail = 1;
         u8 op = m.op == KCMPLT ? (lg <= 1 ? 0x3F : 0x1F) : (lg <= 1 ? 0x3E : 0x1E);
-        vx(e, 0x66, 3, op, 2, r0, r1, mem, m.imm);
+        vx(e, 0x66, 3, op, kr, r0, r1, mem, m.imm);
         b8(m.op == KCMPUGT ? 6 : 1);
       } else if (m.op == KCMPEQ || m.op == KCMPGT) {
         bool gt = m.op == KCMPGT;
         if (lg == 3)
           e.aux |= X_W;
-        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? (gt ? 0x37 : 0x29) : (u8)((gt ? 0x64 : 0x74) + lg), 2, r0, r1, mem,
+        vx(e, 0x66, lg == 3 ? 2 : 1, lg == 3 ? (gt ? 0x37 : 0x29) : (u8)((gt ? 0x64 : 0x74) + lg), kr, r0, r1, mem,
            m.imm);
       } else if (m.op == VPMOVM2) {
         if (lg & 1)
           e.aux |= X_W;
-        vx(e, 0xF3, 2, lg <= 1 ? 0x28 : 0x38, r0, 0, 2, false);
+        vx(e, 0xF3, 2, lg <= 1 ? 0x28 : 0x38, r0, 0, kr, false);
       } else if (m.op == VPMOVB2M) {
         vx(e, 0xF3, 2, 0x29, 2, 0, r0, false);
       } else {

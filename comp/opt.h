@@ -226,6 +226,7 @@ struct Opt {
   u32 signWidth(Inst* x);
   u32 signWidthTo(Inst* x, u32 depth);
   bool foldMaskedCmp(Inst* i);
+  bool foldRemZero(Inst* i);
   bool knownBits(Inst* i);
   bool foldUAddSat(Inst* i);
   bool foldAbsMinMax(Inst* i);

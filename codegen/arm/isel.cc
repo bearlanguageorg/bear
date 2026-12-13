@@ -926,7 +926,7 @@ struct Sel : ISel {
     if (s->ty != IT_W || (s->id < folded.n && folded[s->id]) || (s->id < insAt.n && insAt[s->id]))
       return nullptr;
     if (s->op == ::Op::Neg || s->op == ::Op::Not) {
-      if (fusedNotOf(s) || fusedSelOp(s))
+      if (fusedSelOp(s))
         return nullptr;
       Inst* m = s->args[0];
       bool rot = m->op == ::Op::RotL || m->op == ::Op::RotR;
@@ -981,6 +981,24 @@ struct Sel : ISel {
     }
     return nullptr;
   }
+  Inst* fusedCmpShift(Inst* c) {
+    if (!isCmp(c->op) || c->args[0]->ty != IT_W)
+      return nullptr;
+    if (Inst* t = tested(c); t && t->id < folded.n && folded[t->id] == F_AND)
+      return nullptr;
+    if ((isC(c->args[0]) && addImm(c->args[0]->imm)) || (isC(c->args[1]) && addImm(c->args[1]->imm)))
+      return nullptr;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* m = c->args[k];
+      if ((m->op != ::Op::Shl && m->op != ::Op::ShrL && m->op != ::Op::ShrA) || !isC(m->args[1]) ||
+          !(m->args[1]->imm & 63) || m->bb != c->bb || realUsers(m) != 1 || (m->id < folded.n && folded[m->id]))
+        continue;
+      if (c->imm && !(c->imm == 32 && m->op == ::Op::Shl && (u32)(m->args[1]->imm & 63) < 32))
+        continue;
+      return m;
+    }
+    return nullptr;
+  }
   bool fusedShl(Inst* m) {
     Inst* u = realUser(m);
     Inst *fhi, *flo;
@@ -997,7 +1015,7 @@ struct Sel : ISel {
     }
     return (m->op == ::Op::Shl || m->op == ::Op::ShrL || m->op == ::Op::ShrA ||
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
-           u && fusedShift(u) == m;
+           u && (fusedShift(u) == m || fusedCmpShift(u) == m);
   }
   bool fusedShrZExt(Inst* z) {
     if (z->op != ::Op::ZExt || z->imm != 32 || realUsers(z) != 1 || (z->id < folded.n && folded[z->id]))
@@ -1169,6 +1187,23 @@ struct Sel : ISel {
       m.nu = 1;
       m.r[0] = regN(a);
       m.imm = b->imm;
+      m.aux = w;
+      put(m);
+      return cc;
+    }
+    if (Inst* s = fusedCmpShift(c)) {
+      if (s == a) {
+        std::swap(a, b);
+        cc = swapped(cc);
+      }
+      u32 sh = s->op == ::Op::Shl ? 0u : s->op == ::Op::ShrL ? 1u
+                                                             : 2u;
+      MInst m;
+      m.op = CMP;
+      m.nu = 2;
+      m.r[0] = reg(a);
+      m.r[1] = reg(s->args[0]);
+      m.imm = (s->args[1]->imm & 63) | sh << 8;
       m.aux = w;
       put(m);
       return cc;
@@ -2523,10 +2558,26 @@ struct Sel : ISel {
         }
         if (Inst* n = fusedNot(i)) {
           Inst* o = n == b ? a : b;
+          u16 nop = op == AND ? BIC : op == ORR ? ORN
+                                                : EON;
+          if (Inst* s = fusedShift(n)) {
+            bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
+            u32 bits = rot ? (u32)s->imm : 64u;
+            u32 amt = (u32)s->args[1]->imm & (bits - 1);
+            u32 rn = reg(o), rm = reg(s->args[0]);
+            if (s->op == ::Op::RotL)
+              amt = (bits - amt) & (bits - 1);
+            u32 sh = rot ? 3u : s->op == ::Op::Shl ? 0u
+                            : s->op == ::Op::ShrL  ? 1u
+                                                   : 2u;
+            MInst x = mR(nop, v(i), rn, rm);
+            x.imm = amt | sh << 8;
+            x.aux = rot && bits == 32;
+            put(x);
+            break;
+          }
           u32 rn = reg(o), rm = reg(n->args[0]);
-          put(mR(op == AND ? BIC : op == ORR ? ORN
-                                             : EON,
-                 v(i), rn, rm));
+          put(mR(nop, v(i), rn, rm));
           break;
         }
         // x & ((1 << n) - 1) -> x & ~(-1 << n)

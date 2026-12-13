@@ -102,6 +102,7 @@ struct Sel : ISel {
   // a float type in SSE registers (i386: by the extensions in scal, none
   // where vectors hold the xmm registers; else the x87)
   u32 scal = 0;
+  u32 kreg = 0;
   bool sseF(u8 ty) { return !m32 || (scal & (ty == IT_F32 ? EXT_SSE | EXT_SSE2 : EXT_SSE2)); }
   u8 cls(Inst* i) override { return m32 && isFloatTy(i->ty) && !sseF(i->ty) ? (u8)RC_X87 : ISel::cls(i); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0 && !isX87(r); }
@@ -2399,8 +2400,8 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  // the compare of fused e into k2; its lanes' log2 bytes
-  u32 kcompare(Inst* e) {
+  // the compare of fused e into k2..k5 (2 + kr); its lanes' log2 bytes
+  u32 kcompare(Inst* e, u32 kr = 0) {
     u32 lb = laneBytes(e->ty), lg = lb == 1 ? 0 : lb == 2 ? 1
                                               : lb == 4   ? 2
                                                           : 3;
@@ -2415,7 +2416,7 @@ struct Sel : ISel {
       MInst k = mP(op);
       k.nu = 2;
       k.r[0] = reg(ld == a ? b : a);
-      k.aux = X_MEM | (lg << X_LANE);
+      k.aux = X_MEM | (lg << X_LANE) | (kr << X_KREG);
       addrMode(ld->args[0], k, 1, 16);
       put(k);
       return lg;
@@ -2426,6 +2427,7 @@ struct Sel : ISel {
     k.r[0] = reg(lt ? b : a);
     k.r[1] = reg(lt ? a : b);
     k.imm = lg;
+    k.aux = kr << X_KREG;
     put(k);
     return lg;
   }
@@ -3180,11 +3182,13 @@ struct Sel : ISel {
       if (fusedEq(i))
         break;  // in the VAll/VFirst's compare
       if (evex()) {
-        u32 lg = kcompare(i);
+        u32 kr = kreg++ & 3;
+        u32 lg = kcompare(i, kr);
         MInst m = mP(VPMOVM2);
         m.nd = 1;
         m.r[0] = v(i);
         m.imm = lg;
+        m.aux = kr << X_KREG;
         put(m);
         break;
       }
@@ -3198,13 +3202,15 @@ struct Sel : ISel {
     case ::Op::Eq: {
       if (fusedEq(i))
         break;  // in the VAll's compare
-      // AVX-512 compares into k2, then all ones lanes
+      // AVX-512 compares into k2..k5, then all ones lanes
       if (evex() && !fl) {
-        u32 lg = kcompare(i);
+        u32 kr = kreg++ & 3;
+        u32 lg = kcompare(i, kr);
         MInst m = mP(VPMOVM2);
         m.nd = 1;
         m.r[0] = v(i);
         m.imm = lg;
+        m.aux = kr << X_KREG;
         put(m);
         break;
       }
@@ -3230,17 +3236,19 @@ struct Sel : ISel {
                                                            : 2;
       u32 ra = reg(a), rb = reg(b);
       if (evex()) {
+        u32 kr = kreg++ & 3;
         MInst k = mP(KCMPF);
         k.nu = 2;
         k.r[0] = ra;
         k.r[1] = rb;
         k.imm = cc;
-        k.aux = f64 ? (u32)X_W : 0u;
+        k.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
         put(k);
         MInst mv = mP(VPMOVM2);
         mv.nd = 1;
         mv.r[0] = v(i);
         mv.imm = f64 ? 3 : 2;
+        mv.aux = kr << X_KREG;
         put(mv);
         break;
       }

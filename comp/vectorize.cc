@@ -231,7 +231,8 @@ struct Vectorizer : VecBase {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
-  u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
+  u32 rolled = 1;  // the copies of a step of a loop re-rolled (comp/reroll.cc)
+  bool nested = false;
   u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
   u32 nov = 0;        // the overlap checks, before the alignment checks
   bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
@@ -4105,6 +4106,7 @@ struct Vectorizer : VecBase {
         }
       }
       u32 lanes = U.bytes / S;
+      bool peeled = false;
       auto emitStep = [&](u32 copies) {
         u32 step = copies * lanes;
         if (knownTrips && !streams.n && !flushAt) {
@@ -4141,7 +4143,7 @@ struct Vectorizer : VecBase {
           }
           remTrips %= step;
         }
-        loop(cur, i, copies, iStart);
+        loop(cur, i, copies, peeled ? i : iStart);
       };
       auto once = [&](u32 step) {
         Block *t = block(), *exit = block();
@@ -4157,6 +4159,31 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = U.bytes >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      if (useHalf() && !nested && !pl && !knownTrips) {
+        u32 sm = ~0u;
+        for (u32 j = 0; j < mem.n; j++)
+          if (mem[j].op->op == Op::Store) {
+            sm = j;
+            break;
+          }
+        if (sm != ~0u) {
+          Block *t = block(), *exit = block();
+          Inst* a = addr(cur, mem[sm], i);
+          Inst* half = make(cur, Op::Eq, IT_W, make(cur, Op::And, IT_W, a, k(cur, U.bytes - 1)), k(cur, U.bytes / 2));
+          Inst* cond = make(cur, Op::And, IT_W, fits(cur, i, lanes / 2, true), half);
+          condbr(cur, cond, t, exit);
+          curCopies = 0;
+          body(t, i, 0, k(t, lanes / 2));
+          Inst* ni = make(t, Op::Add, IT_W, i, k(t, lanes / 2));
+          br(t, exit);
+          Inst* e = make(exit, Op::Phi, IT_W);
+          addArg(e, i);
+          addArg(e, ni);
+          i = e;
+          cur = exit;
+          peeled = true;
+        }
+      }
       emitStep(unroll);
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);
@@ -5309,11 +5336,44 @@ bool vectorize(IRModule& m, IRFunc* f) {
       heads.push(b);
   if (!heads.n)
     return false;
+  auto isNested = [&](Block* h) {
+    ensureDominators(f);
+    if (h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
+      return false;
+    for (Block* o : heads) {
+      if (o == h || o->id >= f->domOrder.n || f->domOrder[o->id] < 0 || !irDominates(f->domIdom, o, h))
+        continue;
+      Vec<u8> vis;
+      vis.resize(f->blocks.n);
+      vis.fill(0);
+      Vec<Block*> stk;
+      vis[o->id] = 1;
+      for (Block* p : o->preds)
+        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, o, p) && !vis[p->id]) {
+          vis[p->id] = 1;
+          stk.push(p);
+        }
+      while (stk.n) {
+        Block* x = stk.back();
+        stk.pop();
+        if (x == h)
+          return true;
+        for (Block* p : x->preds)
+          if (p->id < vis.n && !vis[p->id]) {
+            vis[p->id] = 1;
+            stk.push(p);
+          }
+      }
+    }
+    return false;
+  };
   bool any = false;
   for (Block* h : heads) {
     if (!hasBackEdge(h))
       continue;
+    bool nest = isNested(h);
     Vectorizer v(m, f);
+    v.nested = nest;
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
       any = true;
@@ -5326,6 +5386,7 @@ bool vectorize(IRModule& m, IRFunc* f) {
     any = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
+    w.nested = nest;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
       w.transform();
     else

@@ -83,6 +83,18 @@ struct Lower {
     edge(b, e);
   }
 
+  // 3+ cases all targeting one non-default block within wordBits -> bit test
+  bool bitTest(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
+    if (n < 3 || j <= i || (u64)r[j].hi - (u64)r[i].lo >= M.wordBits)
+      return false;
+    Block* t = r[i].to;
+    if (!t || t == def)
+      return false;
+    for (u32 q = i + 1; q <= j; q++)
+      if (r[q].to != t)
+        return false;
+    return true;
+  }
   // ranges i..j with n cases are a table: enough of them, densely (-Os/-Oz: denser)
   bool table(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
     u32 minT = M.size ? 6 : MIN_TABLE, dens = M.size >= 2 ? 60 : M.size ? 50
@@ -102,7 +114,7 @@ struct Lower {
       u64 n = ((u64)ranges[i].hi - (u64)ranges[i].lo) + 1;
       for (u32 j = i + 1; j < m; j++) {
         n += ((u64)ranges[j].hi - (u64)ranges[j].lo) + 1;
-        if (table(ranges, i, j, n) && 1 + best[j + 1] < best[i]) {
+        if ((bitTest(ranges, i, j, n) || table(ranges, i, j, n)) && 1 + best[j + 1] < best[i]) {
           best[i] = 1 + best[j + 1];
           end[i] = j;
         }
@@ -361,6 +373,24 @@ struct Lower {
     if (c.to)
       return;
     Inst* idx = d ? d : offset(to, c.lo);
+    if ((u64)c.hi - (u64)c.lo < M.wordBits) {
+      Block* t = ranges[c.first].to;
+      bool single = t && t != def;
+      for (u32 r = c.first + 1; single && r <= c.last; r++)
+        single = ranges[r].to == t;
+      if (single) {
+        u64 mask = 0;
+        for (u32 r = c.first; r <= c.last; r++)
+          for (i64 x = ranges[r].lo;; x++) {
+            mask |= 1ull << ((u64)x - (u64)c.lo);
+            if (x == ranges[r].hi)
+              break;
+          }
+        Inst* bit = make(to, Op::And, IT_W, make(to, Op::ShrL, IT_W, k(to, (i64)mask), idx), k(to, 1));
+        condbr(to, bit, t, def);
+        return;
+      }
+    }
     if (valueTable(to, c, idx))
       return;
     // the table's index is v - lo, every entry a case's target or the default

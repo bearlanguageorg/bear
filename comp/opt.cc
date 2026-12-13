@@ -449,6 +449,87 @@ bool Opt::foldMaskedCmp(Inst* i) {
   return false;
 }
 
+// Exact divisibility test x % c == 0 / != 0 via modular inverse
+// (Granlund and Montgomery, PLDI 1994, sec. 9)
+bool Opt::foldRemZero(Inst* i) {
+  if (expanded || !M.level || M.size >= 2 || !(M.features & FT_MUL))
+    return false;
+  Inst* rem = nullptr;
+  if (i->op == Op::CondBr) {
+    rem = i->args[0];
+  } else if (i->op == Op::Eq || i->op == Op::Ne) {
+    Inst *a = i->args[0], *b = i->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isK(b, 0))
+      return false;
+    rem = a;
+  } else {
+    return false;
+  }
+  if (!rem || (rem->op != Op::RemU && rem->op != Op::RemS) || rem->ty != IT_W || !isC(rem->args[1]) ||
+      realUsers(rem) != 1)
+    return false;
+  if (i->op != Op::CondBr && i->imm && rem->imm != 32 && M.wordBits != 32)
+    return false;
+  u32 w = rem->imm == 32 ? 32u : M.wordBits;
+  u64 maskW = w >= 64 ? ~0ull : (1ull << w) - 1;
+  u64 c = (u64)rem->args[1]->imm & maskW;
+  if (!c)
+    return false;
+  bool sign = rem->op == Op::RemS;
+  bool negd = sign && (c >> (w - 1) & 1);
+  u64 d = negd ? (0 - c) & maskW : c;
+  if (d <= 1 || !(d & (d - 1)))
+    return false;
+  u32 k = (u32)__builtin_ctzll(d);
+  u64 dodd = d >> k, inv = 1;
+  for (u32 s = 0; s < 6; s++)
+    inv *= 2 - dodd * inv;
+  inv &= maskW;
+  u64 q = sign ? ((1ull << (w - 1)) - 1) / d : maskW / d;
+  u64 bound = sign ? 2 * q : q;
+  u32 at = 0;
+  while (i->bb->insts[at] != i)
+    at++;
+  auto ins = [&](Op op, Inst* x, Inst* y, i64 imm = 0) {
+    Inst* r = insertAt(i->bb, at++, op, IT_W, i->loc);
+    if (x)
+      addArg(r, x);
+    if (y)
+      addArg(r, y);
+    r->imm = imm;
+    return r;
+  };
+  auto kc = [&](u64 v) { return ins(Op::Const, nullptr, nullptr, canonW((i64)v, M.wordBits)); };
+  Inst* val = ins(Op::Mul, rem->args[0], kc(inv));
+  if (sign)
+    val = ins(Op::Add, val, kc((q << k) & maskW));
+  if (k)
+    val = ins(Op::RotR, val, kc(k), w);
+  u32 cimm = 0;
+  if (w == 32 && M.wordBits == 64 && !k) {
+    if (M.features & FT_CMP32)
+      cimm = 32;
+    else
+      val = ins(Op::ZExt, val, nullptr, 32);
+  }
+  Inst* lim = kc(bound);
+  if (i->op == Op::CondBr) {
+    Inst* cmp = ins(Op::LtU, lim, val, cimm);
+    setArg(i, 0, cmp);
+  } else {
+    bool eq = i->op == Op::Eq;
+    i->op = eq ? Op::LeU : Op::LtU;
+    i->imm = cimm;
+    setArg(i, 0, eq ? val : lim);
+    setArg(i, 1, eq ? lim : val);
+  }
+  kill(rem);
+  changed = true;
+  return true;
+}
+
 // operations the known bits make redundant: masks keeping every possible
 // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
 bool Opt::knownBits(Inst* i) {
@@ -540,6 +621,8 @@ bool Opt::knownBits(Inst* i) {
         }
       }
     }
+    if (foldRemZero(i))
+      return true;
     return foldMaskedCmp(i);
   }
   case Op::LtS:
@@ -846,7 +929,7 @@ bool Opt::simplifyInst(Inst* i) {
     return true;
   };
   if (i->op == Op::CondBr)
-    return shiftMaskZero(i->args[0], M.wordBits);
+    return shiftMaskZero(i->args[0], M.wordBits) || foldRemZero(i);
   if (i->op == Op::Load)
     return foldLoad(i);
   // a call of a known function is direct (the types match, so the convention)
@@ -2013,9 +2096,27 @@ void Opt::ifConvert() {
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
         ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]);
-        for (Inst* u : p->users)
-          if (!u->dead && u->op == Op::Switch && u->args[0] == p)
-            ok = false;
+        Inst* q[8] = {p};
+        u32 qh = 0, qt = 1;
+        while (qh < qt && ok) {
+          Inst* cur = q[qh++];
+          for (Inst* u : cur->users) {
+            if (u->dead)
+              continue;
+            if (u->op == Op::Switch && u->args[0] == cur) {
+              ok = false;
+              break;
+            }
+            if (u->op == Op::Phi && qt < countof(q)) {
+              bool seen = false;
+              for (u32 qi = 0; qi < qt; qi++)
+                if (q[qi] == u)
+                  seen = true;
+              if (!seen)
+                q[qt++] = u;
+            }
+          }
+        }
       }
     if (!ok || !nphis)
       continue;
@@ -3232,21 +3333,50 @@ void Opt::dominatingConditions() {
   struct Frame {
     i32 nextKid;
     u32 stackMark;
+    u32 eqMark;
+  };
+  struct EqFact {
+    Inst* x;
+    i64 v;
   };
   static Vec<Frame> dfs;
   static Vec<u32> depthStart;
+  static Vec<EqFact> eqs;
   dfs.clear();
   depthStart.clear();
+  eqs.clear();
   Vec<Fact>& fs = scrFacts;
   fs.clear();
   auto enter = [&](Block* b) {
     u32 d = dfs.n;
     u32 mark = fs.n;
+    u32 eqMark = eqs.n;
     depthStart.push(mark);
     if (d > 0 && b->preds.n == 1) {
-      Inst* q = b->preds[0]->term();
-      if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1])
-        fs.push(Fact{q->args[0], q->tgt[0] == b});
+      Block* p = b->preds[0];
+      Inst* q = p->term();
+      if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1]) {
+        bool taken = q->tgt[0] == b;
+        fs.push(Fact{q->args[0], taken});
+        Inst* cond = q->args[0];
+        if (!cond->dead && !cond->imm && ((cond->op == Op::Eq && taken) || (cond->op == Op::Ne && !taken)) &&
+            cond->args.n == 2 && cond->args[0]->ty == IT_W) {
+          Inst *x = isC(cond->args[0]) ? cond->args[1] : cond->args[0],
+               *k = isC(cond->args[0]) ? cond->args[0] : cond->args[1];
+          if (!isC(x) && isC(k))
+            eqs.push(EqFact{x, k->imm});
+        }
+      } else if (q && q->op == Op::Switch && q->args.n > 1 && q->args[0]->ty == IT_W && !isC(q->args[0]) &&
+                 p->succs.n && p->succs[0] != b) {
+        u32 hits = 0, hit = 0;
+        for (u32 si = 1; si < p->succs.n && si < q->args.n; si++)
+          if (p->succs[si] == b) {
+            hits++;
+            hit = si;
+          }
+        if (hits == 1 && isC(q->args[hit]))
+          eqs.push(EqFact{q->args[0], q->args[hit]->imm});
+      }
     }
     u32 lo = d > 16 ? depthStart[d - 15] : 0;
     const Fact* fp = fs.p + lo;
@@ -3255,12 +3385,28 @@ void Opt::dominatingConditions() {
       Inst* i = b->insts[j];
       if (i->dead)
         continue;
+      if (eqs.n && i->op != Op::Phi && i->op != Op::DbgValue && i->op != Op::BuildError) {
+        for (u32 ai = 0; ai < i->args.n; ai++) {
+          Inst* a = i->args[ai];
+          if (a->ty != IT_W || isC(a))
+            continue;
+          for (u32 ei = eqs.n; ei-- > 0;)
+            if (eqs[ei].x == a) {
+              setArg(i, ai, constBefore(i, eqs[ei].v, IT_W));
+              changed = true;
+              j++;
+              break;
+            }
+        }
+      }
       bool div = (i->op == Op::DivS || i->op == Op::RemS) && isC(i->args[1]) &&
                  (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
+      bool nonNeg = (i->op == Op::ShrA && i->ty == IT_W) || (i->op == Op::Abs && i->ty == IT_W) ||
+                    (i->op == Op::IToF && !i->sign && i->args.n == 1 && i->args[0]->ty == IT_W);
       bool ucmp = (i->op == Op::LtU || i->op == Op::LeU) && i->args.n == 2 && i->args[0]->ty == IT_W;
       bool cz = (i->op == Op::Clz || i->op == Op::Ctz) && !i->sign && i->ty == IT_W;
       bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
-      if (!div && !ucmp && !cz && (!br || isC(i->args[0])))
+      if (!div && !nonNeg && !ucmp && !cz && (!br || isC(i->args[0])))
         continue;
       if (cz) {
         Inst* a = i->args[0];
@@ -3334,6 +3480,22 @@ void Opt::dominatingConditions() {
         }
         continue;
       }
+      if (nonNeg) {
+        Inst zero{};
+        zero.op = Op::Const;
+        zero.ty = IT_W;
+        i64 v = 0;
+        if (decides(fp, nf, Op::LtS, i->args[0], &zero, 0, v, true) && !v) {
+          if (i->op == Op::ShrA)
+            i->op = Op::ShrL;
+          else if (i->op == Op::IToF)
+            i->sign = true;
+          else
+            replace(i, i->args[0]);
+          changed = true;
+        }
+        continue;
+      }
       Inst* c = i->args[0];
       i64 v = 0;
       bool known = false;
@@ -3349,7 +3511,7 @@ void Opt::dominatingConditions() {
       changed = true;
       j++;
     }
-    dfs.push(Frame{firstKid[b->id], mark});
+    dfs.push(Frame{firstKid[b->id], mark, eqMark});
   };
   enter(rpo[0]);
   while (dfs.n) {
@@ -3359,6 +3521,7 @@ void Opt::dominatingConditions() {
       enter(f->blocks[(u32)kid]);
     } else {
       fs.n = dfs.back().stackMark;
+      eqs.n = dfs.back().eqMark;
       depthStart.pop();
       dfs.pop();
     }

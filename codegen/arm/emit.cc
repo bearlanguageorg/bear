@@ -945,7 +945,7 @@ void ARM::afterAlloc(MFunc& f) {
             p1 = true;
         }
         if (!p1 && okReg) {
-          if (m.op == CMP && p.op == SUB && p.imm == 0 && p.r[1] == m.r[0] && p.r[2] == m.r[1] &&
+          if (m.op == CMP && m.imm == 0 && p.op == SUB && p.imm == 0 && p.r[1] == m.r[0] && p.r[2] == m.r[1] &&
               p.r[0] != m.r[0] && p.r[0] != m.r[1])
             p2 = true;
           else if (m.op == CMPI && p.op == SUBI && p.r[1] == m.r[0] && p.imm == m.imm && p.r[0] != m.r[0])
@@ -1322,8 +1322,11 @@ struct A64Emitter : Emitter {
       b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));
       break;
     }
-    // aux: the 32-bit form (sf clear)
-    case CMP: b32((m.aux ? 0x6B00001F : 0xEB00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
+    // aux: the 32-bit form (sf clear), imm: optional shift (amt | sh << 8)
+    case CMP:
+      b32((m.aux ? 0x6B00001F : 0xEB00001F) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[1]) << 16 |
+          (u32)(m.imm & 63) << 10 | E(m.r[0]) << 5);
+      break;
     case CMPI: {
       u64 a = m.imm < 0 ? (u64)(-m.imm) : (u64)m.imm;
       u32 sh = a >= 4096 ? 1u << 22 : 0u;

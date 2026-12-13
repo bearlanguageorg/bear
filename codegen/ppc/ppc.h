@@ -381,6 +381,7 @@ struct PPC : Target {
   void finalize32(MFunc& f);
   void saveReg(Vec<MInst>& out, u32 r, i64 off, i64 F, bool restore);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
+  void afterAlloc(MFunc& f) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
   u32 flagsRes() override { return RES0; }

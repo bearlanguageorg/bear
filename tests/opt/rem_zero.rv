@@ -1,0 +1,173 @@
+// exit: 0
+// Granlund-Montgomery exact divisibility tests (x % c == 0 / != 0 / CondBr)
+
+fn u32 div_u32_3(u32 x) {
+    if (x % 3 == 0) 1 else 0
+}
+
+fn u32 ndiv_u32_3(u32 x) {
+    if (x % 3 != 0) 1 else 0
+}
+
+fn u32 br_u32_6(u32 x) {
+    if (x % 6 != 0) 1 else 0
+}
+
+fn u32 div_u32_12(u32 x) {
+    if (x % 12 == 0) 1 else 0
+}
+
+fn u32 div_u32_400(u32 x) {
+    if (x % 400 == 0) 1 else 0
+}
+
+fn u32 div_i32_3(i32 x) {
+    if (x % 3 == 0) 1 else 0
+}
+
+fn u32 div_i32_m3(i32 x) {
+    if (x % -3 == 0) 1 else 0
+}
+
+fn u32 div_i32_6(i32 x) {
+    if (x % 6 == 0) 1 else 0
+}
+
+fn u32 ndiv_i32_m6(i32 x) {
+    if (x % -6 != 0) 1 else 0
+}
+
+fn u32 div_i32_12(i32 x) {
+    if (x % 12 == 0) 1 else 0
+}
+
+fn u32 div_i32_1(i32 x) {
+    if (x % 1 == 0) 1 else 0
+}
+
+fn u32 div_i32_m1(i32 x) {
+    if (x % -1 == 0) 1 else 0
+}
+
+fn u32 div_u64_3(u64 x) {
+    if (x % 3 == 0) 1 else 0
+}
+
+fn u32 div_u64_10(u64 x) {
+    if (x % 10 == 0) 1 else 0
+}
+
+fn u32 ndiv_u64_12(u64 x) {
+    if (x % 12 != 0) 1 else 0
+}
+
+fn u32 div_i64_3(i64 x) {
+    if (x % 3 == 0) 1 else 0
+}
+
+fn u32 div_i64_m6(i64 x) {
+    if (x % -6 == 0) 1 else 0
+}
+
+fn u32 div_i64_12(i64 x) {
+    if (x % 12 == 0) 1 else 0
+}
+
+fn u32 ref_u32(u32 x, u32 d) {
+    if (x % d == 0) 1 else 0
+}
+
+fn u32 ref_i32(i32 x, i32 d) {
+    if (x % d == 0) 1 else 0
+}
+
+fn u32 ref_u64(u64 x, u64 d) {
+    if (x % d == 0) 1 else 0
+}
+
+fn u32 ref_i64(i64 x, i64 d) {
+    if (x % d == 0) 1 else 0
+}
+
+fn isize main() {
+    fn u32(u32, u32) ru32 = ref_u32;
+    fn u32(i32, i32) ri32 = ref_i32;
+    fn u32(u64, u64) ru64 = ref_u64;
+    fn u32(i64, i64) ri64 = ref_i64;
+
+    [13]u32 u32v = [
+        0, 1, 2, 3, 5, 6, 12, 399, 400, 401,
+        0x7fffffff, 0x80000000, 0xffffffff
+    ];
+    for (isize k = 0; k < 13; k += 1) {
+        u32 x = u32v[k];
+        if (div_u32_3(x) != ru32(x, 3))
+            return 1;
+        if (ndiv_u32_3(x) != (1 - ru32(x, 3)))
+            return 2;
+        if (br_u32_6(x) != (1 - ru32(x, 6)))
+            return 3;
+        if (div_u32_12(x) != ru32(x, 12))
+            return 4;
+        if (div_u32_400(x) != ru32(x, 400))
+            return 5;
+    }
+
+    i32 imin32 = (-2147483647) - 1;
+    i32 imax32 = 2147483647;
+    [19]i32 i32v = [
+        0, 1, -1, 2, -2, 3, -3, 6, -6, 12, -12,
+        imin32, imin32 + 1, imin32 + 2, imin32 + 4,
+        imax32, imax32 - 1, 2147483646, -2147483646
+    ];
+    for (isize k = 0; k < 19; k += 1) {
+        i32 x = i32v[k];
+        if (div_i32_3(x) != ri32(x, 3))
+            return 10;
+        if (div_i32_m3(x) != ri32(x, -3))
+            return 11;
+        if (div_i32_6(x) != ri32(x, 6))
+            return 12;
+        if (ndiv_i32_m6(x) != (1 - ri32(x, -6)))
+            return 13;
+        if (div_i32_12(x) != ri32(x, 12))
+            return 14;
+        if (div_i32_1(x) != 1)
+            return 15;
+        if (x != imin32 && div_i32_m1(x) != 1)
+            return 16;
+    }
+
+    [11]u64 u64v = [
+        0, 1, 3, 6, 10, 12, 1000000000,
+        0x7fffffffffffffff, 0x8000000000000000,
+        0xfffffffffffffffe, 0xffffffffffffffff
+    ];
+    for (isize k = 0; k < 11; k += 1) {
+        u64 x = u64v[k];
+        if (div_u64_3(x) != ru64(x, 3))
+            return 20;
+        if (div_u64_10(x) != ru64(x, 10))
+            return 21;
+        if (ndiv_u64_12(x) != (1 - ru64(x, 12)))
+            return 22;
+    }
+
+    i64 imin64 = (-9223372036854775807) - 1;
+    i64 imax64 = 9223372036854775807;
+    [17]i64 i64v = [
+        0, 1, -1, 3, -3, 6, -6, 12, -12,
+        imin64, imin64 + 1, imin64 + 2, imin64 + 4,
+        imax64, imax64 - 1, imax64 - 2, -(imax64 - 1)
+    ];
+    for (isize k = 0; k < 17; k += 1) {
+        i64 x = i64v[k];
+        if (div_i64_3(x) != ri64(x, 3))
+            return 30;
+        if (div_i64_m6(x) != ri64(x, -6))
+            return 31;
+        if (div_i64_12(x) != ri64(x, 12))
+            return 32;
+    }
+    0
+}
