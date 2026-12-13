@@ -397,12 +397,8 @@ static i32 indirectExported(IRModule& M, bool got) {
           s.refs.push(GlobalRef{0, false, g, 0});
           word[g] = M.globals.n;
         }
-        Inst* a = f->A.make<Inst>();
-        a->op = Op::Global;
+        Inst* a = f->newInst(Op::Global, IT_W, b, i->loc);
         a->imm = word[g] - 1;
-        a->id = f->nextId++;
-        a->bb = b;
-        a->loc = i->loc;
         b->insts.insert(k++, a);
         i->op = Op::Load;
         i->imm = 0;

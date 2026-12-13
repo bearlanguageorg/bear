@@ -375,15 +375,8 @@ void M68K::finalize(MFunc& f) {
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (u32 r : isaved)
-      regs.set(r);
-    for (u32 r : fsaved)
-      regs.set(r);
-    frameNeed(f, *this, regs, need);
-  }
+  if (F)
+    computeFrameNeedRegs(f, SP, isaved, &fsaved, need);
   patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
   if (!F)
     return;
@@ -554,7 +547,7 @@ struct M68kEmitter : Emitter {
 
   // shifts and rotates of a data register by constants up to 31: 1 to 8 a
   // step, 16 at once by swap
-  void shiftImm(u16 op, u32 d, u32 c) {
+  RIVR_NOINLINE void shiftImm(u16 op, u32 d, u32 c) {
     static const u32 base[] = {0xE188, 0xE088, 0xE080, 0xE198, 0xE098};  // lsl lsr asr rol ror .l #
     if (op == ROLI || op == RORI) {
       // the shorter direction

@@ -313,19 +313,14 @@ bool Opt::strengthReduce() {
 
 // --- loop rotation ---
 
-Inst* Opt::clone(Inst* i, Block* b) {
-  Inst* c = f->A.make<Inst>();
-  c->op = i->op;
-  c->ty = i->ty;
+RIVR_NOINLINE Inst* Opt::clone(Inst* i, Block* b) {
+  Inst* c = f->newInst(i->op, i->ty, b, i->loc);
   c->size = i->size;
   c->sign = i->sign;
   c->vol = i->vol;
   c->ptr = i->ptr;
   c->tc = i->tc;
   c->aux = i->aux;
-  c->loc = i->loc;
-  c->id = f->nextId++;
-  c->bb = b;
   if (hasTgt(i->op))
     for (u32 t = 0; t < countof(c->tgt); t++)
       c->tgt[t] = i->tgt[t];
@@ -335,9 +330,8 @@ Inst* Opt::clone(Inst* i, Block* b) {
   return c;
 }
 
-Block* Opt::blockAfter(Block* after) {
-  Block* b = f->A.make<Block>();
-  b->sealed = b->reachable = true;
+RIVR_NOINLINE Block* Opt::blockAfter(Block* after) {
+  Block* b = f->newBlock(true, false);
   u32 at = 0;
   while (f->blocks[at] != after)
     at++;
@@ -947,10 +941,7 @@ bool Opt::unroll(Block* H) {
     Block* from = it ? L : P;
     for (u32 j = starts[it]; j < starts[it + 1]; j++) {
       Block* b = path[j];
-      Block* nb = f->A.make<Block>();
-      nb->sealed = nb->reachable = true;
-      nb->id = f->blocks.n;
-      f->blocks.push(nb);
+      Block* nb = f->newBlock();
       f->cfgEpoch++;
       u32 pk = 0;
       while (b->preds[pk] != from)
@@ -986,12 +977,7 @@ bool Opt::unroll(Block* H) {
         prev->succs.push(nb);
         nb->preds.push(prev);
       }
-      Inst* j2 = f->A.make<Inst>();
-      j2->op = Op::Br;
-      j2->ty = IT_VOID;
-      j2->id = f->nextId++;
-      j2->bb = nb;
-      j2->loc = b->term()->loc;
+      Inst* j2 = f->newInst(Op::Br, IT_VOID, nb, b->term()->loc);
       nb->insts.push(j2);
       prev = nb;
       from = b;
@@ -1260,20 +1246,14 @@ bool Opt::rotate(Block* H) {
 Block* Opt::splitEdge(Block* S, u32 k) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
-  Block* E = f->A.make<Block>();
-  E->sealed = E->reachable = true;
+  Block* E = f->newBlock(true, false);
   u32 at = 0;
   while (f->blocks[at] != S)
     at++;
   f->blocks.insert(at, E);
   E->id = f->blocks.n - 1;
   f->cfgEpoch++;
-  Inst* j = f->A.make<Inst>();
-  j->op = Op::Br;
-  j->ty = IT_VOID;
-  j->id = f->nextId++;
-  j->bb = E;
-  j->loc = pt->loc;
+  Inst* j = f->newInst(Op::Br, IT_VOID, E, pt->loc);
   j->tgt[0] = S;
   E->insts.push(j);
   for (u32 q = 0; q < countof(pt->tgt); q++)
@@ -1466,18 +1446,8 @@ bool Opt::rotateLoops() {
 // address modes and costs (LLVM's LoopStrengthReduce, its formulae
 // reduced to the choices below), linear function test replacement and
 // the placement of the steps ---
-Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
-  Inst* x = f->A.make<Inst>();
-  x->op = op;
-  x->ty = IT_W;
-  x->id = f->nextId++;
-  x->bb = bb;
-  x->loc = loc;
-  if (a)
-    addArg(x, a);
-  if (b)
-    addArg(x, b);
-  return x;
+RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
+  return f->newInst(op, IT_W, bb, loc, a, b);
 }
 
 u32 Opt::indexOf(Block* b, Inst* x) {
@@ -5631,12 +5601,8 @@ bool Opt::recognizeMemLoops() {
         break;
       } else {
         // Runtime non-overlap guard on entry P -> G -> (Fast -> X | H)
-        Block* G = f->A.make<Block>();
-        G->id = f->blocks.n;
-        f->blocks.push(G);
-        Block* Fast = f->A.make<Block>();
-        Fast->id = f->blocks.n;
-        f->blocks.push(Fast);
+        Block* G = f->newBlock();
+        Block* Fast = f->newBlock();
         // Reroute P -> H to P -> G
         moveEdge(f, P, H, G);
         // Build guard in G

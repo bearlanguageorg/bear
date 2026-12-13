@@ -443,7 +443,167 @@ void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // as the scheduler's implicit resources; W forms (aux 1) of multiplies and
 // divides are the word classes; branches, calls and svc are barriers
 void ARM::schedInfo(const MInst& m, SchedInfo& s) {
+  // RES0: FLAGS (1), RES0+1: P0 (2), RES0+2: P1 (4), RES0+3: FFR
   const u32 FLAGS = RES0, P0 = RES0 + 1, P1 = RES0 + 2, FFR = RES0 + 3;
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {LSLV, scOp(OC_ALU)},
+      {LSRV, scOp(OC_ALU)},
+      {ASRV, scOp(OC_ALU)},
+      {RORV, scOp(OC_ALU)},
+      {RORVW, scOp(OC_ALU)},
+      {ORRI, scOp(OC_ALU)},
+      {EORI, scOp(OC_ALU)},
+      {UBFM, scOp(OC_ALU)},
+      {SBFM, scOp(OC_ALU)},
+      {EXTR, scOp(OC_ALU)},
+      {REV, scOp(OC_ALU)},
+      {REVW, scOp(OC_ALU)},
+      {REV16W, scOp(OC_ALU)},
+      {RBIT, scOp(OC_ALU)},
+      {CLZ, scOp(OC_ALU)},
+      {MOVZ, scOp(OC_ALU)},
+      {MOVN, scOp(OC_ALU)},
+      {MOVK, scOp(OC_ALU)},
+      {CNTV, scOp(OC_ALU)},
+      {ADDVL, scOp(OC_ALU)},
+      {ADRB, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_ADRP, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {BFM, scOp(OC_SHIFT)},
+      {UMULH, scOp(OC_MUL64)},
+      {SMULH, scOp(OC_MUL64)},
+      {CRC32, scOp(OC_MUL)},
+      {CMP, scOp(OC_ALU, 0, 1)},
+      {CMPI, scOp(OC_ALU, 0, 1)},
+      {TST, scOp(OC_ALU, 0, 1)},
+      {TSTI, scOp(OC_ALU, 0, 1)},
+      {CSET, scOp(OC_ALU, 1, 0)},
+      {CSEL, scOp(OC_ALU, 1, 0)},
+      {CSINC, scOp(OC_ALU, 1, 0)},
+      {CSINV, scOp(OC_ALU, 1, 0)},
+      {CSNEG, scOp(OC_ALU, 1, 0)},
+      {SBC, scOp(OC_ALU, 1, 0)},
+      {BCC, scOp(OC_NONE, 1, 0)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {FRINT, scOp(OC_FADD)},
+      {FCVT, scOp(OC_FADD)},
+      {SCVTF, scOp(OC_FADD)},
+      {UCVTF, scOp(OC_FADD)},
+      {FCVTZS, scOp(OC_FADD)},
+      {FCVTZU, scOp(OC_FADD)},
+      {FMOV_FX, scOp(OC_FADD)},
+      {FMOV_XF, scOp(OC_FADD)},
+      {FMOVI, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {FCMP, scOp(OC_FADD, 0, 1)},
+      {FCSEL, scOp(OC_FADD, 1, 0)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMADD, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {VFDIV, scOp(OC_FDIV)},
+      {VFSQRT, scOp(OC_FDIV)},
+      {VADD, scOp(OC_VALU)},
+      {VUQADD, scOp(OC_VALU)},
+      {VABS, scOp(OC_VALU)},
+      {VSMIN, scOp(OC_VALU)},
+      {VSMAX, scOp(OC_VALU)},
+      {VUMIN, scOp(OC_VALU)},
+      {VUMAX, scOp(OC_VALU)},
+      {VSUB, scOp(OC_VALU)},
+      {VAND, scOp(OC_VALU)},
+      {VORR, scOp(OC_VALU)},
+      {VEOR, scOp(OC_VALU)},
+      {VNOT, scOp(OC_VALU)},
+      {VBSL, scOp(OC_VALU)},
+      {VNEG, scOp(OC_VALU)},
+      {VSHL, scOp(OC_VALU)},
+      {VUSHR, scOp(OC_VALU)},
+      {VSSHR, scOp(OC_VALU)},
+      {VSRI, scOp(OC_VALU)},
+      {VDUPR, scOp(OC_VALU)},
+      {VDUPE, scOp(OC_VALU)},
+      {VZIP1, scOp(OC_VALU)},
+      {VREV64, scOp(OC_VALU)},
+      {VEXT, scOp(OC_VALU)},
+      {VCMEQ, scOp(OC_VALU)},
+      {VCMGT, scOp(OC_VALU)},
+      {VUMINV, scOp(OC_VALU)},
+      {VUMAXV, scOp(OC_VALU)},
+      {VSHRN, scOp(OC_VALU)},
+      {VXTL, scOp(OC_VALU)},
+      {VXTN, scOp(OC_VALU)},
+      {VUQXTN, scOp(OC_VALU)},
+      {VCNT, scOp(OC_VALU)},
+      {VADDV, scOp(OC_VALU)},
+      {VUADDLV, scOp(OC_VALU)},
+      {VADDP, scOp(OC_VALU)},
+      {VUMOV, scOp(OC_VALU)},
+      {VADDL, scOp(OC_VALU)},
+      {VADDW, scOp(OC_VALU)},
+      {ZADD, scOp(OC_VALU)},
+      {ZUQADD, scOp(OC_VALU)},
+      {ZSUB, scOp(OC_VALU)},
+      {ZAND, scOp(OC_VALU)},
+      {ZORR, scOp(OC_VALU)},
+      {ZEOR, scOp(OC_VALU)},
+      {ZLSL, scOp(OC_VALU)},
+      {ZLSR, scOp(OC_VALU)},
+      {ZASR, scOp(OC_VALU)},
+      {ZDUPR, scOp(OC_VALU)},
+      {ZDUPE, scOp(OC_VALU)},
+      {ZINDEX, scOp(OC_VALU)},
+      {ZUNPK, scOp(OC_VALU)},
+      {ZUZP1, scOp(OC_VALU)},
+      {ZSRI, scOp(OC_VALU)},
+      {VMUL, scOp(OC_VMUL)},
+      {VMLA, scOp(OC_VMUL)},
+      {VMULL, scOp(OC_VMUL)},
+      {VPMULL, scOp(OC_VMUL)},
+      {VMLAL, scOp(OC_VMUL)},
+      {VFADD, scOp(OC_VFP)},
+      {VFSUB, scOp(OC_VFP)},
+      {VFMUL, scOp(OC_VFP)},
+      {VFMAX, scOp(OC_VFP)},
+      {VFMIN, scOp(OC_VFP)},
+      {VFADDP, scOp(OC_VFP)},
+      {VFCMEQ, scOp(OC_VFP)},
+      {VFCMGT, scOp(OC_VFP)},
+      {VFCMGE, scOp(OC_VFP)},
+      {VFNEG, scOp(OC_VFP)},
+      {VFABS, scOp(OC_VFP)},
+      {VFMLA, scOp(OC_VFP)},
+      {VFMLAL, scOp(OC_VFP)},
+      {VFCVTZS, scOp(OC_VFP)},
+      {VFCVTL, scOp(OC_VFP)},
+      {VFCVTN, scOp(OC_VFP)},
+      {ZFADD, scOp(OC_VFP)},
+      {ZFSUB, scOp(OC_VFP)},
+      {ZFMUL, scOp(OC_VFP)},
+      {ZNOT, scOp(OC_VALU, 2, 0)},
+      {ZNEG, scOp(OC_VALU, 2, 0)},
+      {ZABS, scOp(OC_VALU, 2, 0)},
+      {ZRED, scOp(OC_VALU, 2, 0)},
+      {ZFNEG, scOp(OC_VFP, 2, 0)},
+      {ZFABS, scOp(OC_VFP, 2, 0)},
+      {ZFMLA, scOp(OC_VFP, 2, 0)},
+      {ZFADDV, scOp(OC_VFP, 2, 0)},
+      {CNTP, scOp(OC_ALU, 2, 0)},
+      {PTRUE, scOp(OC_VALU, 0, 2)},
+      {ZCMPEQ, scOp(OC_VALU, 2, 5)},
+      {ZCMPGT, scOp(OC_VALU, 2, 5)},
+      {ZALL, scOp(OC_VALU, 2, 5)},
+      {ZFIRST, scOp(OC_VALU, 2, 5)},
+      {ZTEST, scOp(OC_VALU, 2, 5)},
+      {ZFIRSTC, scOp(OC_VALU, 2, 5)},
+  };
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
   // update forms (aux 1, 2) read the base after the value (loads) or define it first (stores)
   auto mem = [&](u8 cls, bool st, u8 bytes, u32 upd = 0) {
     s.cls = cls;
@@ -460,16 +620,6 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       s.addr = (u8)(1 << b | (m.index ? 1 << m.index : 0));
     }
   };
-  // SVE: governed by p0, lane compares into p1 setting NZCV
-  auto pred = [&](u8 cls) {
-    s.cls = cls;
-    s.uses.push(P0);
-  };
-  auto cmp = [&]() {
-    pred(OC_VALU);
-    s.defs.push(P1);
-    s.defs.push(FLAGS);
-  };
   switch (m.op) {
   case ADD:
   case SUB:
@@ -483,66 +633,20 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
     if (m.aux & 2)
       s.defs.push(FLAGS);
     break;
-  case LSLV:
-  case LSRV:
-  case ASRV:
-  case RORV:
-  case RORVW:
   case ADDI:
   case SUBI:
   case ANDI:
     s.cls = OC_ALU;
-    if ((m.op == ADDI || m.op == SUBI || m.op == ANDI) && (m.aux & 2))
+    if (m.aux & 2)
       s.defs.push(FLAGS);
     break;
-  case ORRI:
-  case EORI:
-  case UBFM:
-  case SBFM:
-  case EXTR:
-  case REV:
-  case REVW:
-  case REV16W:
-  case RBIT:
-  case CLZ:
-  case MOVZ:
-  case MOVN:
-  case MOVK:
-  case CNTV:
-  case ADDVL:
-  case ADRB:
-  case P_MV:
-  case P_LA:
-  case P_ADRP:
-  case P_LAF: s.cls = OC_ALU; break;
   // an LSL of up to 4 is a simple ALU operation (the Cortex-A76 and later)
   case ADDLSL: s.cls = m.imm > 4 ? OC_SHIFT : OC_ALU; break;
-  case BFM: s.cls = OC_SHIFT; break;
   case MUL:
   case MADD:
   case MSUB: s.cls = m.aux ? OC_MUL : OC_MUL64; break;
-  case UMULH:
-  case SMULH: s.cls = OC_MUL64; break;
-  case CRC32: s.cls = OC_MUL; break;
   case SDIV:
   case UDIV: s.cls = m.aux ? OC_DIV : OC_DIV64; break;
-  case CMP:
-  case CMPI:
-  case TST:
-  case TSTI:
-    s.cls = OC_ALU;
-    s.defs.push(FLAGS);
-    break;
-  case CSET:
-  case CSEL:
-  case CSINC:
-  case CSINV:
-  case CSNEG:
-  case SBC:
-    s.cls = OC_ALU;
-    s.uses.push(FLAGS);
-    break;
-  case BCC: s.uses.push(FLAGS); break;
   case LDRB:
   case LDRSB: mem(OC_LOAD, false, 1, m.aux & 3); break;
   case LDRH:
@@ -629,158 +733,27 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_LOAD;
     s.addr = 1;
     break;
-  case FADD:
-  case FSUB:
-  case FNEG:
-  case FABS:
-  case FRINT:
-  case FCVT:
-  case SCVTF:
-  case UCVTF:
-  case FCVTZS:
-  case FCVTZU:
-  case FMOV_FX:
-  case FMOV_XF:
-  case FMOVI:
-  case P_FMV: s.cls = OC_FADD; break;
-  case FCMP:
-    s.cls = OC_FADD;
-    s.defs.push(FLAGS);
-    break;
-  case FCSEL:
-    s.cls = OC_FADD;
-    s.uses.push(FLAGS);
-    break;
-  case FMUL:
-  case FMADD: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT:
-  case VFDIV:
-  case VFSQRT: s.cls = OC_FDIV; break;
-  case VADD:
-  case VUQADD:
-  case VABS:
-  case VSMIN:
-  case VSMAX:
-  case VUMIN:
-  case VUMAX:
-  case VSUB:
-  case VAND:
-  case VORR:
-  case VEOR:
-  case VNOT:
-  case VBSL:
-  case VNEG:
-  case VSHL:
-  case VUSHR:
-  case VSSHR:
-  case VSRI:
-  case VDUPR:
-  case VDUPE:
-  case VZIP1:
-  case VREV64:
-  case VEXT:
-  case VCMEQ:
-  case VCMGT:
-  case VUMINV:
-  case VUMAXV:
-  case VSHRN:
-  case VXTL:
-  case VXTN:
-  case VUQXTN:
-  case VCNT:
-  case VADDV:
-  case VUADDLV:
-  case VADDP:
-  case VUMOV:
-  case VADDL:
-  case VADDW:
-  case ZADD:
-  case ZUQADD:
-  case ZSUB:
-  case ZAND:
-  case ZORR:
-  case ZEOR:
-  case ZLSL:
-  case ZLSR:
-  case ZASR:
-  case ZDUPR:
-  case ZDUPE:
-  case ZINDEX:
-  case ZUNPK:
-  case ZUZP1:
-  case ZSRI: s.cls = OC_VALU; break;
-  case VMUL:
-  case VMLA:
-  case VMULL:
-  case VPMULL:
-  case VMLAL: s.cls = OC_VMUL; break;
-  case VFADD:
-  case VFSUB:
-  case VFMUL:
-  case VFMAX:
-  case VFMIN:
-  case VFADDP:
-  case VFCMEQ:
-  case VFCMGT:
-  case VFCMGE:
-  case VFNEG:
-  case VFABS:
-  case VFMLA:
-  case VFMLAL:
-  case VFCVTZS:
-  case VFCVTL:
-  case VFCVTN:
-  case ZFADD:
-  case ZFSUB:
-  case ZFMUL: s.cls = OC_VFP; break;
-  case ZNOT:
-  case ZNEG:
-  case ZABS:
-  case ZRED: pred(OC_VALU); break;
-  case ZFNEG:
-  case ZFABS:
-  case ZFMLA:
-  case ZFADDV: pred(OC_VFP); break;
-  // Keep movprfx and the following destructive instruction adjacent.
-  case MOVPRFX:
-  case ZXAR:
-  case ZSMIN:
-  case ZSMAX:
-  case ZUMIN:
-  case ZUMAX:
-  case ZMUL:
-  case ZFDIV: break;
-  case CNTP: pred(OC_ALU); break;
   case WHILELT:
     s.cls = OC_ALU;
     s.defs.push(m.aux ? P1 : P0);
     s.defs.push(FLAGS);
-    break;
-  case PTRUE:
-    s.cls = OC_VALU;
-    s.defs.push(P0);
     break;
   case SETFFR:
     s.cls = OC_VALU;
     s.defs.push(FFR);
     break;
   case ZRDFFR:
-    pred(OC_VALU);
+    s.cls = OC_VALU;
+    s.uses.push(P0);
     s.uses.push(FFR);
     s.defs.push(P0);
     break;
   case ZLOADED:
-    pred(OC_VALU);
+    s.cls = OC_VALU;
+    s.uses.push(P0);
     s.uses.push(FFR);
     s.defs.push(P1);
     break;
-  case ZCMPEQ:
-  case ZCMPGT:
-  case ZALL:
-  case ZFIRST:
-  case ZTEST:
-  case ZFIRSTC: cmp(); break;
   default: break;
   }
 }
@@ -985,13 +958,8 @@ void ARM::finalize(MFunc& f) {
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
-  if (F || nVec) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
+  if (F || nVec)
+    computeFrameNeed(f, SP, saved, need);
 
   if (!nVec) {
     patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);

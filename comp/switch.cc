@@ -38,16 +38,7 @@ struct Lower {
   Lower(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = loc;
-    if (a)
-      addArg(i, a);
-    if (c)
-      addArg(i, c);
+    Inst* i = f->newInst(op, ty, b, loc, a, c);
     b->insts.push(i);
     return i;
   }
@@ -58,8 +49,7 @@ struct Lower {
   }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
   Block* block() {
-    Block* b = f->A.make<Block>();
-    b->sealed = b->reachable = true;
+    Block* b = f->newBlock(true, false);
     made.push(b);
     return b;
   }

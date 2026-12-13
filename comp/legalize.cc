@@ -36,16 +36,7 @@ struct Legalizer {
   }
 
   __attribute__((noinline)) Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = cur;
-    i->loc = loc;
-    if (a)
-      addArg(i, a);
-    if (b)
-      addArg(i, b);
+    Inst* i = f->newInst(op, ty, cur, loc, a, b);
     out.push(i);
     return i;
   }
@@ -668,14 +659,8 @@ struct Legalizer {
     for (Block* b : rpo)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Phi && i->ty == WT) {
-          Inst *lo = f->A.make<Inst>(), *hi = f->A.make<Inst>();
-          for (Inst* p : {lo, hi}) {
-            p->op = Op::Phi;
-            p->ty = HT;
-            p->id = f->nextId++;
-            p->bb = b;
-            p->loc = i->loc;
-          }
+          Inst* lo = f->newInst(Op::Phi, HT, b, i->loc);
+          Inst* hi = f->newInst(Op::Phi, HT, b, i->loc);
           setPair(i, lo, hi);
           phis.push(i);
         }

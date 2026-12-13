@@ -278,12 +278,7 @@ struct Sel : ISel {
   bool fpcvt() const { return !w32 && (ext & EXT_FPCVT); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (fp(d))
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
   u32 cvtSlot() {
@@ -454,7 +449,7 @@ struct Sel : ISel {
   }
 
   // FPRs hold singles in double format, so f32 constants use the double bits
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     if (!fmove()) {
       poolLoad(d, (u64)c->imm, c->ty == IT_F32);
       return;
@@ -513,7 +508,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(cb->insts, dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
@@ -554,7 +549,7 @@ struct Sel : ISel {
   // compare into cr0, signed or unsigned
   // compare c's operands as words, or as words of 32 bits for imm 32
   // a constant first swaps the operands: lt and gt trade places in bit
-  void cmp(Inst* c, bool uns, u32* bit = nullptr) {
+  RIVR_NOINLINE void cmp(Inst* c, bool uns, u32* bit = nullptr) {
     u8 cc;
     if (bit && flagsHold(c, cc)) {
       *bit = cc;
@@ -640,7 +635,7 @@ struct Sel : ISel {
     if (r.bits == 32 && !w32 && !r.upx)
       putI(CLRLDI, v(i), reg(r.x), 32);
     else
-      put(mov(v(i), reg(r.x)));
+      putMov(v(i), reg(r.x));
     MInst m = mR(r.bits == 64 ? RLDIMI : RLWIMI, v(i), v(i), s);
     m.imm = r.bits == 64 ? r.lsb | (64 - r.lsb - r.width) << 8 : ((r.lsb - r.off) & 31) | (32 - r.lsb - r.width) << 8 | (31 - r.lsb) << 16;
     put(m);
@@ -849,8 +844,8 @@ struct Sel : ISel {
       s.flags = MF_INARG;
     put(s);
   }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, argReg(l)); }
   u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
@@ -976,7 +971,7 @@ struct Sel : ISel {
       if (i->ty == IT_F32)
         putI(FRSP, v(i), reg(a), 0);
       else
-        put(mov(v(i), reg(a)));
+        putMov(v(i), reg(a));
       break;
     default: fatal("internal: bad float operation");
     }
@@ -1193,7 +1188,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || (isFCmp(c->op) && c->op != ::Op::FLe && isFloatTy(c->args[0]->ty)); }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || (isFCmp(c->op) && isFloatTy(c->args[0]->ty)); }
   // fcmpu into cr0: unordered sets only SO (bit 3); a <= b is neither gt nor unordered
-  void fcmp(Inst* c, u32& bit, bool& tr) {
+  RIVR_NOINLINE void fcmp(Inst* c, u32& bit, bool& tr) {
     bit = c->op == ::Op::FLt ? CR_LT : c->op == ::Op::FLe ? CR_GT
                                                           : CR_EQ;
     tr = c->op == ::Op::FLt || c->op == ::Op::FEq;
@@ -1397,7 +1392,7 @@ struct Sel : ISel {
     return d;
   }
   // vcmpequ, vcmpgts with the operands swapped, vcmpgtu of unflipped ones
-  void vcmp(Inst* c, u32 d, bool rec) {
+  RIVR_NOINLINE void vcmp(Inst* c, u32 d, bool rec) {
     u32 k = lg(laneBytes(c->ty));
     Inst *a = c->args[0], *b = c->args[1];
     u16 op = (u16)(VCMPEQUB + k);
@@ -1995,7 +1990,7 @@ struct Sel : ISel {
       // split 64-bit parameters: aux 1 is the low, 2 the high word
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l)));
+        putMov(v(i), argReg(l));
         break;
       }
       MInst m = mI(stackOp(l, i->ty, true), v(i), R1, l.off);
@@ -2003,8 +1998,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), R1)); break;
+    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), R1); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

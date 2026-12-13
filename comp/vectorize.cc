@@ -170,15 +170,7 @@ struct VecBase {
     }
   }
   [[gnu::noinline]] Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = loc;
-    for (Inst* x : {a, c, d})
-      if (x)
-        addArg(i, x);
+    Inst* i = f->newInst(op, ty, b, loc, a, c, d);
     if (b == preB)
       b->insts.insert(b->insts.n - 1, i);
     else
@@ -494,7 +486,7 @@ struct Vectorizer : VecBase {
     return true;
   }
   // address = base + ((ix +/- iv) << log2 sz) + disp, with an invariant base
-  bool address(Inst* a, Mem& m) {
+  RIVR_NOINLINE bool address(Inst* a, Mem& m) {
     stripDisp(a, m.disp);
     if ((a->op != Op::Add && a->op != Op::Sub) || !inLoop(a))
       return false;
@@ -517,7 +509,7 @@ struct Vectorizer : VecBase {
   }
   static bool inLoopCb(Inst* x, void* ctx) { return static_cast<Vectorizer*>(ctx)->inLoop(x); }
   // address = base + iv * st * sz + disp, st from 1 to 8 elements
-  bool strided(Inst* a, u32 sz, Inst*& base, i64& disp, u32& st) {
+  RIVR_NOINLINE bool strided(Inst* a, u32 sz, Inst*& base, i64& disp, u32& st) {
     disp = 0;
     stripDisp(a, disp);
     if (a->op != Op::Add || !inLoop(a))
@@ -549,7 +541,7 @@ struct Vectorizer : VecBase {
   };
   Vec<Range> ranges;
   Vec<u8> ranged;
-  Range range(Inst* x, u32 depth = 6) {
+  RIVR_NOINLINE Range range(Inst* x, u32 depth = 6) {
     bool memo = inLoop(x) && x->id < ranged.n;
     if (memo && ranged[x->id])
       return ranges[x->id];
@@ -560,7 +552,7 @@ struct Vectorizer : VecBase {
     }
     return r;
   }
-  Range initRange(u32 depth) {
+  RIVR_NOINLINE Range initRange(u32 depth) {
     if (i0)
       return range(i0, depth);
     Range r;
@@ -581,7 +573,7 @@ struct Vectorizer : VecBase {
     }
     return r;
   }
-  bool upperBound(Inst* x, u32 depth, i64& hi) {
+  RIVR_NOINLINE bool upperBound(Inst* x, u32 depth, i64& hi) {
     Range r = range(x, depth);
     if (r.ok) {
       hi = r.hi;
@@ -848,7 +840,7 @@ struct Vectorizer : VecBase {
     default: return anyCmp(x->op) ? mk(0, 1) : Range();
     }
   }
-  static bool fits(const Range& r, u32 bits, bool sign) {
+  RIVR_NOINLINE static bool fits(const Range& r, u32 bits, bool sign) {
     if (bits >= 64)
       return true;
     if (!r.ok || !bits)
@@ -864,7 +856,7 @@ struct Vectorizer : VecBase {
 
   // a lane operation the unit has (rotates also as shifts and or) that
   // computes the scalar code's bits in lanes of S bytes
-  bool laneOp(Inst* x) {
+  RIVR_NOINLINE bool laneOp(Inst* x) {
     u8 lt = vty(x);
     bool fl = isVecFloat(lt), ft = fl && x->ty == laneTy(lane);
     u32 bits = 8 * S, c = U.caps[lt - IT_V8], fc = caps();
@@ -1030,7 +1022,7 @@ struct Vectorizer : VecBase {
   }
   bool extIsLane(Inst* x) { return x->imm >= 8 * S || fits(range(x->args[0]), (u32)x->imm, x->op == Op::SExt); }
 
-  bool access(Inst* m) {
+  RIVR_NOINLINE bool access(Inst* m) {
     bool st = m->op == Op::Store;
     Inst* v = st ? m->args[1] : m;
     u8 ty = v->ty;
@@ -2304,10 +2296,7 @@ struct Vectorizer : VecBase {
   // --- transformation ---
 
   RIVR_NOINLINE Block* block() {
-    Block* b = f->A.make<Block>();
-    b->id = f->blocks.n;
-    b->sealed = b->reachable = true;
-    f->blocks.push(b);
+    Block* b = f->newBlock();
     f->cfgEpoch++;
     return b;
   }
@@ -4665,7 +4654,7 @@ struct EarlyExit : VecBase {
     return false;
   }
 
-  bool laneOp(Inst* x) {
+  RIVR_NOINLINE bool laneOp(Inst* x) {
     u32 c = caps();
     switch (x->op) {
     case Op::Add:
@@ -4946,9 +4935,8 @@ struct EarlyExit : VecBase {
   }
   Vec<Block*> made;  // the vector loops' blocks
   Block* blockAfter(Block* after) {
-    Block* b = f->A.make<Block>();
+    Block* b = f->newBlock(true, false);
     made.push(b);
-    b->sealed = b->reachable = true;
     u32 at = 0;
     while (f->blocks[at] != after)
       at++;
@@ -5196,12 +5184,8 @@ struct EarlyExit : VecBase {
       return;
     Inst* lim = make(P, Op::Add, IT_W, j0, k(P, kc));
     Vec<Block*> copy;
-    for (u32 c = 0; c <= chain.n; c++) {
-      Block* b = f->A.make<Block>();
-      b->sealed = b->reachable = true;
-      f->blocks.push(b);
-      copy.push(b);
-    }
+    for (u32 c = 0; c <= chain.n; c++)
+      copy.push(f->newBlock());
     // X: where the copy would leave, the original step at the same index
     Block* X = copy.back();
     moveEdge(f, P, H, copy[0]);
@@ -5866,16 +5850,7 @@ struct SLP {
   }
 
   [[gnu::noinline]] Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = B;
-    i->loc = loc;
-    for (Inst* x : {a, b, c})
-      if (x)
-        addArg(i, x);
-    return i;
+    return f->newInst(op, ty, B, loc, a, b, c);
   }
 
   void insertAfter(Inst* after, Inst* x) {

@@ -260,74 +260,87 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 
 void SH4::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 T = RES0;
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADD, scOp(OC_ALU)},
+      {SUB, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {ADDI, scOp(OC_ALU)},
+      {ANDI, scOp(OC_ALU)},
+      {ORI, scOp(OC_ALU)},
+      {XORI, scOp(OC_ALU)},
+      {NEG, scOp(OC_ALU)},
+      {NOT, scOp(OC_ALU)},
+      {EXTSB, scOp(OC_ALU)},
+      {EXTSW, scOp(OC_ALU)},
+      {EXTUB, scOp(OC_ALU)},
+      {EXTUW, scOp(OC_ALU)},
+      {SWAPB, scOp(OC_ALU)},
+      {SWAPW, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LI, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {P_LAB, scOp(OC_ALU)},
+      {MUL, scOp(OC_MUL)},
+      {MULHU, scOp(OC_MUL)},
+      {SHL, scOp(OC_SHIFT)},
+      {SHRL, scOp(OC_SHIFT)},
+      {SHRA, scOp(OC_SHIFT)},
+      {SHLI, scOp(OC_SHIFT, 0, 1)},
+      {SHRLI, scOp(OC_SHIFT, 0, 1)},
+      {SHRAI, scOp(OC_SHIFT, 0, 1)},
+      {CMPEQ, scOp(OC_ALU, 0, 1)},
+      {CMPHS, scOp(OC_ALU, 0, 1)},
+      {CMPGE, scOp(OC_ALU, 0, 1)},
+      {CMPHI, scOp(OC_ALU, 0, 1)},
+      {CMPGT, scOp(OC_ALU, 0, 1)},
+      {TST, scOp(OC_ALU, 0, 1)},
+      {CMPPZ, scOp(OC_ALU, 0, 1)},
+      {CMPPL, scOp(OC_ALU, 0, 1)},
+      {CMPEQI, scOp(OC_ALU, 0, 1)},
+      {CLRT, scOp(OC_ALU, 0, 1)},
+      {ADDC, scOp(OC_ALU, 1, 1)},
+      {SUBC, scOp(OC_ALU, 1, 1)},
+      {SEL, scOp(OC_ALU, 1, 0)},
+      {FSEL, scOp(OC_FADD, 1, 0)},
+      {BCC, scOp(OC_NONE, 1, 0)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {FLOAT, scOp(OC_FADD)},
+      {FTRC, scOp(OC_FADD)},
+      {FCNVSD, scOp(OC_FADD)},
+      {FCNVDS, scOp(OC_FADD)},
+      {FMOVSR, scOp(OC_FADD)},
+      {FMOVRS, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {P_FLI, scOp(OC_FADD)},
+      {VSPLAT, scOp(OC_FADD)},
+      {VMV, scOp(OC_FADD)},
+      {VEXT, scOp(OC_FADD)},
+      {FADDV, scOp(OC_FADD)},
+      {FCMPEQ, scOp(OC_FADD, 0, 1)},
+      {FCMPGT, scOp(OC_FADD, 0, 1)},
+      {FCMPLE, scOp(OC_FADD, 0, 1)},
+      {FADDU, scOp(OC_FADD, 0, 1)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMAC, scOp(OC_FMUL)},
+      {FIPR, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+  };
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
   switch (m.op) {
-  case ADD:
-  case SUB:
-  case AND:
-  case OR:
-  case XOR:
-  case ADDI:
-  case ANDI:
-  case ORI:
-  case XORI:
-  case NEG:
-  case NOT:
-  case EXTSB:
-  case EXTSW:
-  case EXTUB:
-  case EXTUW:
-  case SWAPB:
-  case SWAPW:
-  case P_MV:
-  case P_LI:
-  case P_LA:
-  case P_LAF:
-  case P_LAB: s.cls = OC_ALU; break;
-  case MUL:
-  case MULHU: s.cls = OC_MUL; break;
-  case SHL:
-  case SHRL:
-  case SHRA: s.cls = OC_SHIFT; break;
-  case SHLI:
-  case SHRLI:
-  case SHRAI:
-    s.cls = OC_SHIFT;
-    s.defs.push(T);
-    break;
-  case CMPEQ:
-  case CMPHS:
-  case CMPGE:
-  case CMPHI:
-  case CMPGT:
-  case TST:
-  case CMPPZ:
-  case CMPPL:
-  case CMPEQI:
-  case CLRT:
-    s.cls = OC_ALU;
-    s.defs.push(T);
-    break;
-  case ADDC:
-  case SUBC:
-    s.cls = OC_ALU;
-    s.uses.push(T);
-    s.defs.push(T);
-    break;
   case MOVT:
     s.cls = OC_ALU;
     s.uses.push(T);
     if (m.imm)
       s.defs.push(T);
     break;
-  case SEL:
-    s.cls = OC_ALU;
-    s.uses.push(T);
-    break;
-  case FSEL:
-    s.cls = OC_FADD;
-    s.uses.push(T);
-    break;
-  case BCC: s.uses.push(T); break;
   case LDB:
   case LDW:
   case LDL:
@@ -354,34 +367,6 @@ void SH4::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_STORE;
     s.store = true;
     break;
-  case FADD:
-  case FSUB:
-  case FNEG:
-  case FABS:
-  case FLOAT:
-  case FTRC:
-  case FCNVSD:
-  case FCNVDS:
-  case FMOVSR:
-  case FMOVRS:
-  case P_FMV:
-  case P_FLI:
-  case VSPLAT:
-  case VMV:
-  case VEXT:
-  case FADDV: s.cls = OC_FADD; break;
-  case FCMPEQ:
-  case FCMPGT:
-  case FCMPLE:
-  case FADDU:
-    s.cls = OC_FADD;
-    s.defs.push(T);
-    break;
-  case FMUL:
-  case FMAC:
-  case FIPR: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT: s.cls = OC_FDIV; break;
   default: break;
   }
 }
@@ -427,19 +412,7 @@ u32 SH4::dwarfReg(u32 r) { return isFP(r) ? DWARF_FR0 + frOf(r) : r; }
 // adjusts r15 through r3 (no argument or result register); the last pop,
 // a register's, fits the delay slot of rts.
 void SH4::finalize(MFunc& f) {
-  Vec<u32> uses, defs;
-  bool clob;
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG)
-        continue;
-      uses.clear();
-      defs.clear();
-      operands(m, uses, defs, clob);
-      for (u32 r : defs)
-        if (ri.calleeSaved.has(r))
-          f.usedRegs.set(r);
-    }
+  markCalleeSavedDefs(f);
   // slots of up to 8 bytes first, near sp, within the displacements of mov.l
   i64 off = f.outArgs;
   for (u32 pass = 0; pass < 2; pass++)
@@ -463,15 +436,8 @@ void SH4::finalize(MFunc& f) {
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (u32 r : saved)
-      regs.set(r);
-    for (u32 r : fsaved)
-      regs.set(r);
-    frameNeed(f, *this, regs, need);
-  }
+  if (F)
+    computeFrameNeedRegs(f, SP, saved, &fsaved, need);
   patchFrame(f, F, MF_HERE | MF_DBG | MF_VOL);
   if (F) {
     auto cfi = [](u8 kind, u32 reg, i64 at) {

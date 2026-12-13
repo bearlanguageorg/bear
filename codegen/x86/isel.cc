@@ -112,8 +112,6 @@ struct Sel : ISel {
   u8 cls(Inst* i) override { return m32 && isFloatTy(i->ty) && !sseF(i->ty) ? (u8)RC_X87 : ISel::cls(i); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= XMM0 && !isX87(r); }
   bool x87(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_X87 : isX87(r); }
-  MInst& put2(u16 op, u32 d, u32 b) { return putR(op, d, d, b); }
-  MInst& put2i(u16 op, u32 d, i64 imm) { return putI(op, d, d, imm); }
   MInst& putRR(u16 op, u32 d, u32 s) { return putI(op, d, s, 0); }
   MInst& putMv(u32 d, u32 s) { return putI(P_MV, d, s, 0); }
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(x87(d) ? (u16)P_XMV : fp(d) ? (u16)P_FMV
@@ -123,6 +121,13 @@ struct Sel : ISel {
     MInst& m = putR(op, d, d, b);
     m.aux = prec;
     return m;
+  }
+  RIVR_NOINLINE void putSse3(u16 op, u32 d, u32 a, u32 b, u32 prec) {
+    if (!vexScalar())
+      putMov(d, a);
+    MInst& m = putSse(op, d, b, prec);
+    if (vexScalar())
+      m.r[1] = a;
   }
   RIVR_NOINLINE MInst& putSse1(u16 op, u32 d, u32 s, u32 prec) {
     MInst& m = putI(op, d, s, 0);
@@ -134,19 +139,9 @@ struct Sel : ISel {
     m.aux = X_VEX | X_V128;
     return m;
   }
-  static MInst sse(u16 op, u32 d, u32 b, u32 prec) {
-    MInst m = m2(op, d, b);
-    m.aux = prec;
-    return m;
-  }
-  static MInst sse1(u16 op, u32 d, u32 s, u32 prec) {
-    MInst m = mRR(op, d, s);
-    m.aux = prec;
-    return m;
-  }
 
   // float constants from the read-only pool (RIP-relative on x86-64)
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     if (m32) {
       fconst32(d, c);
       return;
@@ -161,7 +156,7 @@ struct Sel : ISel {
     u64 bits = s ? (u64)(u32)c->imm : (u64)c->imm;
     put(poolLoad(LDF, d, bits, s ? 4 : 8));
   }
-  u32 fbits(u64 bits) {
+  RIVR_NOINLINE u32 fbits(u64 bits) {
     u32 x = newV(RC_FP);
     put(poolLoad(LDF, x, bits, bits >> 32 ? 8 : 4));
     return x;
@@ -207,14 +202,11 @@ struct Sel : ISel {
     mf.restrict(b, 1);
     return b;
   }
-  u32 flag(u8 cc) {
+  RIVR_NOINLINE u32 flag(u8 cc) {
     u32 t = newV();
-    MInst s = mP(SETCC);
-    s.nd = 1;
-    s.r[0] = m32 ? byteReg(newV(), true) : t;
-    s.imm = cc;
-    put(s);
-    putRR(MOVZX8R, t, s.r[0]);
+    u32 dst = m32 ? byteReg(newV(), true) : t;
+    putU(SETCC, dst, cc);
+    putRR(MOVZX8R, t, dst);
     return t;
   }
 
@@ -223,12 +215,13 @@ struct Sel : ISel {
     return !m32 && !curInLoop() && isC(c) && (c->ty == IT_F32 || c->ty == IT_F64) && c->imm != 0;
   }
   // d = a op [m] for the folded load or non-loop constant b
-  bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
+  RIVR_NOINLINE bool fmem(u32 op, Inst* d, Inst* a, Inst* b, u32 p) {
     bool pool = !memLoad(b) && fpoolOk(b);
     if (!memLoad(b) && !pool)
       return false;
     u32 ra = reg(a);
-    MInst m = sse((u16)op, v(d), 0, p);
+    MInst m = m2((u16)op, v(d), 0);
+    m.aux = p;
     if (pool) {
       bool s = b->ty == IT_F32;
       m.nu = 1;
@@ -245,7 +238,7 @@ struct Sel : ISel {
     return true;
   }
   // the flags of x - y, y a register, folded load, or non-loop constant
-  void ucomi(Inst* x, Inst* y, u32 p) {
+  RIVR_NOINLINE void ucomi(Inst* x, Inst* y, u32 p) {
     bool ml = memLoad(y), pool = !ml && fpoolOk(y);
     MInst c = mP(ml || pool ? UCOMIM : UCOMI);
     c.nu = pool ? 1 : 2;
@@ -286,12 +279,7 @@ struct Sel : ISel {
       if (fmem(FADDM + ((int)i->op - (int)::Op::FAdd), i, a, b, p))
         break;
       u32 ra = reg(a), rb = reg(b);
-      MInst m = sse(ops[(int)i->op - (int)::Op::FAdd], v(i), rb, p);
-      if (vexScalar())
-        m.r[1] = ra;
-      else
-        putMov(v(i), ra);
-      put(m);
+      putSse3(ops[(int)i->op - (int)::Op::FAdd], v(i), ra, rb, p);
       break;
     }
     case ::Op::FSqrt: {
@@ -320,19 +308,12 @@ struct Sel : ISel {
         putSse(FADD, t, ra, p);
         ra = t;
       }
-      MInst m = sse1(ROUNDS, v(i), ra, p);
-      m.imm = 8 | rc[i->imm];
-      put(m);
+      putSse1(ROUNDS, v(i), ra, p).imm = 8 | rc[i->imm];
       break;
     }
     case ::Op::FAbs: {
       u32 ra = reg(a), mask = fbits(p ? 0x7fffffffffffffffull : 0x7fffffffull);
-      MInst m = sse(FAND, v(i), mask, p);
-      if (vexScalar())
-        m.r[1] = ra;
-      else
-        putMov(v(i), ra);
-      put(m);
+      putSse3(FAND, v(i), ra, mask, p);
       break;
     }
     // minsd and maxsd keep the destination where it is less (greater)
@@ -341,23 +322,13 @@ struct Sel : ISel {
       if (fmem(i->op == ::Op::FMin ? FMINM : FMAXM, i, a, b, p))
         break;
       u32 ra = reg(a), rb = reg(b);
-      MInst m = sse(i->op == ::Op::FMin ? FMIN : FMAX, v(i), rb, p);
-      if (vexScalar())
-        m.r[1] = ra;
-      else
-        putMov(v(i), ra);
-      put(m);
+      putSse3(i->op == ::Op::FMin ? FMIN : FMAX, v(i), ra, rb, p);
       break;
     }
     case ::Op::FMA: fma(i, p); break;
     case ::Op::FNeg: {
       u32 ra = reg(a), mask = fbits(p ? 0x8000000000000000ull : 0x80000000ull);
-      MInst m = sse(FXOR, v(i), mask, p);
-      if (vexScalar())
-        m.r[1] = ra;
-      else
-        putMov(v(i), ra);
-      put(m);
+      putSse3(FXOR, v(i), ra, mask, p);
       break;
     }
     // unordered sets ZF, PF and CF: a < b is b above a, equality also needs !PF
@@ -787,7 +758,7 @@ struct Sel : ISel {
   // a scalar access: a global plus a displacement is RIP relative, without
   // a base register (MF_DATA); i386 absolute, with idx also indexed: the
   // index follows m's operands, of which one must stay (index 0 is none)
-  bool dataAddr(Inst* a, MInst& m, u32 size, bool idx = false) {
+  RIVR_NOINLINE bool dataAddr(Inst* a, MInst& m, u32 size, bool idx = false) {
     if (pcb)
       return false;
     Addr r = address(a, size);
@@ -812,7 +783,7 @@ struct Sel : ISel {
     m.shift = (u8)dataShift;
     dataIndex = nullptr;
   }
-  void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
+  RIVR_NOINLINE void setAddr(const Addr& r, MInst& m, u32 baseIdx) {
     if (r.slot >= 0) {
       m.r[baseIdx] = RSP;
       m.flags = MF_FRAME;
@@ -1023,7 +994,7 @@ struct Sel : ISel {
   }
   // m's memory operand at load l's address: the base at r[k], which nu
   // counts; RIP relative globals have none, the operands after it move up
-  void memAt(MInst& m, Inst* l, u32 k) {
+  RIVR_NOINLINE void memAt(MInst& m, Inst* l, u32 k) {
     if (dataAddr(l->args[0], m, l->size, m.nd + m.nu >= 2 && m.op != XOPM)) {
       for (u32 j = k; j + 1 < (u32)m.nd + m.nu; j++)
         m.r[j] = m.r[j + 1];
@@ -1034,7 +1005,7 @@ struct Sel : ISel {
     addrMode(l->args[0], m, k, l->size);
   }
   // d = a op [m], b the folded load (after commuting), false without one
-  bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
     if (commut && memLoad(a))
       std::swap(a, b);
     if (!memLoad(b))
@@ -1357,14 +1328,23 @@ struct Sel : ISel {
     m.sym = s;
     return m;
   }
+  RIVR_NOINLINE MInst& putSlotLd(u16 op, u32 d, u32 slot, i64 imm = 0, u32 aux = 0) {
+    MInst& m = putFrame(op, d, RSP, slot, imm);
+    m.aux = aux;
+    return m;
+  }
+  RIVR_NOINLINE MInst& putSlotSt(u16 op, u32 val, u32 slot, i64 imm = 0, u32 aux = 0) {
+    MInst& m = putS(op, RSP, val, imm);
+    m.flags = MF_FRAME;
+    m.sym = slot;
+    m.aux = aux;
+    return m;
+  }
   void xfer(u32 d, u32 s, u8 ty) {
     u32 k = ty == IT_F32 ? XK_F32 : XK_F64, p = fprec(ty);
     u32 ts = tmpSlot();
-    MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)STF, RSP, s, 0), ts), ld = slotted(mLd(x87(d) ? (u16)XLD : (u16)LDF, d, RSP, 0), ts);
-    st.aux = x87(s) ? k : p;
-    ld.aux = x87(d) ? k : p;
-    put(st);
-    put(ld);
+    putSlotSt(x87(s) ? (u16)XST : (u16)STF, s, ts, 0, x87(s) ? k : p);
+    putSlotLd(x87(d) ? (u16)XLD : (u16)LDF, d, ts, 0, x87(d) ? k : p);
   }
 
   // r10 is a spill scratch register too, so it is written last; i386: int
@@ -2206,7 +2186,7 @@ struct Sel : ISel {
   // d = c; vfmadd231 d, a, b/[b], or d = b; vfmadd213 d, a, [c]
   // (vfmsub, vfnmadd, vfnmsub by X_FMA); aux: X_W for doubles, a vector unit's bits
   u32 fmaNegs(u8 ty) override { return 3; }
-  void fma(Inst* i, u32 aux) {
+  RIVR_NOINLINE void fma(Inst* i, u32 aux) {
     u32 neg = 0;
     Inst *a = fmaArg(i, 0, neg), *b = fmaArg(i, 1, neg), *c = fmaArg(i, 2, neg);
     Inst* ld = memLoad(a) ? a : memLoad(b) ? b
@@ -3141,11 +3121,8 @@ struct Sel : ISel {
     }
     if (fl && !mmx() && m32 && x87(x)) {
       u32 s = newV(RC_VEC), ts = tmpSlot();
-      MInst st = slotted(mSt(XST, RSP, x, 0), ts), ld = slotted(mLd(LDF, s, RSP, 0), ts);
-      st.aux = f64 ? XK_F64 : XK_F32;
-      ld.aux = f64;
-      put(st);
-      put(ld);
+      putSlotSt(XST, x, ts, 0, f64 ? XK_F64 : XK_F32);
+      putSlotLd(LDF, s, ts, 0, f64);
       x = s;
     }
     if (avx1() && fl) {
@@ -3160,10 +3137,8 @@ struct Sel : ISel {
     }
     if (fl && m32 && x87(x)) {
       u32 g = newV(), ts = tmpSlot();
-      MInst st = slotted(mSt(XST, RSP, x, 0), ts);
-      st.aux = XK_F32;
-      put(st);
-      put(slotted(mLd(LD32U, g, RSP, 0), ts));
+      putSlotSt(XST, x, ts, 0, XK_F32);
+      putSlotLd(LD32U, g, ts);
       x = g;
     } else if (fl) {
       u32 g = newV();
@@ -3352,9 +3327,7 @@ struct Sel : ISel {
       putVm2(PFACC, s, s);
       MInst st = mSt(MOVDQU_ST, RSP, s, 0);
       put(slotted(vm(st), ts));
-      MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
-      ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
-      put(ld);
+      putSlotLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), ts, 0, x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32));
       return;
     }
     u16 add = f64 ? ADDPD : ADDPS;
@@ -3371,11 +3344,8 @@ struct Sel : ISel {
     }
     if (x87(v(i))) {
       u32 ts = tmpSlot();
-      MInst st = slotted(mSt(STF, RSP, out, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
-      st.aux = fprec(i->ty);
-      ld.aux = f64 ? XK_F64 : XK_F32;
-      put(st);
-      put(ld);
+      putSlotSt(STF, out, ts, 0, fprec(i->ty));
+      putSlotLd(XLD, v(i), ts, 0, f64 ? XK_F64 : XK_F32);
     }
   }
 
@@ -4121,65 +4091,53 @@ struct Sel : ISel {
         clzBsr(v(i), x, n);
         break;
       }
-      MInst m = mRR(LZCNT, v(i), x);
-      m.aux = n <= 32;
       if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        m.r[1] = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x);
+        u32 t = newV();
+        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
+        x = t;
       }
-      put(m);
-      if (n < 32) {
-        MInst& s = put2i(SUBI, v(i), 32 - n);
-        s.aux = 1;
-      }
+      putRR(LZCNT, v(i), x).aux = n <= 32;
+      if (n < 32)
+        put2i(SUBI, v(i), 32 - n).aux = 1;
       break;
     }
     // BMI1 TZCNT, or baseline BSF + CMOV; 8 and 16 bits set bit n so ctz(0) yields n
     case ::Op::Ctz: {
       u32 n = (u32)i->imm, x = reg(a);
       if (!bmi()) {
-        MInst b = mRR(BSF, v(i), x);
-        b.aux = n <= 32;
         if (n < 32 && !i->sign) {
           u32 t = newV();
           putMv(t, x);
-          MInst& o = put2i(ORI, t, 1ll << n);
-          o.aux = 1;
-          b.r[1] = t;
-          put(b);
+          put2i(ORI, t, 1ll << n).aux = 1;
+          putRR(BSF, v(i), t).aux = 1;
         } else if (i->sign) {
-          put(b);
+          putRR(BSF, v(i), x).aux = n <= 32;
         } else {
           u32 k = newV();
           putU(MOVRI, k, n);
-          put(b);
-          MInst& c = put2(CMOVCC, v(i), k);
-          c.imm = CE;
+          putRR(BSF, v(i), x).aux = n <= 32;
+          put2(CMOVCC, v(i), k).imm = CE;
         }
         break;
       }
-      MInst m = mRR(TZCNT, v(i), x);
-      m.aux = n <= 32;
       if (n < 32 && !i->sign) {
         u32 t = newV();
         putMv(t, x);
-        MInst& o = put2i(ORI, t, 1ll << n);
-        o.aux = 1;
-        m.r[1] = t;
+        put2i(ORI, t, 1ll << n).aux = 1;
+        x = t;
       }
-      put(m);
+      putRR(TZCNT, v(i), x).aux = n <= 32;
       break;
     }
     // SSE4.2 / POPCNT: 8 and 16 bits zero-extended before popcnt r32
     case ::Op::Popcnt: {
       u32 n = (u32)i->imm, x = reg(a);
-      MInst m = mRR(POPCNT, v(i), x);
-      m.aux = n <= 32;
       if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        m.r[1] = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, m.r[1], x);
+        u32 t = newV();
+        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
+        x = t;
       }
-      put(m);
+      putRR(POPCNT, v(i), x).aux = n <= 32;
       break;
     }
     // PCLMULQDQ: 32-bit zero-extended via movd, 64-bit via movq; high half via pshufd 0x4e or shr 32
@@ -4187,24 +4145,18 @@ struct Sel : ISel {
     case ::Op::ClmulH: {
       u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
       u32 xa = newV(RC_FP), xb = newV(RC_FP);
-      MInst &ma = putRR(MOVQ_XG, xa, ra), mb = mRR(MOVQ_XG, xb, rb);
-      ma.aux = mb.aux = n == 64 ? (u32)X_W : 0u;
-      put(mb);
-      MInst& mul = put2(PCLMULQDQ, xa, xb);
-      mul.imm = 0;
+      u32 w = n == 64 ? (u32)X_W : 0u;
+      putRR(MOVQ_XG, xa, ra).aux = w;
+      putRR(MOVQ_XG, xb, rb).aux = w;
+      put2(PCLMULQDQ, xa, xb).imm = 0;
       if (i->op == ::Op::ClmulH && n == 64) {
         u32 hi = newV(RC_FP);
         putI(PSHUFD, hi, xa, 0x4e);
         putRR(MOVQ_XF, v(i), hi);
       } else {
-        MInst mv = mRR(MOVQ_XF, v(i), xa);
-        if (i->op == ::Op::Clmul && n == 32)
-          mv.imm = 1;
-        put(mv);
-        if (i->op == ::Op::ClmulH) {
-          MInst s = m2i(SHRI, v(i), 32);
-          put(s);
-        }
+        putRR(MOVQ_XF, v(i), xa).imm = i->op == ::Op::Clmul && n == 32;
+        if (i->op == ::Op::ClmulH)
+          put2i(SHRI, v(i), 32);
       }
       break;
     }
@@ -4324,25 +4276,14 @@ struct Sel : ISel {
           u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
           if (vexScalar()) {
             u32 mask = newV(RC_FP);
-            MInst cm = sse(CMPS, mask, rb, p);
+            MInst& cm = putSse(CMPS, mask, rb, p);
             cm.r[1] = ra;
             cm.imm = pred;
-            put(cm);
-            MInst bl = mP(bop);
-            bl.nd = 1;
-            bl.nu = 3;
-            bl.r[0] = v(i);
-            bl.r[1] = ry;
-            bl.r[2] = rx;
-            bl.r[3] = mask;
-            bl.aux = X_VEX | X_V128;
-            put(bl);
+            putR3(bop, v(i), ry, rx, mask).aux = X_VEX | X_V128;
           } else {
             putMov(v(i), ry);
             putMov(XMM0, ra);
-            MInst cm = sse(CMPS, XMM0, rb, p);
-            cm.imm = pred;
-            put(cm);
+            putSse(CMPS, XMM0, rb, p).imm = pred;
             put2(bop, v(i), rx);
           }
           break;
@@ -4672,7 +4613,7 @@ struct Sel : ISel {
     m.r[m.nd + m.nu++] = pcb;
   }
   // a load of read-only constant bits of size bytes from the pool
-  MInst poolLoad(u16 op, u32 d, u64 bits, u32 size, u16 top = 0) {
+  RIVR_NOINLINE MInst poolLoad(u16 op, u32 d, u64 bits, u32 size, u16 top = 0) {
     MInst m = mLd(op, d, 0, 0);
     m.nu = 0;
     m.flags = MF_DATA;
@@ -4827,16 +4768,10 @@ struct Sel : ISel {
   // low half of a 64-bit integer)
   void ild(u32 d, u32 r, bool sign) {
     u32 ts = tmpSlot();
-    put(slotted(mSt(ST32, RSP, r, 0), ts));
-    if (!sign) {
-      MInst h = slotted(mSt(STI32, RSP, 0, 4), ts);
-      h.nu = 1;
-      h.aux = 0;
-      put(h);
-    }
-    MInst ld = slotted(mLd(XLD, d, RSP, 0), ts);
-    ld.aux = sign ? XK_I32 : XK_I64;
-    put(ld);
+    putSlotSt(ST32, r, ts);
+    if (!sign)
+      putSlotSt(STI32, 0, ts, 4).nu = 1;
+    putSlotLd(XLD, d, ts, 0, sign ? XK_I32 : XK_I64);
   }
   // the control word back after a switch: the function's or the caller's
   void cwRestore() {
@@ -4869,20 +4804,18 @@ struct Sel : ISel {
       return;
     }
     u32 lo = reg(i->args[0]), hi = reg(i->args[1]), ts = tmpSlot(u ? 16 : 8);
-    put(slotted(mSt(ST32, RSP, lo, 0), ts));
-    put(slotted(mSt(ST32, RSP, hi, 4), ts));
+    putSlotSt(ST32, lo, ts, 0);
+    putSlotSt(ST32, hi, ts, 4);
     if (u) {
       u32 c = newV();
       putMv(c, hi);
       put2i(SARI, c, 31);
       put2i(ANDI, c, 0x5F800000);
-      put(slotted(mSt(ST32, RSP, c, 8), ts));
+      putSlotSt(ST32, c, ts, 8);
     }
     if (p64)
       ldcw(cwWord(false, false));
-    MInst ld = slotted(mLd(XLD, t, RSP, 0), ts);
-    ld.aux = XK_I64;
-    put(ld);
+    putSlotLd(XLD, t, ts, 0, XK_I64);
     if (u) {
       u32 s = newV(RC_X87);
       MInst m = slotted(mRR(XOPM, s, t), ts);
@@ -4958,27 +4891,24 @@ struct Sel : ISel {
     if (!tt)
       ldcw(cwWord(pc, true));
     // the difference first, from the top of the stack
-    for (u32 k = big ? 2 : 1; k-- > 0;) {
-      MInst st = slotted(mSt(XST, RSP, vals[k], 8 * k), ts);
-      st.aux = (wide ? XK_I64 : XK_I32) | (tt ? (u32)XK_TRUNC : 0u);
-      put(st);
-    }
+    for (u32 k = big ? 2 : 1; k-- > 0;)
+      putSlotSt(XST, vals[k], ts, 8 * k, (wide ? XK_I64 : XK_I32) | (tt ? (u32)XK_TRUNC : 0u));
     if (!tt)
       cwRestore();
     u32 m = 0;
     if (big) {
       m = newV();
-      put(slotted(mLd(LD32U, m, RSP, 4), ts));
+      putSlotLd(LD32U, m, ts, 4);
       put2i(SARI, m, 31);
     }
     for (Inst* o : {i, sib}) {
       if (!o)
         continue;
       u32 w = o->imm == 2 ? 4 : 0, d = v(o);
-      put(slotted(mLd(LD32U, d, RSP, w), ts));
+      putSlotLd(LD32U, d, ts, w);
       if (big) {
         u32 r = newV();
-        put(slotted(mLd(LD32U, r, RSP, 8 + w), ts));
+        putSlotLd(LD32U, r, ts, 8 + w);
         put2(AND, r, m);
         put2(OR, d, r);
       }
@@ -5007,7 +4937,7 @@ struct Sel : ISel {
   }
   // i386 float operations the x87 or memory transfers do; false for those
   // of the SSE registers (fop)
-  bool fop32(Inst* i) {
+  RIVR_NOINLINE bool fop32(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     // between the register files through memory, the f32 rounding of the store

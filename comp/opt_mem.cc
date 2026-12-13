@@ -276,12 +276,7 @@ void Opt::promote() {
     u8 ty = (u8)(kind[s] - 1);
     r.reset(ty);
     Block* entry = f->blocks[0];
-    Inst* zero = f->A.make<Inst>();
-    zero->op = Op::Const;
-    zero->ty = ty;
-    zero->id = f->nextId++;
-    zero->bb = entry;
-    zero->loc = f->loc;
+    Inst* zero = f->newConst(0, ty, entry, f->loc);
     entry->insts.insert(0, zero);
     r.none = zero;
     // in block order: the last store of each block defines its end
@@ -324,14 +319,8 @@ void Opt::promote() {
         if (i->op == Op::Store) {
           cur = i->args[1];
           for (i32 v : vars) {
-            Inst* d = f->A.make<Inst>();
-            d->op = Op::DbgValue;
-            d->ty = IT_VOID;
+            Inst* d = f->newInst(Op::DbgValue, IT_VOID, b, i->loc, cur);
             d->imm = v;
-            d->id = f->nextId++;
-            d->bb = b;
-            d->loc = i->loc;
-            addArg(d, cur);
             b->insts.insert(++k, d);
           }
           kill(i);
@@ -2553,13 +2542,8 @@ Inst* Opt::soleUser(Inst* i) {
   return x;
 }
 
-Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
-  Inst* i = f->A.make<Inst>();
-  i->op = op;
-  i->ty = ty;
-  i->id = f->nextId++;
-  i->bb = b;
-  i->loc = loc;
+RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
+  Inst* i = f->newInst(op, ty, b, loc);
   b->insts.insert(at, i);
   changed = true;
   return i;

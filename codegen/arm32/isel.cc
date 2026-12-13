@@ -302,21 +302,16 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
-  MInst mov(u32 d, u32 s, bool single) {
-    MInst m = mI(P_MV, d, s, 0);
-    if (fp(d)) {
-      m.op = P_FMV;
-      m.imm = single;
-    }
-    return m;
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
+    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst m = mI(P_LI, d, 0, (i32)(u32)v);
     m.nu = 0;
     put(m);
   }
 
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     bool dbl = c->ty == IT_F64;
     u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
     i32 e = c->ty == IT_F16 || (T.ext & EXT_V6) ? -1 : vfpImm(bits, dbl);
@@ -374,7 +369,7 @@ struct Sel : ISel {
     else if (isC(a) && !isFloatTy(a->ty))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a), a->ty != IT_F64));
+      putMov(dst, reg(a), a->ty != IT_F64);
   }
 
   // the product of a sum or difference that mla or mls takes: a
@@ -436,7 +431,7 @@ struct Sel : ISel {
     bool f = i->ty == IT_VF32, add = i->op == ::Op::Add || i->op == ::Op::FAdd;
     u32 ra = v(m->args[0]), rb = v(m->args[1]), rx = v(i->args[m == i->args[0] ? 1 : 0]);
     u8 wm = wmul.n ? wmul[m->id] : 0;
-    put(mov(v(i), rx, false));
+    putMov(v(i), rx, false);
     MInst x = mR(f ? (add ? NFMLA : NFMLS) : wm ? (add ? NMLAL : NMLSL)
                                          : add  ? NMLA
                                                 : NMLS,
@@ -456,7 +451,7 @@ struct Sel : ISel {
     bool dbl = d->ty == IT_F64, first = m == d->args[0];
     Inst* x = d->args[first ? 1 : 0];
     u32 ra = reg(m->args[0]), rb = reg(m->args[1]);
-    put(mov(v(d), reg(x), !dbl));
+    putMov(v(d), reg(x), !dbl);
     MInst a = mR(d->op == ::Op::FAdd ? VMLA : first ? VNMLS
                                                     : VMLS,
                  v(d), ra, rb);
@@ -553,7 +548,7 @@ struct Sel : ISel {
     }
   }
   // the compare c into the flags, the condition for c to hold
-  Cond cmp(Inst* c) {
+  RIVR_NOINLINE Cond cmp(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return (Cond)cc;
@@ -741,8 +736,8 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool) override { putS(stackOp(ty, false), SP, val, l.off); }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override { put(mov(argReg(l), val, ty != IT_F64)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { put(mov(dst, argReg(l), ty != IT_F64)); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override { putMov(argReg(l), val, ty != IT_F64); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { putMov(dst, argReg(l), ty != IT_F64); }
   u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
@@ -884,7 +879,7 @@ struct Sel : ISel {
     // vfma accumulates into its destination
     case ::Op::FMA: {
       u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
-      put(mov(v(i), rc, !dbl));
+      putMov(v(i), rc, !dbl);
       putR3(VFMA, v(i), ra, rb, v(i)).imm = dbl;
       break;
     }
@@ -931,7 +926,7 @@ struct Sel : ISel {
     }
     case ::Op::FConv:
       if (i->ty == a->ty)
-        put(mov(v(i), reg(a), !dbl));
+        putMov(v(i), reg(a), !dbl);
       else if (a->ty == IT_F16) {
         u32 t = i->ty == IT_F64 ? newV(RC_FP) : v(i);
         putI(VCVTSH, t, reg(a), 0);
@@ -1177,7 +1172,7 @@ struct Sel : ISel {
       putI(UBFX, t, s, r.width | r.off << 8);
       s = t;
     }
-    put(mov(v(i), reg(r.x), false));
+    putMov(v(i), reg(r.x), false);
     putR(BFI, v(i), v(i), s);
     cb->insts.back().imm = r.width | r.lsb << 8;
   }
@@ -1207,7 +1202,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l), i->ty != IT_F64));
+        putMov(v(i), argReg(l), i->ty != IT_F64);
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
@@ -1215,8 +1210,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty != IT_F64)); break;
-    case ::Op::Sp: put(mov(v(i), SP, false)); break;
+    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty != IT_F64); break;
+    case ::Op::Sp: putMov(v(i), SP, false); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
@@ -1361,7 +1356,7 @@ struct Sel : ISel {
       }
       // a field of zeros no immediate takes: bfc
       if (u32 f = ~c, l = f ? __builtin_ctz(f) : 0; !(T.ext & EXT_V6) && isC(b) && armImm(c) < 0 && f && !((f >> l) & ((f >> l) + 1))) {
-        put(mov(v(i), reg(a), false));
+        putMov(v(i), reg(a), false);
         putI(BFC, v(i), v(i), (32 - __builtin_clz(f) - l) | l << 8);
         break;
       }

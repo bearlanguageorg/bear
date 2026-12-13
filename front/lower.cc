@@ -41,7 +41,7 @@ struct Lower {
   };
   Vec<TempDtor> tempDtors;
   Vec<Inst*> callBuf, phiWork;
-  void emitDtor(const TempDtor& td) {
+  RIVR_NOINLINE void emitDtor(const TempDtor& td) {
     if (cur->term())
       return;
     auto fire = [&]() {
@@ -77,11 +77,11 @@ struct Lower {
     seal(skip);
     cur = skip;
   }
-  void emitTempDtors(u32 to) {
+  RIVR_NOINLINE void emitTempDtors(u32 to) {
     for (u32 k = tempDtors.n; k-- > to;)
       emitDtor(tempDtors[k]);
   }
-  void runTempDtors(u32 to) {
+  RIVR_NOINLINE void runTempDtors(u32 to) {
     while (tempDtors.n > to) {
       TempDtor td = tempDtors.back();
       tempDtors.pop();
@@ -90,7 +90,7 @@ struct Lower {
   }
   // the deferred statements above 'to', the last first (they stay pending
   // for the other ways out)
-  void runDefers(u32 to) {
+  RIVR_NOINLINE void runDefers(u32 to) {
     for (u32 k = defers.n; k-- > to;)
       stmt(defers[k]);
   }
@@ -99,10 +99,8 @@ struct Lower {
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
   RIVR_NOINLINE Block* newBlock(bool sealed) {
-    Block* b = f->A.make<Block>();
-    b->id = f->blocks.n;
-    b->sealed = sealed;
-    f->blocks.push(b);
+    Block* b = f->newBlock(sealed);
+    b->reachable = false;
     return b;
   }
   void toEnd(Block* b) {
@@ -122,14 +120,7 @@ struct Lower {
     f->blocks.insert(k + 1, b);
     return b;
   }
-  Inst* mk(Op op, Block* b) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = curLoc;
-    return i;
-  }
+  Inst* mk(Op op, Block* b) { return f->newInst(op, IT_W, b, curLoc); }
   RIVR_NOINLINE Inst* emit(Op op, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = mk(op, cur);
     if (a)
@@ -737,7 +728,7 @@ struct Lower {
     }
     defTab = std::move(nxt);
   }
-  void writeVar(u32 v, Block* b, Inst* val) {
+  RIVR_NOINLINE void writeVar(u32 v, Block* b, Inst* val) {
     if (defCount * 2 >= defTab.n)
       defGrow();
     u64 key = ((u64)b->id << 32) | v;
@@ -752,7 +743,7 @@ struct Lower {
     defTab[s] = DefEnt{key, val};
     defCount++;
   }
-  Inst* readVar(u32 v, Block* b) {
+  RIVR_NOINLINE Inst* readVar(u32 v, Block* b) {
     u64 key = ((u64)b->id << 32) | v;
     u32 mask = defTab.n - 1, s = defHash(key) & mask;
     while (defTab[s].val) {
@@ -1654,7 +1645,7 @@ struct Lower {
 
   // struct copy in chunks of its alignment, at most a word; struct sizes
   // are multiples of their alignment; volatile parts make all accesses so
-  void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
+  RIVR_NOINLINE void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
     bool dv = t->anyVol(), sv = from->anyVol();
     if (!dv && !sv && t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())) {
       memSync();

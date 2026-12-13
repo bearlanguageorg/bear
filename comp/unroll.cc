@@ -260,15 +260,7 @@ struct Unroller {
   }
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = loc;
-    for (Inst* x : {a, c, d})
-      if (x)
-        addArg(i, x);
+    Inst* i = f->newInst(op, ty, b, loc, a, c, d);
     b->insts.push(i);
     return i;
   }
@@ -300,9 +292,8 @@ struct Unroller {
     return c;
   }
   Block* block(u32& at) {
-    Block* b = f->A.make<Block>();
+    Block* b = f->newBlock(true, false);
     b->id = f->blocks.n;
-    b->sealed = b->reachable = true;
     f->blocks.insert(at++, b);
     f->cfgEpoch++;
     return b;

@@ -874,3 +874,143 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
   events(pro, f.cfiBody);
   events(epi, f.cfiEntry);
 }
+
+MInst cfiDef(MInst m, i64 cfaOffset) {
+  m.cfi |= CFI_DEF;
+  m.coff = (i32)cfaOffset;
+  return m;
+}
+
+MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset) {
+  m.cfi |= CFI_SAVE;
+  m.creg = (u16)dwarfReg;
+  m.coff = (i32)cfaOffset;
+  return m;
+}
+
+MInst cfiReg(MInst m, u32 dwarfReg, u32 reg) {
+  m.cfi |= CFI_REG;
+  m.creg = (u16)dwarfReg;
+  m.coff = (i32)reg;
+  return m;
+}
+
+MInst cfiRestore(MInst m, u32 dwarfReg) {
+  m.cfi |= CFI_RESTORE;
+  m.creg = (u16)dwarfReg;
+  return m;
+}
+
+void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need) {
+  RegSet regs;
+  regs.set(sp);
+  for (auto& s : saved)
+    regs.set(s.first);
+  frameNeed(f, *this, regs, need);
+}
+
+void Target::computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need) {
+  RegSet regs;
+  if (sp != ~0u)
+    regs.set(sp);
+  for (u32 r : saved)
+    regs.set(r);
+  if (saved2)
+    for (u32 r : *saved2)
+      regs.set(r);
+  frameNeed(f, *this, regs, need);
+}
+
+void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
+  Vec<u32> uses, defs;
+  bool clob;
+  for (MBlock& b : f.blocks)
+    for (MInst& m : b.insts) {
+      if (m.flags & MF_DBG)
+        continue;
+      uses.clear();
+      defs.clear();
+      operands(m, uses, defs, clob);
+      for (u32 r : defs) {
+        if (ri.calleeSaved.has(r))
+          f.usedRegs.set(r);
+        if (watchSeen && r == watchReg)
+          *watchSeen = true;
+      }
+    }
+}
+
+void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
+  i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
+  auto placeSlots = [&]() {
+    for (MSlot& s : f.slots) {
+      off = alignUp(off, s.align);
+      s.offset = off;
+      off += s.size;
+    }
+  };
+  auto placeSaved = [&]() {
+    for (u32 r = 0; r < spec.nPhys; r++) {
+      if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
+        continue;
+      u32 sz = ri.cls[r] == RC_VEC ? spec.vecSize : ri.cls[r] == RC_FP ? spec.fpSize
+                                                                       : spec.intSize;
+      off = alignUp(off, sz);
+      res.saved.push(std::make_pair(r, off));
+      off += sz;
+    }
+  };
+  auto placeRA = [&]() {
+    if (spec.raSize && f.hasCalls) {
+      off = alignUp(off, spec.raSize);
+      res.raOff = off;
+      off += spec.raSize;
+    }
+  };
+  if (spec.order == FO_SLOTS_SAVED_RA) {
+    placeSlots();
+    placeSaved();
+    placeRA();
+  } else if (spec.order == FO_SAVED_RA_SLOTS) {
+    placeSaved();
+    placeRA();
+    placeSlots();
+  } else {
+    placeRA();
+    placeSaved();
+    placeSlots();
+  }
+  bool leaf = spec.leafZero && !f.hasCalls && !f.slots.n && !res.saved.n;
+  i64 F = leaf ? 0 : alignUp(off, spec.frameAlign);
+  if (F > spec.maxFrame)
+    fatal("stack frame of '%s' too large", S(f.name));
+  f.frameSize = F;
+  res.F = F;
+  if (F)
+    computeFrameNeed(f, spec.sp, res.saved, res.need);
+  if (spec.patch)
+    patchFrame(f, F, spec.keepFlags);
+}
+
+void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops) {
+  i64 F = res.F;
+  if (!F)
+    return;
+  auto dw = [&](u32 r) { return ops.useDwarfReg ? dwarfReg(r) : r; };
+  Vec<MInst> pro, epi;
+  pro.push(cfiDef(mI(ops.addi, ops.sp, ops.sp, -F), F));
+  if (res.raOff >= 0)
+    pro.push(cfiSave(mS(ops.stRa, ops.sp, ops.ra, res.raOff), dw(ops.ra), res.raOff - F));
+  for (auto& s : res.saved) {
+    bool fp = ri.cls[s.first] == RC_FP;
+    pro.push(cfiSave(mS(fp ? ops.stFp : ops.stInt, ops.sp, s.first, s.second), dw(s.first), s.second - F));
+  }
+  for (auto& s : res.saved) {
+    bool fp = ri.cls[s.first] == RC_FP;
+    epi.push(cfiRestore(mI(fp ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second), dw(s.first)));
+  }
+  if (res.raOff >= 0)
+    epi.push(cfiRestore(mI(ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra)));
+  epi.push(cfiDef(mI(ops.addi, ops.sp, ops.sp, F), 0));
+  insertFrame(f, pro, epi, ops.retOp, ops.tailOp, res.need);
+}

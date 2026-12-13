@@ -21,7 +21,7 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::Const: {
       u32 t = newV();
-      put(mI(t, i->imm));
+      putU(LI, t, i->imm);
       return t;
     }
     case ::Op::Slot: {
@@ -47,7 +47,7 @@ struct Sel : ISel {
   }
   void copyTo(u32 dst, Inst* a) override {
     if (isC(a))
-      put(mI(dst, a->imm));
+      putU(LI, dst, a->imm);
     else
       putI(P_MV, dst, reg(a));
   }
@@ -101,12 +101,12 @@ struct Sel : ISel {
     u32 rd = v(d);
     if (ri != OP_COUNT && isC(b)) {
       copyTo(rd, a);
-      put(m2i(ri, rd, b->imm));
+      put2i(ri, rd, b->imm);
       return;
     }
     u32 rb = reg(b);
     copyTo(rd, a);
-    put(m2(rr, rd, rb));
+    put2(rr, rd, rb);
   }
   void shift(Inst* i) {
     static const u16 rr[] = {LSL, LSR, ASR}, ri[] = {LSLI, LSRI, ASRI};
@@ -116,12 +116,12 @@ struct Sel : ISel {
       u32 s = (u32)b->imm & 15;
       copyTo(v(i), a);
       if (s)
-        put(m2i(ri[k], v(i), s));
+        put2i(ri[k], v(i), s);
       return;
     }
     u32 rb = reg(b);
     copyTo(v(i), a);
-    put(m2(rr[k], v(i), rb));
+    put2(rr[k], v(i), rb);
   }
   // a narrow integer of b bits extended (SExt, ZExt)
   void extend(Inst* i) {
@@ -134,11 +134,11 @@ struct Sel : ISel {
       return;
     }
     if (b == 8) {
-      put(m2i(SEXT8, d, 0));
+      put2i(SEXT8, d, 0);
       return;
     }
-    put(m2i(LSLI, d, 16 - b));
-    put(m2i(ASRI, d, 16 - b));
+    put2i(LSLI, d, 16 - b);
+    put2i(ASRI, d, 16 - b);
   }
 
   // --- compares: the flags of a - b and the condition that holds; a
@@ -215,7 +215,7 @@ struct Sel : ISel {
   static u32 bit(u32 p) { return 1u << p; }
   u32 abiArgBit(const ArgLoc& l) override { return bit(l.reg); }
   u32 abiReg(Inst* a) override { return reg(a); }
-  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { put(mSt(l.byte ? ST8 : ST16, Y, val, 1 + l.off)); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8, bool) override { putS(l.byte ? ST8 : ST16, Y, val, 1 + l.off); }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putI(P_MV, l.reg, val); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putI(P_MV, dst, l.reg); }
   u32 abiRetReg(const ArgLoc& l) override { return l.reg; }
@@ -261,7 +261,7 @@ struct Sel : ISel {
     case ::Op::Sub:
       if (isC(b)) {
         copyTo(v(i), a);
-        put(m2i(ADDI, v(i), (i64)(i16)(0 - b->imm)));
+        put2i(ADDI, v(i), (i64)(i16)(0 - b->imm));
       } else
         alu(SUB, OP_COUNT, i, a, b, false);
       break;
@@ -283,7 +283,7 @@ struct Sel : ISel {
     case ::Op::MulHU: {
       u32 rb = reg(b);
       copyTo(v(i), a);
-      put(m2(MULHU, v(i), rb));
+      put2(MULHU, v(i), rb);
       break;
     }
     case ::Op::Shl:
@@ -292,7 +292,7 @@ struct Sel : ISel {
     case ::Op::Neg:
     case ::Op::Not:
       copyTo(v(i), a);
-      put(m2i(i->op == ::Op::Neg ? NEG : COM, v(i), 0));
+      put2i(i->op == ::Op::Neg ? NEG : COM, v(i), 0);
       break;
     case ::Op::SExt:
     case ::Op::ZExt: extend(i); break;
@@ -300,7 +300,7 @@ struct Sel : ISel {
       if (i->imm != 16)
         fatal("internal: %lld-bit byte swap on avr", (long long)i->imm);
       copyTo(v(i), a);
-      put(m2i(SWAPB, v(i), 0));
+      put2i(SWAPB, v(i), 0);
       break;
     case ::Op::Eq:
     case ::Op::Ne:

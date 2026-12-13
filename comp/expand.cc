@@ -56,16 +56,7 @@ struct Expander {
   }
 
   [[gnu::noinline]] Inst* raw(Op op, Inst* a, Inst* b) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = IT_W;
-    i->id = f->nextId++;
-    i->bb = cur;
-    i->loc = loc;
-    if (a)
-      addArg(i, a);
-    if (b)
-      addArg(i, b);
+    Inst* i = f->newInst(op, IT_W, cur, loc, a, b);
     out.push(i);
     return i;
   }
@@ -583,23 +574,9 @@ struct Expander {
     Inst* z = k(0);
     Inst* b0 = hi ? w(Op::ShrL, b, k(1)) : b;
     Inst* k0 = hi ? k(1) : nullptr;
-    auto mkBlk = [&]() {
-      Block* nb = f->A.make<Block>();
-      nb->id = f->blocks.n;
-      f->blocks.push(nb);
-      return nb;
-    };
+    auto mkBlk = [&]() { return f->newBlock(); };
     auto addInst = [&](Block* blk, Op op, Inst* x = nullptr, Inst* y = nullptr) {
-      Inst* ins = f->A.make<Inst>();
-      ins->op = op;
-      ins->ty = IT_W;
-      ins->id = f->nextId++;
-      ins->bb = blk;
-      ins->loc = loc;
-      if (x)
-        addArg(ins, x);
-      if (y)
-        addArg(ins, y);
+      Inst* ins = f->newInst(op, IT_W, blk, loc, x, y);
       blk->insts.push(ins);
       return ins;
     };
@@ -690,16 +667,10 @@ struct Expander {
   }
 
   Block* splitForLoop(Block*& hdr, Block*& body) {
-    auto mkBlk = [&]() {
-      Block* nb = f->A.make<Block>();
-      nb->id = f->blocks.n;
-      f->blocks.push(nb);
-      return nb;
-    };
     Block* pre = cur;
-    hdr = mkBlk();
-    body = mkBlk();
-    Block* exit = mkBlk();
+    hdr = f->newBlock();
+    body = f->newBlock();
+    Block* exit = f->newBlock();
     for (Block* s : pre->succs) {
       exit->succs.push(s);
       for (u32 p = 0; p < s->preds.n; p++)
@@ -729,16 +700,7 @@ struct Expander {
   }
 
   Inst* addBlkInst(Block* blk, Op op, u8 ty = IT_W, Inst* x = nullptr, Inst* y = nullptr) {
-    Inst* ins = f->A.make<Inst>();
-    ins->op = op;
-    ins->ty = ty;
-    ins->id = f->nextId++;
-    ins->bb = blk;
-    ins->loc = loc;
-    if (x)
-      addArg(ins, x);
-    if (y)
-      addArg(ins, y);
+    Inst* ins = f->newInst(op, ty, blk, loc, x, y);
     blk->insts.push(ins);
     return ins;
   }
@@ -1475,12 +1437,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
         if (shared)
           continue;
       }
-      Inst* k = f->A.make<Inst>();
-      k->op = Op::Const;
-      k->imm = canonW((i64)best, W);
-      k->id = f->nextId++;
-      k->bb = bb;
-      k->loc = i->loc;
+      Inst* k = f->newConst(canonW((i64)best, W), IT_W, bb, i->loc);
       bb->insts.insert(j++, k);
       removeUser(c, i);
       i->args[1] = k;
@@ -1564,13 +1521,7 @@ void formCarries(IRModule& m, IRFunc* f) {
         P = Q;
       }
       auto konst = [&](i64 v) {
-        Inst* k = f->A.make<Inst>();
-        k->op = Op::Const;
-        k->ty = IT_W;
-        k->imm = v;
-        k->id = f->nextId++;
-        k->bb = bb;
-        k->loc = u->loc;
+        Inst* k = f->newConst(v, IT_W, bb, u->loc);
         bb->insts.insert(P++, k);
         return k;
       };
@@ -1583,15 +1534,8 @@ void formCarries(IRModule& m, IRFunc* f) {
         s->args[1] = k;
         k->users.push(s);
       }
-      Inst* r = f->A.make<Inst>();
-      r->op = sub ? Op::SubC : Op::AddC;
-      r->ty = IT_W;
-      r->id = f->nextId++;
-      r->bb = bb;
-      r->loc = u->loc;
+      Inst* r = f->newInst(sub ? Op::SubC : Op::AddC, IT_W, bb, u->loc, a, b, s);
       r->lowBits = u->lowBits;
-      for (Inst* o : {a, b, s})
-        addArg(r, o);
       bb->insts.insert(P + 1, r);
       replaceAllUses(u, r);
       any = true;

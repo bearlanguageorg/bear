@@ -352,191 +352,180 @@ bool ARM32::dispFits(const MInst& m, i64 d) {
 // conditional moves and branches read them); umull's scratch low word
 void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FLAGS = RES0;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    bool upd = m.aux & (AUX_POST | AUX_PRE);
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    // an update form's displacement is its step: the bytes are unknown
-    s.base = (i8)((st ? 0 : 1) + upd);
-    s.bytes = upd ? 0 : bytes;
-    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
-    // the written back base is an add's result (loads define the value first)
-    if (upd) {
-      if (!st)
-        s.defCls.push(OC_NONE);
-      s.defCls.push(OC_ALU);
-    }
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {CMPI, scOp(OC_ALU, 0, 1)},
+      {CMNI, scOp(OC_ALU, 0, 1)},
+      {ADDSI, scOp(OC_ALU, 0, 1)},
+      {SUBSI, scOp(OC_ALU, 0, 1)},
+      {ADCI, scOp(OC_ALU, 1, 0)},
+      {SBCI, scOp(OC_ALU, 1, 0)},
+      {ANDI, scOp(OC_ALU)},
+      {EORI, scOp(OC_ALU)},
+      {SUBI, scOp(OC_ALU)},
+      {RSBI, scOp(OC_ALU)},
+      {ADDI, scOp(OC_ALU)},
+      {ORRI, scOp(OC_ALU)},
+      {BICI, scOp(OC_ALU)},
+      {LSLI, scOp(OC_ALU)},
+      {LSRI, scOp(OC_ALU)},
+      {ASRI, scOp(OC_ALU)},
+      {RORI, scOp(OC_ALU)},
+      {LSLR, scOp(OC_ALU)},
+      {LSRR, scOp(OC_ALU)},
+      {ASRR, scOp(OC_ALU)},
+      {RORR, scOp(OC_ALU)},
+      {REV, scOp(OC_ALU)},
+      {UBFX, scOp(OC_ALU)},
+      {SBFX, scOp(OC_ALU)},
+      {BFI, scOp(OC_ALU)},
+      {BFC, scOp(OC_ALU)},
+      {CLZ, scOp(OC_ALU)},
+      {RBIT, scOp(OC_ALU)},
+      {P_LI, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {P_LAB, scOp(OC_ALU)},
+      {SXTB, scOp(OC_SHIFT)},
+      {SXTH, scOp(OC_SHIFT)},
+      {UXTB, scOp(OC_SHIFT)},
+      {UXTH, scOp(OC_SHIFT)},
+      {MUL, scOp(OC_MUL)},
+      {MLA, scOp(OC_MUL)},
+      {MLS, scOp(OC_MUL)},
+      {SDIV, scOp(OC_DIV)},
+      {UDIV, scOp(OC_DIV)},
+      {SEL, scOp(OC_ALU, 1, 0)},
+      {SETCC, scOp(OC_ALU, 1, 0)},
+      {FSEL, scOp(OC_FADD, 1, 0)},
+      {BCC, scOp(OC_NONE, 1, 0)},
+      {VADD, scOp(OC_FADD)},
+      {VSUB, scOp(OC_FADD)},
+      {VNEG, scOp(OC_FADD)},
+      {VABS, scOp(OC_FADD)},
+      {VCVTDS, scOp(OC_FADD)},
+      {VCVTSD, scOp(OC_FADD)},
+      {VCVTSH, scOp(OC_FADD)},
+      {VCVTHS, scOp(OC_FADD)},
+      {VCVTFI, scOp(OC_FADD)},
+      {VCVTIF, scOp(OC_FADD)},
+      {VMOVSR, scOp(OC_FADD)},
+      {VMOVRS, scOp(OC_FADD)},
+      {VMOVDRR, scOp(OC_FADD)},
+      {VMOVRRD, scOp(OC_FADD)},
+      {VMOVI, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {VCMP, scOp(OC_FADD, 0, 1)},
+      {VMUL, scOp(OC_FMUL)},
+      {VFMA, scOp(OC_FMA)},
+      {VMLA, scOp(OC_FMA)},
+      {VMLS, scOp(OC_FMA)},
+      {VNMLS, scOp(OC_FMA)},
+      {VDIV, scOp(OC_FDIV)},
+      {VSQRT, scOp(OC_FDIV)},
+      {NADD, scOp(OC_VALU)},
+      {NSUB, scOp(OC_VALU)},
+      {NADDL, scOp(OC_VALU)},
+      {NADDW, scOp(OC_VALU)},
+      {NSUBL, scOp(OC_VALU)},
+      {NSUBW, scOp(OC_VALU)},
+      {NAND, scOp(OC_VALU)},
+      {NORR, scOp(OC_VALU)},
+      {NEOR, scOp(OC_VALU)},
+      {NCEQ, scOp(OC_VALU)},
+      {NCGT, scOp(OC_VALU)},
+      {NMVN, scOp(OC_VALU)},
+      {NNEG, scOp(OC_VALU)},
+      {NABS, scOp(OC_VALU)},
+      {NMIN, scOp(OC_VALU)},
+      {NMAX, scOp(OC_VALU)},
+      {NMINU, scOp(OC_VALU)},
+      {NMAXU, scOp(OC_VALU)},
+      {NCEQZ, scOp(OC_VALU)},
+      {NCLTZ, scOp(OC_VALU)},
+      {NSHL, scOp(OC_VALU)},
+      {NSHRU, scOp(OC_VALU)},
+      {NSHRS, scOp(OC_VALU)},
+      {NSRI, scOp(OC_VALU)},
+      {NDUP, scOp(OC_VALU)},
+      {NDUPS, scOp(OC_VALU)},
+      {NMOVL, scOp(OC_VALU)},
+      {NMOVN, scOp(OC_VALU)},
+      {NQMOVUN, scOp(OC_VALU)},
+      {NFOLD, scOp(OC_VALU)},
+      {NSHRN, scOp(OC_VALU)},
+      {NMUL, scOp(OC_VMUL)},
+      {NMLA, scOp(OC_VMUL)},
+      {NMLS, scOp(OC_VMUL)},
+      {NMULL, scOp(OC_VMUL)},
+      {NMLAL, scOp(OC_VMUL)},
+      {NMLSL, scOp(OC_VMUL)},
+      {NFADD, scOp(OC_VFP)},
+      {NFSUB, scOp(OC_VFP)},
+      {NFMUL, scOp(OC_VFP)},
+      {NFMLA, scOp(OC_VFP)},
+      {NFMLS, scOp(OC_VFP)},
+      {NFNEG, scOp(OC_VFP)},
+      {NFABS, scOp(OC_VFP)},
   };
-  bool shifted = m.imm >> 2 & 31;
-  switch (m.op) {
-  case ANDR:
-  case EORR:
-  case SUBR:
-  case RSBR:
-  case ADDR:
-  case ORRR:
-  case BICR:
-  case MVNR: s.cls = shifted ? OC_SHIFT : OC_ALU; break;
-  case CMPR:
-  case ADDSR:
-  case SUBSR:
-    s.cls = shifted ? OC_SHIFT : OC_ALU;
-    s.defs.push(FLAGS);
-    break;
-  case ADCR:
-  case SBCR:
-    s.cls = shifted ? OC_SHIFT : OC_ALU;
-    s.uses.push(FLAGS);
-    break;
-  case CMPI:
-  case CMNI:
-  case ADDSI:
-  case SUBSI:
-    s.cls = OC_ALU;
-    s.defs.push(FLAGS);
-    break;
-  case ADCI:
-  case SBCI:
-    s.cls = OC_ALU;
-    s.uses.push(FLAGS);
-    break;
-  case ANDI:
-  case EORI:
-  case SUBI:
-  case RSBI:
-  case ADDI:
-  case ORRI:
-  case BICI:
-  case LSLI:
-  case LSRI:
-  case ASRI:
-  case RORI:
-  case LSLR:
-  case LSRR:
-  case ASRR:
-  case RORR:
-  case REV:
-  case UBFX:
-  case SBFX:
-  case BFI:
-  case BFC:
-  case CLZ:
-  case RBIT:
-  case P_LI:
-  case P_LA:
-  case P_LAF:
-  case P_LAB: s.cls = OC_ALU; break;
-  case SXTB:
-  case SXTH:
-  case UXTB:
-  case UXTH: s.cls = OC_SHIFT; break;
-  case MUL:
-  case MLA:
-  case MLS: s.cls = OC_MUL; break;
-  case MULHU:
-    s.cls = OC_MUL64;
-    s.defs.push(m.r[0] == R12 ? LR : R12);
-    break;
-  case SDIV:
-  case UDIV: s.cls = OC_DIV; break;
-  case SEL:
-  case SETCC:
-    s.cls = OC_ALU;
-    s.uses.push(FLAGS);
-    break;
-  case FSEL:
-    s.cls = OC_FADD;
-    s.uses.push(FLAGS);
-    break;
-  case BCC: s.uses.push(FLAGS); break;
-  case P_MV: s.cls = isQ(m.r[0]) ? OC_VALU : OC_ALU; break;
-  case LDRB:
-  case LDRSB: mem(OC_LOAD, false, 1); break;
-  case LDRH:
-  case LDRSH: mem(OC_LOAD, false, 2); break;
-  case LDR: mem(OC_LOAD, false, 4); break;
-  case STRB: mem(OC_STORE, true, 1); break;
-  case STRH: mem(OC_STORE, true, 2); break;
-  case STR:
-  case VSTRS: mem(OC_STORE, true, 4); break;
-  case VSTRD: mem(OC_STORE, true, isQ(m.r[1]) ? 16 : 8); break;
-  case VLDRS: mem(OC_FLOAD, false, 4); break;
-  case VLDRD: mem(OC_FLOAD, false, isQ(m.r[0]) ? 16 : 8); break;
-  case NLD1: mem(OC_FLOAD, false, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
-  case NST1: mem(OC_STORE, true, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
-  case VADD:
-  case VSUB:
-  case VNEG:
-  case VABS:
-  case VCVTDS:
-  case VCVTSD:
-  case VCVTSH:
-  case VCVTHS:
-  case VCVTFI:
-  case VCVTIF:
-  case VMOVSR:
-  case VMOVRS:
-  case VMOVDRR:
-  case VMOVRRD:
-  case VMOVI:
-  case P_FMV: s.cls = OC_FADD; break;
-  case VCMP:
-    s.cls = OC_FADD;
-    s.defs.push(FLAGS);
-    break;
-  case VMUL: s.cls = OC_FMUL; break;
-  case VFMA:
-  case VMLA:
-  case VMLS:
-  case VNMLS: s.cls = OC_FMA; break;
-  case VDIV:
-  case VSQRT: s.cls = OC_FDIV; break;
-  case NADD:
-  case NSUB:
-  case NADDL:
-  case NADDW:
-  case NSUBL:
-  case NSUBW:
-  case NAND:
-  case NORR:
-  case NEOR:
-  case NCEQ:
-  case NCGT:
-  case NMVN:
-  case NNEG:
-  case NABS:
-  case NMIN:
-  case NMAX:
-  case NMINU:
-  case NMAXU:
-  case NCEQZ:
-  case NCLTZ:
-  case NSHL:
-  case NSHRU:
-  case NSHRS:
-  case NSRI:
-  case NDUP:
-  case NDUPS:
-  case NMOVL:
-  case NMOVN:
-  case NQMOVUN:
-  case NFOLD:
-  case NSHRN: s.cls = OC_VALU; break;
-  case NMUL:
-  case NMLA:
-  case NMLS:
-  case NMULL:
-  case NMLAL:
-  case NMLSL: s.cls = OC_VMUL; break;
-  case NFADD:
-  case NFSUB:
-  case NFMUL:
-  case NFMLA:
-  case NFMLS:
-  case NFNEG:
-  case NFABS: s.cls = OC_VFP; break;
-  default: break;
+  if (!applySched(m, s, tbl.e, OP_COUNT)) {
+    auto mem = [&](u8 cls, bool st, u8 bytes) {
+      bool upd = m.aux & (AUX_POST | AUX_PRE);
+      s.cls = cls;
+      s.load = !st;
+      s.store = st;
+      // an update form's displacement is its step: the bytes are unknown
+      s.base = (i8)((st ? 0 : 1) + upd);
+      s.bytes = upd ? 0 : bytes;
+      s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+      // the written back base is an add's result (loads define the value first)
+      if (upd) {
+        if (!st)
+          s.defCls.push(OC_NONE);
+        s.defCls.push(OC_ALU);
+      }
+    };
+    bool shifted = m.imm >> 2 & 31;
+    switch (m.op) {
+    case ANDR:
+    case EORR:
+    case SUBR:
+    case RSBR:
+    case ADDR:
+    case ORRR:
+    case BICR:
+    case MVNR: s.cls = shifted ? OC_SHIFT : OC_ALU; break;
+    case CMPR:
+    case ADDSR:
+    case SUBSR:
+      s.cls = shifted ? OC_SHIFT : OC_ALU;
+      s.defs.push(FLAGS);
+      break;
+    case ADCR:
+    case SBCR:
+      s.cls = shifted ? OC_SHIFT : OC_ALU;
+      s.uses.push(FLAGS);
+      break;
+    case MULHU:
+      s.cls = OC_MUL64;
+      s.defs.push(m.r[0] == R12 ? LR : R12);
+      break;
+    case P_MV: s.cls = isQ(m.r[0]) ? OC_VALU : OC_ALU; break;
+    case LDRB:
+    case LDRSB: mem(OC_LOAD, false, 1); break;
+    case LDRH:
+    case LDRSH: mem(OC_LOAD, false, 2); break;
+    case LDR: mem(OC_LOAD, false, 4); break;
+    case STRB: mem(OC_STORE, true, 1); break;
+    case STRH: mem(OC_STORE, true, 2); break;
+    case STR:
+    case VSTRS: mem(OC_STORE, true, 4); break;
+    case VSTRD: mem(OC_STORE, true, isQ(m.r[1]) ? 16 : 8); break;
+    case VLDRS: mem(OC_FLOAD, false, 4); break;
+    case VLDRD: mem(OC_FLOAD, false, isQ(m.r[0]) ? 16 : 8); break;
+    case NLD1: mem(OC_FLOAD, false, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
+    case NST1: mem(OC_STORE, true, m.aux == 4 || m.aux == 8 ? (u8)m.aux : 16); break;
+    default: break;
+    }
   }
   if (m.pred)
     s.uses.push(FLAGS);
@@ -912,21 +901,8 @@ MInst ARM32::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 void ARM32::finalize(MFunc& f) {
   // physical registers written outside the allocation: r7 of system calls,
   // the spill scratch d14 and d15, lr
-  Vec<u32> uses, defs;
-  bool clob, lrUsed = false;
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_DBG)
-        continue;
-      uses.clear();
-      defs.clear();
-      operands(m, uses, defs, clob);
-      for (u32 r : defs) {
-        if (ri.calleeSaved.has(r))
-          f.usedRegs.set(r);
-        lrUsed |= r == LR;
-      }
-    }
+  bool lrUsed = false;
+  markCalleeSavedDefs(f, LR, &lrUsed);
   // slots of up to 8 bytes first (within ldrh), then 16-byte vector spills (within vldr), then arrays
   i64 off = alignUp(f.outArgs, 8);
   for (u32 pass = 0; pass < 3; pass++)
@@ -1175,12 +1151,12 @@ struct A32Emitter : Emitter {
       b32(v6 ? 0xE1A00000 : 0xE320F000);
   }
 
-  void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
+  RIVR_NOINLINE void w(u32 cond, u32 bits) { b32(cond << 28 | bits); }
   // data processing, register (shifted by sh = type | amount << 2) and immediate forms
-  void dpr(u32 op, u32 d, u32 n, u32 m, u32 sh = 0, u32 cond = AL, u32 s = 0) {
+  RIVR_NOINLINE void dpr(u32 op, u32 d, u32 n, u32 m, u32 sh = 0, u32 cond = AL, u32 s = 0) {
     w(cond, op << 21 | s << 20 | n << 16 | d << 12 | (sh >> 2 & 31) << 7 | (sh & 3) << 5 | m);
   }
-  void dpi(u32 op, u32 d, u32 n, u32 imm12, u32 cond = AL, u32 s = 0) {
+  RIVR_NOINLINE void dpi(u32 op, u32 d, u32 n, u32 imm12, u32 cond = AL, u32 s = 0) {
     w(cond, 1u << 25 | op << 21 | s << 20 | n << 16 | d << 12 | imm12);
   }
   // ARMv6 has no movw/movt. The pc of the load points at the literal.
@@ -1316,7 +1292,7 @@ struct A32Emitter : Emitter {
     w(cond, 0x0D800A00 | bits | x << 16);
   }
   void mov(u32 d, u32 m, u32 cond = AL) { dpr(DP_MOV, d, 0, m, 0, cond); }
-  void fmov(u32 d, u32 m, bool single, u32 cond = AL) {
+  RIVR_NOINLINE void fmov(u32 d, u32 m, bool single, u32 cond = AL) {
     if (single)
       w(cond, 0x0EB00A40 | sd(d) | sm(m));
     else
@@ -1332,9 +1308,9 @@ struct A32Emitter : Emitter {
       w(cond, sbits | sd(d) | sn(n) | sm(m));
   }
   // NEON of q registers (Q set), unconditional (ARM DDI 0406C, A7.4)
-  void nq(u32 bits, u32 d, u32 n, u32 m) { b32(bits | 0x40 | dd(qLow(d)) | dn(qLow(n)) | dm(qLow(m))); }
+  RIVR_NOINLINE void nq(u32 bits, u32 d, u32 n, u32 m) { b32(bits | 0x40 | dd(qLow(d)) | dn(qLow(n)) | dm(qLow(m))); }
   // shifts: imm6 (with L for 64-bit lanes) is lane bits + count left, 2 * lane bits - count right
-  void nshift(u32 bits, u32 d, u32 a, u32 imm6) { b32(bits | 0x40 | imm6 << 16 | dd(qLow(d)) | dm(qLow(a))); }
+  RIVR_NOINLINE void nshift(u32 bits, u32 d, u32 a, u32 imm6) { b32(bits | 0x40 | imm6 << 16 | dd(qLow(d)) | dm(qLow(a))); }
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
@@ -1371,20 +1347,37 @@ struct A32Emitter : Emitter {
     case CMPR: dpr(DP_CMP, 0, d, a, (u32)m.imm, AL, 1); break;
     case CMPI: dpi(DP_CMP, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
     case CMNI: dpi(DP_CMN, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
-    case MUL: w(cc, 0x00000090 | d << 16 | b << 8 | a); break;
+    case MUL:
+    case SDIV:
+    case UDIV: {
+      static const u32 base[] = {0x00000090, 0x0710F010, 0x0730F010};
+      w(cc, base[m.op == MUL ? 0 : m.op == SDIV ? 1
+                                                : 2] |
+                d << 16 | b << 8 | a);
+      break;
+    }
     // umull into a scratch low word: r12, else lr (r12 is the result only as spill scratch, in a frame)
     case MULHU: w(cc, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
-    case SDIV: w(cc, 0x0710F010 | d << 16 | b << 8 | a); break;
-    case UDIV: w(cc, 0x0730F010 | d << 16 | b << 8 | a); break;
-    case MLA: w(cc, 0x00200090 | d << 16 | m.r[3] << 12 | b << 8 | a); break;
-    case MLS: w(cc, 0x00600090 | d << 16 | m.r[3] << 12 | b << 8 | a); break;
-    case SXTB: w(cc, 0x06AF0070 | d << 12 | a); break;
-    case SXTH: w(cc, 0x06BF0070 | d << 12 | a); break;
-    case UXTB: w(cc, 0x06EF0070 | d << 12 | a); break;
-    case UXTH: w(cc, 0x06FF0070 | d << 12 | a); break;
-    case REV: w(cc, 0x06BF0F30 | d << 12 | a); break;
-    case UBFX: w(cc, 0x07E00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
-    case SBFX: w(cc, 0x07A00050 | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
+    case MLA:
+    case MLS: w(cc, (m.op == MLA ? 0x00200090 : 0x00600090) | d << 16 | m.r[3] << 12 | b << 8 | a); break;
+    case SXTB:
+    case SXTH:
+    case UXTB:
+    case UXTH:
+    case REV:
+    case CLZ:
+    case RBIT: {
+      u32 base = m.op == SXTB ? 0x06AF0070 : m.op == SXTH ? 0x06BF0070
+                                         : m.op == UXTB   ? 0x06EF0070
+                                         : m.op == UXTH   ? 0x06FF0070
+                                         : m.op == REV    ? 0x06BF0F30
+                                         : m.op == CLZ    ? 0x016F0F10
+                                                          : 0x06FF0F30;
+      w(cc, base | d << 12 | a);
+      break;
+    }
+    case UBFX:
+    case SBFX: w(cc, (m.op == UBFX ? 0x07E00050 : 0x07A00050) | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
     // msb = lsb + width - 1; bfc is bfi from r15
     case BFI:
     case BFC: {
@@ -1546,8 +1539,6 @@ struct A32Emitter : Emitter {
       break;
     }
     case VMOVRRD: w(AL, 0x0C500B10 | m.r[1] << 16 | d << 12 | dm(qLow(m.r[2]))); break;
-    case CLZ: w(cc, 0x016F0F10 | d << 12 | a); break;
-    case RBIT: w(cc, 0x06FF0F30 | d << 12 | a); break;
     // d = cond ? a : b
     case SEL: {
       u32 c = (u32)m.imm;

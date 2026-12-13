@@ -233,20 +233,8 @@ struct Inliner {
     return c < full ? c : full;
   }
 
-  Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = loc;
-    return i;
-  }
-  Block* block(IRFunc* f) {
-    Block* b = f->A.make<Block>();
-    b->sealed = b->reachable = true;
-    return b;
-  }
+  Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) { return f->newInst(op, ty, b, loc); }
+  Block* block(IRFunc* f) { return f->newBlock(true, false); }
 
   // replaces call in f by a copy of g's body; returns whether g can return
   bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {

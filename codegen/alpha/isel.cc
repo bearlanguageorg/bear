@@ -66,12 +66,7 @@ struct Sel : ISel {
   bool fix() const { return (exts & EXT_FIX) && (M.features & FT_FMOVE); }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (fp(d))
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
   u32 gp() {
     if (!gpv)
       gpv = newV();
@@ -193,11 +188,11 @@ struct Sel : ISel {
       if (a->imm)
         fconst(dst, a);
       else
-        put(mov(dst, FZERO));
+        putMov(dst, FZERO);
     else if (isC(a))
       liv(dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   // arguments in slots k = 0..5: $16+k or $f16+k; results in $0, $f0, $f1,
@@ -505,8 +500,8 @@ struct Sel : ISel {
                                             : STQ,
          SP, val, l.off);
   }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, retReg(l))); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
   u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return 1u << maskBit(retReg(l)); }
   void abiCallInd(MInst& c, u32 tgt) override {
@@ -549,15 +544,15 @@ struct Sel : ISel {
     u16 op = folded[c->id] ? zeroTest(c, x) : 0;
     if (folded[c->id] && isFCmp(c->op)) {
       u32 ft = fcmp(c);
-      put(mB(c->op == ::Op::FNe ? FBEQ : FBNE, ft, tb));
+      putBr1(c->op == ::Op::FNe ? FBEQ : FBNE, ft, tb);
     } else if (op) {
-      put(mB(op, reg(x), tb));
+      putBr1(op, reg(x), tb);
     } else if (folded[c->id]) {
       u32 r = newV();
       cmpInto(r, c->op, c->args[0], c->args[1]);
-      put(mB(c->op == ::Op::Ne ? BEQ : BNE, r, tb));
+      putBr1(c->op == ::Op::Ne ? BEQ : BNE, r, tb);
     } else {
-      put(mB(BNE, reg(c), tb));
+      putBr1(BNE, reg(c), tb);
     }
     MInst j = mP(P_J);
     j.sym = fb;
@@ -667,12 +662,12 @@ struct Sel : ISel {
     case ::Op::Slot:
     case ::Op::Global:
     case ::Op::Func: break;
-    case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l)));
+        putMov(v(i), argReg(l));
         break;
       }
       MInst m = mI(i->ty == IT_F32 ? LDS : isFloatTy(i->ty) ? LDT

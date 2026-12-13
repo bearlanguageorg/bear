@@ -59,14 +59,8 @@ void Opt::toConst(Inst* i, i64 v, u8 ty) {
 }
 
 // a new constant right before at, in its block
-Inst* Opt::constBefore(Inst* at, i64 v, u8 ty) {
-  Inst* k = f->A.make<Inst>();
-  k->op = Op::Const;
-  k->ty = ty;
-  k->imm = v;
-  k->id = f->nextId++;
-  k->bb = at->bb;
-  k->loc = at->loc;
+RIVR_NOINLINE Inst* Opt::constBefore(Inst* at, i64 v, u8 ty) {
+  Inst* k = f->newConst(v, ty, at->bb, at->loc);
   for (u32 j = 0; j < at->bb->insts.n; j++)
     if (at->bb->insts[j] == at) {
       at->bb->insts.insert(j, k);
@@ -75,7 +69,7 @@ Inst* Opt::constBefore(Inst* at, i64 v, u8 ty) {
   return k;
 }
 
-void Opt::setArg(Inst* i, u32 n, Inst* v) {
+RIVR_NOINLINE void Opt::setArg(Inst* i, u32 n, Inst* v) {
   removeUser(i->args[n], i);
   i->args[n] = v;
   v->users.push(i);
@@ -114,7 +108,7 @@ bool Opt::unary(Op o) {
 }
 
 // !(a < b) is b <= a for integers, !(a == b) is a != b for floats
-bool Opt::invert(Inst* c) {
+RIVR_NOINLINE bool Opt::invert(Inst* c) {
   switch (c->op) {
   case Op::Eq: c->op = Op::Ne; return true;
   case Op::Ne: c->op = Op::Eq; return true;
@@ -132,7 +126,7 @@ bool Opt::invert(Inst* c) {
 
 // the n bytes of read-only data at global g + off in target byte order,
 // false outside its data
-bool Opt::rodata(u32 g, i64 off, u32 n, u64& v) {
+RIVR_NOINLINE bool Opt::rodata(u32 g, i64 off, u32 n, u64& v) {
   const Global& gl = M.globals[g];
   if (gl.sect != Global::RODATA || off < 0 || (u64)off + n > gl.data.n || n > 8)
     return false;
@@ -2935,12 +2929,7 @@ void Opt::mergeConditions() {
           break;
         }
         Block* nb = blockAfter(b);
-        Inst* j = f->A.make<Inst>();
-        j->op = Op::CondBr;
-        j->ty = IT_VOID;
-        j->id = f->nextId++;
-        j->bb = nb;
-        j->loc = ta->loc;
+        Inst* j = f->newInst(Op::CondBr, IT_VOID, nb, ta->loc);
         nb->insts.push(j);
         t->tgt[1] = nb;
         b->succs.push(nb);
@@ -3692,12 +3681,7 @@ Inst* Opt::Repair::atEntry(Block* b) {
   if (!v) {
     Inst* ph = getPhi(at->id);
     if (!ph) {
-      Inst* x = o.f->A.make<Inst>();
-      x->op = Op::Phi;
-      x->ty = ty;
-      x->id = o.f->nextId++;
-      x->bb = at;
-      x->loc = at->insts.n ? at->insts[0]->loc : Loc();
+      Inst* x = o.f->newInst(Op::Phi, ty, at, at->insts.n ? at->insts[0]->loc : Loc());
       at->insts.insert(0, x);
       setPhi(at->id, x);
       if (!isDef(at->id))
@@ -4497,8 +4481,7 @@ void Opt::thread() {
 
 void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Block* p = T->preds[k];
-  Block* Tp = f->A.make<Block>();
-  Tp->sealed = Tp->reachable = true;
+  Block* Tp = f->newBlock(true, false);
   if (!++stamp) {
     seenAt.fill(0);
     fedAt.fill(0);
@@ -4520,30 +4503,20 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   for (Inst* i : T->insts) {
     if (i->dead || i->op == Op::Phi || i == T->term())
       continue;
-    Inst* c = f->A.make<Inst>();
-    c->op = i->op;
-    c->ty = i->ty;
+    Inst* c = f->newInst(i->op, i->ty, Tp, i->loc);
     c->size = i->size;
     c->sign = i->sign;
     c->ptr = i->ptr;
     c->tc = i->tc;
     c->imm = i->imm;
     c->aux = i->aux;
-    c->loc = i->loc;
-    c->id = f->nextId++;
-    c->bb = Tp;
     for (Inst* a : i->args)
       addArg(c, mapped(a));
     Tp->insts.push(c);
     seenAt[i->id] = mark;
     map[i->id] = c;
   }
-  Inst* j = f->A.make<Inst>();
-  j->op = Op::Br;
-  j->ty = IT_VOID;
-  j->id = f->nextId++;
-  j->bb = Tp;
-  j->loc = T->term()->loc;
+  Inst* j = f->newInst(Op::Br, IT_VOID, Tp, T->term()->loc);
   j->tgt[0] = S;
   Tp->insts.push(j);
   // S's phis take the values that came from T
@@ -4705,11 +4678,8 @@ bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
 void Opt::dfaClone(Block* P, DfaPath& d) {
   u32 n = d.blocks.n;
   Vec<Block*> cl;
-  for (u32 i = 0; i < n; i++) {
-    Block* c = f->A.make<Block>();
-    c->sealed = c->reachable = true;
-    cl.push(c);
-  }
+  for (u32 i = 0; i < n; i++)
+    cl.push(f->newBlock(true, false));
   Vec<Inst*>& map = d.map;
   if (map.n < f->nextId)
     map.resize(f->nextId);
@@ -4734,9 +4704,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     for (Inst* x : b->insts) {
       if (x->dead || x->op == Op::Phi || x == t)
         continue;
-      Inst* y = f->A.make<Inst>();
-      y->op = x->op;
-      y->ty = x->ty;
+      Inst* y = f->newInst(x->op, x->ty, c, x->loc);
       y->size = x->size;
       y->sign = x->sign;
       y->vol = x->vol;
@@ -4744,9 +4712,6 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
       y->tc = x->tc;
       y->imm = x->imm;
       y->aux = x->aux;
-      y->loc = x->loc;
-      y->id = f->nextId++;
-      y->bb = c;
       for (Inst* a : x->args)
         addArg(y, mapped(a));
       c->insts.push(y);
@@ -4755,11 +4720,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     Block* next = i + 1 < n ? d.blocks[i + 1] : nullptr;
     // a path from the switch back to its case loops in the copy
     Block* last = d.self ? cl[0] : d.target;
-    Inst* j = f->A.make<Inst>();
-    j->ty = IT_VOID;
-    j->id = f->nextId++;
-    j->bb = c;
-    j->loc = t->loc;
+    Inst* j = f->newInst(Op::Br, IT_VOID, c, t->loc);
     i64 v;
     bool cond = t->op == Op::CondBr && next && !dfaKnown(d, t->args[0], v);
     if (cond) {
@@ -6278,8 +6239,7 @@ void Opt::layout() {
 
 // an empty block after block a in the layout
 Block* Opt::newBlock(Block* a) {
-  Block* B = f->A.make<Block>();
-  B->sealed = B->reachable = true;
+  Block* B = f->newBlock(true, false);
   u32 at = 0;
   while (f->blocks[at] != a)
     at++;
@@ -6934,16 +6894,7 @@ bool Opt::factorAddShifts() {
 
       created.clear();
       auto mkAdd = [&](Inst* x, Inst* y) -> Inst* {
-        Inst* a = f->A.make<Inst>();
-        a->id = f->nextId++;
-        a->op = Op::Add;
-        a->ty = root->ty;
-        a->bb = b;
-        a->loc = root->loc;
-        a->args.push(x);
-        a->args.push(y);
-        x->users.push(a);
-        y->users.push(a);
+        Inst* a = f->newInst(Op::Add, root->ty, b, root->loc, x, y);
         created.push(a);
         return a;
       };
@@ -7000,24 +6951,9 @@ bool Opt::factorAddShifts() {
           groups.push(singleOrig);
         } else {
           Inst* s = sumBalanced(items);
-          Inst* c = f->A.make<Inst>();
-          c->id = f->nextId++;
-          c->op = Op::Const;
-          c->ty = IT_W;
-          c->imm = sh;
-          c->bb = b;
-          c->loc = root->loc;
+          Inst* c = f->newConst(sh, IT_W, b, root->loc);
           created.push(c);
-          Inst* sl = f->A.make<Inst>();
-          sl->id = f->nextId++;
-          sl->op = Op::Shl;
-          sl->ty = root->ty;
-          sl->bb = b;
-          sl->loc = root->loc;
-          sl->args.push(s);
-          sl->args.push(c);
-          s->users.push(sl);
-          c->users.push(sl);
+          Inst* sl = f->newInst(Op::Shl, root->ty, b, root->loc, s, c);
           created.push(sl);
           groups.push(sl);
         }

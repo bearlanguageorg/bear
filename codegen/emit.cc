@@ -1303,3 +1303,36 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
     }
   }
 }
+
+bool Target::applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData) {
+  if (m.op >= n)
+    return false;
+  u16 e = tbl[m.op];
+  if (!e)
+    return false;
+  s.cls = (u8)(e & 31);
+  bool ld = (e >> 5) & 1, st = (e >> 6) & 1;
+  if (ld || st) {
+    s.load = ld;
+    s.store = st;
+    u32 sc = (e >> 7) & 7;
+    s.bytes = sc ? (u8)(1u << (sc - 1)) : 0;
+    i8 base = st && !ld ? 0 : 1;
+    if (checkData && (m.flags & MF_DATA))
+      base = -1;
+    if (base >= 0 && base < m.nd + m.nu) {
+      s.base = base;
+      s.addr = (u8)(1 << base | (m.index ? 1 << m.index : 0));
+    } else if (m.index) {
+      s.addr = (u8)(1 << m.index);
+    }
+  }
+  u32 um = (e >> 10) & 7, dm = (e >> 13) & 7;
+  for (u32 k = 0; k < 3; k++) {
+    if (um >> k & 1)
+      s.uses.push(RES0 + k);
+    if (dm >> k & 1)
+      s.defs.push(RES0 + k);
+  }
+  return true;
+}

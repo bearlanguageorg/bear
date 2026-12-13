@@ -187,10 +187,7 @@ void AVR::finalize(MFunc& f) {
   if (!saved.n)
     return;
   Vec<u8> need;
-  RegSet regs;
-  for (u32 p : saved)
-    regs.set(p);
-  frameNeed(f, *this, regs, need);
+  computeFrameNeedRegs(f, ~0u, saved, nullptr, need);
   Vec<MInst> pro, epi;
   for (u32 p : saved) {
     MInst a = mP(PUSH), b = mP(PUSH);
@@ -244,7 +241,7 @@ struct AVREmitter : Emitter {
   }
 
   // two-register forms: op | r(4) << 5 | d << 4 | r(3:0)
-  void rr(u32 op, u32 d, u32 r) { b16(op | (r & 16) << 5 | d << 4 | (r & 15)); }
+  RIVR_NOINLINE void rr(u32 op, u32 d, u32 r) { b16(op | (r & 16) << 5 | d << 4 | (r & 15)); }
   void add(u32 d, u32 r) { rr(0x0C00, d, r); }
   void adc(u32 d, u32 r) { rr(0x1C00, d, r); }
   void sub(u32 d, u32 r) { rr(0x1800, d, r); }
@@ -264,7 +261,7 @@ struct AVREmitter : Emitter {
       b16(0x0100 | dp << 4 | sp);
   }
   // register and 8-bit immediate, r16-r31
-  void ri8(u32 op, u32 d, u32 k) { b16(op | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); }
+  RIVR_NOINLINE void ri8(u32 op, u32 d, u32 k) { b16(op | (k & 0xf0) << 4 | (d - 16) << 4 | (k & 15)); }
   void ldi(u32 d, u32 k) { ri8(0xE000, d, k & 0xff); }
   void one(u32 op, u32 d) { b16(0x9400 | d << 4 | op); }
   void com(u32 d) { one(0, d); }
@@ -364,7 +361,7 @@ struct AVREmitter : Emitter {
 
   // a memory access of size bytes at m's address: ldd/std through Y or Z,
   // Z set from the base and moved for displacements beyond 63
-  void access(const MInst& m, u32 size, bool store, u32 reg, bool zero) {
+  RIVR_NOINLINE void access(const MInst& m, u32 size, bool store, u32 reg, bool zero) {
     u32 x = store ? 0 : 1;
     if (m.flags & MF_DATA) {
       for (u32 j = 0; j < size; j++) {

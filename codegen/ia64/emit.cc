@@ -908,6 +908,20 @@ struct IaEmitter : Emitter {
     x.file = cur->file;
     return x;
   }
+  RIVR_NOINLINE Ins& addRW(u8 unit, u64 bits, u32 w, u32 r1, u32 r2 = ~0u, u8 flags = 0) {
+    Ins& x = add(unit, bits);
+    if (flags & 1)
+      x.i0 = true;
+    if (r1 != ~0u)
+      x.r(r1);
+    if (r2 != ~0u)
+      x.r(r2);
+    if (w != ~0u)
+      x.w(w);
+    if (flags & 2)
+      multimedia(x);
+    return x;
+  }
   u32 addrTmp() {
     tmpToggle ^= 1;
     return tmpToggle ? R2 : R3;
@@ -1194,10 +1208,7 @@ struct IaEmitter : Emitter {
     case XOR:
     case ANDCM: {
       static const u8 x4[] = {0, 1, 3, 3, 3, 3}, x2b[] = {0, 1, 0, 2, 3, 1};
-      Ins& x = add(U_A, aRRR(x4[m.op - ADD], x2b[m.op - ADD], d, a, b));
-      x.r(a);
-      x.r(b);
-      x.w(d);
+      addRW(U_A, aRRR(x4[m.op - ADD], x2b[m.op - ADD], d, a, b), d, a, b);
       break;
     }
     case ADDS: addImm(d, a, m.imm); break;
@@ -1206,18 +1217,12 @@ struct IaEmitter : Emitter {
     case ORI:
     case XORI: {
       static const u8 x4[] = {9, 0xb, 0xb, 0xb}, x2b[] = {1, 0, 2, 3};
-      Ins& x = add(U_A, aImm8(x4[m.op - SUBI], x2b[m.op - SUBI], d, m.imm, a));
-      x.r(a);
-      x.w(d);
+      addRW(U_A, aImm8(x4[m.op - SUBI], x2b[m.op - SUBI], d, m.imm, a), d, a);
       break;
     }
-    case SHLADD: {
-      Ins& x = add(U_A, opc(8) | fld(4, 29, 4) | fld((u64)m.imm - 1, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
+    case SHLADD:
+      addRW(U_A, opc(8) | fld(4, 29, 4) | fld((u64)m.imm - 1, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b);
       break;
-    }
     case MOVI: movi(d, m.imm); break;
     case CMP: {
       bool imm = m.aux & CMP_IMM, neg = m.aux & CMP_NOT;
@@ -1259,33 +1264,9 @@ struct IaEmitter : Emitter {
       }
       break;
     }
-    case SHL: {
-      Ins& x = add(U_I, iShift(0, 1, d, a, b));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
-    case SHR: {
-      Ins& x = add(U_I, iShift(2, 0, d, b, a));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
-    case SHRU: {
-      Ins& x = add(U_I, iShift(0, 0, d, b, a));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
+    case SHL: addRW(U_I, iShift(0, 1, d, a, b), d, a, b, 3); break;
+    case SHR: addRW(U_I, iShift(2, 0, d, b, a), d, a, b, 3); break;
+    case SHRU: addRW(U_I, iShift(0, 0, d, b, a), d, a, b, 3); break;
     case DEPZ:
     case EXTR:
     case EXTRU: {
@@ -1297,122 +1278,52 @@ struct IaEmitter : Emitter {
                                       27, 6) |
                              fld(d, 6, 7) | fld(a, 20, 7)
                        : (m.op == DEPZ ? depz(d, a, pos, len) : extr(m.op == EXTR, d, a, pos, len));
-      Ins& x = add(U_I, bits);
-      x.i0 = !xtend;
-      x.r(a);
-      x.w(d);
+      addRW(U_I, bits, d, a, ~0u, xtend ? 0 : 1);
       break;
     }
-    case SHRP: {
-      Ins& x = add(U_I, shrp(d, a, b, (u32)m.imm));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      break;
-    }
-    case MUX1REV: {
-      Ins& x = add(U_I, mux1rev(d, a));
-      x.i0 = true;
-      x.r(a);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
+    case SHRP: addRW(U_I, shrp(d, a, b, (u32)m.imm), d, a, b, 1); break;
+    case MUX1REV: addRW(U_I, mux1rev(d, a), d, a, ~0u, 3); break;
     case UNPACKL:
     case UNPACKH: {
       u32 k = (u32)m.imm;
-      Ins& x = add(U_I, opc(7) | fld(k == 2, 36, 1) | fld(2, 34, 2) | fld(k == 1, 33, 1) | fld(1, 30, 2) | fld(m.op == UNPACKL ? 2 : 0, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
+      addRW(U_I, opc(7) | fld(k == 2, 36, 1) | fld(2, 34, 2) | fld(k == 1, 33, 1) | fld(1, 30, 2) | fld(m.op == UNPACKL ? 2 : 0, 28, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2);
       break;
     }
     case PADD:
     case PADDUS:
     case PSUB: {
       u32 k = (u32)m.imm;
-      Ins& x = add(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
+      addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2);
       break;
     }
     case PMPY2:
     case PMPYU16: {
       u64 sh = m.op == PMPYU16 ? fld(1, 28, 2) | fld(3, 30, 2) : fld(3, 28, 2);
-      Ins& x = add(U_I, opc(7) | fld(1, 33, 1) | sh | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
+      addRW(U_I, opc(7) | fld(1, 33, 1) | sh | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 3);
       break;
     }
-    case PMPY2R: {
-      Ins& x = add(U_I, opc(7) | fld(5, 33, 3) | fld(0x1a, 27, 6) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
+    case PMPY2R: addRW(U_I, opc(7) | fld(5, 33, 3) | fld(0x1a, 27, 6) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 3); break;
     case DEP: {
       u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
-      Ins& x = add(U_I, opc(4) | fld(63 - pos, 31, 6) | fld(len - 1, 27, 4) | fld(b, 20, 7) | fld(a, 13, 7) | fld(d, 6, 7));
-      x.i0 = true;
-      x.r(a);
-      x.r(b);
-      x.w(d);
+      addRW(U_I, opc(4) | fld(63 - pos, 31, 6) | fld(len - 1, 27, 4) | fld(b, 20, 7) | fld(a, 13, 7) | fld(d, 6, 7), d, a, b, 1);
       break;
     }
-    case MIX2R: {
-      Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
-    case PACK2USS: {
-      Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
-    case MUX2: {
-      Ins& x = add(U_I, opc(7) | fld(3, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld((u64)m.imm & 255, 20, 8) | fld(a, 13, 7) | fld(d, 6, 7));
-      x.i0 = true;
-      x.r(a);
-      x.w(d);
-      multimedia(x);
-      break;
-    }
+    case MIX2R: addRW(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2); break;
+    case PACK2USS: addRW(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2); break;
+    case MUX2: addRW(U_I, opc(7) | fld(3, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld((u64)m.imm & 255, 20, 8) | fld(a, 13, 7) | fld(d, 6, 7), d, a, ~0u, 3); break;
     case PSHLI:
     case PSHRI:
     case PSHRUI: {
       u32 c = (u32)m.imm & 255, k = (u32)(m.imm >> 8);
       if (m.op == PSHRUI && k == 2 && c == 16) {
         // mix2.l d = r0, a shifts 32-bit lanes right by 16 on I0 or I1
-        Ins& x = add(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld(d, 6, 7) | fld(a, 20, 7));
-        x.r(a);
-        x.w(d);
-        multimedia(x);
+        addRW(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld(d, 6, 7) | fld(a, 20, 7), d, a, ~0u, 2);
         break;
       }
       u64 lane = fld(k == 2, 36, 1) | fld(k == 1, 33, 1);
       u64 bits = m.op == PSHLI ? opc(7) | lane | fld(3, 34, 2) | fld(1, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(31 - c, 20, 5)
                                : opc(7) | lane | fld(1, 34, 2) | fld(m.op == PSHRI ? 3 : 1, 28, 2) | fld(a, 20, 7) | fld(c, 14, 5);
-      Ins& x = add(U_I, bits | fld(d, 6, 7));
-      x.i0 = true;
-      x.r(a);
-      x.w(d);
-      multimedia(x);
+      addRW(U_I, bits | fld(d, 6, 7), d, a, ~0u, 3);
       break;
     }
     // bytes by mux1 @brcst, halves by mux2 0, words by unpack4.l
@@ -1421,11 +1332,7 @@ struct IaEmitter : Emitter {
       u64 bits = k == 0   ? opc(7) | fld(3, 34, 2) | fld(2, 28, 2) | fld(2, 30, 2) | fld(a, 13, 7)
                  : k == 1 ? opc(7) | fld(1, 33, 1) | fld(3, 34, 2) | fld(2, 28, 2) | fld(2, 30, 2) | fld(a, 13, 7)
                           : opc(7) | fld(1, 36, 1) | fld(2, 34, 2) | fld(2, 28, 2) | fld(1, 30, 2) | fld(a, 13, 7) | fld(a, 20, 7);
-      Ins& x = add(U_I, bits | fld(d, 6, 7));
-      x.i0 = k < 2;
-      x.r(a);
-      x.w(d);
-      multimedia(x);
+      addRW(U_I, bits | fld(d, 6, 7), d, a, ~0u, k < 2 ? 3 : 2);
       break;
     }
     // a hint only: no memory dependences, never faults
@@ -1470,27 +1377,10 @@ struct IaEmitter : Emitter {
       x.w(d);
       break;
     }
-    case FPNEG: {
-      Ins& x = add(U_F, opc(1) | fld(0x11, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(a), 20, 7));
-      x.r(a);
-      x.w(d);
-      break;
-    }
-    case FPACK: {
-      Ins& x = add(U_F, opc(0) | fld(0x28, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      break;
-    }
+    case FPNEG: addRW(U_F, opc(1) | fld(0x11, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(a), 20, 7), d, a); break;
+    case FPACK: addRW(U_F, opc(0) | fld(0x28, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7), d, a, b); break;
     case FMIN:
-    case FMAX: {
-      Ins& x = add(U_F, opc(0) | fld(m.op == FMIN ? 0x14 : 0x15, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      break;
-    }
+    case FMAX: addRW(U_F, opc(0) | fld(m.op == FMIN ? 0x14 : 0x15, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7), d, a, b); break;
     case SETP: {
       u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
       Ins& x = add(U_A, addl(d, 1), pb);

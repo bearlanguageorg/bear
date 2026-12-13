@@ -15,13 +15,8 @@ struct Sel : ISel {
   Vec<u32> dotQ;    // by VDot: the quad of its fipr, which its one FAdd reads
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
-  MInst mov(u32 d, u32 s, bool single) {
-    MInst m = mI(P_MV, d, s, 0);
-    if (fp(d)) {
-      m.op = P_FMV;
-      m.imm = single || isFO(d) || isFO(s);
-    }
-    return m;
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
+    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)(single || isFO(d) || isFO(s)) : 0);
   }
   void li(u32 d, i64 v) {
     MInst m = mI(P_LI, d, 0, (i32)(u32)v);
@@ -82,7 +77,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a), a->ty == IT_F32));
+      putMov(dst, reg(a), a->ty == IT_F32);
   }
 
   // d = a op b in two-address form: a copy of a, then the operation; of a
@@ -107,7 +102,7 @@ struct Sel : ISel {
   }
   void twoImm(u16 op, Inst* i, Inst* a, i64 imm) {
     copyTo(v(i), a);
-    put(m2i(op, v(i), imm));
+    put2i(op, v(i), imm);
   }
 
   // --- compares set T; the sense is 1 when T holds for c, 0 when !T does ---
@@ -148,7 +143,7 @@ struct Sel : ISel {
     };
     auto both = [&](u16 op, Inst* x, Inst* y) {
       u32 rx = reg(x), ry = reg(y);
-      put(mC(op, rx, ry));
+      putS(op, rx, ry);
     };
     u32 sense = 1;
     switch (c->op) {
@@ -210,7 +205,7 @@ struct Sel : ISel {
     if (folded[c->id])
       return cmp(c);
     u32 r = reg(c);
-    put(mC(TST, r, r));
+    putS(TST, r, r);
     return 0;
   }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
@@ -317,7 +312,7 @@ struct Sel : ISel {
     msort(regs, [&](u32 x, u32 y) { return order(al[x]) < order(al[y]); });
     for (u32 k : regs) {
       bool single = i->args[k + first]->ty == IT_F32;
-      put(mov(argReg(al[k], single), av[k], single));
+      putMov(argReg(al[k], single), av[k], single);
       c.aux |= argBit(al[k]);
     }
     if (first) {
@@ -339,7 +334,7 @@ struct Sel : ISel {
     msort(rs, [&](Inst* x, Inst* y) { return order(g.rets[piece(x)]) < order(g.rets[piece(y)]); });
     for (Inst* x : rs) {
       bool single = x->ty == IT_F32;
-      put(mov(v(x), argReg(g.rets[piece(x)], single), single));
+      putMov(v(x), argReg(g.rets[piece(x)], single), single);
     }
   }
 
@@ -365,7 +360,7 @@ struct Sel : ISel {
     msort(regs, [&](u32 x, u32 y) { return order(al[x]) < order(al[y]); });
     for (u32 k : regs) {
       bool single = i->args[k]->ty == IT_F32;
-      put(mov(argReg(al[k], single), av[k], single));
+      putMov(argReg(al[k], single), av[k], single);
       c.aux |= argBit(al[k]);
     }
     c.sym = (u32)i->imm;
@@ -381,15 +376,15 @@ struct Sel : ISel {
       fatal("system call with more than six arguments");
     for (u32 k = av.n; k-- > 1;)
       if (sysRegs[k - 1] != R0)
-        put(mov(sysRegs[k - 1], av[k], false));
-    put(mov(R3, av[0], false));
+        putMov(sysRegs[k - 1], av[k], false);
+    putMov(R3, av[0], false);
     if (av.n > 5)
-      put(mov(R0, av[5], false));
+      putMov(R0, av[5], false);
     MInst c = mP(TRAPA);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mov(v(i), R0, false));
+      putMov(v(i), R0, false);
   }
 
   void branch(Inst* t) {
@@ -411,7 +406,7 @@ struct Sel : ISel {
     l.sym = table(i->bb);
     put(l);
     copyTo(s, i->args[0]);
-    put(m2i(SHLI, s, 2));
+    put2i(SHLI, s, 2);
     MInst ld = mR(LDL, e, t, s);
     ld.base = 1;
     ld.index = 2;
@@ -443,7 +438,7 @@ struct Sel : ISel {
           dotQ[a->id] = 0;
         }
         copyTo(v(i), a);
-        put(m2(FADDV, v(i), dotQ[b->id]));
+        put2(FADDV, v(i), dotQ[b->id]);
         break;
       }
       if (commut && realUsers(b) == 1 && b->bb == i->bb && (realUsers(a) > 1 || a->bb != i->bb))
@@ -462,7 +457,7 @@ struct Sel : ISel {
         std::swap(a, y);
       u32 ra = reg(a), ry = reg(y);
       copyTo(v(i), c);
-      put(mov(D0, ra, true));
+      putMov(D0, ra, true);
       MInst m = mR(FMAC, v(i), v(i), D0);
       m.nu = 3;
       m.r[3] = ry;
@@ -473,9 +468,9 @@ struct Sel : ISel {
     case ::Op::FAbs:
     case ::Op::FSqrt:
       copyTo(v(i), a);
-      put(m2i(i->op == ::Op::FNeg ? FNEG : i->op == ::Op::FAbs ? FABS
-                                                               : FSQRT,
-              v(i), dbl));
+      put2i(i->op == ::Op::FNeg ? FNEG : i->op == ::Op::FAbs ? FABS
+                                                             : FSQRT,
+            v(i), dbl);
       break;
     case ::Op::FEq:
     case ::Op::FNe:
@@ -515,7 +510,7 @@ struct Sel : ISel {
     }
     case ::Op::FConv:
       if (i->ty == a->ty)
-        put(mov(v(i), reg(a), !dbl));
+        putMov(v(i), reg(a), !dbl);
       else
         putI(i->ty == IT_F64 ? FCNVSD : FCNVDS, v(i), reg(a), 0);
       break;
@@ -563,7 +558,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CallRes: break;  // copied at the call
-    case ::Op::Sp: put(mov(v(i), SP, false)); break;
+    case ::Op::Sp: putMov(v(i), SP, false); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
@@ -701,7 +696,7 @@ struct Sel : ISel {
         putI(s ? EXTSW : EXTUW, v(i), reg(a), 0);
       else if (s) {
         twoImm(SHLI, i, a, 32 - w);
-        put(m2i(SHRAI, v(i), 32 - w));
+        put2i(SHRAI, v(i), 32 - w);
       } else if (w < 8)
         putI(ANDI, v(i), reg(a), (1u << w) - 1);
       else {
@@ -797,7 +792,7 @@ struct Sel : ISel {
       if (l.stack)
         continue;
       bool single = i->ty == IT_F32;
-      put(mov(v(i), argReg(l, single), single));
+      putMov(v(i), argReg(l, single), single);
       argDone[i->id] = 1;
     }
   }

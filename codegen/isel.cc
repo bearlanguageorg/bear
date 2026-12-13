@@ -172,6 +172,36 @@ MInst& ISel::putSym(u16 op, u32 d, u32 sym) {
   return put(m);
 }
 
+MInst& ISel::putBr(u16 op, u32 sym) {
+  MInst m;
+  m.op = op;
+  m.sym = sym;
+  return put(m);
+}
+
+MInst& ISel::putBr1(u16 op, u32 a, u32 sym) {
+  MInst m;
+  m.op = op;
+  m.nu = 1;
+  m.r[0] = a;
+  m.sym = sym;
+  return put(m);
+}
+
+MInst& ISel::putBr2(u16 op, u32 a, u32 b, u32 sym) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = a;
+  m.r[1] = b;
+  m.sym = sym;
+  return put(m);
+}
+
+MInst& ISel::put2(u16 op, u32 d, u32 b) { return putR(op, d, d, b); }
+
+MInst& ISel::put2i(u16 op, u32 d, i64 imm) { return putI(op, d, d, imm); }
+
 bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;

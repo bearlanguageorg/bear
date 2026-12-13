@@ -535,199 +535,182 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // reads v0; branches, jumps, calls and ecall are barriers
 void RISCV::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 VL = RES0;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = st ? 0 : 1;
-    s.bytes = bytes;
-    s.addr = (u8)(1 << s.base);
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {LB, scLd(OC_LOAD, 1)},
+      {LBU, scLd(OC_LOAD, 1)},
+      {LH, scLd(OC_LOAD, 2)},
+      {LHU, scLd(OC_LOAD, 2)},
+      {LW, scLd(OC_LOAD, 3)},
+      {LWU, scLd(OC_LOAD, 3)},
+      {LD, scLd(OC_LOAD, 4)},
+      {FLH, scLd(OC_LOAD, 2)},
+      {FLW, scLd(OC_LOAD, 3)},
+      {FLD, scLd(OC_LOAD, 4)},
+      {SB, scSt(OC_STORE, 1)},
+      {SH, scSt(OC_STORE, 2)},
+      {FSH, scSt(OC_STORE, 2)},
+      {SW, scSt(OC_STORE, 3)},
+      {FSW, scSt(OC_STORE, 3)},
+      {SD, scSt(OC_STORE, 4)},
+      {FSD, scSt(OC_STORE, 4)},
+      {SLL, scOp(OC_SHIFT)},
+      {SRL, scOp(OC_SHIFT)},
+      {SRA, scOp(OC_SHIFT)},
+      {SLLI, scOp(OC_SHIFT)},
+      {SRLI, scOp(OC_SHIFT)},
+      {SRAI, scOp(OC_SHIFT)},
+      {SLLIW, scOp(OC_SHIFT)},
+      {SRLIW, scOp(OC_SHIFT)},
+      {SRAIW, scOp(OC_SHIFT)},
+      {SLLW, scOp(OC_SHIFT)},
+      {SRLW, scOp(OC_SHIFT)},
+      {SRAW, scOp(OC_SHIFT)},
+      {SLLIUW, scOp(OC_SHIFT)},
+      {ADD, scOp(OC_ALU)},
+      {SUB, scOp(OC_ALU)},
+      {SLT, scOp(OC_ALU)},
+      {SLTU, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {ADDI, scOp(OC_ALU)},
+      {SLTI, scOp(OC_ALU)},
+      {SLTIU, scOp(OC_ALU)},
+      {XORI, scOp(OC_ALU)},
+      {ORI, scOp(OC_ALU)},
+      {ANDI, scOp(OC_ALU)},
+      {ADDIW, scOp(OC_ALU)},
+      {ADDW, scOp(OC_ALU)},
+      {SUBW, scOp(OC_ALU)},
+      {LUI, scOp(OC_ALU)},
+      {AUIPC, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {P_LAB, scOp(OC_ALU)},
+      {MULW, scOp(OC_MUL)},
+      {MUL, scOp(OC_MUL64)},
+      {MULH, scOp(OC_MUL64)},
+      {MULHU, scOp(OC_MUL64)},
+      {CLMUL, scOp(OC_MUL64)},
+      {CLMULH, scOp(OC_MUL64)},
+      {DIVW, scOp(OC_DIV)},
+      {DIVUW, scOp(OC_DIV)},
+      {REMW, scOp(OC_DIV)},
+      {REMUW, scOp(OC_DIV)},
+      {DIV, scOp(OC_DIV64)},
+      {DIVU, scOp(OC_DIV64)},
+      {REM, scOp(OC_DIV64)},
+      {REMU, scOp(OC_DIV64)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMADD, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {VFDIV_VV, scOp(OC_FDIV)},
+      {VFDIV_VF, scOp(OC_FDIV)},
+      {VFRDIV_VF, scOp(OC_FDIV)},
+      {VFSQRT_V, scOp(OC_FDIV)},
+      {P_FMV, scOp(OC_FADD)},
+      {VSETVLI, scOp(OC_ALU, 0, 1)},
+      {VLE8FF, scLd(OC_FLOAD, 0, 0, 1)},
+      {VLE16FF, scLd(OC_FLOAD, 0, 0, 1)},
+      {VLE32FF, scLd(OC_FLOAD, 0, 0, 1)},
+      {VLE64FF, scLd(OC_FLOAD, 0, 0, 1)},
+      {VLE8, scLd(OC_FLOAD, 0)},
+      {VLE16, scLd(OC_FLOAD, 0)},
+      {VLE32, scLd(OC_FLOAD, 0)},
+      {VLE64, scLd(OC_FLOAD, 0)},
+      {VLSE8, scLd(OC_FLOAD, 0)},
+      {VLSE16, scLd(OC_FLOAD, 0)},
+      {VLSE32, scLd(OC_FLOAD, 0)},
+      {VLSE64, scLd(OC_FLOAD, 0)},
+      {VSE8, scSt(OC_VALU, 0)},
+      {VSE16, scSt(OC_VALU, 0)},
+      {VSE32, scSt(OC_VALU, 0)},
+      {VSE64, scSt(OC_VALU, 0)},
+      {VSSE8, scSt(OC_VALU, 0)},
+      {VSSE16, scSt(OC_VALU, 0)},
+      {VSSE32, scSt(OC_VALU, 0)},
+      {VSSE64, scSt(OC_VALU, 0)},
+      {VMUL_VV, scOp(OC_VMUL)},
+      {VMUL_VX, scOp(OC_VMUL)},
+      {VMACC_VV, scOp(OC_VMUL)},
+      {VMACC_VX, scOp(OC_VMUL)},
+      {VNMSAC_VV, scOp(OC_VMUL)},
+      {VNMSAC_VX, scOp(OC_VMUL)},
+      {VWMULU_VV, scOp(OC_VMUL)},
+      {VWMULU_VX, scOp(OC_VMUL)},
+      {VWMUL_VV, scOp(OC_VMUL)},
+      {VWMUL_VX, scOp(OC_VMUL)},
+      {VWMACCU_VV, scOp(OC_VMUL)},
+      {VWMACCU_VX, scOp(OC_VMUL)},
+      {VWMACC_VV, scOp(OC_VMUL)},
+      {VWMACC_VX, scOp(OC_VMUL)},
+      {VREDSUM_VS, scOp(OC_VMUL)},
+      {VREDAND_VS, scOp(OC_VMUL)},
+      {VREDOR_VS, scOp(OC_VMUL)},
+      {VREDXOR_VS, scOp(OC_VMUL)},
+      {VWREDSUMU_VS, scOp(OC_VMUL)},
+      {VFREDUSUM_VS, scOp(OC_VMUL)},
+      {VFREDOSUM_VS, scOp(OC_VMUL)},
+      {VCPOP_M, scOp(OC_VMUL)},
+      {VMV_X_S, scOp(OC_VMUL)},
+      {VFADD_VV, scOp(OC_VFP)},
+      {VFSUB_VV, scOp(OC_VFP)},
+      {VFMUL_VV, scOp(OC_VFP)},
+      {VFMIN_VV, scOp(OC_VFP)},
+      {VFMAX_VV, scOp(OC_VFP)},
+      {VFSGNJN_VV, scOp(OC_VFP)},
+      {VFSGNJX_VV, scOp(OC_VFP)},
+      {VFADD_VF, scOp(OC_VFP)},
+      {VFSUB_VF, scOp(OC_VFP)},
+      {VFRSUB_VF, scOp(OC_VFP)},
+      {VFMUL_VF, scOp(OC_VFP)},
+      {VFMIN_VF, scOp(OC_VFP)},
+      {VFMAX_VF, scOp(OC_VFP)},
+      {VFMACC_VV, scOp(OC_VFP)},
+      {VFMACC_VF, scOp(OC_VFP)},
+      {VFWMACC_VV, scOp(OC_VFP)},
+      {VFWMUL_VV, scOp(OC_VFP)},
+      {VFMV_V_F, scOp(OC_VFP)},
+      {VFMV_S_F, scOp(OC_VFP)},
+      {VFWCVT_F_F, scOp(OC_VFP)},
+      {VFNCVT_F_F, scOp(OC_VFP)},
+      {VFCVT_F_X, scOp(OC_VFP)},
+      {VFCVT_F_XU, scOp(OC_VFP)},
+      {VFCVT_RTZ_X_F, scOp(OC_VFP)},
+      {VFCVT_RTZ_XU_F, scOp(OC_VFP)},
+      {VMFEQ_VV, scOp(OC_VFP)},
+      {VMFEQ_VF, scOp(OC_VFP)},
+      {VMFNE_VV, scOp(OC_VFP)},
+      {VMFNE_VF, scOp(OC_VFP)},
+      {VMFLT_VV, scOp(OC_VFP)},
+      {VMFLT_VF, scOp(OC_VFP)},
+      {VMFLE_VV, scOp(OC_VFP)},
+      {VMFLE_VF, scOp(OC_VFP)},
+      {VMFGT_VF, scOp(OC_VFP)},
+      {VMFGE_VF, scOp(OC_VFP)},
+      {VFSLIDE1UP_VF, scOp(OC_VFP)},
+      {VFMV_F_S, scOp(OC_VFP)},
   };
   if (m.op >= VSETVLI && m.op <= VSSE64 && (m.op != VMV1R_V || (ext & EXT_XTHEADVECTOR)))
     s.uses.push(VL);
-  switch (m.op) {
-  case LB:
-  case LBU: mem(OC_LOAD, false, 1); break;
-  case LH:
-  case LHU: mem(OC_LOAD, false, 2); break;
-  case LW:
-  case LWU: mem(OC_LOAD, false, 4); break;
-  case LD: mem(OC_LOAD, false, 8); break;
-  case FLH: mem(OC_LOAD, false, 2); break;
-  case FLW: mem(OC_LOAD, false, 4); break;
-  case FLD: mem(OC_LOAD, false, 8); break;
-  case SB: mem(OC_STORE, true, 1); break;
-  case SH:
-  case FSH: mem(OC_STORE, true, 2); break;
-  case SW:
-  case FSW: mem(OC_STORE, true, 4); break;
-  case SD:
-  case FSD: mem(OC_STORE, true, 8); break;
-  case PREFETCH:
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
+  if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = 1;
-    break;
-  case SLL:
-  case SRL:
-  case SRA:
-  case SLLI:
-  case SRLI:
-  case SRAI:
-  case SLLIW:
-  case SRLIW:
-  case SRAIW:
-  case SLLW:
-  case SRLW:
-  case SRAW:
-  case SLLIUW: s.cls = OC_SHIFT; break;
-  case ADD:
-  case SUB:
-  case SLT:
-  case SLTU:
-  case XOR:
-  case OR:
-  case AND:
-  case ADDI:
-  case SLTI:
-  case SLTIU:
-  case XORI:
-  case ORI:
-  case ANDI:
-  case ADDIW:
-  case ADDW:
-  case SUBW:
-  case LUI:
-  case AUIPC:
-  case P_MV:
-  case P_LA:
-  case P_LAF:
-  case P_LAB: s.cls = OC_ALU; break;
-  case MULW: s.cls = OC_MUL; break;
-  case MUL:
-  case MULH:
-  case MULHU:
-  case CLMUL:
-  case CLMULH: s.cls = OC_MUL64; break;
-  case DIVW:
-  case DIVUW:
-  case REMW:
-  case REMUW: s.cls = OC_DIV; break;
-  case DIV:
-  case DIVU:
-  case REM:
-  case REMU: s.cls = OC_DIV64; break;
-  case FMUL:
-  case FMADD: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT:
-  case VFDIV_VV:
-  case VFDIV_VF:
-  case VFRDIV_VF:
-  case VFSQRT_V: s.cls = OC_FDIV; break;
-  case P_FMV: s.cls = OC_FADD; break;
-  case VSETVLI:
-    s.cls = OC_ALU;
-    s.defs.push(VL);
-    break;
-  case VLE8FF:
-  case VLE16FF:
-  case VLE32FF:
-  case VLE64FF:
-    mem(OC_FLOAD, false, 0);
-    s.defs.push(VL);
-    break;
-  case VLE8:
-  case VLE16:
-  case VLE32:
-  case VLE64:
-  case VLSE8:
-  case VLSE16:
-  case VLSE32:
-  case VLSE64: mem(OC_FLOAD, false, 0); break;
-  case VSE8:
-  case VSE16:
-  case VSE32:
-  case VSE64:
-  case VSSE8:
-  case VSSE16:
-  case VSSE32:
-  case VSSE64: mem(OC_VALU, true, 0); break;
-  // multiplies, reductions and vector-to-scalar transfers (the multi-cycle vector unit)
-  case VMUL_VV:
-  case VMUL_VX:
-  case VMACC_VV:
-  case VMACC_VX:
-  case VNMSAC_VV:
-  case VNMSAC_VX:
-  case VWMULU_VV:
-  case VWMULU_VX:
-  case VWMUL_VV:
-  case VWMUL_VX:
-  case VWMACCU_VV:
-  case VWMACCU_VX:
-  case VWMACC_VV:
-  case VWMACC_VX:
-  case VREDSUM_VS:
-  case VREDAND_VS:
-  case VREDOR_VS:
-  case VREDXOR_VS:
-  case VWREDSUMU_VS:
-  case VFREDUSUM_VS:
-  case VFREDOSUM_VS:
-  case VCPOP_M:
-  case VMV_X_S: s.cls = OC_VMUL; break;
-  case VFADD_VV:
-  case VFSUB_VV:
-  case VFMUL_VV:
-  case VFMIN_VV:
-  case VFMAX_VV:
-  case VFSGNJN_VV:
-  case VFSGNJX_VV:
-  case VFADD_VF:
-  case VFSUB_VF:
-  case VFRSUB_VF:
-  case VFMUL_VF:
-  case VFMIN_VF:
-  case VFMAX_VF:
-  case VFMACC_VV:
-  case VFMACC_VF:
-  case VFWMACC_VV:
-  case VFWMUL_VV:
-  case VFMV_V_F:
-  case VFMV_S_F:
-  case VFWCVT_F_F:
-  case VFNCVT_F_F:
-  case VFCVT_F_X:
-  case VFCVT_F_XU:
-  case VFCVT_RTZ_X_F:
-  case VFCVT_RTZ_XU_F:
-  case VMFEQ_VV:
-  case VMFEQ_VF:
-  case VMFNE_VV:
-  case VMFNE_VF:
-  case VMFLT_VV:
-  case VMFLT_VF:
-  case VMFLE_VV:
-  case VMFLE_VF:
-  case VMFGT_VF:
-  case VMFGE_VF:
-  case VFSLIDE1UP_VF:
-  case VFMV_F_S: s.cls = OC_VFP; break;
-  case VMERGE_VIM:
+  } else if (m.op == VMERGE_VIM) {
     s.cls = OC_VALU;
     s.uses.push(V0);
-    break;
-  default:
-    if (m.op >= ROL && m.op <= RORIW)
-      s.cls = OC_SHIFT;
-    else if (m.op >= ANDN && m.op <= BEXTI)
-      s.cls = OC_ALU;
-    else if (m.op >= FADD && m.op <= FROUND)
-      s.cls = OC_FADD;
-    else if (m.op >= VADD_VV && m.op <= VSSE64)
-      s.cls = OC_VALU;
-    break;
-  }
+  } else if (m.op >= ROL && m.op <= RORIW)
+    s.cls = OC_SHIFT;
+  else if (m.op >= ANDN && m.op <= BEXTI)
+    s.cls = OC_ALU;
+  else if (m.op >= FADD && m.op <= FROUND)
+    s.cls = OC_FADD;
+  else if (m.op >= VADD_VV && m.op <= VSSE64)
+    s.cls = OC_VALU;
 }
 
 MInst RISCV::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -941,51 +924,14 @@ void RISCV::afterAlloc(MFunc& f) {
 }
 
 void RISCV::finalize(MFunc& f) {
-  i64 off = alignUp(f.outArgs, 8);
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, off));
-      off += 8;
-    }
-  i64 raOff = -1;
-  if (f.hasCalls) {
-    raOff = off;
-    off += 8;
-  }
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  i64 F = alignUp(off, 16);
-  if (F > INT32_MAX - 0x1000)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
-
-  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
-  if (!F)
-    return;
-  Vec<MInst> pro, epi;
-  pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
-  if (raOff >= 0)
-    pro.push(cfiSave(mS(SD, SP, RA, raOff), dwarfReg(RA), raOff - F));
-  for (auto& s : saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? FSD : SD, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  for (auto& s : saved)
-    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? FLD : LD, s.first, SP, s.second), dwarfReg(s.first)));
-  if (raOff >= 0)
-    epi.push(cfiRestore(mI(LD, RA, SP, raOff), dwarfReg(RA)));
-  epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  FrameSpec spec;
+  spec.sp = SP;
+  spec.nPhys = NPHYS;
+  spec.maxFrame = INT32_MAX - 0x1000;
+  spec.order = FO_SAVED_RA_SLOTS;
+  FrameResult fr;
+  layoutFrame(f, spec, fr);
+  emitStandardFrame(f, fr, StdFrameOps{ADDI, SD, LD, FSD, FLD, SD, LD, P_RET, P_TAIL, SP, RA, true});
 }
 
 // x0..x31 are 0..31, f0..f31 are 32..63

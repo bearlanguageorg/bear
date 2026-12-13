@@ -617,6 +617,225 @@ bool X86::dispFits(const MInst& m, i64 d) { return !(m.flags & (MF_FRAME | MF_IN
 void X86::schedInfo(const MInst& m, SchedInfo& s) {
   const u32 FLAGS = RES0;
   bool w32 = m32 || m.aux;
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADD, scOp(OC_ALU, 0, 1)},
+      {SUB, scOp(OC_ALU, 0, 1)},
+      {AND, scOp(OC_ALU, 0, 1)},
+      {OR, scOp(OC_ALU, 0, 1)},
+      {XOR, scOp(OC_ALU, 0, 1)},
+      {ADDI, scOp(OC_ALU, 0, 1)},
+      {SUBI, scOp(OC_ALU, 0, 1)},
+      {ANDI, scOp(OC_ALU, 0, 1)},
+      {ORI, scOp(OC_ALU, 0, 1)},
+      {XORI, scOp(OC_ALU, 0, 1)},
+      {NEG, scOp(OC_ALU, 0, 1)},
+      {CMP, scOp(OC_ALU, 0, 1)},
+      {CMPI, scOp(OC_ALU, 0, 1)},
+      {TEST, scOp(OC_ALU, 0, 1)},
+      {TESTI, scOp(OC_ALU, 0, 1)},
+      {BSF, scOp(OC_ALU, 0, 1)},
+      {BSR, scOp(OC_ALU, 0, 1)},
+      {BZHI, scOp(OC_ALU, 0, 1)},
+      {BT, scOp(OC_ALU, 0, 1)},
+      {BTI, scOp(OC_ALU, 0, 1)},
+      {BTS, scOp(OC_ALU, 0, 1)},
+      {BTR, scOp(OC_ALU, 0, 1)},
+      {BTC, scOp(OC_ALU, 0, 1)},
+      {BTSI, scOp(OC_ALU, 0, 1)},
+      {BTRI, scOp(OC_ALU, 0, 1)},
+      {BTCI, scOp(OC_ALU, 0, 1)},
+      {ANDN, scOp(OC_ALU, 0, 1)},
+      {BLSR, scOp(OC_ALU, 0, 1)},
+      {BLSMSK, scOp(OC_ALU, 0, 1)},
+      {BLSI, scOp(OC_ALU, 0, 1)},
+      {LZCNT, scOp(OC_ALU, 0, 1)},
+      {TZCNT, scOp(OC_ALU, 0, 1)},
+      {POPCNT, scOp(OC_ALU, 0, 1)},
+      {INC, scOp(OC_ALU, 0, 1)},
+      {DEC, scOp(OC_ALU, 0, 1)},
+      {SHLX, scOp(OC_SHIFT)},
+      {SHRX, scOp(OC_SHIFT)},
+      {SARX, scOp(OC_SHIFT)},
+      {RORX, scOp(OC_SHIFT)},
+      {SHL, scOp(OC_SHIFT, 0, 1)},
+      {SHR, scOp(OC_SHIFT, 0, 1)},
+      {SAR, scOp(OC_SHIFT, 0, 1)},
+      {ROL, scOp(OC_SHIFT, 0, 1)},
+      {ROR, scOp(OC_SHIFT, 0, 1)},
+      {SHLI, scOp(OC_SHIFT, 0, 1)},
+      {SHRI, scOp(OC_SHIFT, 0, 1)},
+      {SARI, scOp(OC_SHIFT, 0, 1)},
+      {ROLI, scOp(OC_SHIFT, 0, 1)},
+      {RORI, scOp(OC_SHIFT, 0, 1)},
+      {SHRDI, scOp(OC_SHIFT, 0, 1)},
+      {CRC32, scOp(OC_MUL)},
+      {SETCC, scOp(OC_ALU, 1, 0)},
+      {CMOVCC, scOp(OC_ALU, 1, 0)},
+      {SBB, scOp(OC_ALU, 1, 1)},
+      {ADC, scOp(OC_ALU, 1, 1)},
+      {ADCI, scOp(OC_ALU, 1, 1)},
+      {SBBI, scOp(OC_ALU, 1, 1)},
+      {SBBR, scOp(OC_ALU, 1, 1)},
+      {NOT, scOp(OC_ALU)},
+      {BSWAP, scOp(OC_ALU)},
+      {MOVSX16R, scOp(OC_ALU)},
+      {MOVSXDR, scOp(OC_ALU)},
+      {MOVZX16R, scOp(OC_ALU)},
+      {MOV32R, scOp(OC_ALU)},
+      {CQO, scOp(OC_ALU)},
+      {MOVRI, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {LEAB, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {MOVQ_ST, scSt(OC_STORE, 4)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FMIN, scOp(OC_FADD)},
+      {FMAX, scOp(OC_FADD)},
+      {CVTSI2F, scOp(OC_FADD)},
+      {CVTTF2SI, scOp(OC_FADD)},
+      {CVTTPS2DQ, scOp(OC_FADD)},
+      {CVTF2F, scOp(OC_FADD)},
+      {ROUNDS, scOp(OC_FADD)},
+      {CMPS, scOp(OC_FADD)},
+      {FMUL, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {DIVPS, scOp(OC_FDIV)},
+      {DIVPD, scOp(OC_FDIV)},
+      {SQRTPS, scOp(OC_FDIV)},
+      {SQRTPD, scOp(OC_FDIV)},
+      {UCOMI, scOp(OC_FADD, 0, 1)},
+      {ADDPS, scOp(OC_VFP)},
+      {SUBPS, scOp(OC_VFP)},
+      {MULPS, scOp(OC_VFP)},
+      {MINPS, scOp(OC_VFP)},
+      {MAXPS, scOp(OC_VFP)},
+      {ADDPD, scOp(OC_VFP)},
+      {SUBPD, scOp(OC_VFP)},
+      {MULPD, scOp(OC_VFP)},
+      {MINPD, scOp(OC_VFP)},
+      {MAXPD, scOp(OC_VFP)},
+      {CMPPS, scOp(OC_VFP)},
+      {CMPPD, scOp(OC_VFP)},
+      {PFADD, scOp(OC_VFP)},
+      {PFSUB, scOp(OC_VFP)},
+      {PFMUL, scOp(OC_VFP)},
+      {PFMIN, scOp(OC_VFP)},
+      {PFMAX, scOp(OC_VFP)},
+      {PFCMPEQ, scOp(OC_VFP)},
+      {PFCMPGE, scOp(OC_VFP)},
+      {PFCMPGT, scOp(OC_VFP)},
+      {PFACC, scOp(OC_VFP)},
+      {PI2FD, scOp(OC_VFP)},
+      {PF2ID, scOp(OC_VFP)},
+      {PFRCP, scOp(OC_VFP)},
+      {PFRSQRT, scOp(OC_VFP)},
+      {PSWAPD, scOp(OC_VFP)},
+      {PFRCPIT1, scOp(OC_VFP)},
+      {PFRSQIT1, scOp(OC_VFP)},
+      {PFRCPIT2, scOp(OC_VFP)},
+      {PMULLW, scOp(OC_VMUL)},
+      {PMULLD, scOp(OC_VMUL)},
+      {PMULUDQ, scOp(OC_VMUL)},
+      {PMADDWD, scOp(OC_VMUL)},
+      {PMADDUBSW, scOp(OC_VMUL)},
+      {PSADBW, scOp(OC_VMUL)},
+      {PCLMULQDQ, scOp(OC_VMUL)},
+      {FAND, scOp(OC_VALU)},
+      {FANDN, scOp(OC_VALU)},
+      {FOR, scOp(OC_VALU)},
+      {FXOR, scOp(OC_VALU)},
+      {FZERO, scOp(OC_VALU)},
+      {MOVQ_FX, scOp(OC_VALU)},
+      {MOVQ_XF, scOp(OC_VALU)},
+      {PEXTRW, scOp(OC_VALU)},
+      {P_FMV, scOp(OC_VALU)},
+      {PADDB, scOp(OC_VALU)},
+      {PADDW, scOp(OC_VALU)},
+      {PADDD, scOp(OC_VALU)},
+      {PADDQ, scOp(OC_VALU)},
+      {PADDUSB, scOp(OC_VALU)},
+      {PADDUSW, scOp(OC_VALU)},
+      {PMINUB, scOp(OC_VALU)},
+      {PMAXUB, scOp(OC_VALU)},
+      {PMINSW, scOp(OC_VALU)},
+      {PMAXSW, scOp(OC_VALU)},
+      {PSUBB, scOp(OC_VALU)},
+      {PSUBW, scOp(OC_VALU)},
+      {PSUBD, scOp(OC_VALU)},
+      {PSUBQ, scOp(OC_VALU)},
+      {PAND, scOp(OC_VALU)},
+      {POR, scOp(OC_VALU)},
+      {PXOR, scOp(OC_VALU)},
+      {PCMPEQD, scOp(OC_VALU)},
+      {PUNPCKLBW, scOp(OC_VALU)},
+      {PUNPCKLWD, scOp(OC_VALU)},
+      {PUNPCKLQDQ, scOp(OC_VALU)},
+      {PUNPCKLDQ, scOp(OC_VALU)},
+      {PUNPCKHBW, scOp(OC_VALU)},
+      {PSLLW, scOp(OC_VALU)},
+      {PSRLW, scOp(OC_VALU)},
+      {PSRAW, scOp(OC_VALU)},
+      {PSLLD, scOp(OC_VALU)},
+      {PSRLD, scOp(OC_VALU)},
+      {PSRAD, scOp(OC_VALU)},
+      {PSLLQ, scOp(OC_VALU)},
+      {PSRLQ, scOp(OC_VALU)},
+      {MOVDQA, scOp(OC_VALU)},
+      {PSHUFD, scOp(OC_VALU)},
+      {MOVQ_XG, scOp(OC_VALU)},
+      {VZERO, scOp(OC_VALU)},
+      {VONES, scOp(OC_VALU)},
+      {VPBROADCAST, scOp(OC_VALU)},
+      {VPROLI, scOp(OC_VALU)},
+      {PCMPEQB, scOp(OC_VALU)},
+      {PCMPEQW, scOp(OC_VALU)},
+      {PMOVMSKB, scOp(OC_VALU)},
+      {PANDN, scOp(OC_VALU)},
+      {VPTERNLOG, scOp(OC_VALU)},
+      {VPBROADCASTG, scOp(OC_VALU)},
+      {PSHUFB, scOp(OC_VALU)},
+      {PCMPEQQ, scOp(OC_VALU)},
+      {PACKSSDW, scOp(OC_VALU)},
+      {PACKSSWB, scOp(OC_VALU)},
+      {PACKUSDW, scOp(OC_VALU)},
+      {PACKUSWB, scOp(OC_VALU)},
+      {PCMPGTD, scOp(OC_VALU)},
+      {SHUFPS, scOp(OC_VALU)},
+      {VSHUFF32X4, scOp(OC_VALU)},
+      {VSHUFI32X4, scOp(OC_VALU)},
+      {PHADDW, scOp(OC_VALU)},
+      {VPERMQ, scOp(OC_VALU)},
+      {PMOVXR, scOp(OC_VALU)},
+      {VPMOVWB, scOp(OC_VALU)},
+      {VPMOVDW, scOp(OC_VALU)},
+      {VPMOVQD, scOp(OC_VALU)},
+      {VPERM2I128, scOp(OC_VALU)},
+      {VEXTRACTI128, scOp(OC_VALU)},
+      {VEXTRACTI64X4, scOp(OC_VALU)},
+      {PCMPGTB, scOp(OC_VALU)},
+      {PCMPGTW, scOp(OC_VALU)},
+      {PCMPGTQ, scOp(OC_VALU)},
+      {PABSB, scOp(OC_VALU)},
+      {PABSW, scOp(OC_VALU)},
+      {PABSD, scOp(OC_VALU)},
+      {PABSQ, scOp(OC_VALU)},
+      {PMINSB, scOp(OC_VALU)},
+      {PMINSD, scOp(OC_VALU)},
+      {PMINUW, scOp(OC_VALU)},
+      {PMINUD, scOp(OC_VALU)},
+      {PMAXSB, scOp(OC_VALU)},
+      {PMAXSD, scOp(OC_VALU)},
+      {PMAXUW, scOp(OC_VALU)},
+      {PMAXUD, scOp(OC_VALU)},
+      {PTEST, scOp(OC_VALU, 0, 1)},
+      {VPEXTRW, scSt(OC_STORE, 2)},
+      {VBCASTI128, scLd(OC_FLOAD, 5)},
+      {VEXTRACTM, scSt(OC_STORE, 5)},
+      {JCC, scOp(OC_NONE, 1, 0)},
+  };
   auto mem = [&](u8 cls, bool ld, bool st, i8 base, u8 bytes) {
     s.cls = cls;
     s.load = ld;
@@ -629,411 +848,172 @@ void X86::schedInfo(const MInst& m, SchedInfo& s) {
       s.addr |= 1 << m.index;
   };
   static const u8 xkBytes[] = {4, 8, 2, 4, 8, 10, 0, 0};
-  switch (m.op) {
-  case ADD:
-  case SUB:
-  case AND:
-  case OR:
-  case XOR:
-  case ADDI:
-  case SUBI:
-  case ANDI:
-  case ORI:
-  case XORI:
-  case NEG:
-  case CMP:
-  case CMPI:
-  case TEST:
-  case TESTI:
-  case BSF:
-  case BSR:
-  case BZHI:
-  case BT:
-  case BTI:
-  case BTS:
-  case BTR:
-  case BTC:
-  case BTSI:
-  case BTRI:
-  case BTCI:
-  case ANDN:
-  case BLSR:
-  case BLSMSK:
-  case BLSI:
-  case LZCNT:
-  case TZCNT:
-  case POPCNT:
-  case INC:
-  case DEC:
-    s.cls = OC_ALU;
-    s.defs.push(FLAGS);
-    break;
-  // BMI2 shifts and rotates leave the flags
-  case SHLX:
-  case SHRX:
-  case SARX:
-  case RORX: s.cls = OC_SHIFT; break;
-  case SHL:
-  case SHR:
-  case SAR:
-  case ROL:
-  case ROR:
-  case SHLI:
-  case SHRI:
-  case SARI:
-  case ROLI:
-  case RORI:
-  case SHRDI:
-    s.cls = OC_SHIFT;
-    s.defs.push(FLAGS);
-    break;
-  case IMUL:
-  case IMUL3:
-  case MULW:
-  case IMULW:
-    s.cls = w32 ? OC_MUL : OC_MUL64;
-    s.defs.push(FLAGS);
-    break;
-  case CRC32: s.cls = OC_MUL; break;
-  case IDIV:
-  case DIV:
-    s.cls = w32 ? OC_DIV : OC_DIV64;
-    s.defs.push(FLAGS);
-    break;
-  case SETCC:
-  case CMOVCC:
-    s.cls = OC_ALU;
-    s.uses.push(FLAGS);
-    break;
-  case SBB:
-  case ADC:
-  case ADCI:
-  case SBBI:
-  case SBBR:
-    s.cls = OC_ALU;
-    s.uses.push(FLAGS);
-    s.defs.push(FLAGS);
-    break;
-  // i386 sources without a byte form extend by and or shifts (enc32)
-  case MOVZX8R:
-  case MOVSX8R:
-    s.cls = OC_ALU;
-    if (m32 && m.r[1] >= 4)
+  if (applySched(m, s, tbl.e, OP_COUNT, true)) {
+    if ((m.aux & (X_MASK | X_KMASK)) && s.cls == OC_VALU)
+      s.cls = OC_NONE;
+  } else {
+    switch (m.op) {
+    case IMUL:
+    case IMUL3:
+    case MULW:
+    case IMULW:
+      s.cls = w32 ? OC_MUL : OC_MUL64;
       s.defs.push(FLAGS);
-    break;
-  case NOT:
-  case BSWAP:
-  case MOVSX16R:
-  case MOVSXDR:
-  case MOVZX16R:
-  case MOV32R:
-  case CQO:
-  case MOVRI:
-  case P_MV:
-  case LEAB:
-  case P_LA:
-  case P_LAF:
-    s.cls = OC_ALU;
-    break;
-  case LEA:
-    s.cls = OC_ALU;
-    s.addr = 2 | (m.index ? 1 << m.index : 0);
-    break;
-  case LD8U:
-  case LD8S:
-  case LD16U:
-  case LD16S:
-  case LD32U:
-  case LD32S:
-  case LD64: {
-    static const u8 by[] = {1, 1, 2, 2, 4, 4, 8};
-    mem(OC_LOAD, true, false, 1, m.op == LD64 && m32 ? 4 : by[m.op - LD8U]);
-    break;
-  }
-  case ST8:
-  case ST16:
-  case ST32:
-  case ST64: mem(OC_STORE, false, true, 0, m.op == ST64 && m32 ? 4 : 1 << (m.op - ST8)); break;
-  case STI8:
-  case STI16:
-  case STI32:
-  case STI64: mem(OC_STORE, false, true, 0, m.op == STI64 && m32 ? 4 : 1 << (m.op - STI8)); break;
-  case LDF: mem(OC_FLOAD, true, false, 1, m.aux & 1 ? 8 : 4); break;
-  case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
-  case MOVBE_LD: mem(OC_LOAD, true, false, 1, m.msize); break;
-  case MOVBE_ST: mem(OC_STORE, false, true, 0, m.msize); break;
-  case STF: mem(OC_STORE, false, true, 0, m.aux & 1 ? 8 : 4); break;
-  case MOVQ_ST: mem(OC_STORE, false, true, 0, 8); break;
-  case FADD:
-  case FSUB:
-  case FMIN:
-  case FMAX:
-  case CVTSI2F:
-  case CVTTF2SI:
-  case CVTTPS2DQ:
-  case CVTF2F:
-  case ROUNDS:
-  case CMPS: s.cls = OC_FADD; break;
-  case FMUL: s.cls = OC_FMUL; break;
-  case VFMADD:
-    if (m.aux & X_MEM)
-      mem(OC_FMUL, true, false, 3, m.aux & (X_VEX | X_EVEX) ? 0 : (m.aux & X_W ? 8 : 4));
-    else
-      s.cls = OC_FMUL;
-    break;
-  case FDIV:
-  case FSQRT:
-  case DIVPS:
-  case DIVPD:
-  case SQRTPS:
-  case SQRTPD: s.cls = OC_FDIV; break;
-  case UCOMI:
-    s.cls = OC_FADD;
-    s.defs.push(FLAGS);
-    break;
-  case ADDPS:
-  case SUBPS:
-  case MULPS:
-  case MINPS:
-  case MAXPS:
-  case ADDPD:
-  case SUBPD:
-  case MULPD:
-  case MINPD:
-  case MAXPD:
-  case CMPPS:
-  case CMPPD:
-  case PFADD:
-  case PFSUB:
-  case PFMUL:
-  case PFMIN:
-  case PFMAX:
-  case PFCMPEQ:
-  case PFCMPGE:
-  case PFCMPGT:
-  case PFACC:
-  case PI2FD:
-  case PF2ID:
-  case PFRCP:
-  case PFRSQRT:
-  case PSWAPD:
-  case PFRCPIT1:
-  case PFRSQIT1:
-  case PFRCPIT2:
-    s.cls = OC_VFP;
-    break;
-  case PMULLW:
-  case PMULLD:
-  case PMULUDQ:
-  case PMADDWD:
-  case PMADDUBSW:
-  case PSADBW:
-  case PCLMULQDQ: s.cls = OC_VMUL; break;
-  case FAND:
-  case FANDN:
-  case FOR:
-  case FXOR:
-  case FZERO:
-  case MOVQ_FX:
-  case MOVQ_XF:
-  case PEXTRW:
-  case P_FMV:
-  case PADDB:
-  case PADDW:
-  case PADDD:
-  case PADDQ:
-  case PADDUSB:
-  case PADDUSW:
-  case PMINUB:
-  case PMAXUB:
-  case PMINSW:
-  case PMAXSW:
-  case PSUBB:
-  case PSUBW:
-  case PSUBD:
-  case PSUBQ:
-  case PAND:
-  case POR:
-  case PXOR:
-  case PCMPEQD:
-  case PUNPCKLBW:
-  case PUNPCKLWD:
-  case PUNPCKLQDQ:
-  case PUNPCKLDQ:
-  case PUNPCKHBW:
-  case PSLLW:
-  case PSRLW:
-  case PSRAW:
-  case PSLLD:
-  case PSRLD:
-  case PSRAD:
-  case PSLLQ:
-  case PSRLQ:
-  case MOVDQA:
-  case PSHUFD:
-  case MOVQ_XG:
-  case VZERO:
-  case VONES:
-  case VPBROADCAST:
-  case VPROLI:
-  case PCMPEQB:
-  case PCMPEQW:
-  case PMOVMSKB:
-  case PANDN:
-  case VPTERNLOG:
-  case VPBROADCASTG:
-  case PSHUFB:
-  case PCMPEQQ:
-  case PACKSSDW:
-  case PACKSSWB:
-  case PACKUSDW:
-  case PACKUSWB:
-  case PCMPGTD:
-  case SHUFPS:
-  case VSHUFF32X4:
-  case VSHUFI32X4:
-  case PHADDW:
-  case VPERMQ:
-  case PMOVXR:
-  case VPMOVWB:
-  case VPMOVDW:
-  case VPMOVQD:
-  case VPERM2I128:
-  case VEXTRACTI128:
-  case VEXTRACTI64X4:
-  case PCMPGTB:
-  case PCMPGTW:
-  case PCMPGTQ:
-  case PABSB:
-  case PABSW:
-  case PABSD:
-  case PABSQ:
-  case PMINSB:
-  case PMINSD:
-  case PMINUW:
-  case PMINUD:
-  case PMAXSB:
-  case PMAXSD:
-  case PMAXUW:
-  case PMAXUD:
-    if (!(m.aux & (X_MASK | X_KMASK)))
+      break;
+    case IDIV:
+    case DIV:
+      s.cls = w32 ? OC_DIV : OC_DIV64;
+      s.defs.push(FLAGS);
+      break;
+    // i386 sources without a byte form extend by and or shifts (enc32)
+    case MOVZX8R:
+    case MOVSX8R:
+      s.cls = OC_ALU;
+      if (m32 && m.r[1] >= 4)
+        s.defs.push(FLAGS);
+      break;
+    case LEA:
+      s.cls = OC_ALU;
+      s.addr = 2 | (m.index ? 1 << m.index : 0);
+      break;
+    case LD8U:
+    case LD8S:
+    case LD16U:
+    case LD16S:
+    case LD32U:
+    case LD32S:
+    case LD64: {
+      static const u8 by[] = {1, 1, 2, 2, 4, 4, 8};
+      mem(OC_LOAD, true, false, 1, m.op == LD64 && m32 ? 4 : by[m.op - LD8U]);
+      break;
+    }
+    case ST8:
+    case ST16:
+    case ST32:
+    case ST64: mem(OC_STORE, false, true, 0, m.op == ST64 && m32 ? 4 : 1 << (m.op - ST8)); break;
+    case STI8:
+    case STI16:
+    case STI32:
+    case STI64: mem(OC_STORE, false, true, 0, m.op == STI64 && m32 ? 4 : 1 << (m.op - STI8)); break;
+    case LDF: mem(OC_FLOAD, true, false, 1, m.aux & 1 ? 8 : 4); break;
+    case PREFETCH: mem(OC_LOAD, false, false, 0, 0); break;
+    case MOVBE_LD: mem(OC_LOAD, true, false, 1, m.msize); break;
+    case MOVBE_ST: mem(OC_STORE, false, true, 0, m.msize); break;
+    case STF: mem(OC_STORE, false, true, 0, m.aux & 1 ? 8 : 4); break;
+    case VFMADD:
+      if (m.aux & X_MEM)
+        mem(OC_FMUL, true, false, 3, m.aux & (X_VEX | X_EVEX) ? 0 : (m.aux & X_W ? 8 : 4));
+      else
+        s.cls = OC_FMUL;
+      break;
+    case BLENDVPS:
+    case BLENDVPD:
+    case PBLENDVB:
       s.cls = OC_VALU;
-    break;
-  case BLENDVPS:
-  case BLENDVPD:
-  case PBLENDVB:
-    s.cls = OC_VALU;
-    if (!(m.aux & X_VEX))
-      s.uses.push(XMM0);
-    break;
-  case PTEST:
-    s.cls = OC_VALU;
-    s.defs.push(FLAGS);
-    break;
-  case VCVTPH2PS:
-  case VCVTPS2PH:
-    if (!m.msize)
-      s.cls = OC_FADD;
-    else if (m.op == VCVTPH2PS)
-      mem(OC_FLOAD, true, false, 1, 0);
-    else
-      mem(OC_STORE, false, true, 0, 0);
-    break;
-  case VPINSRW: mem(OC_FLOAD, true, false, 2, 2); break;
-  case VPEXTRW: mem(OC_STORE, false, true, 0, 2); break;
-  case MOVDQU_LD:
-  case PMOVX:
-    if (!(m.aux & X_MASK))
-      mem(OC_FLOAD, true, false, 1, 0);
-    break;
-  case VBCASTI128: mem(OC_FLOAD, true, false, 1, 16); break;
-  case VINSERTI128: mem(OC_FLOAD, true, false, 2, 16); break;
-  case VEXTRACTM: mem(OC_STORE, false, true, 0, 16); break;
-  case PSHUFBM: mem(OC_FLOAD, true, false, 2, 0); break;
-  case MOVDQU_ST:
-  case VPMOVT:
-    if (!(m.aux & X_MASK))
-      mem(OC_STORE, false, true, 0, 0);
-    break;
-  case ADDM:
-  case SUBM:
-  case ANDM:
-  case ORM:
-  case XORM:
-    mem(OC_ALU, true, false, 2, w32 ? 4 : 8);
-    s.defs.push(FLAGS);
-    break;
-  case IMULM:
-    mem(w32 ? OC_MUL : OC_MUL64, true, false, 2, w32 ? 4 : 8);
-    s.defs.push(FLAGS);
-    break;
-  case FADDM:
-  case FSUBM:
-  case FMINM:
-  case FMAXM: mem(OC_FADD, true, false, 2, m.aux & 1 ? 8 : 4); break;
-  case FMULM: mem(OC_FMUL, true, false, 2, m.aux & 1 ? 8 : 4); break;
-  case FDIVM: mem(OC_FDIV, true, false, 2, m.aux & 1 ? 8 : 4); break;
-  case CMOVCCM:
-    mem(OC_ALU, true, false, 2, m.aux & 1 || m32 ? 4 : 8);
-    s.uses.push(FLAGS);
-    break;
-  case CMPM:
-    mem(OC_ALU, true, false, 1, w32 ? 4 : 8);
-    s.defs.push(FLAGS);
-    break;
-  case UCOMIM:
-    mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4);
-    s.defs.push(FLAGS);
-    break;
-  case FSQRTM: mem(OC_FDIV, true, false, 1, m.aux & 1 ? 8 : 4); break;
-  case CVTSI2FM: mem(OC_FADD, true, false, 1, m.aux & 2 || m32 ? 4 : 8); break;
-  case CVTF2FM:
-  case CVTTF2SIM: mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4); break;
-  case CMPMR:
-  case CMPMI:
-    mem(OC_ALU, true, false, 0, m.msize);
-    s.defs.push(FLAGS);
-    break;
-  case ADDMR:
-  case SUBMR:
-  case ANDMR:
-  case ORMR:
-  case XORMR:
-  case ADDMI:
-  case SUBMI:
-  case ANDMI:
-  case ORMI:
-  case XORMI:
-    mem(OC_ALU, true, true, 0, m.msize);
-    s.defs.push(FLAGS);
-    break;
-  // i386: x87 operations on virtual registers (the stackifier comes later)
-  case XLD: mem(OC_FLOAD, true, false, 1, xkBytes[m.aux & 7]); break;
-  case XST: mem(OC_FSTORE, false, true, 0, xkBytes[m.aux & 7]); break;
-  case XOP:
-    s.cls = (m.aux & 3) == XA_MUL ? OC_FMUL : (m.aux & 3) == XA_DIV ? OC_FDIV
-                                                                    : OC_FADD;
-    break;
-  case XOPM:
-    mem((m.aux & 3) == XA_MUL ? OC_FMUL : (m.aux & 3) == XA_DIV ? OC_FDIV
-                                                                : OC_FADD,
-        true, false, 2, xkBytes[m.aux >> 4 & 7]);
-    break;
-  case XUN: s.cls = m.aux == XU_SQRT ? OC_FDIV : OC_FADD; break;
-  case XCONST:
-  case P_XMV: s.cls = OC_FLOAD; break;
-  case PCBASE: s.cls = OC_LOAD; break;
-  case XCMP:
-    s.cls = OC_FADD;
-    if (m.aux)
+      if (!(m.aux & X_VEX))
+        s.uses.push(XMM0);
+      break;
+    case VCVTPH2PS:
+    case VCVTPS2PH:
+      if (!m.msize)
+        s.cls = OC_FADD;
+      else if (m.op == VCVTPH2PS)
+        mem(OC_FLOAD, true, false, 1, 0);
+      else
+        mem(OC_STORE, false, true, 0, 0);
+      break;
+    case VPINSRW: mem(OC_FLOAD, true, false, 2, 2); break;
+    case MOVDQU_LD:
+    case PMOVX:
+      if (!(m.aux & X_MASK))
+        mem(OC_FLOAD, true, false, 1, 0);
+      break;
+    case VINSERTI128: mem(OC_FLOAD, true, false, 2, 16); break;
+    case PSHUFBM: mem(OC_FLOAD, true, false, 2, 0); break;
+    case MOVDQU_ST:
+    case VPMOVT:
+      if (!(m.aux & X_MASK))
+        mem(OC_STORE, false, true, 0, 0);
+      break;
+    case ADDM:
+    case SUBM:
+    case ANDM:
+    case ORM:
+    case XORM:
+      mem(OC_ALU, true, false, 2, w32 ? 4 : 8);
       s.defs.push(FLAGS);
-    break;
-  case AHOP:
-    s.cls = OC_ALU;
-    s.defs.push(FLAGS);
-    break;
-  case JCC: s.uses.push(FLAGS); break;
-  default: break;
+      break;
+    case IMULM:
+      mem(w32 ? OC_MUL : OC_MUL64, true, false, 2, w32 ? 4 : 8);
+      s.defs.push(FLAGS);
+      break;
+    case FADDM:
+    case FSUBM:
+    case FMINM:
+    case FMAXM: mem(OC_FADD, true, false, 2, m.aux & 1 ? 8 : 4); break;
+    case FMULM: mem(OC_FMUL, true, false, 2, m.aux & 1 ? 8 : 4); break;
+    case FDIVM: mem(OC_FDIV, true, false, 2, m.aux & 1 ? 8 : 4); break;
+    case CMOVCCM:
+      mem(OC_ALU, true, false, 2, m.aux & 1 || m32 ? 4 : 8);
+      s.uses.push(FLAGS);
+      break;
+    case CMPM:
+      mem(OC_ALU, true, false, 1, w32 ? 4 : 8);
+      s.defs.push(FLAGS);
+      break;
+    case UCOMIM:
+      mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4);
+      s.defs.push(FLAGS);
+      break;
+    case FSQRTM: mem(OC_FDIV, true, false, 1, m.aux & 1 ? 8 : 4); break;
+    case CVTSI2FM: mem(OC_FADD, true, false, 1, m.aux & 2 || m32 ? 4 : 8); break;
+    case CVTF2FM:
+    case CVTTF2SIM: mem(OC_FADD, true, false, 1, m.aux & 1 ? 8 : 4); break;
+    case CMPMR:
+    case CMPMI:
+      mem(OC_ALU, true, false, 0, m.msize);
+      s.defs.push(FLAGS);
+      break;
+    case ADDMR:
+    case SUBMR:
+    case ANDMR:
+    case ORMR:
+    case XORMR:
+    case ADDMI:
+    case SUBMI:
+    case ANDMI:
+    case ORMI:
+    case XORMI:
+      mem(OC_ALU, true, true, 0, m.msize);
+      s.defs.push(FLAGS);
+      break;
+    // i386: x87 operations on virtual registers (the stackifier comes later)
+    case XLD: mem(OC_FLOAD, true, false, 1, xkBytes[m.aux & 7]); break;
+    case XST: mem(OC_FSTORE, false, true, 0, xkBytes[m.aux & 7]); break;
+    case XOP:
+      s.cls = (m.aux & 3) == XA_MUL ? OC_FMUL : (m.aux & 3) == XA_DIV ? OC_FDIV
+                                                                      : OC_FADD;
+      break;
+    case XOPM:
+      mem((m.aux & 3) == XA_MUL ? OC_FMUL : (m.aux & 3) == XA_DIV ? OC_FDIV
+                                                                  : OC_FADD,
+          true, false, 2, xkBytes[m.aux >> 4 & 7]);
+      break;
+    case XUN: s.cls = m.aux == XU_SQRT ? OC_FDIV : OC_FADD; break;
+    case XCONST:
+    case P_XMV: s.cls = OC_FLOAD; break;
+    case PCBASE: s.cls = OC_LOAD; break;
+    case XCMP:
+      s.cls = OC_FADD;
+      if (m.aux)
+        s.defs.push(FLAGS);
+      break;
+    case AHOP:
+      s.cls = OC_ALU;
+      s.defs.push(FLAGS);
+      break;
+    default: break;
+    }
   }
   // a vector operation reading a spill slot
   if (vecFold(m.op) && (m.aux & X_MEM))
@@ -2141,7 +2121,7 @@ struct X64Emitter : Emitter {
   }
 
   // byte operands of regs 4-7 need a REX prefix to mean spl/bpl/sil/dil
-  void rex(bool w, u32 reg, u32 base, bool byteRegs = false, u32 index = 0) {
+  RIVR_NOINLINE void rex(bool w, u32 reg, u32 base, bool byteRegs = false, u32 index = 0) {
     if (m32)
       return;
     u8 r = 0x40 | (w ? 8 : 0) | ((reg >> 3) & 1) << 2 | ((index >> 3) & 1) << 1 | ((base >> 3) & 1);
@@ -2293,7 +2273,7 @@ struct X64Emitter : Emitter {
     else if (mod == 2)
       b32((u32)disp);
   }
-  void emitOp(u32 op) {
+  RIVR_NOINLINE void emitOp(u32 op) {
     if (op >> 16)
       b8(op >> 16);
     if (op >> 8)
@@ -2382,7 +2362,7 @@ struct X64Emitter : Emitter {
   }
   // i386 encodings that differ from x86-64's (absolute addresses, byte
   // registers only in eax-ebx, x87); false for the shared ones
-  bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 st, i64 here) {
+  RIVR_NOINLINE bool enc32(const MInst& m, u32 r0, u32 r1, u32 mb, u32 mv, u8 st, i64 here) {
     switch (m.op) {
     // a byte operand in ebp, esi or edi goes through al, exchanged with eax
     case ST8:

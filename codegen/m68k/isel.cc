@@ -30,12 +30,7 @@ struct Sel : ISel {
   u8 rc(u32 r) { return isVreg(r) ? mf.vregClass(r) : r >= FP0 ? (u8)RC_FP
                                                   : r >= A0    ? (u8)RC_ADDR
                                                                : (u8)RC_INT; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (rc(d) == RC_FP)
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(rc(d) == RC_FP ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // --- register classes: a value an address register can compute goes
   // there when it is the base of memory accesses, the target of indirect
@@ -142,7 +137,7 @@ struct Sel : ISel {
 
   // --- registers of values ---
 
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u64 bits = (u64)c->imm;
     MInst m;
     m.op = FMOVEI;
@@ -176,7 +171,7 @@ struct Sel : ISel {
         return d;
       }
       u32 t = newV();
-      put(mI(t, i->imm));
+      putU(MOVEI, t, i->imm);
       return t;
     }
     case ::Op::Slot: {
@@ -204,7 +199,7 @@ struct Sel : ISel {
   u32 regc(Inst* i, u8 c) {
     if (isC(i) && !isFloatTy(i->ty)) {
       u32 t = newV(c);
-      put(mI(t, i->imm));
+      putU(MOVEI, t, i->imm);
       return t;
     }
     u32 r = reg(i);
@@ -221,9 +216,9 @@ struct Sel : ISel {
     if (isC(a) && isFloatTy(a->ty))
       fconst(dst, a);
     else if (isC(a))
-      put(mI(dst, a->imm));
+      putU(MOVEI, dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   // --- memory operands: (d, An), (d, An, Dn.l * 1/2/4/8), absolute
@@ -435,12 +430,12 @@ struct Sel : ISel {
     u32 rd = v(d);
     if (ri != OP_COUNT && isC(b)) {
       copyTo(rd, a);
-      put(m2i(ri, rd, b->imm));
+      put2i(ri, rd, b->imm);
       return;
     }
     u32 rb = dataSrc ? dr(b) : reg(b);
     copyTo(rd, a);
-    put(m2(rr, rd, rb));
+    put2(rr, rd, rb);
   }
   // add.l and sub.l into a data register setting X for the AddC or SubC
   // after them (kept though nothing else reads them)
@@ -470,7 +465,7 @@ struct Sel : ISel {
         std::swap(a, b);
       u32 rb = reg(b);
       copyTo(v(i), a);
-      put(m2(ADD, v(i), rb));
+      put2(ADD, v(i), rb);
       return;
     }
     MInst m = mP(LEA);
@@ -489,15 +484,15 @@ struct Sel : ISel {
       u32 s = (u32)b->imm & 31;
       copyTo(v(i), a);
       if (s)
-        put(m2i(ri[k], v(i), s));
+        put2i(ri[k], v(i), s);
       return;
     }
     // counts modulo the word size, like the other targets (the 68k takes them modulo 64)
     u32 t = newV(), rb = dr(b);
-    put(mI(t, 31));
-    put(m2(AND, t, rb));
+    putU(MOVEI, t, 31);
+    put2(AND, t, rb);
     copyTo(v(i), a);
-    put(m2(rr[k], v(i), t));
+    put2(rr[k], v(i), t);
   }
 
   static u8 cond(::Op op) {
@@ -522,7 +517,7 @@ struct Sel : ISel {
     }
   }
   // the flags of a - b for compare c; the condition that holds for c
-  u8 cmp(Inst* c) {
+  RIVR_NOINLINE u8 cmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     u8 cc = cond(c->op);
     if (isC(a) && !isC(b)) {
@@ -570,7 +565,7 @@ struct Sel : ISel {
                                                    : FOLE;
   }
   // the flags of a - b, b a register or a folded load; the predicate of c
-  u8 fcmp(Inst* c) {
+  RIVR_NOINLINE u8 fcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     u8 p = fcond(c->op);
     if (memLoad(a)) {
@@ -655,8 +650,8 @@ struct Sel : ISel {
         st.flags = MF_FRAME;
         st.sym = (u32)fixSlot;
         put(st);
-        put(mov(v(i), ra));
-        put(m2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb));
+        putMov(v(i), ra);
+        put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
         MInst x = m2(FFIX, v(i), rb);
         x.flags = MF_FRAME;
         x.sym = (u32)fixSlot;
@@ -670,20 +665,20 @@ struct Sel : ISel {
         m.nu = 1;
         m.msize = b->size;
         memAt(m, b);
-        put(mov(v(i), ra));
+        putMov(v(i), ra);
         put(m);
       } else {
         u32 ra = reg(a), rb = reg(b);
-        put(mov(v(i), ra));
-        put(m2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb));
+        putMov(v(i), ra);
+        put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
       }
       round(v(i), i->ty);
       break;
     }
-    case ::Op::FNeg: put(m1(FNEG, v(i), reg(a))); break;
-    case ::Op::FAbs: put(m1(FABS, v(i), reg(a))); break;
+    case ::Op::FNeg: putI(FNEG, v(i), reg(a)); break;
+    case ::Op::FAbs: putI(FABS, v(i), reg(a)); break;
     case ::Op::FSqrt:
-      put(m1(FSQRT, v(i), reg(a)));
+      putI(FSQRT, v(i), reg(a));
       round(v(i), i->ty);
       break;
     case ::Op::FEq:
@@ -701,9 +696,9 @@ struct Sel : ISel {
     // words convert exactly; unsigned ones add 2^32 where they are negative
     case ::Op::IToF: {
       u32 x = dr(a);
-      put(m1(FFROMI, v(i), x));
+      putI(FFROMI, v(i), x);
       if (!i->sign)
-        put(m2(FADDU32, v(i), x));
+        put2(FADDU32, v(i), x);
       if (i->ty == IT_F32)
         round(v(i), i->ty);
       break;
@@ -711,12 +706,12 @@ struct Sel : ISel {
     // signed words: truncated to an integer, then moved exactly
     case ::Op::FToI: {
       u32 t = newV(RC_FP);
-      put(m1(FINTRZ, t, reg(a)));
-      put(m1(FTOI, v(i), t));
+      putI(FINTRZ, t, reg(a));
+      putI(FTOI, v(i), t);
       break;
     }
     case ::Op::FConv:
-      put(mov(v(i), reg(a)));
+      putMov(v(i), reg(a));
       if (i->ty == IT_F32)
         round(v(i), i->ty);
       break;
@@ -747,7 +742,7 @@ struct Sel : ISel {
         continue;
       }
       if (isFloatTy(x->ty)) {
-        put(mSt(x->ty == IT_F32 ? FSTS : FSTD, SP, reg(x), l.off));
+        putS(x->ty == IT_F32 ? FSTS : FSTD, SP, reg(x), l.off);
         continue;
       }
       if (isC(x)) {
@@ -757,7 +752,7 @@ struct Sel : ISel {
         put(s);
         continue;
       }
-      put(mSt(ST32, SP, reg(x), l.off));
+      putS(ST32, SP, reg(x), l.off);
     }
     MInst c = mP(first ? P_CALLR : P_CALL);
     for (u32 r : regs) {
@@ -772,7 +767,7 @@ struct Sel : ISel {
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), retReg(g.rets[0])));
+      putMov(v(i), retReg(g.rets[0]));
   }
 
   bool tailOk(Inst*) override { return true; }
@@ -840,7 +835,7 @@ struct Sel : ISel {
     m.imm = (32 - r.lsb - r.width) | r.width << 8;
     put(m);
     if (d != v(i))
-      put(mov(v(i), d));
+      putMov(v(i), d);
   }
 
   void inst(Inst* i) override {
@@ -858,7 +853,7 @@ struct Sel : ISel {
       u32 d = dataV(i);
       bfext(d, dr(x), lsb, w, sgn);
       if (d != v(i))
-        put(mov(v(i), d));
+        putMov(v(i), d);
       return;
     }
     switch (i->op) {
@@ -869,7 +864,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), A1));
+        putMov(v(i), A1);
         break;
       }
       // above the return address
@@ -878,8 +873,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
@@ -917,8 +912,8 @@ struct Sel : ISel {
       // a + X as -(-a - X), without a register of zero
       if (isK0(b)) {
         copyTo(v(i), a);
-        put(m1(NEGX, v(i), v(i)));
-        put(m1(NEG, v(i), v(i)));
+        putI(NEGX, v(i), v(i));
+        putI(NEG, v(i), v(i));
       } else {
         alu(ADDX, OP_COUNT, i, a, b, true, true);
       }
@@ -973,11 +968,11 @@ struct Sel : ISel {
         u32 s = (u32)b->imm & 31;
         copyTo(v(i), a);
         if (s)
-          put(m2i(left ? ROLI : RORI, v(i), s));
+          put2i(left ? ROLI : RORI, v(i), s);
       } else {
         u32 rb = dr(b);
         copyTo(v(i), a);
-        put(m2(left ? ROL : ROR, v(i), rb));
+        put2(left ? ROL : ROR, v(i), rb);
       }
       break;
     }

@@ -204,6 +204,60 @@ void I860::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 }
 
 void I860::schedInfo(const MInst& m, SchedInfo& s) {
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {SHL, scOp(OC_SHIFT)},
+      {SHR, scOp(OC_SHIFT)},
+      {SHRA, scOp(OC_SHIFT)},
+      {SHLI, scOp(OC_SHIFT)},
+      {SHRI, scOp(OC_SHIFT)},
+      {SHRAI, scOp(OC_SHIFT)},
+      {ROTRI, scOp(OC_SHIFT)},
+      {ROTR, scOp(OC_SHIFT)},
+      {MUL, scOp(OC_MUL)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FCVTSD, scOp(OC_FADD)},
+      {FCVTDS, scOp(OC_FADD)},
+      {FTRUNC, scOp(OC_FADD)},
+      {FMUL, scOp(OC_FMUL)},
+      {VADD32, scOp(OC_VALU)},
+      {VSUB32, scOp(OC_VALU)},
+      {VSPLATF, scOp(OC_VALU)},
+      {FZCHKS, scOp(OC_VALU)},
+      {FZCHKL, scOp(OC_VALU)},
+      {FISUB64, scOp(OC_VALU)},
+      {P_FMV, scOp(OC_VALU)},
+      {VFADD, scOp(OC_VFP)},
+      {VFSUB, scOp(OC_VFP)},
+      {VFMUL, scOp(OC_VFP)},
+      {ADDU, scOp(OC_ALU)},
+      {SUBU, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {ANDNOT, scOp(OC_ALU)},
+      {ADDI, scOp(OC_ALU)},
+      {ANDI, scOp(OC_ALU)},
+      {ORI, scOp(OC_ALU)},
+      {XORI, scOp(OC_ALU)},
+      {SUBFI, scOp(OC_ALU)},
+      {LI, scOp(OC_ALU)},
+      {IXFR, scOp(OC_ALU)},
+      {FXFR, scOp(OC_ALU)},
+      {IXFRH, scOp(OC_ALU)},
+      {FXFRH, scOp(OC_ALU)},
+      {FNEG, scOp(OC_ALU)},
+      {FABS, scOp(OC_ALU)},
+      {VFNEG, scOp(OC_ALU)},
+      {SETCC, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {P_LAB, scOp(OC_ALU)},
+      {P_HA, scOp(OC_ALU)},
+  };
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
     s.cls = cls;
     s.load = !st;
@@ -239,56 +293,6 @@ void I860::schedInfo(const MInst& m, SchedInfo& s) {
   case FSTL: mem(OC_FSTORE, true, 4); break;
   case FSTD: mem(OC_FSTORE, true, 8); break;
   case FSTQ: mem(OC_FSTORE, true, 16); break;
-  case SHL:
-  case SHR:
-  case SHRA:
-  case SHLI:
-  case SHRI:
-  case SHRAI:
-  case ROTRI:
-  case ROTR: s.cls = OC_SHIFT; break;
-  case MUL: s.cls = OC_MUL; break;
-  case FADD:
-  case FSUB:
-  case FCVTSD:
-  case FCVTDS:
-  case FTRUNC: s.cls = OC_FADD; break;
-  case FMUL: s.cls = OC_FMUL; break;
-  case VADD32:
-  case VSUB32:
-  case VSPLATF:
-  case FZCHKS:
-  case FZCHKL:
-  case FISUB64:
-  case P_FMV: s.cls = OC_VALU; break;
-  case VFADD:
-  case VFSUB:
-  case VFMUL: s.cls = OC_VFP; break;
-  case ADDU:
-  case SUBU:
-  case AND:
-  case OR:
-  case XOR:
-  case ANDNOT:
-  case ADDI:
-  case ANDI:
-  case ORI:
-  case XORI:
-  case SUBFI:
-  case LI:
-  case IXFR:
-  case FXFR:
-  case IXFRH:
-  case FXFRH:
-  case FNEG:
-  case FABS:
-  case VFNEG:
-  case SETCC:
-  case P_MV:
-  case P_LA:
-  case P_LAF:
-  case P_LAB:
-  case P_HA: s.cls = OC_ALU; break;
   default: break;
   }
 }
@@ -352,13 +356,8 @@ void I860::finalize(MFunc& f) {
     fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = F;
   Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
+  if (F)
+    computeFrameNeed(f, SP, saved, need);
   patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (!F)
     return;

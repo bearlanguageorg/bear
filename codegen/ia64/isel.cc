@@ -46,10 +46,7 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mI(fp(d) ? P_FMV : P_MV, d, s, 0);
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
   void li(u32 d, i64 v) { putU(MOVI, d, v); }
   static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : PC_D; }
   void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
@@ -57,15 +54,15 @@ struct Sel : ISel {
   }
 
   // +0.0 and 1.0 are f0 and f1, the others through a general register
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u64 bits = (u64)c->imm;
     bool s = c->ty == IT_F32;
     if (!bits) {
-      put(mov(d, F0));
+      putMov(d, F0);
       return;
     }
     if (bits == (s ? 0x3f800000ull : 0x3ff0000000000000ull)) {
-      put(mov(d, F1));
+      putMov(d, F1);
       return;
     }
     u32 t = newV();
@@ -138,7 +135,7 @@ struct Sel : ISel {
     else if (isC(a) && a->imm)
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   // memory operands are an address register, frame accesses add their
@@ -305,7 +302,7 @@ struct Sel : ISel {
         putS(stackOp(i->args[k + first]->ty, false), SP, av[k], 16 + al[k].off);
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
-        put(mov(argReg(al[k], true), av[k]));
+        putMov(argReg(al[k], true), av[k]);
         c.aux |= argBit(al[k]);
       }
     if (first) {
@@ -317,27 +314,27 @@ struct Sel : ISel {
     bool gpSave = first && saveGp;
     u32 gp = gpSave ? newV() : 0;
     if (gpSave)
-      put(mov(gp, GP));
+      putMov(gp, GP);
     put(c);
     if (gpSave)
-      put(mov(GP, gp));
+      putMov(GP, gp);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), retReg(g.rets[0])));
+      putMov(v(i), retReg(g.rets[0]));
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   u32 abiRetReg(const ArgLoc& l) override { return retReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return retBit(l); }
   u32 abiReg(Inst* a) override { return reg(a); }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool tail) override { put(mov(argReg(l, !tail), val)); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool tail) override { putMov(argReg(l, !tail), val); }
   // direct sibling branch: same gp (static image or local function),
   // arguments in in0..in7 (r32..), f8..f15, r8
   bool tailOk(Inst* i) override { return !saveGp || !M.funcs[(u32)i->imm]->exported; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // the relation cond = not ^ (x rel y), x an imm8 or a register
-  void cmp(Inst* c) {
+  RIVR_NOINLINE void cmp(Inst* c) {
     Inst* sb = nullptr;
     bool lt0 = false;
     if (signBitCmp(c, sb, lt0) && sb->op == ::Op::Load && !isFloatTy(sb->ty) && sb->sign && sb->size < 4 && skipLoadSext(sb)) {
@@ -417,7 +414,7 @@ struct Sel : ISel {
     put(m);
   }
   // float compares: unordered leaves eq, lt and le false, ne is not eq
-  void fcmp(Inst* c) {
+  RIVR_NOINLINE void fcmp(Inst* c) {
     MInst& m = putS(FCMP, reg(c->args[0]), reg(c->args[1]));
     m.aux = c->op == ::Op::FLt ? 1 : c->op == ::Op::FLe ? 2
                                                         : 0;
@@ -608,13 +605,13 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mov(OUT0 + k - 1, av[k]));
-    put(mov(R15, av[0]));
+      putMov(OUT0 + k - 1, av[k]);
+    putMov(R15, av[0]);
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mov(v(i), R8));
+      putMov(v(i), R8);
   }
 
   // products of the significands in the float unit
@@ -701,11 +698,11 @@ struct Sel : ISel {
 
   // the Intel sequences for division and square root on f8 (and f9)
   void fseq(Inst* i, u16 op) {
-    put(mov(F8, reg(i->args[0])));
+    putMov(F8, reg(i->args[0]));
     if (i->args.n > 1)
-      put(mov(F9, reg(i->args[1])));
+      putMov(F9, reg(i->args[1]));
     putP(op);
-    put(mov(v(i), F8));
+    putMov(v(i), F8);
   }
 
   void fop(Inst* i) {
@@ -817,7 +814,7 @@ struct Sel : ISel {
     if (isC(b)) {
       u32 s = (u32)(b->imm & 63);
       if (!s) {
-        put(mov(v(i), reg(a)));
+        putMov(v(i), reg(a));
         return;
       }
       putI(imm, v(i), reg(a), s | (64 - s) << 8);
@@ -838,7 +835,7 @@ struct Sel : ISel {
         s = (64 - s) & 63;
       u32 ra = reg(a);
       if (!s) {
-        put(mov(v(i), ra));
+        putMov(v(i), ra);
         return;
       }
       MInst m = mR(SHRP, v(i), ra, ra);
@@ -1347,7 +1344,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l, false)));
+        putMov(v(i), argReg(l, false));
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, 16 + l.off);
@@ -1355,8 +1352,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Bsp: {
       MInst m = mP(BSP);
       m.nd = 1;
@@ -1467,7 +1464,7 @@ struct Sel : ISel {
       if (isC(b)) {
         u32 s = (u32)(b->imm & 63);
         if (!s) {
-          put(mov(v(i), reg(a)));
+          putMov(v(i), reg(a));
           break;
         }
         // by 1-4 on the six A-units (shladd with r0) instead of the two I-units

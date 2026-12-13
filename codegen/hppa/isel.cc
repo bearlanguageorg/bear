@@ -50,15 +50,10 @@ struct Sel : ISel {
   u32 ap = 0;  // hppa64: the incoming argument pointer (r29 at the entry)
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (fp(d))
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
   // a constant operand as the word it is
   i64 cval(Inst* c) { return w64 ? c->imm : (i32)c->imm; }
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst m = mI(LI, d, 0, w64 ? v : (i32)v);
     m.nu = 0;
     put(m);
@@ -122,7 +117,7 @@ struct Sel : ISel {
     m.sym = sym;
     put(m);
   }
-  void fconst(u32 d, u64 bits, bool single) {
+  RIVR_NOINLINE void fconst(u32 d, u64 bits, bool single) {
     u32 t = newV();
     la(t, poolEntry(bits, single ? 4 : 8));
     putI(single ? FLDW : FLDD, d, t, 0);
@@ -169,7 +164,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   void rr(u16 op, Inst* d, Inst* a, Inst* b) {
@@ -336,7 +331,7 @@ struct Sel : ISel {
       }
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k]));
+        putMov(argReg(al[k]), av[k]);
         c.aux |= mask(argReg(al[k]));
       }
     if (w64 && (stack || first)) {
@@ -350,7 +345,7 @@ struct Sel : ISel {
     put(c);
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i))
-      put(mov(v(i), retReg(g.rets[0])));
+      putMov(v(i), retReg(g.rets[0]));
   }
 
   bool tailOk(Inst* i) override {
@@ -378,7 +373,7 @@ struct Sel : ISel {
     MInst c = mP(P_TAIL);
     for (u32 k = 0; k < av.n; k++)
       if (!al[k].stack) {
-        put(mov(argReg(al[k]), av[k]));
+        putMov(argReg(al[k]), av[k]);
         c.aux |= mask(argReg(al[k]));
       }
     if (w64 && stack) {
@@ -865,7 +860,7 @@ struct Sel : ISel {
       // split 64-bit parameters: aux 1 is the low, 2 the high word
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l)));
+        putMov(v(i), argReg(l));
         break;
       }
       // hppa64: the slots below the argument pointer, the home area at -64
@@ -878,8 +873,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:

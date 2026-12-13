@@ -141,6 +141,7 @@ void scanTopLevel(const Vec<Token>& v, Vec<Import>* ims) {
 
 void markGenerics(const Vec<Token>& v) { scanTopLevel(v, nullptr); }
 
+namespace {
 struct Parser {
   Vec<Token>& t;
   Module& m;
@@ -1810,6 +1811,7 @@ struct Parser {
     }
   }
 };
+}  // namespace
 
 void parseTokens(Vec<Token>& toks, Module& m) {
   Parser p(toks, m);

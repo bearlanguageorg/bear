@@ -56,6 +56,11 @@ struct ISel {
   MInst& putR3(u16 op, u32 d, u32 a, u32 b, u32 c);
   MInst& putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm = 0);
   MInst& putSym(u16 op, u32 d, u32 sym);
+  MInst& putBr(u16 op, u32 sym);
+  MInst& putBr1(u16 op, u32 a, u32 sym);
+  MInst& putBr2(u16 op, u32 a, u32 b, u32 sym);
+  MInst& put2(u16 op, u32 d, u32 b);
+  MInst& put2i(u16 op, u32 d, i64 imm);
 
   // Condition flags shared by the users of one compare: flagsCond's
   // compare set them (true where condition flagsCc holds) and no

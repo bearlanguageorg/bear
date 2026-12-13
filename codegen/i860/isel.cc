@@ -33,13 +33,8 @@ struct Sel : ISel {
   bool prime = false;     // LCC to prime before the block's terminator
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : isFP(r); }
-  MInst mov(u32 d, u32 s, bool single) {
-    MInst m = mI(P_MV, d, s, 0);
-    if (fp(d)) {
-      m.op = P_FMV;
-      m.imm = single;
-    }
-    return m;
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
+    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
   void li(u32 d, i64 v) {
     MInst m = mI(LI, d, 0, (i32)v);
@@ -58,7 +53,7 @@ struct Sel : ISel {
   void fconst(u32 d, Inst* c) {
     u64 bits = c->ty == IT_F32 ? (u32)c->imm : (u64)c->imm;
     if (!bits) {
-      put(mov(d, F0, c->ty == IT_F32));
+      putMov(d, F0, c->ty == IT_F32);
       return;
     }
     putI(IXFR, d, word((u32)bits), 0);
@@ -109,7 +104,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a), a->ty == IT_F32));
+      putMov(dst, reg(a), a->ty == IT_F32);
   }
 
   // --- compares: the CC of a compare instruction, branches on its state ---
@@ -312,8 +307,8 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool) override { putS(stackOp(ty, false), SP, val, l.off); }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override { put(mov(argReg(l), val, ty == IT_F32)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { put(mov(dst, resReg(l), ty == IT_F32)); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override { putMov(argReg(l), val, ty == IT_F32); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { putMov(dst, resReg(l), ty == IT_F32); }
   u32 abiRetReg(const ArgLoc& l) override { return resReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return resBit(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
@@ -327,13 +322,13 @@ struct Sel : ISel {
     for (Inst* a : i->args)
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
-      put(mov(R16 + k - 1, av[k], false));
-    put(mov(R28, av[0], false));
+      putMov(R16 + k - 1, av[k], false);
+    putMov(R28, av[0], false);
     MInst c = mP(SYSCALL);
     c.aux = av.n - 1;
     put(c);
     if (hasRealUser(i))
-      put(mov(v(i), R16, false));
+      putMov(v(i), R16, false);
   }
 
   void jumpTable(Inst* i) {
@@ -441,7 +436,7 @@ struct Sel : ISel {
     }
     case ::Op::FConv:
       if (i->ty == a->ty)
-        put(mov(v(i), reg(a), single));
+        putMov(v(i), reg(a), single);
       else
         putI(i->ty == IT_F64 ? FCVTSD : FCVTDS, v(i), reg(a), 0);
       break;
@@ -541,7 +536,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l), i->ty == IT_F32));
+        putMov(v(i), argReg(l), i->ty == IT_F32);
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
@@ -549,8 +544,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32)); break;
-    case ::Op::Sp: put(mov(v(i), SP, false)); break;
+    case ::Op::CallRes: putMov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32); break;
+    case ::Op::Sp: putMov(v(i), SP, false); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
@@ -628,7 +623,7 @@ struct Sel : ISel {
       if (isC(b)) {
         u32 s = (u32)b->imm & 31;
         if (!s)
-          put(mov(v(i), reg(a), false));
+          putMov(v(i), reg(a), false);
         else
           putI((u16)(SHLI + k), v(i), reg(a), s);
       } else {
@@ -645,7 +640,7 @@ struct Sel : ISel {
         if (i->op == ::Op::RotL)
           s = (32 - s) & 31;
         if (!s)
-          put(mov(v(i), reg(a), false));
+          putMov(v(i), reg(a), false);
         else
           putI(ROTRI, v(i), reg(a), s);
         break;
@@ -675,7 +670,7 @@ struct Sel : ISel {
     case ::Op::ZExt: {
       u32 w = (u32)i->imm;
       if (w >= 32) {
-        put(mov(v(i), reg(a), false));
+        putMov(v(i), reg(a), false);
         break;
       }
       if (i->op == ::Op::ZExt && w <= 16) {
@@ -706,7 +701,7 @@ struct Sel : ISel {
         cnt = newV();
         step = newV();
       }
-      put(mov(cnt, reg(a), false));
+      putMov(cnt, reg(a), false);
       li(step, -1);
       prime = true;
       break;

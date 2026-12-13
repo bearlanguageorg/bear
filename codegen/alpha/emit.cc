@@ -268,68 +268,61 @@ void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // compares, cmov and loads either integer pipe; pseudo operations with
 // branches and calls are barriers
 void Alpha::schedInfo(const MInst& m, SchedInfo& s) {
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = st ? 0 : 1;
-    s.bytes = bytes;
-    s.addr = (u8)(1 << s.base);
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {LDBU, scLd(OC_LOAD, 1)},
+      {LDWU, scLd(OC_LOAD, 2)},
+      {LDL, scLd(OC_LOAD, 3)},
+      {LDQ, scLd(OC_LOAD, 4)},
+      {LDQ_U, scLd(OC_LOAD, 0)},
+      {LDS, scLd(OC_FLOAD, 3)},
+      {LDT, scLd(OC_FLOAD, 4)},
+      {STB, scSt(OC_STORE, 1)},
+      {STW, scSt(OC_STORE, 2)},
+      {STL, scSt(OC_STORE, 3)},
+      {STS, scSt(OC_STORE, 3)},
+      {STQ, scSt(OC_STORE, 4)},
+      {STT, scSt(OC_STORE, 4)},
+      {SLL, scOp(OC_SHIFT)},
+      {SRL, scOp(OC_SHIFT)},
+      {SRA, scOp(OC_SHIFT)},
+      {ZAPNOT, scOp(OC_SHIFT)},
+      {EXTQL, scOp(OC_SHIFT)},
+      {EXTQH, scOp(OC_SHIFT)},
+      {SEXTB, scOp(OC_SHIFT)},
+      {SEXTW, scOp(OC_SHIFT)},
+      {MULL, scOp(OC_MUL)},
+      {MULQ, scOp(OC_MUL64)},
+      {UMULH, scOp(OC_MUL64)},
+      {MULS, scOp(OC_FMUL)},
+      {MULT, scOp(OC_FMUL)},
+      {DIVS, scOp(OC_FDIV)},
+      {DIVT, scOp(OC_FDIV)},
+      {SQRTS, scOp(OC_FDIV)},
+      {SQRTT, scOp(OC_FDIV)},
+      {MINSB8, scOp(OC_VALU)},
+      {MINSW4, scOp(OC_VALU)},
+      {MINUB8, scOp(OC_VALU)},
+      {MINUW4, scOp(OC_VALU)},
+      {MAXUB8, scOp(OC_VALU)},
+      {MAXUW4, scOp(OC_VALU)},
+      {MAXSB8, scOp(OC_VALU)},
+      {MAXSW4, scOp(OC_VALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {P_FMV, scOp(OC_FADD)},
+      {LDA, scOp(OC_ALU)},
+      {LDAH, scOp(OC_ALU)},
   };
-  switch (m.op) {
-  case LDBU: mem(OC_LOAD, false, 1); break;
-  case LDWU: mem(OC_LOAD, false, 2); break;
-  case LDL: mem(OC_LOAD, false, 4); break;
-  case LDQ: mem(OC_LOAD, false, 8); break;
-  case LDQ_U: mem(OC_LOAD, false, 0); break;
-  case LDS: mem(OC_FLOAD, false, 4); break;
-  case LDT: mem(OC_FLOAD, false, 8); break;
-  case STB: mem(OC_STORE, true, 1); break;
-  case STW: mem(OC_STORE, true, 2); break;
-  case STL:
-  case STS: mem(OC_STORE, true, 4); break;
-  case STQ:
-  case STT: mem(OC_STORE, true, 8); break;
-  case SLL:
-  case SRL:
-  case SRA:
-  case ZAPNOT:
-  case EXTQL:
-  case EXTQH:
-  case SEXTB:
-  case SEXTW: s.cls = OC_SHIFT; break;
-  case MULL: s.cls = OC_MUL; break;
-  case MULQ:
-  case UMULH: s.cls = OC_MUL64; break;
-  case MULS:
-  case MULT: s.cls = OC_FMUL; break;
-  case DIVS:
-  case DIVT:
-  case SQRTS:
-  case SQRTT: s.cls = OC_FDIV; break;
-  case MINSB8:
-  case MINSW4:
-  case MINUB8:
-  case MINUW4:
-  case MAXUB8:
-  case MAXUW4:
-  case MAXSB8:
-  case MAXSW4: s.cls = OC_VALU; break;
-  case P_MV:
-  case P_LA:
-  case P_LAF: s.cls = OC_ALU; break;
-  case P_FMV: s.cls = OC_FADD; break;
-  case PREFETCH:
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
+  if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = 1;
-    break;
-  default:
-    if ((m.op >= ADDL && m.op <= CMOVLBC) || m.op == LDA || m.op == LDAH)
-      s.cls = OC_ALU;
-    else if (m.op >= ADDS && m.op <= ITOFT)
-      s.cls = OC_FADD;
-    break;
-  }
+  } else if (m.op >= ADDL && m.op <= CMOVLBC)
+    s.cls = OC_ALU;
+  else if (m.op >= ADDS && m.op <= ITOFT)
+    s.cls = OC_FADD;
 }
 
 MInst Alpha::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -475,51 +468,14 @@ void Alpha::finalize(MFunc& f) {
   }
   // outgoing arguments, the return address and saved registers near sp,
   // then the slots
-  i64 off = alignUp(f.outArgs, 8);
-  i64 raOff = -1;
-  if (f.hasCalls) {
-    raOff = off;
-    off += 8;
-  }
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, off));
-      off += 8;
-    }
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  i64 F = alignUp(off, 16);
-  if (F > 0x7fff0000)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
-  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA);
-  if (F) {
-    auto fp = [&](u32 r) { return ri.cls[r] == RC_FP; };
-    Vec<MInst> pro, epi;
-    pro.push(cfiDef(mI(LDA, SP, SP, -F), F));
-    if (raOff >= 0)
-      pro.push(cfiSave(mS(STQ, SP, RA, raOff), RA, raOff - F));
-    for (auto& s : saved)
-      pro.push(cfiSave(mS(fp(s.first) ? STT : STQ, SP, s.first, s.second), s.first, s.second - F));
-    for (auto& s : saved)
-      epi.push(cfiRestore(mI(fp(s.first) ? LDT : LDQ, s.first, SP, s.second), s.first));
-    if (raOff >= 0)
-      epi.push(cfiRestore(mI(LDQ, RA, SP, raOff), RA));
-    epi.push(cfiDef(mI(LDA, SP, SP, F), 0));
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
-  }
+  FrameSpec spec;
+  spec.sp = SP;
+  spec.nPhys = NPHYS;
+  spec.maxFrame = 0x7fff0000;
+  spec.order = FO_RA_SAVED_SLOTS;
+  FrameResult fr;
+  layoutFrame(f, spec, fr);
+  emitStandardFrame(f, fr, StdFrameOps{LDA, STQ, LDQ, STT, LDT, STQ, LDQ, P_RET, P_TAIL, SP, RA, false});
   if (ieee)
     trapShadows(f);
 }

@@ -135,7 +135,7 @@ struct Sel : ISel {
   }
   // V8 words as their 32 bits; V9 sethi zero extends, xor with a negative
   // simm13 sets the upper half for negative words; others from the halves
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     if (fits13(v)) {
       MInst m = mP(MOVI);
       m.nd = 1;
@@ -172,13 +172,8 @@ struct Sel : ISel {
   }
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
-  MInst mov(u32 d, u32 s, u8 ty) {
-    if (!fp(d)) {
-      MInst m = mI(P_MV, d, s, 0);
-      return m;
-    }
-    MInst m = mI(P_FMV, d, s, ty == IT_F32 ? FMV_SINGLE : 0);
-    return m;
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, u8 ty) {
+    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) && ty == IT_F32 ? FMV_SINGLE : 0);
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -223,7 +218,7 @@ struct Sel : ISel {
     m.aux = 1;
     put(m);
   }
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     if (!c->imm && (M.features & FT_VEC)) {
       MInst m = mP(FZERO);
       m.nd = 1;
@@ -276,7 +271,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(dst, a->imm);
     else
-      put(mov(dst, reg(a), a->ty));
+      putMov(dst, reg(a), a->ty);
   }
 
   // d = a op b, a constant b as simm13; vol keeps an addcc or subcc whose
@@ -759,7 +754,7 @@ struct Sel : ISel {
       }
       u32 s = xToF(x, sg);
       if (i->sign) {
-        put(mov(v(i), s, i->ty));
+        putMov(v(i), s, i->ty);
         break;
       }
       // u64 from 2^63: halved with the low bit kept for rounding, doubled
@@ -1381,11 +1376,11 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::Sp: put(mov(v(i), SP, IT_W)); break;
+    case ::Op::Sp: putMov(v(i), SP, IT_W); break;
     // the windows spill at their stack pointers: no separate backing store
     case ::Op::Bsp:
       putP(FLUSHW);
-      put(mov(v(i), G0, IT_W));
+      putMov(v(i), G0, IT_W);
       break;
     case ::Op::CallRes: {
       if (i->args[0]->id < wideHi.n && wideHi[i->args[0]->id]) {

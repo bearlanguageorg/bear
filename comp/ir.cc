@@ -407,6 +407,39 @@ void addArg(Inst* i, Inst* a) {
   a->users.push(i);
 }
 
+Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, Loc loc, Inst* a, Inst* b, Inst* c) {
+  Inst* i = A.make<Inst>();
+  i->op = op;
+  i->ty = ty;
+  i->id = nextId++;
+  i->bb = bb;
+  i->loc = loc;
+  if (a)
+    addArg(i, a);
+  if (b)
+    addArg(i, b);
+  if (c)
+    addArg(i, c);
+  return i;
+}
+
+Inst* IRFunc::newConst(i64 v, u8 ty, Block* bb, Loc loc) {
+  Inst* k = newInst(Op::Const, ty, bb, loc);
+  k->imm = v;
+  return k;
+}
+
+Block* IRFunc::newBlock(bool sealed, bool push) {
+  Block* b = A.make<Block>();
+  b->sealed = sealed;
+  b->reachable = sealed;
+  if (push) {
+    b->id = blocks.n;
+    blocks.push(b);
+  }
+  return b;
+}
+
 void removeUser(Inst* v, Inst* user) {
   irEpoch++;
   if (isMemOrAddrOp(user->op) || v->op == Op::Slot || v->op == Op::Global)
@@ -448,22 +481,86 @@ void replaceAllUses(Inst* old, Inst* nw) {
   old->users.clear();
 }
 
+void clearDbg(Inst* u) {
+  for (Inst* a : u->args)
+    removeUser(a, u);
+  u->args.clear();
+}
+
+bool isPure(Op o) {
+  switch (o) {
+  case Op::Store:
+  case Op::Call:
+  case Op::CallInd:
+  case Op::Syscall:
+  case Op::Br:
+  case Op::CondBr:
+  case Op::Ret:
+  case Op::DbgValue:
+  case Op::Switch:
+  case Op::JumpTable:
+  case Op::CountSet:
+  case Op::CountBr:
+  case Op::VLen:
+  case Op::VStore:
+  case Op::VLoaded:
+  case Op::Prefetch:
+  case Op::BuildError:
+  case Op::SlotEnd:
+  case Op::Bsp:
+  case Op::MemCopy:
+  case Op::MemSet:
+  case Op::Asm:
+    return false;
+  default: return true;
+  }
+}
+
+bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv)(Inst*, void*), void* ctx, u8 cs, u8 cl) {
+  Inst *os = addrObject(s), *ol = addrObject(l);
+  if (readOnlyObject(M, ol))
+    return false;
+  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
+    return false;
+  if ((!os && ol && priv(ol, ctx)) || (!ol && os && priv(os, ctx)))
+    return false;
+  i64 ds, dl;
+  Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
+  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
+  if (same)
+    return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
+  return classesAlias(M, cs, cl);
+}
+
+bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
+  i32 aid = (i32)a->id;
+  const i32* idomP = idom.p;
+  for (i32 x = (i32)b->id; x >= 0; x = idomP[(u32)x]) {
+    if (x == aid)
+      return true;
+    if (!x)
+      break;
+  }
+  return false;
+}
+
+bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
+  if (!inc || inc->op != Op::Add || inc->ty != IT_W || inc->args[0] != iv || inc->args[1]->op != Op::Const)
+    return false;
+  step = inc->args[1]->imm;
+  return true;
+}
+
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc) {
   f->cfgEpoch++;
-  Block* d = f->A.make<Block>();
+  Block* d = f->newBlock(true, false);
   d->id = f->blocks.n;
-  d->sealed = d->reachable = true;
   u32 at = f->blocks.n;
   while (after && f->blocks[at - 1] != after)
     at--;
   f->blocks.insert(at, d);
   auto make = [&](Op op, u8 ty, Loc l) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = d;
-    i->loc = l;
+    Inst* i = f->newInst(op, ty, d, l);
     d->insts.push(i);
     return i;
   };

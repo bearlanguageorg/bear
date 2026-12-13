@@ -1456,6 +1456,55 @@ void Sema::let(Stmt* s, Type* typed) {
   lifetime(s, t);
 }
 
+RIVR_NOINLINE void Sema::setMoveState(Var* v, u8 st) {
+  if (deferDepth || !v || v->global)
+    return;
+  if (!st && v->id >= moved.n)
+    return;
+  if (v->id >= moved.n)
+    moved.resize(v->id + 1);
+  moved[v->id] = st;
+}
+
+RIVR_NOINLINE Vec<u8> Sema::saveMoved() const {
+  Vec<u8> r;
+  r.resize(moved.n);
+  for (u32 k = 0; k < moved.n; k++)
+    r[k] = moved[k];
+  return r;
+}
+
+RIVR_NOINLINE void Sema::restoreMoved(const Vec<u8>& s) {
+  moved.resize(s.n);
+  for (u32 k = 0; k < s.n; k++)
+    moved[k] = s[k];
+}
+
+RIVR_NOINLINE void Sema::joinMoved(const Vec<u8>& other) {
+  u32 n = moved.n > other.n ? moved.n : other.n;
+  moved.resize(n);
+  for (u32 k = 0; k < n; k++) {
+    u8 a = moved[k], b = k < other.n ? other[k] : 0;
+    moved[k] = a == b ? a : (u8)2;
+  }
+}
+
+RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init) {
+  if (!init) {
+    dst.resize(src.n);
+    for (u32 k = 0; k < src.n; k++)
+      dst[k] = src[k];
+    init = true;
+    return;
+  }
+  u32 n = dst.n > src.n ? dst.n : src.n;
+  dst.resize(n);
+  for (u32 k = 0; k < n; k++) {
+    u8 a = dst[k], b = k < src.n ? src[k] : 0;
+    dst[k] = a == b ? a : (u8)2;
+  }
+}
+
 // move-state pass for deferred statements, run at scope exit in LIFO order
 void Sema::checkMovesExpr(Expr* e) {
   if (!e)

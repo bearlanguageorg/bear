@@ -257,117 +257,99 @@ void MIPS::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 // FCC0 as the scheduler's implicit resource (HI and LO are operands); hazard
 // nops come later
 void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
-  const u32 FCC0 = RES0;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = st ? 0 : 1;
-    s.bytes = bytes;
-    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADDU, scOp(OC_ALU)},
+      {SUBU, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {NOR, scOp(OC_ALU)},
+      {SLT, scOp(OC_ALU)},
+      {SLTU, scOp(OC_ALU)},
+      {ADDIU, scOp(OC_ALU)},
+      {SLTI, scOp(OC_ALU)},
+      {SLTIU, scOp(OC_ALU)},
+      {ANDI, scOp(OC_ALU)},
+      {ORI, scOp(OC_ALU)},
+      {XORI, scOp(OC_ALU)},
+      {LUI, scOp(OC_ALU)},
+      {MOVN, scOp(OC_ALU)},
+      {MOVZ, scOp(OC_ALU)},
+      {SEB, scOp(OC_ALU)},
+      {SEH, scOp(OC_ALU)},
+      {WSBH, scOp(OC_ALU)},
+      {DSBH, scOp(OC_ALU)},
+      {DSHD, scOp(OC_ALU)},
+      {DEXT, scOp(OC_ALU)},
+      {DINS, scOp(OC_ALU)},
+      {CLZ, scOp(OC_ALU)},
+      {MFHI, scOp(OC_ALU)},
+      {MFLO, scOp(OC_ALU)},
+      {MTC1, scOp(OC_ALU)},
+      {MFC1, scOp(OC_ALU)},
+      {DMTC1, scOp(OC_ALU)},
+      {DMFC1, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {SLLV, scOp(OC_SHIFT)},
+      {SRLV, scOp(OC_SHIFT)},
+      {SRAV, scOp(OC_SHIFT)},
+      {SLL, scOp(OC_SHIFT)},
+      {SRL, scOp(OC_SHIFT)},
+      {SRA, scOp(OC_SHIFT)},
+      {SLL32, scOp(OC_SHIFT)},
+      {ROTR, scOp(OC_SHIFT)},
+      {ROTRV, scOp(OC_SHIFT)},
+      {ROTR32, scOp(OC_SHIFT)},
+      {ROTRV32, scOp(OC_SHIFT)},
+      {MUL, scOp(OC_MUL)},
+      {LB, scLd(OC_LOAD, 1)},
+      {LBU, scLd(OC_LOAD, 1)},
+      {LH, scLd(OC_LOAD, 2)},
+      {LHU, scLd(OC_LOAD, 2)},
+      {LW, scLd(OC_LOAD, 3)},
+      {LWU, scLd(OC_LOAD, 3)},
+      {LD, scLd(OC_LOAD, 4)},
+      {SB, scSt(OC_STORE, 1)},
+      {SH, scSt(OC_STORE, 2)},
+      {SW, scSt(OC_STORE, 3)},
+      {SWC1, scSt(OC_STORE, 3)},
+      {SWXC1, scSt(OC_STORE, 3)},
+      {SD, scSt(OC_STORE, 4)},
+      {SDC1, scSt(OC_STORE, 4)},
+      {SDXC1, scSt(OC_STORE, 4)},
+      {LWC1, scLd(OC_FLOAD, 3)},
+      {LWXC1, scLd(OC_FLOAD, 3)},
+      {LDC1, scLd(OC_FLOAD, 4)},
+      {LDXC1, scLd(OC_FLOAD, 4)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {CVT, scOp(OC_FADD)},
+      {TRUNC, scOp(OC_FADD)},
+      {FMOVN, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMADD, scOp(OC_FMUL)},
+      {FMSUB, scOp(OC_FMUL)},
+      {FNMADD, scOp(OC_FMUL)},
+      {FNMSUB, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {FCMP, scOp(OC_FADD, 0, 1)},
+      {FSET, scOp(OC_FADD, 0, 1)},
+      {MOVT, scOp(OC_ALU, 1, 0)},
+      {BC1T, scOp(OC_NONE, 1, 0)},
+      {BC1F, scOp(OC_NONE, 1, 0)},
   };
-  switch (m.op) {
-  case ADDU:
-  case SUBU:
-  case AND:
-  case OR:
-  case XOR:
-  case NOR:
-  case SLT:
-  case SLTU:
-  case ADDIU:
-  case SLTI:
-  case SLTIU:
-  case ANDI:
-  case ORI:
-  case XORI:
-  case LUI:
-  case MOVN:
-  case MOVZ:
-  case SEB:
-  case SEH:
-  case WSBH:
-  case DSBH:
-  case DSHD:
-  case DEXT:
-  case DINS:
-  case CLZ:
-  case MFHI:
-  case MFLO:
-  case MTC1:
-  case MFC1:
-  case DMTC1:
-  case DMFC1:
-  case P_MV:
-  case P_LA:
-  case P_LAF:
-    s.cls = OC_ALU;
-    break;
-  case SLLV:
-  case SRLV:
-  case SRAV:
-  case SLL:
-  case SRL:
-  case SRA:
-  case SLL32:
-  case ROTR:
-  case ROTRV:
-  case ROTR32:
-  case ROTRV32:
-    s.cls = OC_SHIFT;
-    break;
-  case MUL: s.cls = OC_MUL; break;
-  case MULT:
-  case MULTU: s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL; break;
-  case DIV:
-  case DIVU: s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV; break;
-  case LB:
-  case LBU: mem(OC_LOAD, false, 1); break;
-  case LH:
-  case LHU: mem(OC_LOAD, false, 2); break;
-  case LW:
-  case LWU: mem(OC_LOAD, false, 4); break;
-  case LD: mem(OC_LOAD, false, 8); break;
-  case SB: mem(OC_STORE, true, 1); break;
-  case SH: mem(OC_STORE, true, 2); break;
-  case SW:
-  case SWC1:
-  case SWXC1: mem(OC_STORE, true, 4); break;
-  case SD:
-  case SDC1:
-  case SDXC1: mem(OC_STORE, true, 8); break;
-  case LWC1:
-  case LWXC1: mem(OC_FLOAD, false, 4); break;
-  case LDC1:
-  case LDXC1: mem(OC_FLOAD, false, 8); break;
-  case FADD:
-  case FSUB:
-  case FNEG:
-  case FABS:
-  case CVT:
-  case TRUNC:
-  case FMOVN:
-  case P_FMV: s.cls = OC_FADD; break;
-  case FMUL:
-  case FMADD:
-  case FMSUB:
-  case FNMADD:
-  case FNMSUB: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT: s.cls = OC_FDIV; break;
-  case FCMP:
-  case FSET:
-    s.cls = OC_FADD;
-    s.defs.push(FCC0);
-    break;
-  case MOVT:
-    s.cls = OC_ALU;
-    s.uses.push(FCC0);
-    break;
-  case BC1T:
-  case BC1F: s.uses.push(FCC0); break;
-  default: break;
-  }
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
+  if (m.op == MULT || m.op == MULTU)
+    s.cls = w64 && !m.aux ? OC_MUL64 : OC_MUL;
+  else if (m.op == DIV || m.op == DIVU)
+    s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV;
 }
 
 MInst MIPS::spillLoad(u32 reg, u32 slot, u8 cls) {
@@ -403,41 +385,20 @@ u32 MIPS::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r == HI || r == LO ? 
 // Frame: the outgoing arguments (o32: from the 16-byte home area of a0-a3
 // on), locals, saved registers and ra; sp 8-byte aligned on o32, 16 on n64
 void MIPS::finalize(MFunc& f) {
-  i64 off = alignUp(f.outArgs, 8);
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
+  FrameSpec spec;
+  spec.sp = SP;
+  spec.nPhys = NPHYS;
+  spec.intSize = w64 ? 8 : 4;
+  spec.raSize = w64 ? 8 : 4;
+  spec.frameAlign = w64 ? 16 : 8;
+  spec.keepFlags = MF_HERE | MF_DBG | MF_DATA | MF_VOL;
+  FrameResult fr;
+  layoutFrame(f, spec, fr);
+  if (w64) {
+    emitStandardFrame(f, fr, StdFrameOps{ADDIU, SD, LD, SDC1, LDC1, SD, LD, P_RET, P_TAIL, SP, RA, true});
+    return;
   }
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++) {
-    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
-      continue;
-    u32 sz = ri.cls[r] == RC_FP || w64 ? 8 : 4;
-    off = alignUp(off, sz);
-    saved.push(std::make_pair(r, off));
-    off += sz;
-  }
-  u32 ws = w64 ? 8 : 4;
-  i64 raOff = -1;
-  if (f.hasCalls) {
-    off = alignUp(off, ws);
-    raOff = off;
-    off += ws;
-  }
-  i64 F = alignUp(off, w64 ? 16 : 8);
-  if (F > INT32_MAX - 0x10000)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
-  patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
+  i64 F = fr.F, raOff = fr.raOff;
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word
     auto cfiPair = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
@@ -448,32 +409,29 @@ void MIPS::finalize(MFunc& f) {
     };
     auto saveOp = [&](u32 r, bool load) {
       bool fpr = ri.cls[r] == RC_FP;
-      return load ? (fpr ? LDC1 : w64 ? LD
-                                      : LW)
-                  : (fpr ? SDC1 : w64 ? SD
-                                      : SW);
+      return load ? (fpr ? LDC1 : LW) : (fpr ? SDC1 : SW);
     };
     Vec<MInst> pro, epi;
     pro.push(cfiDef(mI(ADDIU, SP, SP, -F), F));
     if (raOff >= 0)
-      pro.push(cfiSave(mS(w64 ? SD : SW, SP, RA, raOff), RA, raOff - F));
-    for (auto& s : saved) {
+      pro.push(cfiSave(mS(SW, SP, RA, raOff), RA, raOff - F));
+    for (auto& s : fr.saved) {
       // the even register holds the low word, the second one on big endian
-      bool pair = !w64 && ri.cls[s.first] == RC_FP;
+      bool pair = ri.cls[s.first] == RC_FP;
       i64 lo = pair && bigEndian ? 4 : 0;
       pro.push(cfiSave(mS(saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F));
       if (pair)
         cfiPair(pro, s.first, s.second, true);
     }
-    for (auto& s : saved) {
+    for (auto& s : fr.saved) {
       epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
-      if (!w64 && ri.cls[s.first] == RC_FP)
+      if (ri.cls[s.first] == RC_FP)
         cfiPair(epi, s.first, s.second, false);
     }
     if (raOff >= 0)
-      epi.push(cfiRestore(mI(w64 ? LD : LW, RA, SP, raOff), RA));
+      epi.push(cfiRestore(mI(LW, RA, SP, raOff), RA));
     epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
-    insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+    insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
   }
 }
 

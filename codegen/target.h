@@ -11,6 +11,32 @@ struct ExtEntry {
   u64 features;
 };
 
+struct FrameSpec;
+struct FrameResult;
+struct StdFrameOps;
+
+// Compact 16-bit scheduler classification entry:
+// bits 0..4: OpClass, bit 5: load, bit 6: store, bits 7..9: size code (0=0, 1..7=2^(c-1)),
+// bits 10..12: use RES0+0..2 mask, bits 13..15: def RES0+0..2 mask.
+constexpr u16 scOp(u8 cls, u8 um = 0, u8 dm = 0) { return (u16)(cls | ((u16)um << 10) | ((u16)dm << 13)); }
+constexpr u16 scLd(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
+  return (u16)(cls | (1u << 5) | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
+}
+constexpr u16 scSt(u8 cls, u8 szCode, u8 um = 0, u8 dm = 0) {
+  return (u16)(cls | (1u << 6) | ((u16)szCode << 7) | ((u16)um << 10) | ((u16)dm << 13));
+}
+struct SchedPair {
+  u16 op, val;
+};
+template <u32 N>
+struct SchedTable {
+  u16 e[N] = {};
+  constexpr SchedTable(std::initializer_list<SchedPair> init) {
+    for (SchedPair p : init)
+      e[p.op] = p.val;
+  }
+};
+
 struct Target : TargetCost, ObjTarget {
   bool slowSextLoad = false;    // CpuModel::slowSextLoad
   bool slowRecord = false;      // CpuModel::slowRecord
@@ -57,6 +83,11 @@ struct Target : TargetCost, ObjTarget {
   virtual bool enableExt(std::string_view name) { return false; }
   bool enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll = true);
   void initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree = 0);
+  void layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res);
+  void emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops);
+  void computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need);
+  void computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need);
+  void markCalleeSavedDefs(MFunc& f, u32 watchReg = ~0u, bool* watchSeen = nullptr);
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }
   // rivr source of the target's own runtime helpers for operations it
@@ -67,6 +98,7 @@ struct Target : TargetCost, ObjTarget {
   static bool stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit = true);
   // the scheduler's view of m (SchedInfo, cleared); the default: a barrier
   virtual void schedInfo(const MInst& m, SchedInfo& s) {}
+  static bool applySched(const MInst& m, SchedInfo& s, const u16* tbl, u32 n, bool checkData = false);
   // the implicit resource (RES0 + k in schedInfo) of the condition flags a
   // compare sets for several users (ISel::flagsHold), 0: none or not shared
   virtual u32 flagsRes() { return 0; }

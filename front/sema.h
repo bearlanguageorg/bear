@@ -239,50 +239,11 @@ struct Sema {
   bool noCopy(Type* t);
   void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, use 'move' or pass a pointer", typeName(t)); }
   u8 moveState(Var* v) const { return deferDepth || !v || v->global || v->id >= moved.n ? 0 : moved[v->id]; }
-  void setMoveState(Var* v, u8 st) {
-    if (deferDepth || !v || v->global)
-      return;
-    if (!st && v->id >= moved.n)
-      return;
-    if (v->id >= moved.n)
-      moved.resize(v->id + 1);
-    moved[v->id] = st;
-  }
-  Vec<u8> saveMoved() const {
-    Vec<u8> r;
-    r.resize(moved.n);
-    for (u32 k = 0; k < moved.n; k++)
-      r[k] = moved[k];
-    return r;
-  }
-  void restoreMoved(const Vec<u8>& s) {
-    moved.resize(s.n);
-    for (u32 k = 0; k < s.n; k++)
-      moved[k] = s[k];
-  }
-  void joinMoved(const Vec<u8>& other) {
-    u32 n = moved.n > other.n ? moved.n : other.n;
-    moved.resize(n);
-    for (u32 k = 0; k < n; k++) {
-      u8 a = moved[k], b = k < other.n ? other[k] : 0;
-      moved[k] = a == b ? a : (u8)2;
-    }
-  }
-  static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init) {
-    if (!init) {
-      dst.resize(src.n);
-      for (u32 k = 0; k < src.n; k++)
-        dst[k] = src[k];
-      init = true;
-      return;
-    }
-    u32 n = dst.n > src.n ? dst.n : src.n;
-    dst.resize(n);
-    for (u32 k = 0; k < n; k++) {
-      u8 a = dst[k], b = k < src.n ? src[k] : 0;
-      dst[k] = a == b ? a : (u8)2;
-    }
-  }
+  void setMoveState(Var* v, u8 st);
+  Vec<u8> saveMoved() const;
+  void restoreMoved(const Vec<u8>& s);
+  void joinMoved(const Vec<u8>& other);
+  static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init);
   static bool isMoveVal(Expr* e);
   static bool isMoveValStmt(Stmt* s);
   static Var* localAddr(Expr* e);

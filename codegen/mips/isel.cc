@@ -69,13 +69,8 @@ struct Sel : ISel {
   bool cI(Inst* c) const { return isC(c) && !isFloatTy(c->ty); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   // FPR copies in the value's format: mov.d of a single is unpredictable (the R12000 loses it)
-  MInst mov(u32 d, u32 s, bool single = false) {
-    MInst m = mMV(d, s);
-    if (fp(d)) {
-      m.op = P_FMV;
-      m.imm = single;
-    }
-    return m;
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single = false) {
+    return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
 
   i32 cvtSlot = -1;  // o32: a stack slot for unsigned conversions
@@ -197,7 +192,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(cb->insts, dst, cv(a), w64);
     else
-      put(mov(dst, reg(a), a->ty == IT_F32));
+      putMov(dst, reg(a), a->ty == IT_F32);
   }
 
   // a word product of the low 32 bits: mult, for the low half only
@@ -602,10 +597,10 @@ struct Sel : ISel {
         fatal("internal: a double for an integer register pair");
       putI(fp(r) ? MTC1 : MFC1, r, val, 0);
     } else {
-      put(mov(r, val, ty == IT_F32));
+      putMov(r, val, ty == IT_F32);
     }
   }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { put(mov(dst, resReg(l), ty == IT_F32)); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8 ty) override { putMov(dst, resReg(l), ty == IT_F32); }
   u32 abiRetReg(const ArgLoc& l) override { return resReg(l); }
   u32 abiRetBit(const ArgLoc& l) override { return resBit(l); }
   void abiCallDir(MInst& c, u32 sym) override {
@@ -712,7 +707,7 @@ struct Sel : ISel {
         putI(DMTC1, fb, x, 0);
         putI(CVT, cb2, fb, to | FMT_L << 8);
         putR(SLT, c, x, ZERO);
-        put(mov(v(i), cb2, to == FMT_S));
+        putMov(v(i), cb2, to == FMT_S);
         MInst m = mR(FMOVN, v(i), da, c);
         m.nu = 3;
         m.r[3] = v(i);
@@ -846,7 +841,7 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(mov(v(i), argReg(l), i->ty == IT_F32));
+        putMov(v(i), argReg(l), i->ty == IT_F32);
         break;
       }
       MInst m = mI(stackOp(i->ty, true), v(i), SP, l.off);
@@ -854,8 +849,8 @@ struct Sel : ISel {
       put(m);
       break;
     }
-    case ::Op::CallRes: put(mov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32)); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), resReg(callSig(i->args[0]).rets[(u32)i->imm]), i->ty == IT_F32); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::FAdd:
     case ::Op::FSub:
     case ::Op::FMul:
@@ -1004,7 +999,7 @@ struct Sel : ISel {
       bool nz = true;
       u32 t = folded[a->id] ? condReg(a, nz) : reg(a);
       u32 rx = reg(b), ry = reg(i->args[2]), d = v(i);
-      put(mov(d, ry, i->ty == IT_F32));
+      putMov(d, ry, i->ty == IT_F32);
       MInst m = mR(nz ? MOVN : MOVZ, d, rx, t);
       m.nu = 3;
       m.r[3] = d;

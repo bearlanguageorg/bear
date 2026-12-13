@@ -461,6 +461,65 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
 void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
   if (m.flags & MF_VOL)
     return;
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADD, scOp(OC_ALU)},
+      {SUB, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {ANDCM, scOp(OC_ALU)},
+      {SH1ADD, scOp(OC_ALU)},
+      {SH2ADD, scOp(OC_ALU)},
+      {SH3ADD, scOp(OC_ALU)},
+      {LDO, scOp(OC_ALU)},
+      {LI, scOp(OC_ALU)},
+      {SUBI, scOp(OC_ALU)},
+      {HADD, scOp(OC_ALU)},
+      {HSUB, scOp(OC_ALU)},
+      {SETC, scOp(OC_ALU)},
+      {SETCI, scOp(OC_ALU)},
+      {SEL, scOp(OC_ALU)},
+      {ABS, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {SHLI, scOp(OC_SHIFT)},
+      {SHRLI, scOp(OC_SHIFT)},
+      {SHRAI, scOp(OC_SHIFT)},
+      {EXTRU, scOp(OC_SHIFT)},
+      {EXTRS, scOp(OC_SHIFT)},
+      {DEPI0, scOp(OC_SHIFT)},
+      {DEPI1, scOp(OC_SHIFT)},
+      {DEP, scOp(OC_SHIFT)},
+      {DEPI, scOp(OC_SHIFT)},
+      {ROTRI, scOp(OC_SHIFT)},
+      {SHLV, scOp(OC_SHIFT)},
+      {SHRLV, scOp(OC_SHIFT)},
+      {SHRAV, scOp(OC_SHIFT)},
+      {ROTRV, scOp(OC_SHIFT)},
+      {ROTLV, scOp(OC_SHIFT)},
+      {BSWAP16, scOp(OC_SHIFT)},
+      {BSWAP32, scOp(OC_SHIFT)},
+      {BSWAP64, scOp(OC_SHIFT)},
+      {HSHL, scOp(OC_SHIFT)},
+      {HSHR, scOp(OC_SHIFT)},
+      {PERMH, scOp(OC_SHIFT)},
+      {HSPLAT, scOp(OC_SHIFT)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FCNV, scOp(OC_FADD)},
+      {FSET, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {FMPY, scOp(OC_FMUL)},
+      {FMPYFADD, scOp(OC_FMUL)},
+      {FMPYNFADD, scOp(OC_FMUL)},
+      {XMPYU, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+  };
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
   auto mem = [&](u8 cls, bool st, u8 bytes) {
     s.cls = cls;
     s.load = !st;
@@ -490,65 +549,10 @@ void HPPA::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = OC_LOAD;
     s.addr = (u8)(1u | (m.index ? 1u << m.index : 0u));
     break;
-  case ADD:
-  case SUB:
-  case AND:
-  case OR:
-  case XOR:
-  case ANDCM:
-  case SH1ADD:
-  case SH2ADD:
-  case SH3ADD:
-  case LDO:
-  case LI:
-  case SUBI:
-  case HADD:
-  case HSUB:
-  case SETC:
-  case SETCI:
-  case SEL:
-  case ABS:
-  case P_MV:
-  case P_LA: s.cls = OC_ALU; break;
   case P_LAF:
     if (!(m.flags & MF_HERE))
       s.cls = OC_ALU;
     break;
-  case SHLI:
-  case SHRLI:
-  case SHRAI:
-  case EXTRU:
-  case EXTRS:
-  case DEPI0:
-  case DEPI1:
-  case DEP:
-  case DEPI:
-  case ROTRI:
-  case SHLV:
-  case SHRLV:
-  case SHRAV:
-  case ROTRV:
-  case ROTLV:
-  case BSWAP16:
-  case BSWAP32:
-  case BSWAP64:
-  case HSHL:
-  case HSHR:
-  case PERMH:
-  case HSPLAT: s.cls = OC_SHIFT; break;
-  case FADD:
-  case FSUB:
-  case FABS:
-  case FNEG:
-  case FCNV:
-  case FSET:
-  case P_FMV: s.cls = OC_FADD; break;
-  case FMPY:
-  case FMPYFADD:
-  case FMPYNFADD:
-  case XMPYU: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT: s.cls = OC_FDIV; break;
   default: break;
   }
 }
@@ -643,13 +647,8 @@ void HPPA::finalize(MFunc& f) {
   for (auto& s : saved)
     s.second -= F;
   Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(SP);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
+  if (F)
+    computeFrameNeed(f, SP, saved, need);
   patchFrame(f, -F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
   if (!F)
     return;
@@ -948,10 +947,10 @@ struct HppaEmitter : Emitter {
     b32(depd(true, R1, d, 63, 32));
   }
   // extracts and deposits of fields: the 32-bit forms, hppa64 the doubleword ones
-  void extract(bool se, u32 r, u32 t, u32 pos, u32 len) { b32(w64 ? extrd(se, r, t, pos, len) : extr(se, r, t, pos, len)); }
+  RIVR_NOINLINE void extract(bool se, u32 r, u32 t, u32 pos, u32 len) { b32(w64 ? extrd(se, r, t, pos, len) : extr(se, r, t, pos, len)); }
   // hppa64: a word result zero extended (the PA 2.0 word forms leave the
   // upper half undefined)
-  void zext32(u32 t) {
+  RIVR_NOINLINE void zext32(u32 t) {
     if (w64)
       b32(extrd(false, t, t, 63, 32));
   }

@@ -5,28 +5,10 @@
 #include "codegen/cfg.h"
 
 // CFI annotations of frame instructions, see CfiFlag
-inline MInst cfiDef(MInst m, i64 cfaOffset) {
-  m.cfi |= CFI_DEF;
-  m.coff = (i32)cfaOffset;
-  return m;
-}
-inline MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset) {
-  m.cfi |= CFI_SAVE;
-  m.creg = (u16)dwarfReg;
-  m.coff = (i32)cfaOffset;
-  return m;
-}
-inline MInst cfiReg(MInst m, u32 dwarfReg, u32 reg) {
-  m.cfi |= CFI_REG;
-  m.creg = (u16)dwarfReg;
-  m.coff = (i32)reg;
-  return m;
-}
-inline MInst cfiRestore(MInst m, u32 dwarfReg) {
-  m.cfi |= CFI_RESTORE;
-  m.creg = (u16)dwarfReg;
-  return m;
-}
+MInst cfiDef(MInst m, i64 cfaOffset);
+MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset);
+MInst cfiReg(MInst m, u32 dwarfReg, u32 reg);
+MInst cfiRestore(MInst m, u32 dwarfReg);
 
 // Shrink-wrapping (Chow, "Minimizing register usage penalty at procedure
 // calls", PLDI 1988; LLVM's ShrinkWrap): a part of the frame the blocks
@@ -54,3 +36,43 @@ void patchFrame(MFunc& f, i64 inargOff, u32 keepFlags);
 // it, so code after an early return unwinds like the body; blocks laid out
 // across the frame's region switch the CFI state (MFunc::frameAt).
 void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 retOp, u16 tailOp, const Vec<u8>& need);
+
+enum FrameOrder : u8 {
+  FO_SLOTS_SAVED_RA,
+  FO_SAVED_RA_SLOTS,
+  FO_RA_SAVED_SLOTS,
+};
+
+struct FrameSpec {
+  u32 sp = 0;
+  u32 nPhys = NPHYS;
+  u32 outAlign = 8;
+  i64 baseOff = 0;
+  u32 intSize = 8;
+  u32 fpSize = 8;
+  u32 vecSize = 16;
+  u32 raSize = 8;
+  u32 frameAlign = 16;
+  i64 maxFrame = INT32_MAX - 0x10000;
+  u32 keepFlags = MF_HERE | MF_DBG | MF_DATA;
+  u8 order = FO_SLOTS_SAVED_RA;
+  bool leafZero = false;
+  bool patch = true;
+};
+
+struct FrameResult {
+  i64 F = 0;
+  i64 raOff = -1;
+  Vec<std::pair<u32, i64>> saved;
+  Vec<u8> need;
+};
+
+struct StdFrameOps {
+  u16 addi = 0;
+  u16 stInt = 0, ldInt = 0;
+  u16 stFp = 0, ldFp = 0;
+  u16 stRa = 0, ldRa = 0;
+  u16 retOp = 0, tailOp = 0;
+  u32 sp = 0, ra = 0;
+  bool useDwarfReg = true;
+};

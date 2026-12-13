@@ -224,15 +224,7 @@ struct Reroller {
   }
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = f->A.make<Inst>();
-    i->op = op;
-    i->ty = ty;
-    i->id = f->nextId++;
-    i->bb = b;
-    i->loc = cmp->loc;
-    for (Inst* x : {a, c})
-      if (x)
-        addArg(i, x);
+    Inst* i = f->newInst(op, ty, b, cmp->loc, a, c);
     b->insts.push(i);
     return i;
   }
@@ -242,10 +234,7 @@ struct Reroller {
     return c;
   }
   Block* block() {
-    Block* b = f->A.make<Block>();
-    b->id = f->blocks.n;
-    b->sealed = b->reachable = true;
-    f->blocks.push(b);
+    Block* b = f->newBlock();
     f->cfgEpoch++;
     return b;
   }
@@ -371,15 +360,8 @@ struct Reroller {
           clearDbg(w);
         continue;
       }
-      Inst* p = f->A.make<Inst>();
-      p->op = Op::Phi;
-      p->ty = v->ty;
-      p->id = f->nextId++;
-      p->bb = Z;
-      p->loc = v->loc;
+      Inst* p = f->newInst(Op::Phi, v->ty, Z, v->loc, v, mapped(v));
       Z->insts.insert(0, p);
-      addArg(p, v);
-      addArg(p, mapped(v));
       for (Inst* w : users) {
         for (Inst*& a : w->args)
           if (a == v) {

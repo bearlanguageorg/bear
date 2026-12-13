@@ -373,135 +373,95 @@ void SPARC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
 // icc/xcc/fcc0, GSR and %y as the scheduler's implicit resources; what
 // reads or writes %pc or %y issues alone, a barrier (V8 pic addresses: a call)
 void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
-  const u32 CCR = RES0, GSRR = RES0 + 1, Y = RES0 + 2;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = st ? 0 : 1;
-    s.bytes = bytes;
-    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+  // RES0: CCR (1), RES0+1: GSRR (2), RES0+2: Y (4)
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADD, scOp(OC_ALU)},
+      {SUB, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {ANDN, scOp(OC_ALU)},
+      {ORN, scOp(OC_ALU)},
+      {XNOR, scOp(OC_ALU)},
+      {MOVI, scOp(OC_ALU)},
+      {SETHI, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {MOVR, scOp(OC_ALU)},
+      {LZCNT, scOp(OC_ALU)},
+      {POPC, scOp(OC_ALU)},
+      {SLL, scOp(OC_SHIFT)},
+      {SRL, scOp(OC_SHIFT)},
+      {SRA, scOp(OC_SHIFT)},
+      {SLLX, scOp(OC_SHIFT)},
+      {SRLX, scOp(OC_SHIFT)},
+      {SRAX, scOp(OC_SHIFT)},
+      {UMUL, scOp(OC_MUL, 0, 4)},
+      {SMUL, scOp(OC_MUL, 0, 4)},
+      {MULSCC, scOp(OC_ALU, 5, 5)},
+      {WRY, scOp(OC_ALU, 0, 4)},
+      {RDY, scOp(OC_ALU, 4, 0)},
+      {MULX, scOp(OC_MUL64)},
+      {UMULXHI, scOp(OC_MUL64)},
+      {UDIVX, scOp(OC_DIV64)},
+      {SDIVX, scOp(OC_DIV64)},
+      {CMP, scOp(OC_ALU, 0, 1)},
+      {ADDCC, scOp(OC_ALU, 0, 1)},
+      {SUBCC, scOp(OC_ALU, 0, 1)},
+      {FCMP, scOp(OC_FADD, 0, 1)},
+      {ADDX, scOp(OC_ALU, 1, 0)},
+      {SUBX, scOp(OC_ALU, 1, 0)},
+      {SETCC, scOp(OC_ALU, 1, 0)},
+      {MOVCC, scOp(OC_ALU, 1, 0)},
+      {FMOVCC, scOp(OC_FADD, 1, 0)},
+      {LDUB, scLd(OC_LOADEXT, 1)},
+      {LDSB, scLd(OC_LOADEXT, 1)},
+      {LDUH, scLd(OC_LOADEXT, 2)},
+      {LDSH, scLd(OC_LOADEXT, 2)},
+      {LDSW, scLd(OC_LOADEXT, 3)},
+      {LDUW, scLd(OC_LOAD, 3)},
+      {LDX, scLd(OC_LOAD, 4)},
+      {LDF, scLd(OC_FLOAD, 3)},
+      {LDDF, scLd(OC_FLOAD, 4)},
+      {STB, scSt(OC_STORE, 1)},
+      {STH, scSt(OC_STORE, 2)},
+      {STW, scSt(OC_STORE, 3)},
+      {STF, scSt(OC_STORE, 3)},
+      {STX, scSt(OC_STORE, 4)},
+      {STDF, scSt(OC_STORE, 4)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {FITO, scOp(OC_FADD)},
+      {FXTO, scOp(OC_FADD)},
+      {FTOI, scOp(OC_FADD)},
+      {FTOX, scOp(OC_FADD)},
+      {FSTOD, scOp(OC_FADD)},
+      {FDTOS, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {FMOVRZ, scOp(OC_FADD)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMADD, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {ALIGNADDR, scOp(OC_ALU, 0, 2)},
+      {BMASK, scOp(OC_ALU, 0, 2)},
+      {WRGSR, scOp(OC_ALU, 0, 2)},
+      {FALIGNDATA, scOp(OC_VALU, 2, 0)},
+      {BSHUFFLE, scOp(OC_VALU, 2, 0)},
+      {FPACK16, scOp(OC_VALU, 2, 0)},
+      {BICC, scOp(OC_NONE, 1, 0)},
   };
-  switch (m.op) {
-  case ADD:
-  case SUB:
-  case AND:
-  case OR:
-  case XOR:
-  case ANDN:
-  case ORN:
-  case XNOR:
-  case MOVI:
-  case SETHI:
-  case P_MV:
-  case MOVR:
-  case LZCNT:
-  case POPC: s.cls = OC_ALU; break;
-  case P_LA:
-  case P_LAF:
-  case P_LAB:
+  if (applySched(m, s, tbl.e, OP_COUNT))
+    return;
+  if (m.op == P_LA || m.op == P_LAF || m.op == P_LAB) {
     if (!pic)
       s.cls = OC_ALU;
-    break;
-  case SLL:
-  case SRL:
-  case SRA:
-  case SLLX:
-  case SRLX:
-  case SRAX: s.cls = OC_SHIFT; break;
-  case UMUL:
-  case SMUL:
-    s.cls = OC_MUL;
-    s.defs.push(Y);
-    break;
-  case MULSCC:
-    s.cls = OC_ALU;
-    s.uses.push(Y);
-    s.uses.push(CCR);
-    s.defs.push(Y);
-    s.defs.push(CCR);
-    break;
-  case WRY:
-    s.cls = OC_ALU;
-    s.defs.push(Y);
-    break;
-  case RDY:
-    s.cls = OC_ALU;
-    s.uses.push(Y);
-    break;
-  case MULX:
-  case UMULXHI: s.cls = OC_MUL64; break;
-  case UDIVX:
-  case SDIVX: s.cls = OC_DIV64; break;
-  case CMP:
-  case ADDCC:
-  case SUBCC:
-  case FCMP:
-    s.cls = m.op == FCMP ? OC_FADD : OC_ALU;
-    s.defs.push(CCR);
-    break;
-  case ADDX:
-  case SUBX:
-  case SETCC:
-  case MOVCC:
-  case FMOVCC:
-    s.cls = m.op == FMOVCC ? OC_FADD : OC_ALU;
-    s.uses.push(CCR);
-    break;
-  case LDUB:
-  case LDSB: mem(OC_LOADEXT, false, 1); break;
-  case LDUH:
-  case LDSH: mem(OC_LOADEXT, false, 2); break;
-  case LDSW: mem(OC_LOADEXT, false, 4); break;
-  case LDUW: mem(OC_LOAD, false, 4); break;
-  case LDX: mem(OC_LOAD, false, 8); break;
-  case PREFETCH:
+  } else if (m.op == PREFETCH) {
     s.cls = OC_LOAD;
     s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
-    break;
-  case LDF: mem(OC_FLOAD, false, 4); break;
-  case LDDF: mem(OC_FLOAD, false, 8); break;
-  case STB: mem(OC_STORE, true, 1); break;
-  case STH: mem(OC_STORE, true, 2); break;
-  case STW:
-  case STF: mem(OC_STORE, true, 4); break;
-  case STX:
-  case STDF: mem(OC_STORE, true, 8); break;
-  case FADD:
-  case FSUB:
-  case FNEG:
-  case FABS:
-  case FITO:
-  case FXTO:
-  case FTOI:
-  case FTOX:
-  case FSTOD:
-  case FDTOS:
-  case P_FMV:
-  case FMOVRZ: s.cls = OC_FADD; break;
-  case FMUL:
-  case FMADD: s.cls = OC_FMUL; break;
-  case FDIV:
-  case FSQRT: s.cls = OC_FDIV; break;
-  case ALIGNADDR:
-  case BMASK:
-  case WRGSR:
-    s.cls = OC_ALU;
-    s.defs.push(GSRR);
-    break;
-  case FALIGNDATA:
-  case BSHUFFLE:
-  case FPACK16:
+  } else if (m.op >= FPADD16 && m.op <= MOVSTOUW) {
     s.cls = OC_VALU;
-    s.uses.push(GSRR);
-    break;
-  case BICC:
-    s.uses.push(CCR);
-    break;
-  default:
-    if (m.op >= FPADD16 && m.op <= MOVSTOUW)
-      s.cls = OC_VALU;
-    break;
   }
 }
 

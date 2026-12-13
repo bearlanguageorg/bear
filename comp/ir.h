@@ -467,6 +467,11 @@ struct IRFunc {
   bool cConv = false;     // 'fn cdecl': the C convention where the default is another
   bool sret = false;      // the result through memory, the first argument its address
   Vec<InlineSite> sites;  // Loc::site - 1
+
+  Inst* newInst(Op op, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {},
+                Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
+  Inst* newConst(i64 v, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {});
+  Block* newBlock(bool sealed = true, bool push = true);
 };
 
 // read-only (string literals, const), initialized writable, or zeroed (bss:
@@ -821,45 +826,13 @@ inline bool wantMemOp(const IRModule& m, Op o, i64 constLen) {
     return constLen >= 2048;
   return false;
 }
-inline bool isPure(Op o) {
-  switch (o) {
-  // VLen sets the lanes of the following vector operations
-  case Op::Store:
-  case Op::Call:
-  case Op::CallInd:
-  case Op::Syscall:
-  case Op::Br:
-  case Op::CondBr:
-  case Op::Ret:
-  case Op::DbgValue:
-  case Op::Switch:
-  case Op::JumpTable:
-  case Op::CountSet:
-  case Op::CountBr:
-  case Op::VLen:
-  case Op::VStore:
-  case Op::VLoaded:
-  case Op::Prefetch:
-  case Op::BuildError:
-  case Op::SlotEnd:
-  case Op::Bsp:
-  case Op::MemCopy:
-  case Op::MemSet:
-  case Op::Asm:
-    return false;
-  default: return true;
-  }
-}
+bool isPure(Op o);
 inline bool isPure(Inst* i) { return isPure(i->op) && !i->vol && !((i->op == Op::Clz || i->op == Op::Ctz) && i->sign); }
 const char* opName(Op o);
 void addArg(Inst* i, Inst* a);
 void removeUser(Inst* v, Inst* user);
 void replaceAllUses(Inst* old, Inst* nw);
-inline void clearDbg(Inst* u) {
-  for (Inst* a : u->args)
-    removeUser(a, u);
-  u->args.clear();
-}
+void clearDbg(Inst* u);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b
 // from its predecessors ks (ascending), in the place of the first: b's phis take their
 // values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)
@@ -918,21 +891,10 @@ inline bool classesAlias(const IRModule& M, u8 a, u8 b) {
 // whether a store of n bytes at s (0: unknown) may write the bytes a load
 // of m bytes at l reads; priv(obj): no address of unknown origin reaches obj;
 // accesses of classes cs and cl overlap where their addresses do not tell
+bool mayAliasImpl(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, bool (*priv)(Inst*, void*), void* ctx, u8 cs, u8 cl);
 template <class P>
 bool mayAlias(const IRModule& M, Inst* s, u32 n, Inst* l, u32 m, P priv, u8 cs = TC_ANY, u8 cl = TC_ANY) {
-  Inst *os = addrObject(s), *ol = addrObject(l);
-  if (readOnlyObject(M, ol))
-    return false;
-  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
-    return false;
-  if ((!os && ol && priv(ol)) || (!ol && os && priv(os)))
-    return false;
-  i64 ds, dl;
-  Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
-  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-  if (same)
-    return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
-  return classesAlias(M, cs, cl);
+  return mayAliasImpl(M, s, n, l, m, [](Inst* o, void* c) { return (*static_cast<P*>(c))(o); }, &priv, cs, cl);
 }
 // block ids become positions; ensures f->rpo, f->domOrder, f->domIdom are fresh
 void ensureDominators(IRFunc* f);
@@ -940,17 +902,7 @@ void ensureDominators(IRFunc* f);
 // position there (-1 unreachable), idom[id] the immediate dominator
 void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom);
 // whether block a dominates block b (after dominatorTree)
-inline bool irDominates(const Vec<i32>& idom, Block* a, Block* b) {
-  i32 aid = (i32)a->id;
-  const i32* idomP = idom.p;
-  for (i32 x = (i32)b->id; x >= 0; x = idomP[(u32)x]) {
-    if (x == aid)
-      return true;
-    if (!x)
-      break;
-  }
-  return false;
-}
+bool irDominates(const Vec<i32>& idom, Block* a, Block* b);
 // natural loop of back edge latch -> header: marks members in `in`, and if
 // body is given fills it in rpo order (if rpo is provided) or reverse walk order
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body = nullptr, const Vec<Block*>* rpo = nullptr);
@@ -976,12 +928,7 @@ bool irMatchHeaderTest(Block* H, CountedLoop& cl, bool allowNarrowCmp = false);
 // locates the unique latch edge cl.L -> cl.H, setting lk, P/pk/init (if 2 preds) and inc
 bool irFindLatchEdge(CountedLoop& cl);
 // matches inc = Add(iv, Const step) at word width
-inline bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
-  if (!inc || inc->op != Op::Add || inc->ty != IT_W || inc->args[0] != iv || inc->args[1]->op != Op::Const)
-    return false;
-  step = inc->args[1]->imm;
-  return true;
-}
+bool irMatchConstStep(Inst* inc, Inst* iv, i64& step);
 // marks i dead and detaches it from its operands' user lists
 void killInst(Inst* i);
 // the reachable blocks in reverse postorder, block ids unchanged

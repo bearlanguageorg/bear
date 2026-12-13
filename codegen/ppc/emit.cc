@@ -481,241 +481,199 @@ static bool ppcRecordable(u16 op) {
 }
 
 void PPC::schedInfo(const MInst& m, SchedInfo& s) {
-  const u32 CR0 = RES0, CTR = RES0 + 1, CA = RES0 + 2;
-  auto mem = [&](u8 cls, bool st, u8 bytes) {
-    s.cls = cls;
-    s.load = !st;
-    s.store = st;
-    s.base = st ? 0 : 1;
-    s.bytes = (m.aux & AUX_UREG) ? 0 : bytes;
-    s.addr = (u8)(1 << s.base | (m.index ? 1 << m.index : 0));
+  // RES0: CR0 (1), RES0+1: CTR (2), RES0+2: CA (4)
+  const u32 CR0 = RES0, CTR = RES0 + 1;
+  static constexpr SchedTable<OP_COUNT> tbl = {
+      {ADD, scOp(OC_ALU)},
+      {SUBF, scOp(OC_ALU)},
+      {AND, scOp(OC_ALU)},
+      {OR, scOp(OC_ALU)},
+      {XOR, scOp(OC_ALU)},
+      {NOR, scOp(OC_ALU)},
+      {ANDC, scOp(OC_ALU)},
+      {ORC, scOp(OC_ALU)},
+      {EQV, scOp(OC_ALU)},
+      {NAND, scOp(OC_ALU)},
+      {NEG, scOp(OC_ALU)},
+      {EXTSB, scOp(OC_ALU)},
+      {EXTSH, scOp(OC_ALU)},
+      {EXTSW, scOp(OC_ALU)},
+      {ADDI, scOp(OC_ALU)},
+      {ADDIS, scOp(OC_ALU)},
+      {ORI, scOp(OC_ALU)},
+      {ORIS, scOp(OC_ALU)},
+      {XORI, scOp(OC_ALU)},
+      {XORIS, scOp(OC_ALU)},
+      {LI, scOp(OC_ALU)},
+      {LIS, scOp(OC_ALU)},
+      {CLRLDI, scOp(OC_ALU)},
+      {CLRLWI, scOp(OC_ALU)},
+      {RLWINM, scOp(OC_ALU)},
+      {CLRRDI, scOp(OC_ALU)},
+      {CNTLZW, scOp(OC_ALU)},
+      {CNTLZD, scOp(OC_ALU)},
+      {POPCNTW, scOp(OC_ALU)},
+      {POPCNTD, scOp(OC_ALU)},
+      {P_MV, scOp(OC_ALU)},
+      {P_LA, scOp(OC_ALU)},
+      {P_LAF, scOp(OC_ALU)},
+      {ANDI, scOp(OC_ALU, 0, 1)},
+      {CMPD, scOp(OC_ALU, 0, 1)},
+      {CMPLD, scOp(OC_ALU, 0, 1)},
+      {CMPDI, scOp(OC_ALU, 0, 1)},
+      {CMPLDI, scOp(OC_ALU, 0, 1)},
+      {CMPW, scOp(OC_ALU, 0, 1)},
+      {CMPLW, scOp(OC_ALU, 0, 1)},
+      {CMPWI, scOp(OC_ALU, 0, 1)},
+      {CMPLWI, scOp(OC_ALU, 0, 1)},
+      {SETCR, scOp(OC_ALU, 1, 1)},
+      {ISEL, scOp(OC_ALU, 1, 0)},
+      {MTCTR, scOp(OC_ALU, 0, 2)},
+      {SC, scOp(OC_NONE, 0, 1)},
+      {SUBFC, scOp(OC_ALU, 0, 4)},
+      {ADDIC, scOp(OC_ALU, 0, 4)},
+      {SUBFIC, scOp(OC_ALU, 0, 4)},
+      {ADDC, scOp(OC_ALU, 0, 4)},
+      {SUBFE, scOp(OC_ALU, 4, 4)},
+      {ADDE, scOp(OC_ALU, 4, 4)},
+      {ADDZE, scOp(OC_ALU, 4, 4)},
+      {ADDME, scOp(OC_ALU, 4, 4)},
+      {SRAD, scOp(OC_SHIFT, 0, 4)},
+      {SRADI, scOp(OC_SHIFT, 0, 4)},
+      {SRAW, scOp(OC_SHIFT, 0, 4)},
+      {SRAWI, scOp(OC_SHIFT, 0, 4)},
+      {SLD, scOp(OC_SHIFT)},
+      {SRD, scOp(OC_SHIFT)},
+      {SLDI, scOp(OC_SHIFT)},
+      {SRDI, scOp(OC_SHIFT)},
+      {SLW, scOp(OC_SHIFT)},
+      {SRW, scOp(OC_SHIFT)},
+      {SLWI, scOp(OC_SHIFT)},
+      {SRWI, scOp(OC_SHIFT)},
+      {ROTLW, scOp(OC_SHIFT)},
+      {ROTLD, scOp(OC_SHIFT)},
+      {ROTLWI, scOp(OC_SHIFT)},
+      {ROTLDI, scOp(OC_SHIFT)},
+      {RLWIMI, scOp(OC_SHIFT)},
+      {RLDIMI, scOp(OC_SHIFT)},
+      {MULLI, scOp(OC_MULI)},
+      {MULLW, scOp(OC_MUL)},
+      {MULHWU, scOp(OC_MUL)},
+      {MULHW, scOp(OC_MUL)},
+      {MULLD, scOp(OC_MUL64)},
+      {MULHDU, scOp(OC_MUL64)},
+      {MULHD, scOp(OC_MUL64)},
+      {DIVW, scOp(OC_DIV)},
+      {DIVWU, scOp(OC_DIV)},
+      {MODSW, scOp(OC_DIV)},
+      {MODUW, scOp(OC_DIV)},
+      {DIVD, scOp(OC_DIV64)},
+      {DIVDU, scOp(OC_DIV64)},
+      {MODSD, scOp(OC_DIV64)},
+      {MODUD, scOp(OC_DIV64)},
+      {LBZ, scLd(OC_LOAD, 1)},
+      {LHZ, scLd(OC_LOAD, 2)},
+      {LHA, scLd(OC_LOAD, 2)},
+      {LHBRX, scLd(OC_LOAD, 2)},
+      {LWZ, scLd(OC_LOAD, 3)},
+      {LWA, scLd(OC_LOAD, 3)},
+      {LWBRX, scLd(OC_LOAD, 3)},
+      {LD, scLd(OC_LOAD, 4)},
+      {LDBRX, scLd(OC_LOAD, 4)},
+      {STB, scSt(OC_STORE, 1)},
+      {STH, scSt(OC_STORE, 2)},
+      {STHBRX, scSt(OC_STORE, 2)},
+      {STW, scSt(OC_STORE, 3)},
+      {STWBRX, scSt(OC_STORE, 3)},
+      {STFS, scSt(OC_STORE, 3)},
+      {STD, scSt(OC_STORE, 4)},
+      {STDBRX, scSt(OC_STORE, 4)},
+      {STFD, scSt(OC_STORE, 4)},
+      {LFS, scLd(OC_FLOAD, 3)},
+      {LFD, scLd(OC_FLOAD, 4)},
+      {LXVW4X, scLd(OC_FLOAD, 5)},
+      {LXVD2X, scLd(OC_FLOAD, 5)},
+      {LXV, scLd(OC_FLOAD, 5)},
+      {LVX, scLd(OC_FLOAD, 0)},
+      {STXVW4X, scSt(OC_STORE, 5)},
+      {STXVD2X, scSt(OC_STORE, 5)},
+      {STXV, scSt(OC_STORE, 5)},
+      {STVX, scSt(OC_STORE, 0)},
+      {STVEWX, scSt(OC_STORE, 0)},
+      {FADD, scOp(OC_FADD)},
+      {FSUB, scOp(OC_FADD)},
+      {FNEG, scOp(OC_FADD)},
+      {FABS, scOp(OC_FADD)},
+      {FRSP, scOp(OC_FADD)},
+      {FCFID, scOp(OC_FADD)},
+      {FCTIDZ, scOp(OC_FADD)},
+      {FCTIWZ, scOp(OC_FADD)},
+      {FRI, scOp(OC_FADD)},
+      {P_FMV, scOp(OC_FADD)},
+      {FCMPU, scOp(OC_FADD, 0, 1)},
+      {FMUL, scOp(OC_FMUL)},
+      {FMADD, scOp(OC_FMUL)},
+      {FDIV, scOp(OC_FDIV)},
+      {FSQRT, scOp(OC_FDIV)},
+      {XVDIVSP, scOp(OC_FDIV)},
+      {XVDIVDP, scOp(OC_FDIV)},
+      {XVSQRTSP, scOp(OC_FDIV)},
+      {XVSQRTDP, scOp(OC_FDIV)},
+      {MTVSRD, scOp(OC_VALU)},
+      {MFVSRD, scOp(OC_VALU)},
+      {MTVSRWZ, scOp(OC_VALU)},
+      {XVNEGSP, scOp(OC_VALU)},
+      {XVNEGDP, scOp(OC_VALU)},
+      {XVABSSP, scOp(OC_VALU)},
+      {XVABSDP, scOp(OC_VALU)},
+      {XSCVDPSPN, scOp(OC_VALU)},
+      {XSCVSPDPN, scOp(OC_VALU)},
+      {XXSPLTW, scOp(OC_VALU)},
+      {XXSPLTIB, scOp(OC_VALU)},
+      {XXPERMDI, scOp(OC_VALU)},
+      {VSPLTISB, scOp(OC_VALU)},
+      {VSPLTISH, scOp(OC_VALU)},
+      {VSPLTISW, scOp(OC_VALU)},
+      {VSPLTB, scOp(OC_VALU)},
+      {VSPLTH, scOp(OC_VALU)},
+      {VSPLTW, scOp(OC_VALU)},
+      {VPERM, scOp(OC_VALU)},
+      {VSEL, scOp(OC_VALU)},
+      {LVSL, scOp(OC_VALU)},
+      {LVSR, scOp(OC_VALU)},
+      {VMULUWM, scOp(OC_VMUL)},
+      {VMULOUH, scOp(OC_VMUL)},
+      {VMULOSH, scOp(OC_VMUL)},
+      {VMSUMUHM, scOp(OC_VMUL)},
+      {VMLADDUHM, scOp(OC_VMUL)},
+      {XVADDSP, scOp(OC_VFP)},
+      {XVSUBSP, scOp(OC_VFP)},
+      {XVMULSP, scOp(OC_VFP)},
+      {XVADDDP, scOp(OC_VFP)},
+      {XVSUBDP, scOp(OC_VFP)},
+      {XVMULDP, scOp(OC_VFP)},
+      {VADDFP, scOp(OC_VFP)},
+      {VSUBFP, scOp(OC_VFP)},
+      {VMADDFP, scOp(OC_VFP)},
+      {XVMADDA, scOp(OC_VFP)},
   };
-  switch (m.op) {
-  case ADD:
-  case SUBF:
-  case AND:
-  case OR:
-  case XOR:
-  case NOR:
-  case ANDC:
-  case ORC:
-  case EQV:
-  case NAND:
-  case NEG:
-  case EXTSB:
-  case EXTSH:
-  case EXTSW:
-  case ADDI:
-  case ADDIS:
-  case ORI:
-  case ORIS:
-  case XORIS:
-  case LI:
-  case LIS:
-  case CLRLDI:
-  case CLRLWI:
-  case RLWINM:
-  case CLRRDI:
-  case P_MV:
-  case P_LA:
-  case P_LAF:
-    s.cls = OC_ALU;
-    break;
-  case ANDI:
-  case CMPD:
-  case CMPLD:
-  case CMPDI:
-  case CMPLDI:
-  case CMPW:
-  case CMPLW:
-  case CMPWI:
-  case CMPLWI:
-    s.cls = OC_ALU;
-    s.defs.push(CR0);
-    break;
-  case SETCR:
-    s.cls = OC_ALU;
-    s.uses.push(CR0);
-    s.defs.push(CR0);
-    break;
-  case ISEL:
-    s.cls = OC_ALU;
-    s.uses.push(CR0);
-    break;
-  case BC:
+  if (applySched(m, s, tbl.e, OP_COUNT)) {
+    if ((s.load || s.store) && (m.aux & AUX_UREG))
+      s.bytes = 0;
+  } else if (m.op == BC) {
     if (m.imm & 0x40) {
       s.uses.push(CTR);
       s.defs.push(CTR);
     } else
       s.uses.push(CR0);
-    break;
-  case MTCTR:
-    s.cls = OC_ALU;
-    s.defs.push(CTR);
-    break;
-  case SC: s.defs.push(CR0); break;
-  case CNTLZW:
-  case CNTLZD:
-  case POPCNTW:
-  case POPCNTD:
-  case XORI: s.cls = OC_ALU; break;
-  case DCBT:
+  } else if (m.op == DCBT) {
     s.cls = OC_LOAD;
     s.addr = (u8)(1 | (m.index ? 1 << m.index : 0));
-    break;
-  case SUBFC:
-  case ADDIC:
-  case SUBFIC:
-  case SUBFE:
-  case ADDE:
-  case ADDZE:
-  case ADDC:
-  case ADDME:
-    s.cls = OC_ALU;
-    if (m.op == SUBFE || m.op == ADDE || m.op == ADDZE || m.op == ADDME)
-      s.uses.push(CA);
-    s.defs.push(CA);
-    break;
-  // the algebraic shifts set CA
-  case SRAD:
-  case SRADI:
-  case SRAW:
-  case SRAWI:
-    s.cls = OC_SHIFT;
-    s.defs.push(CA);
-    break;
-  case SLD:
-  case SRD:
-  case SLDI:
-  case SRDI:
-  case SLW:
-  case SRW:
-  case SLWI:
-  case SRWI:
-  case ROTLW:
-  case ROTLD:
-  case ROTLWI:
-  case ROTLDI:
-  case RLWIMI:
-  case RLDIMI:
-    s.cls = OC_SHIFT;
-    break;
-  case MULLI: s.cls = OC_MULI; break;
-  case MULLW:
-  case MULHWU:
-  case MULHW: s.cls = OC_MUL; break;
-  case MULLD:
-  case MULHDU:
-  case MULHD: s.cls = OC_MUL64; break;
-  case DIVW:
-  case DIVWU:
-  case MODSW:
-  case MODUW: s.cls = OC_DIV; break;
-  case DIVD:
-  case DIVDU:
-  case MODSD:
-  case MODUD: s.cls = OC_DIV64; break;
-  case LBZ: mem(OC_LOAD, false, 1); break;
-  case LHZ:
-  case LHA:
-  case LHBRX: mem(OC_LOAD, false, 2); break;
-  case LWZ:
-  case LWA:
-  case LWBRX: mem(OC_LOAD, false, 4); break;
-  case LD:
-  case LDBRX: mem(OC_LOAD, false, 8); break;
-  case STB: mem(OC_STORE, true, 1); break;
-  case STH:
-  case STHBRX: mem(OC_STORE, true, 2); break;
-  case STW:
-  case STWBRX:
-  case STFS: mem(OC_STORE, true, 4); break;
-  case STD:
-  case STDBRX:
-  case STFD: mem(OC_STORE, true, 8); break;
-  case LFS: mem(OC_FLOAD, false, 4); break;
-  case LFD: mem(OC_FLOAD, false, 8); break;
-  // lvx and stvx ignore the low address bits: their bytes are unknown
-  case LXVW4X:
-  case LXVD2X:
-  case LXV: mem(OC_FLOAD, false, 16); break;
-  case LVX: mem(OC_FLOAD, false, 0); break;
-  case STXVW4X:
-  case STXVD2X:
-  case STXV: mem(OC_STORE, true, 16); break;
-  case STVX:
-  case STVEWX: mem(OC_STORE, true, 0); break;
-  case FADD:
-  case FSUB:
-  case FNEG:
-  case FABS:
-  case FRSP:
-  case FCFID:
-  case FCTIDZ:
-  case FCTIWZ:
-  case P_FMV:
-    s.cls = OC_FADD;
-    break;
-  case FCMPU:
-    s.cls = OC_FADD;
-    s.defs.push(CR0);
-    break;
-  case FMUL:
-  case FMADD: s.cls = OC_FMUL; break;
-  case FRI: s.cls = OC_FADD; break;
-  case FDIV:
-  case FSQRT:
-  case XVDIVSP:
-  case XVDIVDP:
-  case XVSQRTSP:
-  case XVSQRTDP: s.cls = OC_FDIV; break;
-  case MTVSRD:
-  case MFVSRD:
-  case MTVSRWZ:
-  case XVNEGSP:
-  case XVNEGDP:
-  case XVABSSP:
-  case XVABSDP:
-  case XSCVDPSPN:
-  case XSCVSPDPN:
-  case XXSPLTW:
-  case XXSPLTIB:
-  case XXPERMDI:
-  case VSPLTISB:
-  case VSPLTISH:
-  case VSPLTISW:
-  case VSPLTB:
-  case VSPLTH:
-  case VSPLTW:
-    s.cls = OC_VALU;
-    break;
-  case VMULUWM:
-  case VMULOUH:
-  case VMULOSH:
-  case VMSUMUHM:
-  case VMLADDUHM: s.cls = OC_VMUL; break;
-  case VPERM:
-  case VSEL:
-  case LVSL:
-  case LVSR: s.cls = OC_VALU; break;
-  case XVADDSP:
-  case XVSUBSP:
-  case XVMULSP:
-  case XVADDDP:
-  case XVSUBDP:
-  case XVMULDP:
-  case VADDFP:
-  case VSUBFP:
-  case VMADDFP:
-  case XVMADDA:
-    s.cls = OC_VFP;
-    break;
-  default:
+  } else {
     if (m.op >= VADDUBM && m.op <= VUPKLSW)
       s.cls = OC_VALU;
     if (m.op >= VCMPEQUB && m.op <= VCMPGTUD && m.aux)
       s.defs.push(CR0);
-    break;
   }
   if ((m.aux & 1) && ppcRecordable(m.op))
     s.defs.push(CR0);
@@ -936,62 +894,44 @@ bool PPC::isCopy(const MInst& m, u32& d, u32& s) {
 // ELFv2 frame: back chain, CR, LR (written by callees), TOC save, then
 // the parameter save area, locals and saved registers
 void PPC::finalize(MFunc& f) {
-  if (w32) {
-    finalize32(f);
-    return;
-  }
-  i64 off = 32 + alignUp(f.outArgs, 8);
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  off = alignUp(off, 8);
   // the callee saved f31 doubles as spill scratch
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts)
       for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
         if (m.r[j] == F31)
           f.usedRegs.set(F31);
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      u32 sz = ri.cls[r] == RC_VEC ? 16 : 8;
-      off = alignUp(off, sz);
-      saved.push(std::make_pair(r, off));
-      off += sz;
-    }
-  bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
-  i64 F = leaf ? 0 : alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(R1);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
+  FrameSpec spec;
+  spec.sp = R1;
+  spec.nPhys = NPHYS;
+  spec.baseOff = w32 ? 8 : 32;
+  spec.intSize = w32 ? 4 : 8;
+  spec.raSize = 0;
+  spec.leafZero = true;
+  spec.patch = w32;
+  spec.keepFlags = MF_HERE | MF_DBG;
+  FrameResult fr;
+  layoutFrame(f, spec, fr);
+  i64 F = fr.F;
+  if (!w32) {
+    // TOC-relative addresses and direct calls (to local entry points) need r2:
+    // the global entry point (the leading P_ENTRY) sets it up from r12
+    bool toc = false;
+    for (MBlock& b : f.blocks)
+      for (MInst& m : b.insts) {
+        if (m.flags & MF_FRAME)
+          m.imm += f.slots[m.sym].offset;
+        else if (m.flags & MF_INARG)
+          m.imm += F;
+        toc |= !(m.flags & MF_DBG) && ((m.flags & MF_DATA) || m.op == P_LA || m.op == P_LAF || m.op == P_LAB || m.op == P_CALL || m.op == P_TAIL);
+        m.flags &= MF_HERE | MF_DBG | MF_DATA;
+      }
+    if (f.blocks[0].insts[0].op != P_ENTRY)
+      fatal("internal: '%s' does not start with its entry", S(f.name));
+    f.blocks[0].insts[0].imm = toc;
   }
-
-  // TOC-relative addresses and direct calls (to local entry points) need r2:
-  // the global entry point (the leading P_ENTRY) sets it up from r12
-  bool toc = false;
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts) {
-      if (m.flags & MF_FRAME)
-        m.imm += f.slots[m.sym].offset;
-      else if (m.flags & MF_INARG)
-        m.imm += F;
-      toc |= !(m.flags & MF_DBG) && ((m.flags & MF_DATA) || m.op == P_LA || m.op == P_LAF || m.op == P_LAB || m.op == P_CALL || m.op == P_TAIL);
-      m.flags &= MF_HERE | MF_DBG | MF_DATA;
-    }
-  if (f.blocks[0].insts[0].op != P_ENTRY)
-    fatal("internal: '%s' does not start with its entry", S(f.name));
-  f.blocks[0].insts[0].imm = toc;
   if (!F)
     return;
+  i64 lrOff = w32 ? 4 : 16;
   Vec<MInst> pro, epi;
   if (f.hasCalls) {
     MInst mf = mP(MFLR);
@@ -999,22 +939,22 @@ void PPC::finalize(MFunc& f) {
     mf.r[0] = R0;
     pro.push(mf);
     // the LR save word is in the caller's frame, above the CFA
-    pro.push(cfiSave(mS(STD, R1, R0, 16), LR_DWARF, 16));
+    pro.push(cfiSave(mS(w32 ? STW : STD, R1, R0, lrOff), LR_DWARF, lrOff));
   }
-  pro.push(cfiDef(mS(STDU, R1, R1, -F), F));
-  for (auto& s : saved)
+  pro.push(cfiDef(mS(w32 ? STWU : STDU, R1, R1, -F), F));
+  for (auto& s : fr.saved)
     saveReg(pro, s.first, s.second, F, false);
-  for (auto& s : saved)
+  for (auto& s : fr.saved)
     saveReg(epi, s.first, s.second, F, true);
   epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
   if (f.hasCalls) {
-    epi.push(mI(LD, R0, R1, 16));
+    epi.push(mI(w32 ? LWZ : LD, R0, R1, lrOff));
     MInst mt = mP(MTLR);
     mt.nu = 1;
     mt.r[0] = R0;
     epi.push(cfiRestore(mt, LR_DWARF));
   }
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
 // a callee saved register at r1 + off of a frame of F bytes stored or
@@ -1042,69 +982,6 @@ u32 PPC::dwarfReg(u32 r) { return r >= V0 ? 77 + r - V0 : r >= F0 ? 32 + r - F0
 
 // SysV 32-bit frame: back chain and the LR save word of callees, the
 // outgoing argument area, locals and saved registers (words, FPRs 8 bytes)
-void PPC::finalize32(MFunc& f) {
-  i64 off = 8 + alignUp(f.outArgs, 8);
-  for (MSlot& s : f.slots) {
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts)
-      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-        if (m.r[j] == F31)
-          f.usedRegs.set(F31);
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++) {
-    if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
-      continue;
-    u32 sz = ri.cls[r] == RC_VEC ? 16 : ri.cls[r] == RC_FP ? 8
-                                                           : 4;
-    off = alignUp(off, sz);
-    saved.push(std::make_pair(r, off));
-    off += sz;
-  }
-  bool leaf = !f.hasCalls && !f.slots.n && !saved.n;
-  i64 F = leaf ? 0 : alignUp(off, 16);
-  if (F > INT32_MAX - 0x10000)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F) {
-    RegSet regs;
-    regs.set(R1);
-    for (auto& s : saved)
-      regs.set(s.first);
-    frameNeed(f, *this, regs, need);
-  }
-
-  patchFrame(f, F, MF_HERE | MF_DBG);
-  if (!F)
-    return;
-  Vec<MInst> pro, epi;
-  if (f.hasCalls) {
-    MInst mf = mP(MFLR);
-    mf.nd = 1;
-    mf.r[0] = R0;
-    pro.push(mf);
-    pro.push(cfiSave(mS(STW, R1, R0, 4), LR_DWARF, 4));
-  }
-  pro.push(cfiDef(mS(STWU, R1, R1, -F), F));
-  for (auto& s : saved)
-    saveReg(pro, s.first, s.second, F, false);
-  for (auto& s : saved)
-    saveReg(epi, s.first, s.second, F, true);
-  epi.push(cfiDef(mI(ADDI, R1, R1, F), 0));
-  if (f.hasCalls) {
-    epi.push(mI(LWZ, R0, R1, 4));
-    MInst mt = mP(MTLR);
-    mt.nu = 1;
-    mt.r[0] = R0;
-    epi.push(cfiRestore(mt, LR_DWARF));
-  }
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
-}
-
 static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }
 static u32 xform(u32 rt, u32 ra, u32 rb, u32 xo) { return 31u << 26 | rt << 21 | ra << 16 | rb << 11 | xo << 1; }
 static u32 rlwinm(u32 rs, u32 ra, u32 sh, u32 mb, u32 me) {

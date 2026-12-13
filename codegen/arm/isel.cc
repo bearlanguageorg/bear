@@ -588,15 +588,10 @@ struct Sel : ISel {
   bool ffr = false;  // setffr done for the first-faulting loads since the last VLen
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= V0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (fp(d))
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // float constants go through an integer register, or the constant pool for multi-movk f64
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     if (u32 k = fpImm8((u64)c->imm, c->ty)) {
       putU(FMOVI, d, (k & 0xff) | ftype(c->ty) << 8);
       return;
@@ -732,7 +727,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(cb->insts, dst, a->imm);
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   // only the low 32 bits of i are read: W forms of multiplications (faster)
@@ -763,7 +758,7 @@ struct Sel : ISel {
       s = t;
       off = 0;
     }
-    put(mov(v(i), reg(r.x)));
+    putMov(v(i), reg(r.x));
     MInst m = mR(BFM, v(i), v(i), s);
     m.imm = off ? off | (off + r.width - 1) << 8 : ((n - r.lsb) & (n - 1)) | (r.width - 1) << 8;
     m.aux = n == 32;
@@ -1128,7 +1123,7 @@ struct Sel : ISel {
   static bool isFZero(Inst* x) {
     return isC(x) && isFloatTy(x->ty) && ((u64)x->imm == 0 || (u64)x->imm == (1ull << (floatBits(x->ty) - 1)));
   }
-  u8 fcmp(Inst* c) {
+  RIVR_NOINLINE u8 fcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     bool swap = isFZero(a) && !isFZero(b);
     if (swap)
@@ -1154,7 +1149,7 @@ struct Sel : ISel {
   // the flags of compare c (fcmp for floats), their w registers for imm 32
   // (aux 1); its condition, of the operands swapped when a constant comes
   // first; (x & y) == 0 as tst
-  u8 cmp(Inst* c) {
+  RIVR_NOINLINE u8 cmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     bool w = c->imm == 32;
     if (isFCmp(c->op))
@@ -1332,8 +1327,8 @@ struct Sel : ISel {
       s.flags = MF_INARG;
     put(s);
   }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, argReg(l)); }
   u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
@@ -2386,12 +2381,12 @@ struct Sel : ISel {
     case ::Op::Slot:
     case ::Op::Global:
     case ::Op::Func: break;
-    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
+    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putI(ADDI, v(i), SP, 0); break;
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack)
-        put(mov(v(i), argReg(l)));
+        putMov(v(i), argReg(l));
       else {
         MInst m = mI(isFloatTy(i->ty) ? LDRD : LDRX, v(i), SP, l.off);
         m.flags = MF_INARG;
@@ -2843,17 +2838,17 @@ struct Sel : ISel {
     case ::Op::Store: store(i); break;
     case ::Op::MemCopy: {
       u32 rd = reg(i->args[0]), rs = reg(i->args[1]), rn = reg(i->args[2]);
-      put(mMV(X0 + 9, rd));
-      put(mMV(X0 + 10, rs));
-      put(mMV(X0 + 11, rn));
+      putI(P_MV, X0 + 9, rd);
+      putI(P_MV, X0 + 10, rs);
+      putI(P_MV, X0 + 11, rn);
       putP(MOPSCOPY);
       break;
     }
     case ::Op::MemSet: {
       u32 rd = reg(i->args[0]), rv = reg(i->args[1]), rn = reg(i->args[2]);
-      put(mMV(X0 + 9, rd));
-      put(mMV(X0 + 10, rv));
-      put(mMV(X0 + 11, rn));
+      putI(P_MV, X0 + 9, rd);
+      putI(P_MV, X0 + 10, rv);
+      putI(P_MV, X0 + 11, rn);
       putP(MOPSSET);
       break;
     }

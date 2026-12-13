@@ -317,12 +317,7 @@ struct Sel : ISel {
 
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits12(i->imm); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0 && r < V0; }
-  MInst mov(u32 d, u32 s) {
-    MInst m = mMV(d, s);
-    if (fp(d))
-      m.op = P_FMV;
-    return m;
-  }
+  RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // Zfa's fli constants (RISC-V Zfa 1.0, table 25): the entry of bits v, or -1
   static i32 fliIndex(u8 ty, i64 v) {
@@ -355,7 +350,7 @@ struct Sel : ISel {
   }
 
   // float constants: fli, else through an integer register
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     i32 k = exts & EXT_ZFA ? fliIndex(c->ty, c->imm) : -1;
     if (k >= 0) {
       MInst m = mP(FLI);
@@ -424,7 +419,7 @@ struct Sel : ISel {
     else if (isC(a))
       li(cb->insts, dst, a->imm, zbs(), zba());
     else
-      put(mov(dst, reg(a)));
+      putMov(dst, reg(a));
   }
 
   // aux bits 0-7 for a0-a7, 8-15 for fa0-fa7
@@ -780,8 +775,8 @@ struct Sel : ISel {
       s.flags = MF_INARG;
     put(s);
   }
-  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { put(mov(argReg(l), val)); }
-  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { put(mov(dst, argReg(l))); }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, argReg(l)); }
   u32 abiRetReg(const ArgLoc& l) override { return argReg(l); }
   void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
 
@@ -811,13 +806,13 @@ struct Sel : ISel {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
-      put(mB(BEQ, stopLanes(c), ZERO, tb));
+      putBr2(BEQ, stopLanes(c), ZERO, tb);
     } else if (folded[c->id] && c->op == ::Op::FNe) {
       u32 ra = reg(c->args[0]), rb = reg(c->args[1]), r = newV();
       MInst m = mR(FEQ, r, ra, rb);
       m.imm = fpFmt(c->args[0]->ty);
       put(m);
-      put(mB(BEQ, r, ZERO, tb));
+      putBr2(BEQ, r, ZERO, tb);
     } else if (folded[c->id]) {
       Inst *a = c->args[0], *b = c->args[1];
       u32 ra = 0;
@@ -840,9 +835,9 @@ struct Sel : ISel {
       if (c->op < ::Op::Eq || c->op > ::Op::LeU)
         fatal("internal: bad folded compare");
       const auto& br = brTbl[(int)c->op - (int)::Op::Eq];
-      put(mB(br.op, br.swap ? rb : ra, br.swap ? ra : rb, tb));
+      putBr2(br.op, br.swap ? rb : ra, br.swap ? ra : rb, tb);
     } else {
-      put(mB(BNE, reg(c), ZERO, tb));
+      putBr2(BNE, reg(c), ZERO, tb);
     }
     MInst j = mP(P_J);
     j.sym = fb;
@@ -902,8 +897,8 @@ struct Sel : ISel {
     if ((i32)L == slpSew && n == slpVl)
       return;
     u32 avl = newV();
-    put(mI(ADDI, avl, ZERO, (i64)n));
-    put(mI(VSETVLI, T1, avl, vtype(L, (i32)lmul)));
+    putI(ADDI, avl, ZERO, (i64)n);
+    putI(VSETVLI, T1, avl, vtype(L, (i32)lmul));
     slpSew = (i32)L;
     slpVl = n;
   }
@@ -1339,7 +1334,7 @@ struct Sel : ISel {
         i->op != ::Op::VPack && i->op != ::Op::VSwap && i->op != ::Op::VField) {
       u32 L = lg(laneBytes(i->ty));
       if ((i32)L != slpSew) {
-        put(mI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul)));
+        putI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul));
         slpSew = (i32)L;
       }
     }
@@ -1656,12 +1651,12 @@ struct Sel : ISel {
     case ::Op::Slot:
     case ::Op::Global:
     case ::Op::Func: break;
-    case ::Op::CallRes: put(mov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm]))); break;
-    case ::Op::Sp: put(mov(v(i), SP)); break;
+    case ::Op::CallRes: putMov(v(i), argReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
+    case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack)
-        put(mov(v(i), argReg(l)));
+        putMov(v(i), argReg(l));
       else {
         MInst m = mI(isFloatTy(i->ty) ? FLD : LD, v(i), SP, l.off);
         m.flags = MF_INARG;
