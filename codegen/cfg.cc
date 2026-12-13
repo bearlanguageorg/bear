@@ -257,20 +257,84 @@ void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>
   }
 }
 
+void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops) {
+  u32 nb = f.blocks.n;
+  if (!nb)
+    return;
+  static Vec<u32> domIn, domOut, predOff, predData, fill, mark, work;
+  blockDomTour(idom, domIn, domOut);
+  bool any = false;
+  for (u32 p = 0; p < nb && !any; p++)
+    if (idom[p] >= 0)
+      for (u32 h : f.blocks[p].succs)
+        if (blockDominates(domIn, domOut, h, p)) {
+          any = true;
+          break;
+        }
+  if (!any)
+    return;
+  predOff.resize(nb + 1);
+  predOff.fill(0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predOff[s + 1]++;
+  for (u32 b = 0; b < nb; b++)
+    predOff[b + 1] += predOff[b];
+  predData.resize(predOff[nb]);
+  fill.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    fill[b] = predOff[b];
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predData[fill[s]++] = b;
+  mark.resize(nb);
+  mark.fill(nb);
+  work.clear();
+  for (u32 h = 0; h < nb; h++) {
+    for (u32 k = predOff[h]; k < predOff[h + 1]; k++) {
+      u32 p = predData[k];
+      if (blockDominates(domIn, domOut, h, p))
+        work.push(p);
+    }
+    if (!work.n)
+      continue;
+    Vec<u32>& body = loops.add();
+    body.push(h);
+    mark[h] = h;
+    while (work.n) {
+      u32 b = work.back();
+      work.pop();
+      if (mark[b] == h)
+        continue;
+      mark[b] = h;
+      body.push(b);
+      for (u32 k = predOff[b]; k < predOff[b + 1]; k++) {
+        u32 p = predData[k];
+        if (mark[p] != h && idom[p] >= 0)
+          work.push(p);
+      }
+    }
+  }
+}
+
 void loopDepth(const MFunc& f, Vec<u32>& depth) {
   u32 nb = f.blocks.n;
   depth.resize(nb);
   depth.fill(0);
   if (!nb)
     return;
-  Vec<Vec<u32>> preds;
-  blockPreds(f, preds);
   // iterative DFS; an edge to a block on the stack enters a loop header
-  Vec<u8> state;  // 0 new, 1 on stack, 2 done
+  const u32 NONE = UINT32_MAX;
+  static Vec<u8> state;  // 0 new, 1 on stack, 2 done
+  static Vec<std::pair<u32, u32>> st;
+  static Vec<u32> head, next, tail;
   state.resize(nb);
-  Vec<Vec<u32>> tails;
-  tails.resize(nb);
-  Vec<std::pair<u32, u32>> st;
+  state.fill(0);
+  head.resize(nb);
+  head.fill(NONE);
+  next.clear();
+  tail.clear();
+  st.clear();
   st.push(std::make_pair(0u, 0u));
   state[0] = 1;
   while (st.n) {
@@ -278,9 +342,11 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     const MBlock& mb = f.blocks[top.first];
     if (top.second < mb.succs.n) {
       u32 s = mb.succs[top.second++];
-      if (state[s] == 1)
-        tails[s].push(top.first);
-      else if (!state[s]) {
+      if (state[s] == 1) {
+        tail.push(top.first);
+        next.push(head[s]);
+        head[s] = tail.n - 1;
+      } else if (!state[s]) {
         state[s] = 1;
         st.push(std::make_pair(s, 0u));
       }
@@ -289,19 +355,34 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
       st.pop();
     }
   }
+  if (!tail.n)
+    return;
+  static Vec<u32> predOff, predData, fill, mark, work;
+  predOff.resize(nb + 1);
+  predOff.fill(0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predOff[s + 1]++;
+  for (u32 b = 0; b < nb; b++)
+    predOff[b + 1] += predOff[b];
+  predData.resize(predOff[nb]);
+  fill.resize(nb);
+  for (u32 b = 0; b < nb; b++)
+    fill[b] = predOff[b];
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predData[fill[s]++] = b;
   // the loop of header h: blocks reaching a tail backwards without passing h
-  const u32 NONE = UINT32_MAX;
-  Vec<u32> mark, work;
   mark.resize(nb);
   mark.fill(NONE);
   for (u32 h = 0; h < nb; h++) {
-    if (!tails[h].n)
+    if (head[h] == NONE)
       continue;
     mark[h] = h;
     depth[h]++;
     work.clear();
-    for (u32 t : tails[h])
-      work.push(t);
+    for (u32 e = head[h]; e != NONE; e = next[e])
+      work.push(tail[e]);
     while (work.n) {
       u32 b = work.back();
       work.pop();
@@ -309,9 +390,11 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
         continue;
       mark[b] = h;
       depth[b]++;
-      for (u32 p : preds[b])
+      for (u32 k = predOff[b]; k < predOff[b + 1]; k++) {
+        u32 p = predData[k];
         if (mark[p] != h)
           work.push(p);
+      }
     }
   }
 }

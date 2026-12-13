@@ -398,7 +398,7 @@ struct SoftFP {
   }
 
   Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;

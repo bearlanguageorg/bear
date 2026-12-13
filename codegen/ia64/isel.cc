@@ -1314,6 +1314,7 @@ struct Sel : ISel {
 
   // dep of y's low bits (fields of up to 16 bits), a field of y elsewhere
   // extracted first (extr.u)
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override { return r.bits == 64 && r.y && r.width <= 16; }
 
   void inst(Inst* i) override {

@@ -657,6 +657,7 @@ struct Sel : ISel {
   // x's upper half, else cleared first), rldimi y's low bits into a field
   // of the doubleword; a constant one from li where and and ori would not
   // do as well
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
     u64 K = (u64)r.k << r.lsb;
     if ((r.bits == 64 && r.off) || (r.bits == 32 && !w32 && !r.upx && !r.up0))
@@ -1183,6 +1184,7 @@ struct Sel : ISel {
   // -(a < b) of low words: the wide difference's sign mask (sradi), taken by
   // -c, x - c and x + c; -(a <= b) is its complement's
   bool signForm(Inst* c) { return !w32 && c->imm == 32 && c->op >= ::Op::LtS && c->op <= ::Op::LeU; }
+  bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     if (u->ty != IT_W || carryUser(u))
       return false;

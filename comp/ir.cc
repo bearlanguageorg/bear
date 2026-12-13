@@ -419,7 +419,7 @@ void replaceAllUses(Inst* old, Inst* nw) {
 
 Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc) {
   f->cfgEpoch++;
-  Block* d = M.A.make<Block>();
+  Block* d = f->A.make<Block>();
   d->id = f->blocks.n;
   d->sealed = d->reachable = true;
   u32 at = f->blocks.n;
@@ -427,7 +427,7 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
     at--;
   f->blocks.insert(at, d);
   auto make = [&](Op op, u8 ty, Loc l) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;

@@ -25,7 +25,7 @@ struct Promoter {
   explicit Promoter(IRModule& m) : M(m) {}
 
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;

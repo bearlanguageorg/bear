@@ -354,7 +354,7 @@ static i32 indirectExported(IRModule& M, bool got) {
           s.refs.push(GlobalRef{0, false, g, 0});
           word[g] = M.globals.n;
         }
-        Inst* a = M.A.make<Inst>();
+        Inst* a = f->A.make<Inst>();
         a->op = Op::Global;
         a->imm = word[g] - 1;
         a->id = f->nextId++;
@@ -535,21 +535,12 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   verify("lower");
   Vec<u8> live, done;
   auto releaseBody = [](IRFunc* f) {
-    for (Block* b : f->blocks) {
-      for (Inst* i : b->insts) {
-        i->args.reset();
-        i->users.reset();
-      }
-      b->insts.reset();
-      b->preds.reset();
-      b->succs.reset();
-      b->weight.reset();
-    }
     f->blocks.reset();
     f->slots.reset();
     f->rpo.reset();
     f->domOrder.reset();
     f->domIdom.reset();
+    f->A.reset();
   };
   if (!opt.dumpIr) {
     reach(M, lib, true, live);
@@ -641,26 +632,29 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
     mf.level = (u8)opt.optLevel;
     // Pc: the backends' address of a function, of this one at the
     // instruction computing it (MF_HERE)
+    bool hasPc = false;
     for (Block* b : f->blocks)
       for (Inst* i : b->insts)
         if (i->op == Op::Pc) {
           i->op = Op::Func;
           i->imm = FUNC_HERE;
+          hasPc = true;
         }
     T.isel(M, *f, mf);
     releaseBody(f);
-    for (MBlock& b : mf.blocks)
-      for (MInst& m : b.insts) {
-        // (a variable holding it: unavailable)
-        if (m.flags & MF_DBG) {
-          for (u32 k = 0; k < dbgPieces(m); k++)
-            if (dbgKind(m, k) == DK_FUNC && (u32)(k ? m.coff : m.imm) == FUNC_HERE)
-              setDbgKind(m, k, DK_NONE);
-        } else if (m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_FUNC && m.sym == FUNC_HERE) {
-          m.sym = f->index;
-          m.flags |= MF_HERE;
+    if (hasPc)
+      for (MBlock& b : mf.blocks)
+        for (MInst& m : b.insts) {
+          // (a variable holding it: unavailable)
+          if (m.flags & MF_DBG) {
+            for (u32 k = 0; k < dbgPieces(m); k++)
+              if (dbgKind(m, k) == DK_FUNC && (u32)(k ? m.coff : m.imm) == FUNC_HERE)
+                setDbgKind(m, k, DK_NONE);
+          } else if (m.op != OP_TABLE && m.op != OP_ASM && T.symKind(m.op) == SYM_FUNC && m.sym == FUNC_HERE) {
+            m.sym = f->index;
+            m.flags |= MF_HERE;
+          }
         }
-      }
     if (opt.optLevel >= 2 && opt.optSize < 2)
       hoistInvariants(mf, T);
     if (opt.dumpMir)

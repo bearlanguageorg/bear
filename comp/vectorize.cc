@@ -62,7 +62,7 @@ struct VecBase {
     b->preds.push(a);
   }
   Inst* makeAt(Block* b, bool beforeTerm, Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;
@@ -2177,7 +2177,7 @@ struct Vectorizer : VecBase {
   }
   Inst* k(Block* b, i64 v) { return makeConst(b, false, v, loc); }
   Block* block() {
-    Block* b = M.A.make<Block>();
+    Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
     f->blocks.push(b);
@@ -4866,7 +4866,7 @@ struct EarlyExit : VecBase {
   }
   Vec<Block*> made;  // the vector loops' blocks
   Block* blockAfter(Block* after) {
-    Block* b = M.A.make<Block>();
+    Block* b = f->A.make<Block>();
     made.push(b);
     b->sealed = b->reachable = true;
     u32 at = 0;
@@ -5106,7 +5106,7 @@ struct EarlyExit : VecBase {
     Inst* lim = make(P, Op::Add, IT_W, j0, k(P, kc));
     Vec<Block*> copy;
     for (u32 c = 0; c <= chain.n; c++) {
-      Block* b = M.A.make<Block>();
+      Block* b = f->A.make<Block>();
       b->sealed = b->reachable = true;
       f->blocks.push(b);
       copy.push(b);
@@ -5743,7 +5743,7 @@ struct SLP {
   }
 
   Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;

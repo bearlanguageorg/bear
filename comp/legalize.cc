@@ -36,7 +36,7 @@ struct Legalizer {
   }
 
   Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;
@@ -668,7 +668,7 @@ struct Legalizer {
     for (Block* b : rpo)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Phi && i->ty == WT) {
-          Inst *lo = M.A.make<Inst>(), *hi = M.A.make<Inst>();
+          Inst *lo = f->A.make<Inst>(), *hi = f->A.make<Inst>();
           for (Inst* p : {lo, hi}) {
             p->op = Op::Phi;
             p->ty = HT;

@@ -816,6 +816,7 @@ struct Sel : ISel {
   // depi (depdi) of a constant the sign extended 5-bit immediate gives, else
   // loaded where the or would need it loaded too
   static bool depImm(const Insert& r) { return r.width < 5 || (u64)r.k < 16 || (u64)r.k >= lowOnes(r.width) - 15; }
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
     u32 lsb, len;
     return r.bits == W && (r.y || depImm(r) || !field((u64)r.k << r.lsb, lsb, len));

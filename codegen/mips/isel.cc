@@ -427,6 +427,7 @@ struct Sel : ISel {
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return (w64 || r1) && isCmp(c->op); }
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
     return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || (r.off < 32 && r.width <= 32 && r.off + r.width <= W()));
   }

@@ -457,7 +457,7 @@ struct Opt {
       if (!v) {
         Inst* ph = getPhi(at->id);
         if (!ph) {
-          Inst* x = o.M.A.make<Inst>();
+          Inst* x = o.f->A.make<Inst>();
           x->op = Op::Phi;
           x->ty = ty;
           x->id = o.f->nextId++;

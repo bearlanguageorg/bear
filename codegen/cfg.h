@@ -23,6 +23,7 @@ inline bool blockDominates(const Vec<u32>& domIn, const Vec<u32>& domOut, u32 a,
 // natural loops: per header the blocks reaching a back edge to it (from a
 // block it dominates; Muchnick 1997, 7.4), the header first
 void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>>& loops);
+void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops);
 
 // loop nesting depth of each block, from the natural loops of retreating edges
 void loopDepth(const MFunc& f, Vec<u32>& depth);

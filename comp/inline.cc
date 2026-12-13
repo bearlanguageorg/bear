@@ -233,7 +233,7 @@ struct Inliner {
   }
 
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;
@@ -241,8 +241,8 @@ struct Inliner {
     i->loc = loc;
     return i;
   }
-  Block* block() {
-    Block* b = M.A.make<Block>();
+  Block* block(IRFunc* f) {
+    Block* b = f->A.make<Block>();
     b->sealed = b->reachable = true;
     return b;
   }
@@ -254,7 +254,7 @@ struct Inliner {
     while (b->insts[at] != call)
       at++;
     // the instructions after the call continue in a new block
-    Block* cont = block();
+    Block* cont = block(f);
     for (u32 k = at + 1; k < b->insts.n; k++) {
       b->insts[k]->bb = cont;
       cont->insts.push(b->insts[k]);
@@ -292,7 +292,7 @@ struct Inliner {
     bm.clear();
     for (u32 k = 0; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      bm.push(block());
+      bm.push(block(f));
     }
     Vec<Inst*>& im = inlIm;
     if (im.n < g->nextId)
@@ -585,7 +585,7 @@ struct Inliner {
     Vec<Block*> bm;
     for (u32 k = 0; k < g->blocks.n; k++) {
       g->blocks[k]->id = k;
-      Block* nb = block();
+      Block* nb = block(nf);
       nb->id = k;
       bm.push(nb);
       nf->blocks.push(nb);

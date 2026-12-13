@@ -112,37 +112,52 @@ inline u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, 
 // arguments, calls, writes of the return address register, and every use
 // of the stack pointer or of a register it saves (regs), implicit operands
 // included; debug markers do not count
-inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need) {
+inline void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stopOnEntry = false) {
   need.resize(f.blocks.n);
   need.fill(0);
-  Vec<u32> uses, defs;
-  for (u32 b = 0; b < f.blocks.n; b++)
+  static Vec<u32> uses, defs;
+  auto has = [&](u32 r) {
+    if (regs.has(r))
+      return true;
+    if (r < NPHYS)
+      for (u32 a : T.ri.alias[r])
+        if (regs.has(a))
+          return true;
+    return false;
+  };
+  for (u32 b = 0; b < f.blocks.n; b++) {
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
         continue;
+      if ((m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m)) {
+        need[b] = 1;
+        break;
+      }
       bool clob = false;
       uses.clear();
       defs.clear();
       instOperands(T, f, m, uses, defs, clob);
-      bool n = clob || (m.flags & (MF_FRAME | MF_INARG)) || T.writesRA(m);
-      auto has = [&](u32 r) {
-        if (regs.has(r))
-          return true;
-        if (r < NPHYS)
-          for (u32 a : T.ri.alias[r])
-            if (regs.has(a))
-              return true;
-        return false;
-      };
-      for (u32 r : uses)
-        n |= has(r);
-      for (u32 r : defs)
-        n |= has(r);
+      bool n = clob;
+      if (!n)
+        for (u32 r : uses)
+          if (has(r)) {
+            n = true;
+            break;
+          }
+      if (!n)
+        for (u32 r : defs)
+          if (has(r)) {
+            n = true;
+            break;
+          }
       if (n) {
         need[b] = 1;
         break;
       }
     }
+    if (stopOnEntry && !b && need[0])
+      return;
+  }
 }
 
 // The prologue goes into the save point of the blocks in need (after

@@ -47,8 +47,8 @@ void ISel::put(const MInst& m) {
   cb->insts.push(m);
   MInst& n = cb->insts.back();
   n.line = line;
-  n.file = file;
-  n.site = site;
+  n.file = (u16)file;
+  n.site = (u16)site;
 }
 
 bool ISel::writesFlags(const MInst& m) {
@@ -358,7 +358,7 @@ bool ISel::bitInsert(Inst* i, Insert& r) {
         return false;
   u32 W = M.wordBits;
   u64 all = lowOnes(W), dem = i->lowBits ? lowOnes(i->lowBits) : all;
-  Vec<InsSrc> src;
+  Vec<InsSrc>& src = insSrc;
   for (u32 k = 0; k < 2; k++) {
     Inst *a = i->args[k], *b = i->args[1 - k], *x = nullptr;
     u64 C = 0, K = 0;
@@ -434,12 +434,12 @@ void ISel::absorb(Inst* n, Inst* i, const Insert& r) {
 }
 
 void ISel::insertions(Block* b) {
-  if (!M.level)
+  if (!M.level || !hasInsert())
     return;
   for (Inst* i : b->insts) {
     Insert r;
     // a sum whose carry is read stays an addition
-    if (i->dead || folded[i->id] || bitIdx[i->id] || carryUser(i) || !bitInsert(i, r))
+    if (i->dead || folded[i->id] || (bitIdx.n && bitIdx[i->id]) || carryUser(i) || !bitInsert(i, r))
       continue;
     ins.push(r);
     insAt[i->id] = ins.n;
@@ -580,7 +580,7 @@ void ISel::absorbBit(Inst* p, Inst* i, const Bit& r) {
 }
 
 void ISel::singleBits(Block* b) {
-  if (!M.level)
+  if (!M.level || !hasBit())
     return;
   for (Inst* i : b->insts) {
     Bit r;
@@ -1142,7 +1142,7 @@ void ISel::memOperands(Block* b) {
     if (s->op != Op::Store || s->vol)
       continue;
     Inst* u = s->args[1];
-    if (u->bb != b || folded[u->id] || bitIdx[u->id] || realUsers(u) != 1 || takenApart(u) || condUser(u))
+    if (u->bb != b || folded[u->id] || (bitIdx.n && bitIdx[u->id]) || realUsers(u) != 1 || takenApart(u) || condUser(u))
       continue;
     for (Inst* l : u->args)
       if (single(l, b) && l->args[0] == s->args[0] && l->size == s->size && memUpdate(s, u, l) && unchanged(l, at[s->id])) {
@@ -1157,7 +1157,7 @@ void ISel::memOperands(Block* b) {
     if ((!single(l, b) && !vld) || folded[l->id])
       continue;
     Inst* u = realUser(l);
-    if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || bitIdx[u->id] || takenApart(u) || condUser(u))
+    if (u->bb != b || u->op == Op::Phi || folded[u->id] >= F_EXT32 || (bitIdx.n && bitIdx[u->id]) || takenApart(u) || condUser(u))
       continue;
     bool other = false;
     for (Inst* a : u->args)
@@ -1174,7 +1174,7 @@ void ISel::memOperands(Block* b) {
 }
 
 void ISel::fmaOperands(Block* b) {
-  if (!M.level)
+  if (!M.level || !(M.features & (FT_FMA | FT_FMAF | FT_MADD)))
     return;
   for (Inst* i : b->insts) {
     if (i->dead || i->op != Op::FNeg)
@@ -1517,12 +1517,21 @@ void ISel::run() {
   mf.blocks.resize(nb);
   for (Slot& s : f.slots)
     mf.slots.push(MSlot{s.size, s.align, 0});
+  bool doFma = M.level && (M.features & (FT_FMA | FT_FMAF | FT_MADD));
+  bool doNot = M.level && notForms();
+  bool doBit = M.level && hasBit();
+  bool doUpd = M.level && (M.addr.post | M.addr.pre);
+  bool doIns = M.level && hasInsert();
+  bool doFu = hasFoldsUse();
   vr.resize(f.nextId);
   folded.resize(f.nextId);
   at.resize(f.nextId);
-  updStep.resize(f.nextId);
-  insAt.resize(f.nextId);
-  bitIdx.resize(f.nextId);
+  if (doUpd)
+    updStep.resize(f.nextId);
+  if (doIns)
+    insAt.resize(f.nextId);
+  if (doBit)
+    bitIdx.resize(f.nextId);
   if (foldsData) {
     gMark.resize(M.globals.n);
     gMark.fill(0);
@@ -1558,16 +1567,24 @@ void ISel::run() {
     for (Inst* i : b->insts) {
       if (!i->dead && i->op == Op::Select && foldable(i->args[0], b))
         folded[i->args[0]->id] = 1;
-      for (Inst* c : i->args)
-        if (!i->dead && i->op != Op::Select && i->op != Op::CondBr && !condUser(i) && foldsUse(c, i) && foldable(c, b))
-          folded[c->id] = 1;
+      if (doFu && !i->dead && i->op != Op::Select && i->op != Op::CondBr && !condUser(i))
+        for (Inst* c : i->args)
+          if (foldsUse(c, i) && foldable(c, b)) {
+            folded[c->id] = 1;
+            break;
+          }
     }
-    fmaOperands(b);
-    notOperands(b);
-    singleBits(b);
+    if (doFma)
+      fmaOperands(b);
+    if (doNot)
+      notOperands(b);
+    if (doBit)
+      singleBits(b);
     memOperands(b);
-    updates(b);
-    insertions(b);
+    if (doUpd)
+      updates(b);
+    if (doIns)
+      insertions(b);
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
       if (foldsData && (!k || isCall(b->insts[k - 1])))

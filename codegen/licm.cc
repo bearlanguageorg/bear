@@ -601,12 +601,12 @@ struct Licm {
 
   void run() {
     blockDominators(f, idom, &place);
-    blockPreds(f, preds);
     Vec<Vec<u32>> loops;
-    naturalLoops(idom, preds, loops);
+    naturalLoops(f, idom, loops);
     hasLoops = loops.n != 0;
     if (!loops.n)
       return;
+    blockPreds(f, preds);
     blockDomTour(idom, domIn, domOut);
     in.resize(nb);
     v.resize(nv);

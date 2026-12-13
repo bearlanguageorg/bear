@@ -1304,6 +1304,7 @@ struct Sel : ISel {
 
   // bfi of y's low bits, a field of y elsewhere extracted first (ubfx); a
   // constant one only where orr takes no immediate of it
+  bool hasInsert() override { return !(T.ext & EXT_V6); }
   bool insertOk(const Insert& r) override { return !(T.ext & EXT_V6) && (r.y || armImm((u32)r.k << r.lsb) < 0); }
   void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : newV();

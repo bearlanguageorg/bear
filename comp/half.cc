@@ -26,7 +26,7 @@ struct Half {
   bool half(Inst* x) const { return x->ty == IT_F16 || (x->id < words.n && words[x->id]); }
 
   Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;

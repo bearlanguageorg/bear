@@ -308,8 +308,9 @@ struct Loops {
     Vec<i32> idom;
     Vec<Vec<u32>> preds;
     blockDominators(f, idom);
-    blockPreds(f, preds);
-    naturalLoops(idom, preds, body);
+    naturalLoops(f, idom, body);
+    if (body.n)
+      blockPreds(f, preds);
     W = (nb + 63) / 64;
     in.resize(body.n * W);
     in.fill(0);
@@ -2713,12 +2714,22 @@ static void shrinkWrapSplit(MFunc& f, Target& T) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
   if (nb < 2 || !nv)
     return;
+  Vec<u8> need;
+  frameNeed(f, T, T.ri.calleeSaved, need, true);
+  if (need[0])
+    return;
+  bool anyNeed = false;
+  for (u32 b = 1; b < nb; b++)
+    if (need[b]) {
+      anyNeed = true;
+      break;
+    }
+  if (!anyNeed)
+    return;
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
   blockDominators(f, idom);
   blockDomTour(idom, domIn, domOut);
-  Vec<u8> need;
-  frameNeed(f, T, T.ri.calleeSaved, need);
   u32 s = savePoint(f, idom, need, &domIn, &domOut);
   if (!s)
     return;

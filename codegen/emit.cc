@@ -138,11 +138,10 @@ void placeBlocks(MFunc& f, Target& T) {
     return;
   Vec<i32> idom;
   Vec<u32> domIn, domOut;
-  Vec<Vec<u32>> preds, loops;
+  Vec<Vec<u32>> loops;
   blockDominators(f, idom);
   blockDomTour(idom, domIn, domOut);
-  blockPreds(f, preds);
-  naturalLoops(idom, preds, loops);
+  naturalLoops(f, idom, loops);
   auto w = [&](u32 b, u32 k) {
     const MBlock& B = f.blocks[b];
     return B.weight.n == B.succs.n ? B.weight[k] : 0.0;
@@ -656,10 +655,9 @@ void Emitter::run() {
   back.resize(nb);
   if (la || ll || fw) {
     Vec<i32> idom;
-    Vec<Vec<u32>> preds, loops;
+    Vec<Vec<u32>> loops;
     blockDominators(f, idom);
-    blockPreds(f, preds);
-    naturalLoops(idom, preds, loops);
+    naturalLoops(f, idom, loops);
     for (Vec<u32>& body : loops) {
       u32 top = nb;
       for (u32 b : body)

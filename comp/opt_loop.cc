@@ -270,7 +270,7 @@ bool Opt::strengthReduce() {
 // --- loop rotation ---
 
 Inst* Opt::clone(Inst* i, Block* b) {
-  Inst* c = M.A.make<Inst>();
+  Inst* c = f->A.make<Inst>();
   c->op = i->op;
   c->ty = i->ty;
   c->size = i->size;
@@ -290,7 +290,7 @@ Inst* Opt::clone(Inst* i, Block* b) {
 }
 
 Block* Opt::blockAfter(Block* after) {
-  Block* b = M.A.make<Block>();
+  Block* b = f->A.make<Block>();
   b->sealed = b->reachable = true;
   u32 at = 0;
   while (f->blocks[at] != after)
@@ -799,7 +799,7 @@ bool Opt::unroll(Block* H) {
     Block* from = it ? L : P;
     for (u32 j = starts[it]; j < starts[it + 1]; j++) {
       Block* b = path[j];
-      Block* nb = M.A.make<Block>();
+      Block* nb = f->A.make<Block>();
       nb->sealed = nb->reachable = true;
       nb->id = f->blocks.n;
       f->blocks.push(nb);
@@ -839,7 +839,7 @@ bool Opt::unroll(Block* H) {
         prev->succs.push(nb);
         nb->preds.push(prev);
       }
-      Inst* j2 = M.A.make<Inst>();
+      Inst* j2 = f->A.make<Inst>();
       j2->op = Op::Br;
       j2->ty = IT_VOID;
       j2->id = f->nextId++;
@@ -1083,7 +1083,7 @@ bool Opt::rotate(Block* H) {
 Block* Opt::splitEdge(Block* S, u32 k) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
-  Block* E = M.A.make<Block>();
+  Block* E = f->A.make<Block>();
   E->sealed = E->reachable = true;
   u32 at = 0;
   while (f->blocks[at] != S)
@@ -1091,7 +1091,7 @@ Block* Opt::splitEdge(Block* S, u32 k) {
   f->blocks.insert(at, E);
   E->id = f->blocks.n - 1;
   f->cfgEpoch++;
-  Inst* j = M.A.make<Inst>();
+  Inst* j = f->A.make<Inst>();
   j->op = Op::Br;
   j->ty = IT_VOID;
   j->id = f->nextId++;
@@ -1249,7 +1249,7 @@ bool Opt::rotateLoops() {
 // reduced to the choices below), linear function test replacement and
 // the placement of the steps ---
 Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
-  Inst* x = M.A.make<Inst>();
+  Inst* x = f->A.make<Inst>();
   x->op = op;
   x->ty = IT_W;
   x->id = f->nextId++;

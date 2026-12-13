@@ -226,7 +226,7 @@ struct Reroller {
   }
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = ty;
     i->id = f->nextId++;
@@ -244,7 +244,7 @@ struct Reroller {
     return c;
   }
   Block* block() {
-    Block* b = M.A.make<Block>();
+    Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
     f->blocks.push(b);
@@ -373,7 +373,7 @@ struct Reroller {
           clearDbg(w);
         continue;
       }
-      Inst* p = M.A.make<Inst>();
+      Inst* p = f->A.make<Inst>();
       p->op = Op::Phi;
       p->ty = v->ty;
       p->id = f->nextId++;

@@ -171,6 +171,20 @@ struct Parser {
   };
   Vec<AngleMemo> angleMemo;
   Vec<u32> matchEnd;
+  Vec<Expr*> exprBuf;
+  Vec<Stmt*> stmtBuf;
+  template <class T>
+  Slice<T> sliceFrom(Vec<T>& v, u32 base) {
+    static_assert(std::is_trivially_copyable<T>::value && std::is_trivially_destructible<T>::value, "sliceFrom needs POD");
+    Slice<T> s;
+    s.n = v.n - base;
+    if (s.n) {
+      s.p = (T*)A.alloc(sizeof(T) * s.n, alignof(T));
+      memcpy((void*)s.p, (void*)(v.p + base), sizeof(T) * s.n);
+    }
+    v.n = base;
+    return s;
+  }
   Sym genName = 0, instName = 0;
   Slice<Sym> tparams;
   Slice<TypeExpr*> selfArgs;
@@ -549,17 +563,19 @@ struct Parser {
         }
         i++;
         x->k = EK::Call;
-        Vec<Expr*> args;
+        u32 base = exprBuf.n;
         if (!is(T_RPAREN)) {
           do {
             if (is(T_ELLIPSIS))
-              spread(args);
-            else
-              args.push(expr());
+              spread(exprBuf);
+            else {
+              Expr* a = expr();
+              exprBuf.push(a);
+            }
           } while (accept(T_COMMA));
         }
         expect(T_RPAREN);
-        x->args = A.slice(args);
+        x->args = sliceFrom(exprBuf, base);
         e = x;
       } else {
         return e;
@@ -784,19 +800,20 @@ struct Parser {
   Stmt* block() {
     Stmt* s = mks(SK::Block, cur().loc);
     expect(T_LBRACE);
-    Vec<Stmt*> body;
+    u32 base = stmtBuf.n;
     while (!is(T_RBRACE)) {
       if (is(T_EOF)) {
         err(cur().loc, "unexpected end of file, expected '}'");
         break;
       }
       tailEnd = T_RBRACE;
-      addStmt(body, stmtRecover());
+      Stmt* st = stmtRecover();
+      addStmt(stmtBuf, st);
     }
     s->end = cur().loc;
     accept(T_RBRACE);
-    s->body = A.slice(body);
-    s->tail = body.n && valued(body.back());
+    s->tail = stmtBuf.n > base && valued(stmtBuf.back());
+    s->body = sliceFrom(stmtBuf, base);
     return s;
   }
 
@@ -862,9 +879,9 @@ struct Parser {
 
   Stmt* wrap(Stmt* one) {
     Stmt* b = mks(SK::Block, one->loc);
-    Vec<Stmt*> v;
-    addStmt(v, one);
-    b->body = A.slice(v);
+    u32 base = stmtBuf.n;
+    addStmt(stmtBuf, one);
+    b->body = sliceFrom(stmtBuf, base);
     b->tail = valued(one);
     return b;
   }

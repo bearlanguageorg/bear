@@ -67,7 +67,10 @@ void* Arena::alloc(size_t sz, size_t align) {
       return (void*)p;
     }
   }
-  size_t csz = sz + align > 64 * 1024 ? sz + align : 64 * 1024;
+  size_t next = head ? head->size * 2 : 4096;
+  if (next > 64 * 1024)
+    next = 64 * 1024;
+  size_t csz = sz + align > next ? sz + align : next;
   Chunk* c = (Chunk*)malloc(sizeof(Chunk) + csz);
   if (!c)
     fatal("out of memory");

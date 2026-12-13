@@ -134,7 +134,7 @@ struct Lower {
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
   Block* newBlock(bool sealed) {
-    Block* b = M.A.make<Block>();
+    Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
     b->sealed = sealed;
     f->blocks.push(b);
@@ -158,7 +158,7 @@ struct Lower {
     return b;
   }
   Inst* mk(Op op, Block* b) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->id = f->nextId++;
     i->bb = b;

@@ -1466,6 +1466,7 @@ struct Sel : ISel {
   }
   // x + c and x - c by adc and sbb, -c by sbb d, d (c as the carry flag)
   bool testsAnd(Inst*) override { return true; }
+  bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     bool inv;
     if (u->ty != IT_W || carryUser(u) || !carry(c, inv))
@@ -1702,6 +1703,7 @@ struct Sel : ISel {
   // and, or, xor with an immediate: Agner Fog's instruction tables), (x >>
   // k) & 1 tested by test x, 2^k; not where the model has slowBitOps ---
   // BMI1's blsr, blsi, blsmsk for the lowest set bit
+  bool hasBit() override { return true; }
   bool bitOk(Inst* i, const Bit& r) override {
     if (r.kind >= Bit::LCLR)
       return bmi() && (!r.ext || (r.ext == 32 && !m32));

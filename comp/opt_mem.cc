@@ -278,7 +278,7 @@ void Opt::promote() {
     u8 ty = (u8)(kind[s] - 1);
     r.reset(ty);
     Block* entry = f->blocks[0];
-    Inst* zero = M.A.make<Inst>();
+    Inst* zero = f->A.make<Inst>();
     zero->op = Op::Const;
     zero->ty = ty;
     zero->id = f->nextId++;
@@ -326,7 +326,7 @@ void Opt::promote() {
         if (i->op == Op::Store) {
           cur = i->args[1];
           for (i32 v : vars) {
-            Inst* d = M.A.make<Inst>();
+            Inst* d = f->A.make<Inst>();
             d->op = Op::DbgValue;
             d->ty = IT_VOID;
             d->imm = v;
@@ -1932,7 +1932,7 @@ Inst* Opt::soleUser(Inst* i) {
 }
 
 Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
-  Inst* i = M.A.make<Inst>();
+  Inst* i = f->A.make<Inst>();
   i->op = op;
   i->ty = ty;
   i->id = f->nextId++;

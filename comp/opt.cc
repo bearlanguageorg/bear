@@ -26,7 +26,7 @@ void Opt::toConst(Inst* i, i64 v, u8 ty) {
 
 // a new constant right before at, in its block
 Inst* Opt::constBefore(Inst* at, i64 v, u8 ty) {
-  Inst* k = M.A.make<Inst>();
+  Inst* k = f->A.make<Inst>();
   k->op = Op::Const;
   k->ty = ty;
   k->imm = v;
@@ -2470,7 +2470,7 @@ void Opt::mergeConditions() {
           break;
         }
         Block* nb = blockAfter(b);
-        Inst* j = M.A.make<Inst>();
+        Inst* j = f->A.make<Inst>();
         j->op = Op::CondBr;
         j->ty = IT_VOID;
         j->id = f->nextId++;
@@ -3367,7 +3367,7 @@ void Opt::dominatingConditions() {
 
 void Opt::threadEdge(Block* T, u32 k, Block* S) {
   Block* p = T->preds[k];
-  Block* Tp = M.A.make<Block>();
+  Block* Tp = f->A.make<Block>();
   Tp->sealed = Tp->reachable = true;
   if (!++stamp) {
     seenAt.fill(0);
@@ -3390,7 +3390,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   for (Inst* i : T->insts) {
     if (i->dead || i->op == Op::Phi || i == T->term())
       continue;
-    Inst* c = M.A.make<Inst>();
+    Inst* c = f->A.make<Inst>();
     c->op = i->op;
     c->ty = i->ty;
     c->size = i->size;
@@ -3408,7 +3408,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
     seenAt[i->id] = mark;
     map[i->id] = c;
   }
-  Inst* j = M.A.make<Inst>();
+  Inst* j = f->A.make<Inst>();
   j->op = Op::Br;
   j->ty = IT_VOID;
   j->id = f->nextId++;
@@ -3576,7 +3576,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
   u32 n = d.blocks.n;
   Vec<Block*> cl;
   for (u32 i = 0; i < n; i++) {
-    Block* c = M.A.make<Block>();
+    Block* c = f->A.make<Block>();
     c->sealed = c->reachable = true;
     cl.push(c);
   }
@@ -3604,7 +3604,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     for (Inst* x : b->insts) {
       if (x->dead || x->op == Op::Phi || x == t)
         continue;
-      Inst* y = M.A.make<Inst>();
+      Inst* y = f->A.make<Inst>();
       y->op = x->op;
       y->ty = x->ty;
       y->size = x->size;
@@ -3625,7 +3625,7 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
     Block* next = i + 1 < n ? d.blocks[i + 1] : nullptr;
     // a path from the switch back to its case loops in the copy
     Block* last = d.self ? cl[0] : d.target;
-    Inst* j = M.A.make<Inst>();
+    Inst* j = f->A.make<Inst>();
     j->ty = IT_VOID;
     j->id = f->nextId++;
     j->bb = c;
@@ -5014,7 +5014,7 @@ void Opt::layout() {
 
 // an empty block after block a in the layout
 Block* Opt::newBlock(Block* a) {
-  Block* B = M.A.make<Block>();
+  Block* B = f->A.make<Block>();
   B->sealed = B->reachable = true;
   u32 at = 0;
   while (f->blocks[at] != a)
@@ -5660,7 +5660,7 @@ bool Opt::factorAddShifts() {
 
       created.clear();
       auto mkAdd = [&](Inst* x, Inst* y) -> Inst* {
-        Inst* a = M.A.make<Inst>();
+        Inst* a = f->A.make<Inst>();
         a->id = f->nextId++;
         a->op = Op::Add;
         a->ty = root->ty;
@@ -5726,7 +5726,7 @@ bool Opt::factorAddShifts() {
           groups.push(singleOrig);
         } else {
           Inst* s = sumBalanced(items);
-          Inst* c = M.A.make<Inst>();
+          Inst* c = f->A.make<Inst>();
           c->id = f->nextId++;
           c->op = Op::Const;
           c->ty = IT_W;
@@ -5734,7 +5734,7 @@ bool Opt::factorAddShifts() {
           c->bb = b;
           c->loc = root->loc;
           created.push(c);
-          Inst* sl = M.A.make<Inst>();
+          Inst* sl = f->A.make<Inst>();
           sl->id = f->nextId++;
           sl->op = Op::Shl;
           sl->ty = root->ty;

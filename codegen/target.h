@@ -140,26 +140,27 @@ struct VecForm {
 constexpr u32 MI_OPS = 5;
 
 struct MInst {
-  u16 op = 0;
-  u8 nd = 0, nu = 0;
-  u16 flags = 0;
-  // indexed memory operand: r[index] << shift adds to the base r[base];
-  // index 0 means none, the index is the last use
-  u8 base = 0, index = 0, shift = 0;
-  u32 r[MI_OPS] = {};
   i64 imm = 0;
+  u32 r[MI_OPS] = {};
   u32 sym = 0;   // block, function, global or slot index
   u32 aux = 0;   // target specific, e.g. implicit argument register mask
   u32 line = 0;  // source position for the line table
-  u32 file = 0;
-  u32 site = 0;  // inline site, Loc::site
+  i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
+  u16 op = 0;
+  u16 flags = 0;
+  u16 file = 0;
+  u16 site = 0;  // inline site, Loc::site
+  u16 creg = 0;  // DWARF register of a save or restore
+  u8 nd = 0, nu = 0;
+  // indexed memory operand: r[index] << shift adds to the base r[base];
+  // index 0 means none, the index is the last use
+  u8 base = 0, index = 0, shift = 0;
   u8 cfi = 0;    // CfiFlag events at this instruction
   u8 pred = 0;   // qualifying predicate (IA-64 if-conversion), 0 none
   u8 ds = 0;     // DsFill of a transfer
-  u16 creg = 0;  // DWARF register of a save or restore
-  i32 coff = 0;  // CFA offset from SP after this, or save offset from the CFA
   u8 msize = 0;  // bytes of the memory operand of an arithmetic instruction where its form leaves them open
 };
+static_assert(sizeof(MInst) == 64, "MInst size");
 
 // machine instructions by their operands (out of line: one copy for all
 // backends): none; d = a op imm; d = a op b; val to base + imm, no result

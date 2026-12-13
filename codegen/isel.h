@@ -157,6 +157,7 @@ struct ISel {
     i64 k = 0;
     bool up0 = false, upx = false;
   };
+  virtual bool hasInsert() { return false; }
   virtual bool insertOk(const Insert&) { return false; }
   // not a condition its user computes or an operand it reads from memory
   bool inReg(Inst* x) { return !folded[x->id] || folded[x->id] == F_EXT32; }
@@ -169,6 +170,7 @@ struct ISel {
   };
   // the sources of b from the outermost to the deepest, V starting as its
   // bits that may be set
+  Vec<InsSrc> insSrc;
   void insSources(Inst* b, u64 V, Vec<InsSrc>& out);
   // a and u have the same bits at m
   static bool sameAt(Inst* a, Inst* u, u64 m);
@@ -179,7 +181,7 @@ struct ISel {
   Vec<u32> insAt;  // by instruction: 1 + its insertion in ins
   void absorb(Inst* n, Inst* i, const Insert& r);
   void insertions(Block* b);
-  const Insert* insertAt(Inst* i) { return insAt[i->id] ? &ins[insAt[i->id] - 1] : nullptr; }
+  const Insert* insertAt(Inst* i) { return insAt.n && insAt[i->id] ? &ins[insAt[i->id] - 1] : nullptr; }
 
   // --- single bits (-O1): x with bit n set, cleared or inverted (x | (1 << n),
   // x & ~(1 << n), x ^ (1 << n)), bit n of x ((x >> n) & 1, logical or
@@ -207,6 +209,7 @@ struct ISel {
     u8 kind = SET, ext = 0;
     bool sgn = false, cond = false;
   };
+  virtual bool hasBit() { return false; }
   virtual bool bitOk(Inst* i, const Bit&) { return false; }
   // n without the extensions and masks that keep the bits of a word's bit number
   Inst* bitNum(Inst* n);
@@ -220,7 +223,7 @@ struct ISel {
   Vec<u32> bitIdx;  // by instruction: 1 + its operation in bits
   void absorbBit(Inst* p, Inst* i, const Bit& r);
   void singleBits(Block* b);
-  const Bit* bitAt(Inst* i) { return bitIdx[i->id] ? &bits[bitIdx[i->id] - 1] : nullptr; }
+  const Bit* bitAt(Inst* i) { return bitIdx.n && bitIdx[i->id] ? &bits[bitIdx[i->id] - 1] : nullptr; }
   static bool fixedAddr(Inst* p) { return p->op == Op::Const || p->op == Op::Slot || p->op == Op::Global || p->op == Op::Func; }
   // an upper bound of the unsigned lanes of integer vector x: narrower
   // elements zero-extended, constants, and sums, differences and products of them
@@ -399,6 +402,7 @@ struct ISel {
   virtual bool foldsSelect(Inst*) { return false; }
   // a condition that user u (an add, subtract or negation of its 0/1
   // value) computes itself: adc/sbb on x86, cinc/csetm on AArch64
+  virtual bool hasFoldsUse() { return false; }
   virtual bool foldsUse(Inst* c, Inst* u) { return false; }
   // marks the parts of conditions the target computes in one (F_PART)
   virtual void prepare(Block*) {}

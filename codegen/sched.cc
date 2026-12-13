@@ -55,57 +55,111 @@ struct Node {
   u32 brk;     // an access whose base is an inc's result: that inc (NONE: none)
 };
 
+struct SchedPool {
+  struct Ev {
+    u32 node, next;
+  };
+  struct Edge {
+    u32 from, to, lat;
+  };
+  Vec<Node> nodes;
+  Vec<u32> first, regs, rlat;
+  Vec<u8> flag, taken;
+  Vec<u64> liveOut, liveEnd;
+  Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
+  Vec<Ev> evs;
+  Vec<Edge> edges, brks, carried, exposed, lhs;
+  Vec<u32> mem, gid, gpos, lhs0, lhsFrom;
+  Vec<u32> scSucc0, scNpred, scReady, scCand, scHeight, scH1, simReady;
+  Vec<Edge> scEs, scBk;
+  Vec<u8> scDone, simDone;
+  Vec<u32> cUses, cDefs, cAddr, rOrder, rSeq, rAt;
+};
+
 struct Sched {
+  using Ev = SchedPool::Ev;
+  using Edge = SchedPool::Edge;
   MFunc& f;
   Target& T;
   const CpuModel& C;
   u32 maxReg = 1, nres = 0, words = 0;
-  Vec<Node> nodes;  // the function's instructions, debug markers left out
-  Vec<u32> first;   // the first node of each block, nodes.n at the end
-  Vec<u32> regs;    // resources (registers, RES0 + k after maxReg)
-  Vec<u8> flag;     // per regs entry: a use as address, a dead def
-  Vec<u32> rlat;    // per regs entry of a def: its latency
-  Vec<u64> liveOut;
-  Vec<u64> liveEnd;  // at a region's end
-  Vec<u8> taken;     // by slot: an MF_FRAME operation that is no access makes its address
+  Vec<Node>& nodes;  // the function's instructions, debug markers left out
+  Vec<u32>& first;   // the first node of each block, nodes.n at the end
+  Vec<u32>& regs;    // resources (registers, RES0 + k after maxReg)
+  Vec<u8>& flag;     // per regs entry: a use as address, a dead def
+  Vec<u32>& rlat;    // per regs entry of a def: its latency
+  Vec<u64>& liveOut;
+  Vec<u64>& liveEnd;  // at a region's end
+  Vec<u8>& taken;     // by slot: an MF_FRAME operation that is no access makes its address
   // per resource, per region (stamped): the last live def, the uses since,
   // the dead defs since, the last def of any kind
-  Vec<u32> stamp, lastLive, useHead, deadHead, lastDef;
-  struct Ev {
-    u32 node, next;
-  };
-  Vec<Ev> evs;
-  struct Edge {
-    u32 from, to, lat;
-  };
-  Vec<Edge> edges;
-  Vec<Edge> brks;                   // add, access after it: the latency where the access stays after
-  Vec<Edge> carried;                // live-out def, the read of its register before any def (a recurrence)
-  Vec<Edge> exposed;                // register, its first read before any def in the region
-  Vec<u32> mem;                     // the region's memory accesses
+  Vec<u32>& stamp;
+  Vec<u32>& lastLive;
+  Vec<u32>& useHead;
+  Vec<u32>& deadHead;
+  Vec<u32>& lastDef;
+  Vec<Ev>& evs;
+  Vec<Edge>& edges;
+  Vec<Edge>& brks;                  // add, access after it: the latency where the access stays after
+  Vec<Edge>& carried;               // live-out def, the read of its register before any def (a recurrence)
+  Vec<Edge>& exposed;               // register, its first read before any def in the region
+  Vec<u32>& mem;                    // the region's memory accesses
   const Vec<MInst>* blk = nullptr;  // the block being scheduled
   // dispatch groups: store, later load that may read its bytes; per region
   // node its group and the instructions dispatched through it; per load
   // (from lhs0) the stores in lhsFrom; the next slot at the region's start
-  Vec<Edge> lhs;
-  Vec<u32> gid, gpos, lhs0, lhsFrom;
+  Vec<Edge>& lhs;
+  Vec<u32>& gid;
+  Vec<u32>& gpos;
+  Vec<u32>& lhs0;
+  Vec<u32>& lhsFrom;
   // reusable per-region scheduling scratch
-  Vec<u32> scSucc0, scNpred, scReady, scCand, scHeight, scH1, simReady;
-  Vec<Edge> scEs, scBk;
-  Vec<u8> scDone, simDone;
+  Vec<u32>& scSucc0;
+  Vec<u32>& scNpred;
+  Vec<u32>& scReady;
+  Vec<u32>& scCand;
+  Vec<u32>& scHeight;
+  Vec<u32>& scH1;
+  Vec<u32>& simReady;
+  Vec<Edge>& scEs;
+  Vec<Edge>& scBk;
+  Vec<u8>& scDone;
+  Vec<u8>& simDone;
+  Vec<u32>& cUses;
+  Vec<u32>& cDefs;
+  Vec<u32>& cAddr;
+  Vec<u32>& rOrder;
+  Vec<u32>& rSeq;
+  Vec<u32>& rAt;
   u32 gslot = 0;
   // a dispatch group: its cycle, number and next slot, the instructions dispatched
   struct Grp {
     u32 t, id, slot, iop;
   };
 
-  Sched(MFunc& fn, Target& t, const CpuModel& c) : f(fn), T(t), C(c) {}
+  Sched(MFunc& fn, Target& t, const CpuModel& c, SchedPool& p)
+      : f(fn), T(t), C(c), nodes(p.nodes), first(p.first), regs(p.regs), flag(p.flag), rlat(p.rlat),
+        liveOut(p.liveOut), liveEnd(p.liveEnd), taken(p.taken), stamp(p.stamp), lastLive(p.lastLive),
+        useHead(p.useHead), deadHead(p.deadHead), lastDef(p.lastDef), evs(p.evs), edges(p.edges),
+        brks(p.brks), carried(p.carried), exposed(p.exposed), mem(p.mem), lhs(p.lhs), gid(p.gid),
+        gpos(p.gpos), lhs0(p.lhs0), lhsFrom(p.lhsFrom), scSucc0(p.scSucc0), scNpred(p.scNpred),
+        scReady(p.scReady), scCand(p.scCand), scHeight(p.scHeight), scH1(p.scH1), simReady(p.simReady),
+        scEs(p.scEs), scBk(p.scBk), scDone(p.scDone), simDone(p.simDone), cUses(p.cUses), cDefs(p.cDefs),
+        cAddr(p.cAddr), rOrder(p.rOrder), rSeq(p.rSeq), rAt(p.rAt) {
+    nodes.clear();
+    first.clear();
+    regs.clear();
+    flag.clear();
+    rlat.clear();
+  }
 
   u32 res(u32 r) const { return r >= RES0 ? maxReg + (r - RES0) : r; }
 
   void collect() {
     SchedInfo si;
-    Vec<u32> uses, defs, addr;
+    Vec<u32>& uses = cUses;
+    Vec<u32>& defs = cDefs;
+    Vec<u32>& addr = cAddr;
     bool clob;
     u32 maxImpl = 0;
     taken.resize(f.slots.n);
@@ -858,7 +912,9 @@ struct Sched {
     useHead.resize(nres);
     deadHead.resize(nres);
     lastDef.resize(nres);
-    Vec<u32> order, seq, at;
+    Vec<u32>& order = rOrder;
+    Vec<u32>& seq = rSeq;
+    Vec<u32>& at = rAt;
     Vec<MInst> out;
     u32 region = 0;
     for (u32 b = 0; b < f.blocks.n; b++) {
@@ -929,7 +985,8 @@ struct Sched {
 bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
   if (!C.cost || (C.ooo && !C.vecInOrder && !C.group))
     return false;
-  Sched s(f, T, C);
+  static SchedPool pool;
+  Sched s(f, T, C, pool);
   s.run(est);
   return true;
 }
@@ -940,6 +997,14 @@ bool schedule(MFunc& f, Target& T, const CpuModel& C, u64* est) {
 // interference of live ranges, here intervals in one block: first fit)
 void shareTempSlots(MFunc& f) {
   u32 ns = f.slots.n;
+  bool hasTemp = false;
+  for (u32 s = 0; s < ns; s++)
+    if (f.slots[s].temp) {
+      hasTemp = true;
+      break;
+    }
+  if (!hasTemp)
+    return;
   Vec<i32> blk;
   Vec<u32> last, map, busy;
   blk.resize(ns);

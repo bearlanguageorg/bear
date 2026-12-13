@@ -56,7 +56,7 @@ struct Expander {
   }
 
   Inst* raw(Op op, Inst* a, Inst* b) {
-    Inst* i = M.A.make<Inst>();
+    Inst* i = f->A.make<Inst>();
     i->op = op;
     i->ty = IT_W;
     i->id = f->nextId++;
@@ -584,13 +584,13 @@ struct Expander {
     Inst* b0 = hi ? w(Op::ShrL, b, k(1)) : b;
     Inst* k0 = hi ? k(1) : nullptr;
     auto mkBlk = [&]() {
-      Block* nb = M.A.make<Block>();
+      Block* nb = f->A.make<Block>();
       nb->id = f->blocks.n;
       f->blocks.push(nb);
       return nb;
     };
     auto addInst = [&](Block* blk, Op op, Inst* x = nullptr, Inst* y = nullptr) {
-      Inst* ins = M.A.make<Inst>();
+      Inst* ins = f->A.make<Inst>();
       ins->op = op;
       ins->ty = IT_W;
       ins->id = f->nextId++;
@@ -1286,7 +1286,7 @@ void shrinkConstants(IRModule& m, IRFunc* f) {
         if (shared)
           continue;
       }
-      Inst* k = m.A.make<Inst>();
+      Inst* k = f->A.make<Inst>();
       k->op = Op::Const;
       k->imm = canonW((i64)best, W);
       k->id = f->nextId++;
@@ -1375,7 +1375,7 @@ void formCarries(IRModule& m, IRFunc* f) {
         P = Q;
       }
       auto konst = [&](i64 v) {
-        Inst* k = m.A.make<Inst>();
+        Inst* k = f->A.make<Inst>();
         k->op = Op::Const;
         k->ty = IT_W;
         k->imm = v;
@@ -1394,7 +1394,7 @@ void formCarries(IRModule& m, IRFunc* f) {
         s->args[1] = k;
         k->users.push(s);
       }
-      Inst* r = m.A.make<Inst>();
+      Inst* r = f->A.make<Inst>();
       r->op = sub ? Op::SubC : Op::AddC;
       r->ty = IT_W;
       r->id = f->nextId++;

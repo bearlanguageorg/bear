@@ -755,6 +755,7 @@ struct Sel : ISel {
   // bfi and bfxil (bfm), the W forms clearing the upper half; a field of y
   // elsewhere is extracted first (ubfx), a constant one inserted only where
   // no logical immediate takes it
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
     return (r.bits == 64 || r.up0) && (r.y || logImm((u64)r.k << r.lsb, false) < 0);
   }
@@ -1412,6 +1413,7 @@ struct Sel : ISel {
   }
   // x + c as cinc (csinc d, x, x, !cc), -c as csetm (csinv d, xzr, xzr, !cc),
   // x - (a <u b) as cmp + sbc (sbc d, x, xzr)
+  bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
     if ((!isCmp(c->op) && !scalarFCmp(c)) || u->ty != IT_W)
       return false;

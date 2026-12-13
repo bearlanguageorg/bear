@@ -815,6 +815,7 @@ struct Sel : ISel {
 
   // bfins of y's low bits, a field of y elsewhere extracted first (bfextu);
   // constants stay andi and ori, as short
+  bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override { return r.y; }
   // the field of x at lsb into the data register d
   void bfext(u32 d, u32 x, u32 lsb, u32 w, bool sgn) {

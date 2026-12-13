@@ -410,6 +410,7 @@ struct IRFunc {
   i32 dbgRet = -1;      // DbgType of the result
   Vec<Block*> blocks;
   Vec<Slot> slots;
+  Arena A;  // owns this function's Inst and Block nodes
   u32 nextId = 0;
   // irCleanup's state at its end: the IR epoch, CFG epoch, blocks and ids
   u64 cfgEpoch = 1, cleanCfgEpoch = 0;
