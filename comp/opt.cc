@@ -3013,11 +3013,12 @@ void Opt::forward(const Vec<u8>* only) {
         if (!i->dead && i->op == Op::SlotEnd)
           insertAt(p, p->insts.n - 1, Op::SlotEnd, IT_VOID, i->loc)->imm = i->imm;
       Inst* pt = p->term();
-      for (u32 q = 0; q < countof(pt->tgt); q++)
-        if (pt->tgt[q] == X) {
-          pt->tgt[q] = S;
-          break;
-        }
+      if (pt && hasTgt(pt->op))
+        for (u32 q = 0; q < countof(pt->tgt); q++)
+          if (pt->tgt[q] == X) {
+            pt->tgt[q] = S;
+            break;
+          }
       for (Block*& s : p->succs)
         if (s == X) {
           s = S;
@@ -4334,7 +4335,7 @@ void Opt::thread() {
     for (u32 k = T->preds.n; k-- > 0;) {
       Block* p = T->preds[k];
       Inst* pt = p->term();
-      if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+      if (!pt || (hasTgt(pt->op) && pt->tgt[0] == pt->tgt[1]) || p == T)
         continue;
       i64 v;
       bool exact;
@@ -4364,7 +4365,7 @@ void Opt::thread() {
     if (k == UINT32_MAX)
       continue;
     Inst* pt = p->term();
-    if (!pt || pt->tgt[0] == pt->tgt[1] || p == T)
+    if (!pt || (hasTgt(pt->op) && pt->tgt[0] == pt->tgt[1]) || p == T)
       continue;
     bool hasTS = false;
     for (Block* sp : S->preds)

@@ -1,0 +1,51 @@
+// Regression tests for switch/jumptable CFG forwarding and threading
+// (hasTgt guards) and inlining multi-word returns into main (--verify-ir).
+
+struct Pair {
+    i64 a, b;
+}
+
+fn Pair make_pair(i64 x) {
+    Pair p = { .a = x * 3 + 1, .b = x * 5 - 2 };
+    p
+}
+
+fn i64 switch_thread(i64 x, i64 flag) {
+    i64 tag = 0, acc = 0;
+    switch x {
+    case 0:
+        tag = 1;
+        acc = 10;
+    case 1:
+        tag = 0;
+        acc = 20;
+    case 2:
+        tag = 1;
+        acc = 30;
+    case 3:
+        tag = 0;
+        acc = 40;
+    case 4:
+        tag = 1;
+        acc = 50;
+    case 5:
+        tag = 0;
+        acc = 60;
+    default:
+        tag = flag;
+        acc = 70;
+    }
+    if (tag != 0)
+        return acc + 7;
+    acc - 3
+}
+
+fn isize main() {
+    Pair p = make_pair(4);
+    printf("%d %d\n", p.a, p.b);
+    i64 sum = 0;
+    for (i64 i = 0; i < 8; i += 1)
+        sum += switch_thread(i, i & 1);
+    printf("%d\n", sum);
+    return 0;
+}

@@ -784,13 +784,15 @@ void RISCV::afterAlloc(MFunc& f) {
   // RVV 1.0 unit-stride and strided loads/stores encode EEW and depend only on
   // LMUL/SEW, which vsetvli zero, zero preserves; XTheadVector reads vtype.vsew
   auto readsVtype = [xth](u16 op) {
+    if (op == OP_ASM)
+      return true;
     if (op < VLE8 || op > VSSE64 || op == CSRR_VL)
       return false;
     if (!xth && (op == VMV1R_V || (op >= VLE8 && op <= VSE64) || (op >= VLSE8 && op <= VSSE64)))
       return false;
     return true;
   };
-  auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL; };
+  auto killsVtype = [](u16 op) { return op == VSETVLI || op == P_CALL || op == P_CALLR || op == P_TAIL || op == P_RET || op == ECALL || op == OP_ASM; };
 
   // backward cross-block: drop vsetvli zero, zero, vtype when vtype is dead
   u32 nb = f.blocks.n;
@@ -843,10 +845,10 @@ void RISCV::afterAlloc(MFunc& f) {
         if (m.r[0] == ZERO && m.r[1] == ZERO && !live)
           drop[j] = 1;
         live = 0;
-      } else if (killsVtype(m.op)) {
-        live = 0;
       } else if (readsVtype(m.op)) {
         live = 1;
+      } else if (killsVtype(m.op)) {
+        live = 0;
       }
     }
     u32 k = 0;
@@ -927,7 +929,7 @@ void RISCV::afterAlloc(MFunc& f) {
           cur = m.imm;
           vlmax = m.r[1] == ZERO;
         }
-      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL) {
+      } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL || m.op == OP_ASM) {
         known = vlmax = false;
       } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
         vlmax = false;

@@ -1735,7 +1735,7 @@ void X86::finalize(MFunc& f) {
         u32 j = i + 1;
         while (j < b.insts.n && ((b.insts[j].flags & MF_DBG) ||
                                  (b.insts[j].op != P_CALL && b.insts[j].op != P_CALLR && b.insts[j].op != P_TAIL &&
-                                  b.insts[j].op != P_RET)))
+                                  b.insts[j].op != P_RET && b.insts[j].op != OP_ASM)))
           j++;
         if (j < b.insts.n && (b.insts[j].op == P_CALL || b.insts[j].op == P_CALLR) && j > i + 1) {
           MInst vz = b.insts[i];
@@ -1769,7 +1769,7 @@ void X86::finalize(MFunc& f) {
           d = 0;
           return;
         }
-        if (wideDef(m))
+        if (m.op == OP_ASM || wideDef(m))
           d = 1;
       };
       u32 nb = f.blocks.n;
@@ -1820,7 +1820,7 @@ void X86::finalize(MFunc& f) {
             for (const MInst& m : f.blocks[b].insts) {
               if (m.flags & MF_DBG)
                 continue;
-              if (wideDef(m))
+              if (m.op == OP_ASM || wideDef(m))
                 hasWide = true;
               if (m.op == VZEROUPPER)
                 loopHasVz = true;
@@ -1853,7 +1853,7 @@ void X86::finalize(MFunc& f) {
             for (const MInst& m : f.blocks[u].insts) {
               if (m.flags & MF_DBG)
                 continue;
-              if (wideUse(m)) {
+              if (m.op == OP_ASM || wideUse(m)) {
                 ok = false;
                 break;
               }

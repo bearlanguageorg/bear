@@ -1221,7 +1221,7 @@ struct Inliner {
           inlined = true;
         }
         if (inlined) {
-          if (remSites[fi])
+          if (remSites[fi] || M.verifyIr)
             irCleanup(f);
           isLeaf[fi] = leaf(f);
           u64 sb = 0;
