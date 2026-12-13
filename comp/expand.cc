@@ -1000,14 +1000,22 @@ struct Expander {
         return nullptr;
       return loadBytes(a, i->size, false, i->sign);
     case Op::Mul: {
-      if (i->ty != IT_W || (has(FT_MUL) && !M.mulDigits && !M.mulImmDigits && !M.shAdd))
+      if (i->ty != IT_W)
         return nullptr;
       Inst *x = i->args[0], *y = i->args[1];
-      if (x->op == Op::Const)
+      if (x->op == Op::Const || (y->zeroAbove == 1 && y->op != Op::Const))
         std::swap(x, y);
-      if (y->op == Op::Const)
-        if (Inst* r = mulK(x, (u64)y->imm & mask(W)))
+      // A bit times a word is a mask. Prefer a single shift or shifted add where possible.
+      if (x->zeroAbove == 1 && y->zeroAbove == 1)
+        return w(Op::And, x, y);
+      bool bit = x->zeroAbove == 1 && (!has(FT_MUL) || (!M.size && (!M.latMul || M.latMul > 2 * M.latAlu)));
+      if (y->op == Op::Const) {
+        u64 c = (u64)y->imm & mask(W);
+        if (Inst* r = bit && c ? mulConst(x, c, 1) : mulK(x, c))
           return r;
+      }
+      if (bit)
+        return w(Op::And, w(Op::Neg, x), y);
       if (has(FT_MUL) || ownProduct() || (has(FT_MULSTEP) && fewSteps(x, y, W)))
         return nullptr;
       return call(W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"

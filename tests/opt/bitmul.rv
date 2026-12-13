@@ -1,0 +1,47 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// modes: soft
+// ir-target: x86-64
+// ir-count: 1 = mul %
+// ir-count: 3 = neg %
+// A bit selects a word or zero. A two-bit operand still needs a product.
+
+pub fn i64 low(i64 x, i64 y) {
+    (x & 1) * y
+}
+
+pub fn u32 high(u8 x) {
+    (x as u32 >> 7) * 0x81234567
+}
+
+pub fn i32 cmp(i32 x, i32 y) {
+    y * (x < 0) as i32
+}
+
+pub fn u32 pair(u32 x, u32 y) {
+    (x & 1) * (y >> 31)
+}
+
+pub fn i32 two(i32 x, i32 y) {
+    (x & 3) * y
+}
+
+fn isize main() {
+    fn i64(i64, i64) l = low;
+    fn u32(u8) h = high;
+    fn i32(i32, i32) c = cmp, t = two;
+    fn u32(u32, u32) p = pair;
+
+    if (l(-1, -0x123456789) != -0x123456789 || l(-2, -1) != 0)
+        return 1;
+    if (h(127) != 0 || h(128) != 0x81234567)
+        return 2;
+    if (c(-1, -13) != -13 || c(0, -1) != 0)
+        return 3;
+    if (p(3, 0x80000000) != 1 || p(2, 0xffffffff) != 0)
+        return 4;
+    if (t(7, -7) != -21)
+        return 5;
+    42
+}
