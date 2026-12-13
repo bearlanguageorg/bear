@@ -867,25 +867,23 @@ MInst PPC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // integer lane compares, extending loads and truncating stores (VC_WIDEN).
 // The 32-bit target has only AltiVec.
 bool PPC::enableExt(std::string_view name) {
-  static const struct {
-    const char* name;
-    u32 ext;
-  } exts[] = {{"altivec", EXT_ALTIVEC}, {"vsx", EXT_VSX | EXT_ALTIVEC}, {"isel", EXT_ISEL}, {"fpcvt", EXT_FPCVT}, {"ldbrx", EXT_LDBRX}, {"fsqrt", EXT_FSQRT}, {"fprnd", EXT_FPRND}, {"isa3", EXT_ISA3}};
-  // dcbt, dcbtst (all PowerPC) for the -O3 prefetching
-  if (name == "all" || name == "prefetch")
-    features |= FT_PREFETCH;
-  if (name == "prefetch")
-    return true;
-  u32 e = 0;
-  for (auto& x : exts)
-    if ((name == "all" || name == x.name) && (!w32 || x.ext == EXT_ALTIVEC))
-      e |= x.ext;
-  if (!e)
+  static constexpr ExtEntry exts32[] = {
+      {"altivec", EXT_ALTIVEC, 0},
+      {"prefetch", 0, FT_PREFETCH},
+  };
+  static constexpr ExtEntry exts64[] = {
+      {"altivec", EXT_ALTIVEC, 0},
+      {"vsx", EXT_VSX | EXT_ALTIVEC, FT_FMOVE},
+      {"isel", EXT_ISEL, FT_SELECT},
+      {"fpcvt", EXT_FPCVT, FT_POPCNT},
+      {"ldbrx", EXT_LDBRX, 0},
+      {"fsqrt", EXT_FSQRT, FT_FSQRT},
+      {"fprnd", EXT_FPRND, FT_FROUND},
+      {"isa3", EXT_ISA3, FT_REM},
+      {"prefetch", 0, FT_PREFETCH},
+  };
+  if (!enableExtTable(name, w32 ? exts32 : exts64, w32 ? countof(exts32) : countof(exts64)))
     return false;
-  ext |= e;
-  features |= (ext & EXT_ISEL ? (u32)FT_SELECT : 0u) | (ext & EXT_FSQRT ? (u32)FT_FSQRT : 0u) |
-              (ext & EXT_VSX ? (u32)FT_FMOVE : 0u) | (ext & EXT_FPRND ? (u32)FT_FROUND : 0u) |
-              (ext & EXT_FPCVT ? (u64)FT_POPCNT : 0ull) | (ext & EXT_ISA3 ? (u64)FT_REM : 0ull);
   if (!(ext & EXT_ALTIVEC))
     return true;
   features |= FT_VEC;
@@ -1141,13 +1139,13 @@ struct PpcEmitter : Emitter {
   }
 
   // r0 = v for a signed 32-bit v
-  void loadR0(i64 v) {
+  RIVR_NOINLINE void loadR0(i64 v) {
     b32(dform(15, R0, 0, v >> 16));
     b32(dform(24, R0, R0, v & 0xffff));
   }
 
   // BO 12/4: cr0 bit set/clear; 16/18: ctr - 1 nonzero/zero (bdnz, bdz)
-  void bc(u32 imm, i64 d) {
+  RIVR_NOINLINE void bc(u32 imm, i64 d) {
     u32 bo = imm & 0x40 ? (imm & 0x10 ? 16 : 18) : imm & 0x10 ? 12
                                                               : 4;
     b32(16u << 26 | bo << 21 | (imm & 0x40 ? 0 : crBit(imm)) << 16 | ((u32)d & 0xfffc));
@@ -1158,7 +1156,7 @@ struct PpcEmitter : Emitter {
   static const u32 NONE = ~0u;
   u32 xreg = NONE;
   const MInst* cur = nullptr;
-  void mem(u32 dop, bool ds, u32 dsxo, u32 xxo, u32 rt, u32 ra, i64 d) {
+  RIVR_NOINLINE void mem(u32 dop, bool ds, u32 dsxo, u32 xxo, u32 rt, u32 ra, i64 d) {
     // a global (MF_DATA): addis of r2 into an integer load's destination,
     // else r12, the access at the low part
     if (cur->flags & MF_DATA) {

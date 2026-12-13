@@ -1184,13 +1184,13 @@ struct A32Emitter : Emitter {
     w(cond, 1u << 25 | op << 21 | s << 20 | n << 16 | d << 12 | imm12);
   }
   // ARMv6 has no movw/movt. The pc of the load points at the literal.
-  void literal(u32 d, u32 cond) {
+  RIVR_NOINLINE void literal(u32 d, u32 cond) {
     w(cond, 0x059F0000 | d << 12);
     w(AL, 0x0A000000);
     if (buf == &o.text)
       o.literalWords.push(buf->n);
   }
-  void li(u32 d, u32 v, u32 cond = AL) {
+  RIVR_NOINLINE void li(u32 d, u32 v, u32 cond = AL) {
     i32 e = armImm(v);
     if (e >= 0) {
       dpi(DP_MOV, d, 0, (u32)e, cond);
@@ -1211,7 +1211,7 @@ struct A32Emitter : Emitter {
       w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff));  // movt
   }
   // d = n + v for any v (op ADD or SUB); a temporary for an unencodable v
-  void addImm(u32 op, u32 d, u32 n, u32 v, u32 cond = AL) {
+  RIVR_NOINLINE void addImm(u32 op, u32 d, u32 n, u32 v, u32 cond = AL) {
     if (op == DP_SUB)
       v = -v;
     i32 e = armImm(v);
@@ -1239,7 +1239,7 @@ struct A32Emitter : Emitter {
   // an integer load's destination, else r12 or lr when the access does not
   // read it and no reload pending for the next instruction holds it (aux,
   // see ARM32::emit); lr only with r12 taken, by spill code: in a frame
-  u32 temp(const MInst& m, u32 t, u32 n, bool load) {
+  RIVR_NOINLINE u32 temp(const MInst& m, u32 t, u32 n, bool load) {
     if (load && t < 16 && t != n)
       return t;
     u32 busy = m.aux | (t == R12 || n == R12) | (t == LR || n == LR) << 1;

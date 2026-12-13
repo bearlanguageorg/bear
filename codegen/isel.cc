@@ -138,6 +138,40 @@ MInst& ISel::putU(u16 op, u32 d, i64 imm) {
   return put(m);
 }
 
+MInst& ISel::putR3(u16 op, u32 d, u32 a, u32 b, u32 c) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 3;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  m.r[3] = c;
+  return put(m);
+}
+
+MInst& ISel::putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = base;
+  m.flags = MF_FRAME;
+  m.sym = slot;
+  m.imm = imm;
+  return put(m);
+}
+
+MInst& ISel::putSym(u16 op, u32 d, u32 sym) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.r[0] = d;
+  m.sym = sym;
+  return put(m);
+}
+
 bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;

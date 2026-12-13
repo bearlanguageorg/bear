@@ -192,46 +192,35 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
     } else
       ri.callerSaved.set(F0 + r);
   }
-  static const u32 o32[] = {2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
-  static const u32 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
-                             24, 25, 26, 27, 28, 29, 30, 31};
-  if (n64)
-    for (u32 r : n64o)
-      ri.order[RC_FP].push(F0 + r);
-  else
-    for (u32 r : o32)
-      ri.order[RC_FP].push(F0 + r);
-  for (u32 r : ri.order[RC_FP])
-    ri.allocatable.set(r);
-  ri.scratch[RC_FP][0] = F0 + (n64 ? 22 : 16);
-  ri.scratch[RC_FP][1] = F0 + (n64 ? 23 : 18);
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
+  static constexpr u8 o32[] = {2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
+  static constexpr u8 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
+                                24, 25, 26, 27, 28, 29, 30, 31};
+  initRegs(RC_FP, n64 ? n64o : o32, n64 ? countof(n64o) : countof(o32), F0, F0 + (n64 ? 22 : 16), F0 + (n64 ? 23 : 18), 3);
+  ri.scratchFree[RC_INT] = 3;
 }
 
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves
 // and hardware FPU interlocks; r2 adds rotates, byte swaps, seb/seh, ext/ins,
 // FP madd and indexed FP loads; pref enables -O3 prefetching
 bool MIPS::enableExt(std::string_view n) {
-  if (n == "all" || n == "pref")
-    features |= FT_PREFETCH;
-  if (n == "pref")
-    return true;
-  if (n == "r1") {
-    ext |= EXT_R1;
-    features |= FT_SELECT | FT_CLZ;
-    mulDigits = 2;
-    if (!(ext & EXT_R2))
-      elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x60000000u : 0x50000000u);  // EF_MIPS_ARCH_64, 32
-    return true;
-  }
-  if (n != "all" && n != "r2")
+  static constexpr ExtEntry exts[] = {
+      {"pref", 0, FT_PREFETCH},
+      {"r1", EXT_R1, FT_SELECT | FT_CLZ},
+      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED},
+  };
+  if (!enableExtTable(n, exts, countof(exts)))
     return false;
-  ext |= EXT_R1 | EXT_R2;
-  features |= FT_ROT32 | FT_BSWAP | FT_SELECT | FT_CLZ | FT_MADD | FT_INDEXED | (w64 ? (u32)FT_ROT64 : 0u);
-  mulDigits = 2;
-  addr.index(1);
-  addr.fpIndex = true;
-  elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
+  if (ext & EXT_R2) {
+    if (w64)
+      features |= FT_ROT64;
+    mulDigits = 2;
+    addr.index(1);
+    addr.fpIndex = true;
+    elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
+  } else if (ext & EXT_R1) {
+    mulDigits = 2;
+    elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x60000000u : 0x50000000u);  // EF_MIPS_ARCH_64, 32
+  }
   return true;
 }
 
@@ -666,7 +655,7 @@ struct MipsEmitter : Emitter {
   }
   // the absolute address of sym into d: lui and addiu, on n64 from the
   // highest 16 bits down with shifts (R_MIPS_HIGHEST, HIGHER, HI16, LO16)
-  void la(u32 d, u16 skind, u32 sym, i64 addend) {
+  RIVR_NOINLINE void la(u32 d, u16 skind, u32 sym, i64 addend) {
     reloc(REL_ABS, (u8)skind, sym, addend);
     b32(itype(15, 0, d, 0));
     if (!w64) {
@@ -680,7 +669,7 @@ struct MipsEmitter : Emitter {
     b32(itype(25, d, d, 0));
   }
   // pic: at = the function's address in base plus S - it (lui, addiu, addu)
-  void pcAddr(u32 d, u32 base, u16 skind, u32 sym, i64 here) {
+  RIVR_NOINLINE void pcAddr(u32 d, u32 base, u16 skind, u32 sym, i64 here) {
     reloc(REL_PCHL, (u8)skind, sym, here);
     b32(itype(15, 0, AT, 0));
     b32(itype(w64 ? 25 : 9, AT, AT, 0));
@@ -689,7 +678,7 @@ struct MipsEmitter : Emitter {
   // a jump beyond the branch range: through at to the block's address, its
   // delay slot the next instruction or a nop; pic: from the PC of bal,
   // ra kept in t8 (at: the jump's offset in the function)
-  void longJump(i64 blockOff, bool slot, i64 at = 0) {
+  RIVR_NOINLINE void longJump(i64 blockOff, bool slot, i64 at = 0) {
     if (T.pic) {
       i64 v = blockOff - (at + 12);
       b32(rtype(RA, 0, T8, 0, 0x25));

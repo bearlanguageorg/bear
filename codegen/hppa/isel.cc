@@ -128,7 +128,7 @@ struct Sel : ISel {
     putI(single ? FLDW : FLDD, d, t, 0);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -228,7 +228,7 @@ struct Sel : ISel {
   // fold single/pair global accesses outside loops into ldil + memop (1..4 byte int only)
   bool dataFold(Inst*, i64, u32 size) override { return !curInLoop() && size <= 4; }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     if (r.index) {
       m.r[baseIdx] = reg(r.base);

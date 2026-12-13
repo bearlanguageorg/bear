@@ -16,6 +16,18 @@ bool Target::enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, b
   return hit;
 }
 
+void Target::initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree) {
+  for (u32 i = 0; i < nOrder; i++) {
+    u32 r = base + order[i];
+    ri.order[cls].push(r);
+    ri.allocatable.set(r);
+    ri.cls[r] = cls;
+  }
+  ri.scratch[cls][0] = s0;
+  ri.scratch[cls][1] = s1;
+  ri.scratchFree[cls] = sFree;
+}
+
 void Emitter::b8(u32 v) { buf->push((u8)v); }
 void Emitter::b16(u32 v) { putN(*buf, v, 2, be); }
 void Emitter::b32(u32 v) { putN(*buf, v, 4, be); }

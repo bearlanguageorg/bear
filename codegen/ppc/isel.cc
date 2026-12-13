@@ -373,11 +373,7 @@ struct Sel : ISel {
       u32 ec = newV(RC_FP);
       putI(FCFID, ec, toFpr(e), 0);
       // c * e + c: doubled from 2^63 on, exact, rounded once to single
-      MInst m = mR(FMADD, v(i), c, ec);
-      m.nu = 3;
-      m.r[3] = c;
-      m.imm = sg;
-      put(m);
+      putR3(FMADD, v(i), c, ec, c).imm = sg;
     } else
       putI(FRSP, v(i), c, 0);
   }
@@ -418,11 +414,7 @@ struct Sel : ISel {
   // TOC-relative (64-bit) or comes from LR, saved like for calls
   void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
-    MInst l = mP(P_LAB);
-    l.nd = 1;
-    l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    putSym(P_LAB, t, table(i->bb));
     mf.hasCalls |= w32;
     putI(w32 ? SLWI : SLDI, s, reg(i->args[0]), 2);
     MInst ld = mI(w32 || sx ? LWZ : LWA, e, t, 0);
@@ -442,12 +434,7 @@ struct Sel : ISel {
   // address of data: TOC-relative (64-bit), absolute or PC-relative (32-bit
   // pic, its bcl uses LR, saved like for calls)
   void la(u32 d, u32 sym, bool func = false) {
-    MInst m;
-    m.op = func ? P_LAF : P_LA;
-    m.nd = 1;
-    m.r[0] = d;
-    m.sym = sym;
-    put(m);
+    putSym(func ? P_LAF : P_LA, d, sym);
     if (w32 && pic)
       mf.hasCalls = true;
   }
@@ -485,7 +472,7 @@ struct Sel : ISel {
     putI(MTVSRD, d, t, 0);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -499,10 +486,7 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      MInst m = mI(ADDI, t, R1, 0);
-      m.flags = MF_FRAME;
-      m.sym = (u32)i->imm;
-      put(m);
+      putFrame(ADDI, t, R1, (u32)i->imm);
       return t;
     }
     case ::Op::Global:
@@ -747,7 +731,7 @@ struct Sel : ISel {
   // lwa) where it is a multiple of 4
   bool dataFold(Inst* g, i64 d, u32 size) override { return !w32 && (size <= 4 || (M.globals[(u32)g->imm].align >= 4 && !(d & 3))); }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     bool ds = m.op == LWA || m.op == LD || m.op == STD;
     if (r.slot >= 0) {
@@ -903,12 +887,9 @@ struct Sel : ISel {
     }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
-      MInst m = mR(FMADD, v(i), ra, rb);
-      m.nu = 3;
-      m.r[3] = rc;
+      MInst& m = putR3(FMADD, v(i), ra, rb, rc);
       m.imm = single;
       m.aux = neg >> 1;
-      put(m);
       break;
     }
     case ::Op::FEq:
@@ -1531,10 +1512,7 @@ struct Sel : ISel {
         putI(LVX, hi, e, 0);
       }
       putI(be ? LVSL : LVSR, c, ra, 0);
-      MInst m = mR(VPERM, x, be ? lo : hi, be ? hi : lo);
-      m.nu = 3;
-      m.r[3] = c;
-      put(m);
+      putR3(VPERM, x, be ? lo : hi, be ? hi : lo, c);
     }
     widen(v(i), x, s, L, i->sign, be || vsx());
   }
@@ -1644,19 +1622,13 @@ struct Sel : ISel {
       return;
     if (Inst* p = mulOf(i)) {
       u32 ra = reg(p->args[0]), rb = reg(p->args[1]);
-      MInst m = mR(VMLADDUHM, v(i), ra, rb);
-      m.nu = 3;
-      m.r[3] = reg(i->args[i->args[0] == p]);
-      put(m);
+      putR3(VMLADDUHM, v(i), ra, rb, reg(i->args[i->args[0] == p]));
       return;
     }
     Blend bl;
     if (blendOf(i, bl)) {
       u32 re = reg(bl.e), rt = reg(bl.t);
-      MInst m = mR(VSEL, v(i), re, rt);
-      m.nu = 3;
-      m.r[3] = reg(bl.m);
-      put(m);
+      putR3(VSEL, v(i), re, rt, reg(bl.m));
       return;
     }
     if (vecForm(i))
@@ -1905,10 +1877,7 @@ struct Sel : ISel {
     // reversed) of zero and a by the complemented control; or'ed with the third
     case ::Op::VPerm: {
       u32 z = vsplti(2, 0), d = i->args.n > 2 ? newV(RC_VEC) : v(i), ra = reg(a);
-      MInst m = mR(VPERM, d, be ? ra : z, be ? z : ra);
-      m.nu = 3;
-      m.r[3] = reg(b);
-      put(m);
+      putR3(VPERM, d, be ? ra : z, be ? z : ra, reg(b));
       if (i->args.n > 2)
         putR(VOR, v(i), d, reg(i->args[2]));
       break;
@@ -1919,10 +1888,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VRealign: {
-      MInst m = mR(VPERM, v(i), reg(be ? a : b), reg(be ? b : a));
-      m.nu = 3;
-      m.r[3] = reg(i->args[2]);
-      put(m);
+      putR3(VPERM, v(i), reg(be ? a : b), reg(be ? b : a), reg(i->args[2]));
       break;
     }
     // 16-bit products a * b + 0; AltiVec 32-bit ones lo a * lo b (vmulouh)
@@ -1943,10 +1909,7 @@ struct Sel : ISel {
         putR(VRLW, r, rb, s);
         rb = r;
       }
-      MInst m = mR(k == 2 ? VMSUMUHM : VMLADDUHM, x, ra, rb);
-      m.nu = 3;
-      m.r[3] = z;
-      put(m);
+      putR3(k == 2 ? VMSUMUHM : VMLADDUHM, x, ra, rb, z);
       if (k == 2) {
         u32 h = newV(RC_VEC);
         putR(VSLW, h, x, s);
@@ -1958,21 +1921,15 @@ struct Sel : ISel {
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
       putR(VOR, v(i), rc, rc);
-      MInst m = mR(XVMADDA, v(i), v(i), ra);
-      m.nu = 3;
-      m.r[3] = rb;
+      MInst& m = putR3(XVMADDA, v(i), v(i), ra, rb);
       m.imm = i->ty == IT_VF64;
       m.aux = neg >> 1;
-      put(m);
       break;
     }
     // AltiVec: a * b + -0, a ^ -0
     case ::Op::FMul: {
       u32 ra = reg(a), rb = reg(b);
-      MInst m = mR(VMADDFP, v(i), ra, rb);
-      m.nu = 3;
-      m.r[3] = signMask();
-      put(m);
+      putR3(VMADDFP, v(i), ra, rb, signMask());
       break;
     }
     case ::Op::FNeg: {

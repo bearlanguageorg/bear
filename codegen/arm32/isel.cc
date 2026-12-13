@@ -341,7 +341,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -355,20 +355,13 @@ struct Sel : ISel {
     }
     case ::Op::Slot: {
       u32 t = newV();
-      MInst m = mI(ADDI, t, SP, 0);
-      m.flags = MF_FRAME;
-      m.sym = (u32)i->imm;
-      put(m);
+      putFrame(ADDI, t, SP, (u32)i->imm);
       return t;
     }
     case ::Op::Global:
     case ::Op::Func: {
       u32 t = newV();
-      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
-      m.nd = 1;
-      m.r[0] = t;
-      m.sym = (u32)i->imm;
-      put(m);
+      putSym(i->op == ::Op::Func ? P_LAF : P_LA, t, (u32)i->imm);
       return t;
     }
     default: return v(i);
@@ -628,7 +621,7 @@ struct Sel : ISel {
               FH,
               FV };
   bool dispOk(i64 d) override { return d >= -4095 && d <= 4095; }
-  void addrMode(Inst* a, MInst& m, u32 bi, u32 size, Form form) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 bi, u32 size, Form form) {
     Addr r = address(a, form == FV ? 8 : size);
     if (r.slot >= 0) {
       m.r[bi] = SP;
@@ -854,11 +847,7 @@ struct Sel : ISel {
   // the table holds the targets' offsets from its start
   void jumpTable(Inst* i) {
     u32 t = newV(), e = newV(), q = newV();
-    MInst l = mP(P_LAB);
-    l.nd = 1;
-    l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    putSym(P_LAB, t, table(i->bb));
     MInst ld = mR(LDR, e, t, reg(i->args[0]));
     ld.base = 1;
     ld.index = 2;
@@ -896,11 +885,7 @@ struct Sel : ISel {
     case ::Op::FMA: {
       u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
       put(mov(v(i), rc, !dbl));
-      MInst m = mR(VFMA, v(i), ra, rb);
-      m.nu = 3;
-      m.r[3] = v(i);
-      m.imm = dbl;
-      put(m);
+      putR3(VFMA, v(i), ra, rb, v(i)).imm = dbl;
       break;
     }
     // a < b ? a : b and a > b ? a : b: MI and GT are false when unordered
@@ -1346,10 +1331,7 @@ struct Sel : ISel {
     case ::Op::RemU: {
       u32 ra = reg(a), rb = reg(b), q = newV();
       putR(i->op == ::Op::RemS ? SDIV : UDIV, q, ra, rb);
-      MInst m = mR(MLS, v(i), q, rb);
-      m.nu = 3;
-      m.r[3] = ra;
-      put(m);
+      putR3(MLS, v(i), q, rb, ra);
       break;
     }
     case ::Op::And: {

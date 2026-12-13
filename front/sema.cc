@@ -143,20 +143,22 @@ Type* Types::multi(const Vec<Type*>& rs) {
   u64 off = 0;
   for (u32 k = 0; k < rs.n; k++) {
     Field f;
-    f.name = strtab.intern(std::to_string(k).c_str());
+    f.name = strtab.internf("%u", k);
     f.ty = rs[k];
     f.off = alignUp(off, rs[k]->align());
     off = f.off + rs[k]->size();
     if (rs[k]->align() > d->align)
       d->align = rs[k]->align();
     fs.push(f);
-    name += std::string(k ? ", " : "") + typeName(rs[k]);
+    if (k)
+      name += ", ";
+    name += typeName(rs[k]);
   }
   d->fields = A.slice(fs);
   d->size = alignUp(off, d->align);
   d->state = 2;
   d->multi = true;
-  d->name = strtab.intern((name + ")").c_str());
+  d->name = strtab.internf("%s)", name.c_str());
   Type* t = A.make<Type>();
   t->kind = Type::Struct;
   t->sd = d;
@@ -181,6 +183,13 @@ Type* Types::array(Type* e, u64 n) {
   return t;
 }
 
+static void appendU64(std::string& s, u64 v) {
+  char buf[32];
+  int n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
+  if (n > 0)
+    s.append(buf, (size_t)n);
+}
+
 static void typeStr(Type* t, std::string& s) {
   if (t->vol)
     s += "volatile ";
@@ -191,10 +200,18 @@ static void typeStr(Type* t, std::string& s) {
   case Type::Int:
     if (t->ed)
       s += S(t->ed->name);
-    else
-      s += (t->sign ? "i" : "u") + (t->word ? std::string("size") : std::to_string(t->bits));
+    else {
+      s += t->sign ? 'i' : 'u';
+      if (t->word)
+        s += "size";
+      else
+        appendU64(s, t->bits);
+    }
     break;
-  case Type::Float: s += "f" + std::to_string(t->bits); break;
+  case Type::Float:
+    s += 'f';
+    appendU64(s, t->bits);
+    break;
   case Type::Struct: s += S(t->sd->name); break;
   case Type::Ptr:
     s += '*';
@@ -213,7 +230,9 @@ static void typeStr(Type* t, std::string& s) {
     s += t->params.n ? ")" : "()";
     break;
   case Type::Array:
-    s += "[" + std::to_string(t->len) + "]";
+    s += '[';
+    appendU64(s, t->len);
+    s += ']';
     typeStr(t->elem, s);
     break;
   }
@@ -1282,18 +1301,18 @@ void Sema::mangleType(Type* t, std::string& out) {
   case Type::Int:
     if (t->ed) {
       std::string_view nm(S(t->ed->name));
-      out += std::to_string(nm.size());
+      appendU64(out, nm.size());
       out += nm;
     } else if (t == types.tisize || t == types.tusize)
       out += t->sign ? "isize" : "usize";
     else {
       out += t->sign ? 'i' : 'u';
-      out += std::to_string(t->bits);
+      appendU64(out, t->bits);
     }
     break;
   case Type::Float:
     out += 'f';
-    out += std::to_string(t->bits);
+    appendU64(out, t->bits);
     break;
   case Type::Ptr:
     out += 'p';
@@ -1301,13 +1320,13 @@ void Sema::mangleType(Type* t, std::string& out) {
     break;
   case Type::Array:
     out += 'a';
-    out += std::to_string(t->len);
+    appendU64(out, t->len);
     out += '_';
     mangleType(t->elem, out);
     break;
   case Type::Struct: {
     std::string_view nm(S(t->sd->name));
-    out += std::to_string(nm.size());
+    appendU64(out, nm.size());
     out += nm;
     break;
   }

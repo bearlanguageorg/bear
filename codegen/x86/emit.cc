@@ -1303,17 +1303,18 @@ bool X86::fullCopy(const MInst& m) {
 bool X86::enableExt(std::string_view name) {
   // BMI1 (andn, blsr, blsi, blsmsk, tzcnt), BMI2 (bzhi, shlx, shrx, sarx, rorx),
   // LZCNT (ABM), POPCNT, MOVBE and PCLMULQDQ beside the vector units, all in "all"
-  u32 sc = (name == "bmi" || name == "bmi1") ? EXT_BMI
-           : name == "bmi2"                  ? EXT_BMI2
-           : name == "lzcnt"                 ? EXT_LZCNT
-           : name == "popcnt"                ? EXT_POPCNT
-           : name == "movbe"                 ? EXT_MOVBE
-           : name == "erms"                  ? EXT_ERMS
-           : name == "fsrm"                  ? (EXT_FSRM | EXT_ERMS)
-           : (!m32 && name == "pclmul")      ? EXT_PCLMUL
-           : name == "all"                   ? (EXT_SCALAR | (!m32 ? EXT_PCLMUL : 0u))
-                                             : 0;
-  ext |= sc;
+  static constexpr ExtEntry scExts[] = {
+      {"bmi", EXT_BMI, 0},
+      {"bmi1", EXT_BMI, 0},
+      {"bmi2", EXT_BMI2, 0},
+      {"lzcnt", EXT_LZCNT, 0},
+      {"popcnt", EXT_POPCNT, 0},
+      {"movbe", EXT_MOVBE, 0},
+      {"erms", EXT_ERMS, 0},
+      {"fsrm", EXT_FSRM | EXT_ERMS, 0},
+      {"pclmul", EXT_PCLMUL, 0},
+  };
+  bool sc = enableExtTable(name, scExts, countof(scExts) - (m32 ? 1 : 0));
   auto syncFeatures = [&] {
     if (m32) {
       if (ext & EXT_BMI)
@@ -2147,7 +2148,7 @@ struct X64Emitter : Emitter {
   // register numbers in EVEX: zmm16 and up, xmm, general
   static u32 zi(u32 r) { return r >= ZMM16 ? 16 + r - ZMM16 : r >= XMM0 ? r - XMM0
                                                                         : r; }
-  void vx(const MInst& m, u32 pp, u32 map, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
+  RIVR_NOINLINE void vx(const MInst& m, u32 pp, u32 map, u8 opc, u32 reg, u32 vvvv, u32 rmr, bool mem, i64 disp = 0) {
     // with AVX, legacy SSE forms as VEX.128 (vvvv: the two-address destination)
     if (vexAll && !(m.aux & (X_VEX | X_EVEX | X_MMX))) {
       MInst e = m;
@@ -2230,7 +2231,7 @@ struct X64Emitter : Emitter {
   u8 pcKind = RS_DATA;
   i64 anchor = 0, instHere = 0, instBuf = 0;
   u32 thunk = 0;
-  void modmem(u32 reg, u32 base, i64 disp) {
+  RIVR_NOINLINE void modmem(u32 reg, u32 base, i64 disp) {
     if (pcrel) {
       if (xreg != NONE) {
         b8(2 << 6 | (reg & 7) << 3 | 4);
@@ -2338,7 +2339,7 @@ struct X64Emitter : Emitter {
       b32((u32)imm);
     }
   }
-  void movImm(u32 r, i64 v) {
+  RIVR_NOINLINE void movImm(u32 r, i64 v) {
     if (v >= 0 && v <= 0xffffffffll) {
       rex(false, 0, r);
       b8(0xB8 + (r & 7));
@@ -3091,12 +3092,6 @@ struct X64Emitter : Emitter {
       vx(e, pp, 1, ld ? 0x6F : 0x7F, ld ? r0 : r1, 0, ld ? r1 : r0, true, m.imm);
       break;
     }
-    case MOVDQA: vx(m, 0x66, 1, 0x6F, r0, 0, r1, false); break;
-    case PSHUFD:
-      vx(m, 0x66, 1, 0x70, r0, 0, r1, false);
-      b8((u32)m.imm);
-      break;
-    case MOVQ_XG: vx(m, 0x66, 1, 0x6E, r0, 0, r1, false); break;
     case VZERO:
       if ((m.aux & X_FLT) && (m.aux & X_VEX))
         vx(m, 0, 1, 0x57, r0, r0, r0, false);
@@ -3114,7 +3109,6 @@ struct X64Emitter : Emitter {
       } else
         vx(m, 0x66, 1, 0x76, r0, r0, r0, false);
       break;
-    case PMULLD: vx(m, 0x66, 2, 0x40, r0, r1, r2, false); break;
     case VPBROADCAST: {
       u8 op = m.imm == 1 ? 0x78 : m.imm == 2 ? 0x79
                               : m.imm == 4   ? 0x58
@@ -3133,17 +3127,12 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 1, 0x72, 1, r0, r1, false);
       b8((u32)m.imm);
       break;
-    case PCMPEQB:
-    case PCMPEQW: vx(m, 0x66, 1, m.op == PCMPEQB ? 0x74 : 0x75, r0, r1, r2, false); break;
     case PMOVMSKB:
       if ((m.aux & X_FLT) && (m.aux & X_VEX))
         vx(m, (m.aux >> X_LANE & 3) == 3 ? 0x66 : 0, 1, 0x50, r0, 0, r1, false);
       else
         vx(m, 0x66, 1, 0xD7, r0, 0, r1, false);
       break;
-    case PSHUFB:
-    case PCMPEQQ: vx(m, 0x66, 2, m.op == PSHUFB ? 0x00 : 0x29, r0, r1, r2, false); break;
-    case PTEST: vx(m, 0x66, 2, 0x17, r0, 0, r1, false); break;
     // W0 forms; EVEX scales disp8 by the memory operand, a half, quarter
     // or eighth of the 64 bytes (pmovzx/pmovsx 3x/2x, vpmov F3 3x)
     case PMOVX:
@@ -3159,25 +3148,6 @@ struct X64Emitter : Emitter {
       evexN = 64;
       break;
     }
-    case PACKSSDW:
-    case PACKSSWB:
-    case PACKUSWB:
-    case PCMPGTD:
-    case PCMPGTB:
-    case PCMPGTW:
-      vx(m, 0x66, 1, m.op == PACKSSDW ? 0x6B : m.op == PACKSSWB ? 0x63
-                                           : m.op == PACKUSWB   ? 0x67
-                                           : m.op == PCMPGTD    ? 0x66
-                                           : m.op == PCMPGTB    ? 0x64
-                                                                : 0x65,
-         r0, r1, r2, false);
-      break;
-    case PACKUSDW: vx(m, 0x66, 2, 0x2B, r0, r1, r2, false); break;
-    case PCMPGTQ: vx(m, 0x66, 2, 0x37, r0, r1, r2, false); break;
-    case PMULUDQ: vx(m, 0x66, 1, 0xF4, r0, r1, r2, false); break;
-    case PMADDWD: vx(m, 0x66, 1, 0xF5, r0, r1, r2, m.aux & X_MEM, m.imm); break;
-    case PMADDUBSW: vx(m, 0x66, 2, 0x04, r0, r1, r2, m.aux & X_MEM, m.imm); break;
-    case PHADDW: vx(m, 0x66, 2, 0x01, r0, r1, r2, false); break;
     case VPERMQ: {
       MInst e = m;
       e.aux |= X_W;
@@ -3201,14 +3171,10 @@ struct X64Emitter : Emitter {
       vx(e, 0xF3, 2, opc, r1, 0, r0, false);
       break;
     }
-    case PSADBW: vx(m, 0x66, 1, 0xF6, r0, r1, r2, false); break;
     case PABSB:
     case PABSW:
     case PABSD:
     case PABSQ: vx(m, 0x66, 2, (u8)(0x1C + (m.op - PABSB)), r0, 0, r1, false); break;
-    case CVTTPS2DQ: vx(m, 0xF3, 1, 0x5B, r0, 0, r1, false); break;
-    case SQRTPS: vx(m, 0, 1, 0x51, r0, 0, r1, false); break;
-    case SQRTPD: vx(m, 0x66, 1, 0x51, r0, 0, r1, false); break;
     case PMINSB:
     case PMINSD:
     case PMINUW:
@@ -3217,18 +3183,6 @@ struct X64Emitter : Emitter {
     case PMAXSD:
     case PMAXUW:
     case PMAXUD: vx(m, 0x66, 2, (u8)(0x38 + (m.op - PMINSB)), r0, r1, r2, m.aux & X_MEM, m.imm); break;
-    case SHUFPS:
-      vx(m, 0, 1, 0xC6, r0, r1, r2, false);
-      b8((u32)m.imm);
-      break;
-    case VSHUFF32X4:
-      vx(m, 0x66, 3, 0x23, r0, r1, r2, false);
-      b8((u32)m.imm);
-      break;
-    case VSHUFI32X4:
-      vx(m, 0x66, 3, 0x43, r0, r1, r2, false);
-      b8((u32)m.imm);
-      break;
     case VPERM2I128:
       vx(m, 0x66, 3, (m.aux & X_FLT) ? 0x06 : 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
@@ -3291,19 +3245,10 @@ struct X64Emitter : Emitter {
       vx(m, 0x66, 1, 0xC4, r0, r1, r2, true, m.imm);
       b8(0);
       break;
-    case PEXTRW:
-      vx(m, 0x66, 1, 0xC5, r0, 0, r1, false);
-      b8((u8)m.imm);
-      break;
     case VPEXTRW:
       tail = 1;
       vx(m, 0x66, 3, 0x15, r1, 0, r0, true, m.imm);
       b8(0);
-      break;
-    case CMPPS:
-    case CMPPD:
-      vx(m, m.op == CMPPS ? 0 : 0x66, 1, 0xC2, r0, r1, r2, false);
-      b8((u8)m.imm);
       break;
     case KCMPF: {
       u32 kr = 2u + ((m.aux >> X_KREG) & 3u);
@@ -3423,11 +3368,6 @@ struct X64Emitter : Emitter {
     case LZCNT: rr(0xF3, !m.aux, 0x0FBD, r0, r1); break;
     case TZCNT: rr(0xF3, !m.aux, 0x0FBC, r0, r1); break;
     case POPCNT: rr(0xF3, !m.aux, 0x0FB8, r0, r1); break;
-    // 66 0F 3A 44 /r ib (or VEX.128.66.0F3A.WIG 44 /r ib under vexAll)
-    case PCLMULQDQ:
-      vx(m, 0x66, 3, 0x44, r0, r1, r2, false);
-      b8((u32)m.imm);
-      break;
     // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
     case CRC32:
       if (m.aux == 1)
@@ -3538,6 +3478,55 @@ struct X64Emitter : Emitter {
     case P_ENTRY: break;
     case PUSH: b8((u32)(0x50 + (r0 & 7))); break;
     case POP: b8((u32)(0x58 + (r0 & 7))); break;
+    default: {
+      // bit 0: unary (r0, 0, r1), bit 1: mayMem, bit 2: imm8
+      static constexpr struct {
+        u16 op;
+        u8 pp, map, opc, fl;
+      } tab[] = {
+          {MOVDQA, 0x66, 1, 0x6F, 1},
+          {PSHUFD, 0x66, 1, 0x70, 5},
+          {MOVQ_XG, 0x66, 1, 0x6E, 1},
+          {PMULLD, 0x66, 2, 0x40, 0},
+          {PCMPEQB, 0x66, 1, 0x74, 0},
+          {PCMPEQW, 0x66, 1, 0x75, 0},
+          {PSHUFB, 0x66, 2, 0x00, 0},
+          {PCMPEQQ, 0x66, 2, 0x29, 0},
+          {PTEST, 0x66, 2, 0x17, 1},
+          {PACKSSDW, 0x66, 1, 0x6B, 0},
+          {PACKSSWB, 0x66, 1, 0x63, 0},
+          {PACKUSWB, 0x66, 1, 0x67, 0},
+          {PCMPGTD, 0x66, 1, 0x66, 0},
+          {PCMPGTB, 0x66, 1, 0x64, 0},
+          {PCMPGTW, 0x66, 1, 0x65, 0},
+          {PACKUSDW, 0x66, 2, 0x2B, 0},
+          {PCMPGTQ, 0x66, 2, 0x37, 0},
+          {PMULUDQ, 0x66, 1, 0xF4, 0},
+          {PMADDWD, 0x66, 1, 0xF5, 2},
+          {PMADDUBSW, 0x66, 2, 0x04, 2},
+          {PHADDW, 0x66, 2, 0x01, 0},
+          {PSADBW, 0x66, 1, 0xF6, 0},
+          {CVTTPS2DQ, 0xF3, 1, 0x5B, 1},
+          {SQRTPS, 0, 1, 0x51, 1},
+          {SQRTPD, 0x66, 1, 0x51, 1},
+          {SHUFPS, 0, 1, 0xC6, 4},
+          {VSHUFF32X4, 0x66, 3, 0x23, 4},
+          {VSHUFI32X4, 0x66, 3, 0x43, 4},
+          {PEXTRW, 0x66, 1, 0xC5, 5},
+          {CMPPS, 0, 1, 0xC2, 4},
+          {CMPPD, 0x66, 1, 0xC2, 4},
+          {PCLMULQDQ, 0x66, 3, 0x44, 4},
+      };
+      for (auto& e : tab)
+        if (e.op == m.op) {
+          bool un = e.fl & 1, mem = (e.fl & 2) && (m.aux & X_MEM);
+          vx(m, e.pp, e.map, e.opc, r0, un ? 0 : r1, un ? r1 : r2, mem, m.imm);
+          if (e.fl & 4)
+            b8((u8)m.imm);
+          break;
+        }
+      break;
+    }
     }
   }
 };

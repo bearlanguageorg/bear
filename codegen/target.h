@@ -56,6 +56,7 @@ struct Target : TargetCost, ObjTarget {
   // the features it brings; false if the target has no such extension
   virtual bool enableExt(std::string_view name) { return false; }
   bool enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll = true);
+  void initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree = 0);
   // a target option -mNAME (as GCC's -m options); false if the target has none such
   virtual bool machineOption(std::string_view name) { return false; }
   // rivr source of the target's own runtime helpers for operations it

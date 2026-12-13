@@ -68,7 +68,7 @@ struct Sel : ISel {
     put(h);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -227,7 +227,7 @@ struct Sel : ISel {
   bool dataNear(i64 d, u32 size) override { return fits16(d) && !(d & (size - 1)); }
   bool intStore = false;
   u32 indexShifts(u32 size) override { return intStore ? 0 : ISel::indexShifts(size); }
-  void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     Addr r = address(a, size);
     if (r.index) {
       m.r[bi] = reg(r.base);

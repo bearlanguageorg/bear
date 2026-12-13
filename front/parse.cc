@@ -188,7 +188,7 @@ struct Parser {
   bool variadic = false;  // an instance of a variadic generic
   Slice<TypeExpr*> packTys;
   Sym symFlags = strtab.intern("flags");
-  Sym packSym(u32 k) { return strtab.intern(std::string(S(pack)) + "." + std::to_string(k)); }
+  Sym packSym(u32 k) { return strtab.internf("%s.%u", S(pack), k); }
   // the pack's elements: in an instance one per element, else (only the
   // syntax is checked) the pack itself
   u32 packCopies() { return instName ? packTys.n : 1; }
@@ -213,7 +213,7 @@ struct Parser {
         return true;
     return false;
   }
-  void err(Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
+  RIVR_NOINLINE void err(Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
     if (!panic && !lexBad()) {
       va_list ap;
       va_start(ap, fmt);
@@ -222,21 +222,20 @@ struct Parser {
     }
     panic = true;
   }
-  const char* desc(Token& tk) {
-    static std::string buf;
+  RIVR_NOINLINE const char* desc(Token& tk) {
+    static char buf[256];
     switch (tk.k) {
-    case T_IDENT: buf = std::string("identifier '") + S(tk.sym) + "'"; break;
-    case T_INT: buf = "integer literal"; break;
-    case T_FLOAT: buf = "floating-point literal"; break;
-    case T_STR: buf = "string literal"; break;
-    case T_EOF: buf = "end of file"; break;
-    default: buf = std::string("'") + tokName(tk.k) + "'";
+    case T_IDENT: snprintf(buf, sizeof(buf), "identifier '%s'", S(tk.sym)); return buf;
+    case T_INT: return "integer literal";
+    case T_FLOAT: return "floating-point literal";
+    case T_STR: return "string literal";
+    case T_EOF: return "end of file";
+    default: snprintf(buf, sizeof(buf), "'%s'", tokName(tk.k)); return buf;
     }
-    return buf.c_str();
   }
   // a missing token is reported but not consumed; closing tokens are
   // expected right after the previous token
-  Token& expect(Tok k) {
+  RIVR_NOINLINE Token& expect(Tok k) {
     if (is(k))
       return t[i++];
     Loc l = cur().loc;
@@ -1547,10 +1546,7 @@ struct Parser {
     }
   }
   Sym memberSym(Sym s, const char* m, u32 n = ~0u) {
-    std::string x = std::string(S(s)) + "." + m;
-    if (n != ~0u)
-      x += "." + std::to_string(n);
-    return strtab.intern(x.c_str());
+    return n != ~0u ? strtab.internf("%s.%s.%u", S(s), m, n) : strtab.internf("%s.%s", S(s), m);
   }
 
   // struct Name { [private] type field; [private] [static] fn ...;
@@ -1633,7 +1629,7 @@ struct Parser {
           f->baseArgs = A.slice(args);
         }
         f->mname = d->name;
-        f->name = dtor ? memberSym(d->name, (std::string("~") + S(d->name)).c_str()) : memberSym(d->name, S(d->name), f->params.n - 1);
+        f->name = dtor ? strtab.internf("%s.~%s", S(d->name), S(d->name)) : memberSym(d->name, S(d->name), f->params.n - 1);
         cur().fmt |= FM_BODY;
         f->body = body();
         member(d, f, dtor ? MK_DTOR : MK_CTOR, pub);

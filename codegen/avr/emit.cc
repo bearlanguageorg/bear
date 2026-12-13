@@ -290,7 +290,7 @@ struct AVREmitter : Emitter {
     ldi(d, 0);
   }
   // Z = p + k (any pair)
-  void zAdd(u32 p, i64 k) {
+  RIVR_NOINLINE void zAdd(u32 p, i64 k) {
     movw(Z, p);
     if (!k)
       return;
@@ -299,7 +299,7 @@ struct AVREmitter : Emitter {
     ri8(0x4000, 31, v >> 8);    // sbci
   }
   // the pair of a constant: ldi where it can, else through Z
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     u32 l = (u32)v & 0xff, h = (u32)v >> 8 & 0xff;
     if (upper(d)) {
       ldi(lo(d), l);
@@ -316,7 +316,7 @@ struct AVREmitter : Emitter {
     movw(d, Z);
   }
   // d op= k on each byte with a register form (and, or, eor), through r30
-  void byteImm(u32 op, u32 riOp, u32 d, i64 k) {
+  RIVR_NOINLINE void byteImm(u32 op, u32 riOp, u32 d, i64 k) {
     for (u32 j = 0; j < 2; j++) {
       u32 r = j ? hi(d) : lo(d), x = (u32)k >> (8 * j) & 0xff;
       if ((op == 0x2000 && x == 0xff) || (op != 0x2000 && x == 0))
@@ -337,7 +337,7 @@ struct AVREmitter : Emitter {
       rr(op, r, 30);
     }
   }
-  void addImm(u32 d, i64 k) {
+  RIVR_NOINLINE void addImm(u32 d, i64 k) {
     u32 v = (u32)k & 0xffff;
     if (!v)
       return;

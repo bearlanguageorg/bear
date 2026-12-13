@@ -50,20 +50,10 @@ struct Sel : ISel {
     MInst m = mI(fp(d) ? P_FMV : P_MV, d, s, 0);
     return m;
   }
-  void li(u32 d, i64 v) {
-    MInst m = mP(MOVI);
-    m.nd = 1;
-    m.r[0] = d;
-    m.imm = v;
-    put(m);
-  }
+  void li(u32 d, i64 v) { putU(MOVI, d, v); }
   static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : PC_D; }
   void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
-    MInst m = mR(op, d, a, b);
-    m.nu = 3;
-    m.r[3] = c;
-    m.imm = p;
-    put(m);
+    putR3(op, d, a, b, c).imm = p;
   }
 
   // +0.0 and 1.0 are f0 and f1, the others through a general register
@@ -105,7 +95,7 @@ struct Sel : ISel {
   }
   void remember(u8 kind, u32 id, i64 disp, u32 r) { cache.push(Cached{kind, id, disp, r}); }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -122,10 +112,7 @@ struct Sel : ISel {
     case ::Op::Slot: {
       u32 t = newV();
       mf.slots[(u32)i->imm].taken = true;
-      MInst m = mI(ADDS, t, SP, 0);
-      m.flags = MF_FRAME;
-      m.sym = (u32)i->imm;
-      put(m);
+      putFrame(ADDS, t, SP, (u32)i->imm);
       return t;
     }
     case ::Op::Global:
@@ -135,14 +122,11 @@ struct Sel : ISel {
       if (!here)
         if (u32 r = cached(kind, (u32)i->imm, 0))
           return r;
-      MInst m = mP(i->op == ::Op::Func ? P_LAF : P_LA);
-      m.nd = 1;
-      m.r[0] = newV();
-      m.sym = (u32)i->imm;
-      put(m);
+      u32 r = newV();
+      putSym(i->op == ::Op::Func ? P_LAF : P_LA, r, (u32)i->imm);
       if (!here)
-        remember(kind, (u32)i->imm, 0, m.r[0]);
-      return m.r[0];
+        remember(kind, (u32)i->imm, 0, r);
+      return r;
     }
     default: return v(i);
     }
@@ -160,7 +144,7 @@ struct Sel : ISel {
   // memory operands are an address register, frame accesses add their
   // offset (the emitter computes the address in r2 or r3)
   bool dispOk(i64 d) override { return fits14(d); }
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     m.imm = 0;
     // alias classes in aux: bit 1 a frame slot sym, bit 2 global sym, bit
@@ -170,10 +154,7 @@ struct Sel : ISel {
       u32 t = cached(3, (u32)r.slot, r.disp);
       if (!t) {
         t = newV();
-        MInst a = mI(ADDS, t, SP, r.disp);
-        a.flags = MF_FRAME;
-        a.sym = (u32)r.slot;
-        put(a);
+        putFrame(ADDS, t, SP, (u32)r.slot, r.disp);
         remember(3, (u32)r.slot, r.disp, t);
       }
       m.r[baseIdx] = t;
@@ -437,15 +418,11 @@ struct Sel : ISel {
   }
   // float compares: unordered leaves eq, lt and le false, ne is not eq
   void fcmp(Inst* c) {
-    MInst m = mP(FCMP);
-    m.nu = 2;
-    m.r[0] = reg(c->args[0]);
-    m.r[1] = reg(c->args[1]);
+    MInst& m = putS(FCMP, reg(c->args[0]), reg(c->args[1]));
     m.aux = c->op == ::Op::FLt ? 1 : c->op == ::Op::FLe ? 2
                                                         : 0;
     if (c->op == ::Op::FNe)
       m.aux |= CMP_NOT;
-    put(m);
   }
   // parallel .or.andcm compare leaf: eq/ne (any operands) or signed compare
   // against 0 (A7 format), excluding tbit-folded masks/sign bits

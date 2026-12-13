@@ -49,12 +49,12 @@ struct Legalizer {
     out.push(i);
     return i;
   }
-  Inst* kw(i64 v) {
+  RIVR_NOINLINE Inst* kw(i64 v) {
     Inst* c = mk(Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
     return c;
   }
-  Inst* kh(i64 v) {
+  RIVR_NOINLINE Inst* kh(i64 v) {
     Inst* c = mk(Op::Const, HT);
     c->imm = canonTy(v, HT, M.wordBits);
     return c;
@@ -70,7 +70,7 @@ struct Legalizer {
     return e;
   }
 
-  void setPair(Inst* old, Inst* lo, Inst* hi) {
+  RIVR_NOINLINE void setPair(Inst* old, Inst* lo, Inst* hi) {
     if (parts.n <= old->id)
       parts.resize(old->id + 1);
     parts[old->id] = Pair{lo, hi};
@@ -125,7 +125,7 @@ struct Legalizer {
     }
     return c;
   }
-  Inst* callHelper(const std::string& name, Inst* old, u8 ty) {
+  RIVR_NOINLINE Inst* callHelper(const std::string& name, Inst* old, u8 ty) {
     return call(helper(name), old->args.p, old->args.n, ty, old, nullptr);
   }
 
@@ -133,7 +133,7 @@ struct Legalizer {
   Inst* highMask(Inst* s) { return toH(w(Op::Neg, w(Op::And, w(Op::ShrL, s, kw(lgH)), kw(1))), true); }
 
   // the count is a word, lowering truncates it
-  void rotate(Inst* i) {
+  RIVR_NOINLINE void rotate(Inst* i) {
     Pair x = P(i->args[0]);
     Inst* amt = i->args[1];
     bool right = i->op == Op::RotR;
@@ -223,7 +223,7 @@ struct Legalizer {
     return true;
   }
 
-  void shift(Inst* i) {
+  RIVR_NOINLINE void shift(Inst* i) {
     Pair a = P(i->args[0]);
     Inst* amt = i->args[1];
     Op op = i->op;

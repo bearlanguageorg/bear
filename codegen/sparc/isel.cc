@@ -235,7 +235,7 @@ struct Sel : ISel {
     poolLoad(d, (u64)c->imm, c->ty == IT_F32);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -473,7 +473,7 @@ struct Sel : ISel {
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return isa9 && (isCmp(c->op) || isFCmp(c->op)); }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;
@@ -730,11 +730,7 @@ struct Sel : ISel {
     }
     case ::Op::FMA: {
       u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
-      MInst m = mR(FMADD, v(i), ra, rb);
-      m.nu = 3;
-      m.r[3] = rc;
-      m.imm = single | neg << 1;
-      put(m);
+      putR3(FMADD, v(i), ra, rb, rc).imm = single | neg << 1;
       break;
     }
     case ::Op::FNeg: putI(FNEG, v(i), reg(a), single); break;
@@ -1081,10 +1077,7 @@ struct Sel : ISel {
     }
     u32 sg = newV();
     putI(SRA, sg, ra, 31);
-    MInst m = mR(SDIV, d, ra, rb);
-    m.nu = 3;
-    m.r[3] = sg;
-    put(m);
+    putR3(SDIV, d, ra, rb, sg);
   }
 
   // --- VIS vectors: lanes in the doubles (big endian, lane 0 the most
@@ -1358,10 +1351,7 @@ struct Sel : ISel {
       put(al);
       bmaskOk = false;
       putR(FALIGNDATA, t, lo, hi);
-      MInst m = mR(FMOVRZ, v(i), t, hi);
-      m.nu = 3;
-      m.r[3] = c;
-      put(m);
+      putR3(FMOVRZ, v(i), t, hi, c);
       break;
     }
     default: fatal("internal: no VIS form of vector '%s'", opName(i->op));
@@ -1620,11 +1610,7 @@ struct Sel : ISel {
           put(m);
         } else {
           u32 rx = reg(x);
-          MInst m = mR(MOVR, v(i), rz, ry);
-          m.nu = 3;
-          m.r[3] = rx;
-          m.imm = rc;
-          put(m);
+          putR3(MOVR, v(i), rz, ry, rx).imm = rc;
         }
         break;
       }

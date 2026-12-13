@@ -471,7 +471,7 @@ struct Sel : ISel {
     }
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -783,7 +783,7 @@ struct Sel : ISel {
   // base + index * 1, 2, 4 or 8 + disp32, stack slots as rsp-relative bases
   bool dispOk(i64 d) override { return fits32(d); }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) { setAddr(address(a, size), m, baseIdx); }
   // a scalar access: a global plus a displacement is RIP relative, without
   // a base register (MF_DATA); i386 absolute, with idx also indexed: the
   // index follows m's operands, of which one must stay (index 0 is none)
@@ -1905,25 +1905,21 @@ struct Sel : ISel {
       return nx ? CE : CB;
     }
     if (!mmx() && isSignZero(x)) {
-      put(vm(mRR(PMOVMSKB, g, reg(x->args[1]))));
-      MInst m = mP(TEST);
+      putVmRR(PMOVMSKB, g, reg(x->args[1]));
+      MInst& m = putP(TEST);
       m.nu = 1;
       m.r[0] = g;
       m.aux = 1;
-      put(m);
       return CE;
     }
     // SSE4.1: every lane of ~x set is x zero, ZF of ptest x, x
     if (sse41() && x->op == ::Op::Not) {
       u32 r = reg(x->args[0]);
-      MInst t = vm(mP(PTEST));
-      t.nu = 2;
-      t.r[0] = t.r[1] = r;
-      put(t);
+      vm(putS(PTEST, r, r));
       return CE;
     }
     if (x->op == ::Op::Not) {
-      put(vm(mRR(PMOVMSKB, g, reg(x->args[0]))));
+      putVmRR(PMOVMSKB, g, reg(x->args[0]));
       MInst& m = putP(TEST);
       m.nu = 1;
       m.r[0] = g;
@@ -1939,7 +1935,7 @@ struct Sel : ISel {
       m.imm = lane == 3 ? 0x0F : 0xFF;
       return CE;
     }
-    put(vm(mRR(PMOVMSKB, g, reg(c->args[0]))));
+    putVmRR(PMOVMSKB, g, reg(c->args[0]));
     MInst m = mP(CMPI);
     m.nu = 1;
     m.r[0] = g;
@@ -2072,10 +2068,14 @@ struct Sel : ISel {
                             : mmx()           ? (u32)X_MMX
                                               : 0u;
   }
-  MInst vm(MInst m) {
+  MInst& vm(MInst& m) {
     m.aux |= vaux();
     return m;
   }
+  RIVR_NOINLINE MInst& putVmRR(u16 op, u32 d, u32 s) { return vm(putRR(op, d, s)); }
+  RIVR_NOINLINE MInst& putVmRRi(u16 op, u32 d, u32 s, i64 imm) { return vm(putI(op, d, s, imm)); }
+  RIVR_NOINLINE MInst& putVm2(u16 op, u32 d, u32 b) { return vm(put2(op, d, b)); }
+  RIVR_NOINLINE MInst& putVm2i(u16 op, u32 d, i64 imm) { return vm(put2i(op, d, imm)); }
   // vector code ends before calls and returns of functions with vectors:
   // vzeroupper after ymm/zmm (no transition penalty for SSE code); vector
   // values are never live across a call, so none is lost. MMX code ends
@@ -2085,8 +2085,8 @@ struct Sel : ISel {
     if (vecUsed && (avx() || evex() || avx1()))
       putP(VZEROUPPER);
   }
-  void vcopy(u32 d, u32 s) { put(vm(mRR(MOVDQA, d, s))); }
-  u32 vshuf2(u16 op, u32 d, u32 a, u32 b, i64 imm, u32 aux) {
+  void vcopy(u32 d, u32 s) { putVmRR(MOVDQA, d, s); }
+  RIVR_NOINLINE u32 vshuf2(u16 op, u32 d, u32 a, u32 b, i64 imm, u32 aux) {
     if (evex() || vex()) {
       MInst& m = putRR(op, d, a);
       m.nu = 2;
@@ -2101,7 +2101,7 @@ struct Sel : ISel {
     }
     return d;
   }
-  u32 vextract(u16 op, u32 src, i64 imm, u32 aux) {
+  RIVR_NOINLINE u32 vextract(u16 op, u32 src, i64 imm, u32 aux) {
     u32 hi = newV(RC_VEC);
     MInst& e = putRR(op, hi, src);
     e.imm = imm;
@@ -2109,24 +2109,21 @@ struct Sel : ISel {
     return hi;
   }
   // d = a op b
-  void vbin(u16 op, u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void vbin(u16 op, u32 d, u32 a, u32 b) {
     if (vex() || evex()) {
-      MInst m = mRR(op, d, a);
-      m.nu = 2;
-      m.r[2] = b;
-      put(vm(m));
+      vm(putR(op, d, a, b));
       return;
     }
     vcopy(d, a);
-    put(vm(m2(op, d, b)));
+    putVm2(op, d, b);
   }
-  void vshift(u16 op, u32 d, u32 a, i64 n) {
+  RIVR_NOINLINE void vshift(u16 op, u32 d, u32 a, i64 n) {
     if (vex() || evex()) {
-      put(vm(mRRi(op, d, a, n)));
+      putVmRRi(op, d, a, n);
       return;
     }
     vcopy(d, a);
-    put(vm(m2i(op, d, n)));
+    putVm2i(op, d, n);
   }
   // a v32 value whose lanes lie in [0, 32767] (top 17 bits zero)
   bool isU15(Inst* x, u32 depth = 0) const {
@@ -2194,8 +2191,8 @@ struct Sel : ISel {
     u32 oa = odd(a, ra), ob = b == a ? oa : odd(b, rb);
     vbin(PMULUDQ, e, ra, rb);
     vbin(PMULUDQ, o, oa, ob);
-    put(vm(mRRi(PSHUFD, el, e, 0xe8)));
-    put(vm(mRRi(PSHUFD, ol, o, 0xe8)));
+    putVmRRi(PSHUFD, el, e, 0xe8);
+    putVmRRi(PSHUFD, ol, o, 0xe8);
     vbin(PUNPCKLDQ, d, el, ol);
   }
   // a splat's odd lanes are its even ones
@@ -2203,7 +2200,7 @@ struct Sel : ISel {
     if (x->op == ::Op::VSplat)
       return r;
     u32 t = newV(RC_VEC);
-    put(vm(mRRi(PSHUFD, t, r, 0xf5)));
+    putVmRRi(PSHUFD, t, r, 0xf5);
     return t;
   }
   // d = c; vfmadd231 d, a, b/[b], or d = b; vfmadd213 d, a, [c]
@@ -2369,13 +2366,13 @@ struct Sel : ISel {
   // shift, punpckldq joins them
   u32 estimate(u16 op, u32 b) {
     u32 e = newV(RC_VEC), h = newV(RC_VEC);
-    put(vm(mRR(op, e, b)));
+    putVmRR(op, e, b);
     if (unit & EXT_3DNOWEXT)
-      put(vm(mRR(PSWAPD, h, b)));
+      putVmRR(PSWAPD, h, b);
     else
       vshift(PSRLQ, h, b, 32);
-    put(vm(mRR(op, h, h)));
-    put(vm(m2(PUNPCKLDQ, e, h)));
+    putVmRR(op, h, h);
+    putVm2(PUNPCKLDQ, e, h);
     return e;
   }
   // 1/b and 1/sqrt(b) to 24 bits by one Newton-Raphson step (AMD 21928,
@@ -2384,15 +2381,15 @@ struct Sel : ISel {
   u32 recip(u32 b) {
     u32 x0 = estimate(PFRCP, b), x1 = newV(RC_VEC);
     vcopy(x1, b);
-    put(vm(m2(PFRCPIT1, x1, x0)));
-    put(vm(m2(PFRCPIT2, x1, x0)));
+    putVm2(PFRCPIT1, x1, x0);
+    putVm2(PFRCPIT2, x1, x0);
     return x1;
   }
   u32 rsqrt(u32 b) {
     u32 x0 = estimate(PFRSQRT, b), x1 = newV(RC_VEC);
     vbin(PFMUL, x1, x0, x0);
-    put(vm(m2(PFRSQIT1, x1, b)));
-    put(vm(m2(PFRCPIT2, x1, x0)));
+    putVm2(PFRSQIT1, x1, b);
+    putVm2(PFRCPIT2, x1, x0);
     return x1;
   }
   // a vector square root whose only user divides by it: a reciprocal square root
@@ -2646,7 +2643,8 @@ struct Sel : ISel {
       }
     }
     if (sse41() || evex()) {
-      MInst m = vm(mLd(PMOVX, d, 0, 0));
+      MInst m = mLd(PMOVX, d, 0, 0);
+      vm(m);
       m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                                         : 5));
       if (part)
@@ -2689,7 +2687,7 @@ struct Sel : ISel {
   // AVX-512 vpmov; else quads to their low dwords, lanes sign-extended
   // from their low bits and packed with signed saturation (exact then),
   // both halves of AVX2's 256 bits, stored as 2 to 16 bytes
-  void truncStore(Inst* i, Inst* a, Inst* b, bool part) {
+  RIVR_NOINLINE void truncStore(Inst* i, Inst* a, Inst* b, bool part) {
     if (blkDone[i->id])
       return;
     u32 L0 = lane, L = lane, s = lgBytes(i->size);
@@ -2891,7 +2889,7 @@ struct Sel : ISel {
   // loads (at base and base + 16) becomes two full-width loads and shuffles
   u32 blocks() const { return evex() ? 4 : avx() ? 2
                                                  : 1; }
-  void blockLoad(Inst* i, Inst* a) {
+  RIVR_NOINLINE void blockLoad(Inst* i, Inst* a) {
     if (blkDone[i->id])
       return;
     if ((evex() || avx()) && i->imm == 32 && !i->vol) {
@@ -2923,7 +2921,9 @@ struct Sel : ISel {
         if (dispOk(base.disp) && dispOk(base.disp + step)) {
           blkDone[pair->id] = 1;
           u32 v0 = newV(RC_VEC), v1 = newV(RC_VEC);
-          MInst l0 = vm(mLd(MOVDQU_LD, v0, 0, 0)), l1 = vm(mLd(MOVDQU_LD, v1, 0, 0));
+          MInst l0 = mLd(MOVDQU_LD, v0, 0, 0), l1 = mLd(MOVDQU_LD, v1, 0, 0);
+          vm(l0);
+          vm(l1);
           setAddr(base, l0, 1);
           setAddr(base, l1, 1);
           l1.imm += step;
@@ -2944,11 +2944,13 @@ struct Sel : ISel {
         }
       }
     }
-    MInst m = vm(mLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), 0, 0));
+    MInst m = mLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), 0, 0);
+    vm(m);
     addrMode(a, m, 1, 16);
     put(m);
     for (u32 j = 1; j < blocks(); j++) {
-      MInst n = vm(mP(VINSERTI128));
+      MInst n = mP(VINSERTI128);
+      vm(n);
       n.nd = 1;
       n.nu = 2;
       n.r[0] = n.r[1] = v(i);
@@ -2960,11 +2962,12 @@ struct Sel : ISel {
   }
   // VStore aux 4: whole blocks stored or extracted to memory; the first
   // size bytes of each block (SSE, AVX2) by pieces of 8, 4, 2 and 1 bytes
-  void blockStore(Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void blockStore(Inst* i, Inst* a, Inst* b) {
     u32 x = reg(b), s = i->size;
     for (u32 j = 0; j < blocks(); j++) {
       if (s == 16) {
-        MInst m = vm(mSt(blocks() > 1 ? VEXTRACTM : MOVDQU_ST, 0, x, 0));
+        MInst m = mSt(blocks() > 1 ? VEXTRACTM : MOVDQU_ST, 0, x, 0);
+        vm(m);
         addrMode(a, m, 0, 16);
         m.imm += (i64)j * i->imm;
         m.aux |= j << X_BLK;
@@ -3063,7 +3066,8 @@ struct Sel : ISel {
     bool sub256 = subBytes == 32 && evex();
     u32 al = (i->aux & 2 && !part && !evex() && !v256() && !mmx() ? (u32)X_ALIGN : 0u) |
              (fl && !mmx() ? (u32)X_FLT : 0u);
-    MInst m = vm(st ? mSt(MOVDQU_ST, 0, reg(b), 0) : mLd(MOVDQU_LD, v(i), 0, 0));
+    MInst m = st ? mSt(MOVDQU_ST, 0, reg(b), 0) : mLd(MOVDQU_LD, v(i), 0, 0);
+    vm(m);
     m.aux |= al;
     if (sub128)
       m.aux = x128() | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
@@ -3076,16 +3080,14 @@ struct Sel : ISel {
   }
   void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
     if (a->op == ::Op::Const && splatZero(i)) {
-      MInst z = mP(VZERO);
-      z.nd = 1;
-      z.r[0] = v(i);
-      put(vm(z));
+      vm(putU(VZERO, v(i), 0));
       return;
     }
     if (sse2Legacy() && a->op == ::Op::Const) {
       if (onlySplatFold(i))
         return;
-      MInst m = vm(mLd(MOVDQU_LD, v(i), 0, 0));
+      MInst m = mLd(MOVDQU_LD, v(i), 0, 0);
+      vm(m);
       m.aux |= X_ALIGN;
       m.sym = splatPool(i);
       if (pcb) {
@@ -3102,21 +3104,18 @@ struct Sel : ISel {
       if (unusedOne(i))
         return;
       if (!(u32)a->imm) {
-        MInst z = mP(VZERO);
-        z.nd = 1;
-        z.r[0] = v(i);
-        put(vm(z));
+        vm(putU(VZERO, v(i), 0));
         return;
       }
       u32 g = newV();
       putU(MOVRI, g, (i64)(u32)a->imm);
-      put(vm(mRR(MOVQ_XG, v(i), g)));
-      put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+      putVmRR(MOVQ_XG, v(i), g);
+      putVm2(PUNPCKLDQ, v(i), v(i));
       return;
     }
     u32 x = reg(a);
     if (evex() && !fl) {
-      put(vm(mRR(VPBROADCASTG, v(i), x)));
+      putVmRR(VPBROADCASTG, v(i), x);
       return;
     }
     if (avx() || evex()) {
@@ -3126,9 +3125,7 @@ struct Sel : ISel {
         MInst& m = putRR(MOVQ_XG, s, x);
         m.aux = k == 3 ? (u32)X_W : 0u;
       }
-      MInst m = vm(mRR(VPBROADCAST, v(i), s));
-      m.imm = fl ? (f64 ? 17 : 16) : 1 << k;
-      put(m);
+      putVmRRi(VPBROADCAST, v(i), s, fl ? (f64 ? 17 : 16) : 1 << k);
       return;
     }
     if (fl && !mmx() && m32 && x87(x)) {
@@ -3162,24 +3159,20 @@ struct Sel : ISel {
       putRR(MOVQ_XF, g, x);
       x = g;
     }
-    {
-      MInst m = vm(mRR(MOVQ_XG, v(i), x));
-      m.aux |= k == 3 ? (u32)X_W : 0u;
-      put(m);
-    }
+    putVmRR(MOVQ_XG, v(i), x).aux |= k == 3 ? (u32)X_W : 0u;
     if (mmx()) {
       if (k == 0)
-        put(vm(m2(PUNPCKLBW, v(i), v(i))));
+        putVm2(PUNPCKLBW, v(i), v(i));
       if (k <= 1 && m32)
-        put(vm(m2(PUNPCKLWD, v(i), v(i))));
+        putVm2(PUNPCKLWD, v(i), v(i));
       if (k <= 1 && !m32)
-        put(vm(mRRi(PSHUFD, v(i), v(i), 0)));
+        putVmRRi(PSHUFD, v(i), v(i), 0);
       else if (k <= 2 || fl)
-        put(vm(m2(PUNPCKLDQ, v(i), v(i))));
+        putVm2(PUNPCKLDQ, v(i), v(i));
       return;
     }
     if (k == 0 && ssse3()) {
-      put(vm(m2(PSHUFB, v(i), vconst(VZERO))));
+      putVm2(PSHUFB, v(i), vconst(VZERO));
       return;
     }
     if (k == 0)
@@ -3236,7 +3229,7 @@ struct Sel : ISel {
     }
     u32 e = newV(RC_VEC), s = newV(RC_VEC);
     vbin(PCMPEQD, e, ra, rb);
-    put(vm(mRRi(PSHUFD, s, e, 0xb1)));
+    putVmRRi(PSHUFD, s, e, 0xb1);
     vbin(PAND, v(i), e, s);
   }
   void vfirst(Inst* i, Inst* a) {
@@ -3272,7 +3265,7 @@ struct Sel : ISel {
       m.nd = 1;
       m.r[0] = g;
     } else {
-      put(vm(mRR(PMOVMSKB, g, reg(y))));
+      putVmRR(PMOVMSKB, g, reg(y));
     }
     if (!nx) {
       MInst& n = putRR(NOT, g, g);
@@ -3345,8 +3338,9 @@ struct Sel : ISel {
         fatal("internal: x86 vector reduction of this lane type");
       u32 s = newV(RC_VEC), ts = tmpSlot();
       vcopy(s, reg(a));
-      put(vm(m2(PFACC, s, s)));
-      put(slotted(vm(mSt(MOVDQU_ST, RSP, s, 0)), ts));
+      putVm2(PFACC, s, s);
+      MInst st = mSt(MOVDQU_ST, RSP, s, 0);
+      put(slotted(vm(st), ts));
       MInst ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), RSP, 0), ts);
       ld.aux = x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32);
       put(ld);
@@ -3462,8 +3456,8 @@ struct Sel : ISel {
         vshift(PSRLW, ones, vconst(VONES), 15);
         vbin(PMADDWD, s0, p0, ones);
         vbin(PMADDWD, s1, p1, ones);
-        put(vm(mRR(VPMOVDW, n0, s0)));
-        put(vm(mRR(VPMOVDW, n1, s1)));
+        putVmRR(VPMOVDW, n0, s0);
+        putVmRR(VPMOVDW, n1, s1);
         vshuf2(VSHUFI32X4, v(i), n0, n1, 0x44, X_EVEX);
       } else if (avx()) {
         u32 h = newV(RC_VEC);
@@ -3487,10 +3481,8 @@ struct Sel : ISel {
         if (part & 1)
           src = vextract(PSHUFD, src, 0xEE, X_EVEX | X_V128);
       }
-      MInst m = vm(mRR(PMOVXR, v(i), src));
-      m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? lane - 1 : s == 1 ? lane + 1
-                                                                           : 5));
-      put(m);
+      putVmRR(PMOVXR, v(i), src).msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? lane - 1 : s == 1 ? lane + 1
+                                                                                                    : 5));
       break;
     }
     case ::Op::VNarrow: {
@@ -3499,8 +3491,8 @@ struct Sel : ISel {
         u16 op = lane == 0 ? VPMOVWB : lane == 1 ? VPMOVDW
                                                  : VPMOVQD;
         u32 n0 = newV(RC_VEC), n1 = newV(RC_VEC);
-        put(vm(mRR(op, n0, ra)));
-        put(vm(mRR(op, n1, rb)));
+        putVmRR(op, n0, ra);
+        putVmRR(op, n1, rb);
         vshuf2(VSHUFI32X4, v(i), n0, n1, 0x44, X_EVEX);
         break;
       }
@@ -3658,7 +3650,7 @@ struct Sel : ISel {
       if (i->op == ::Op::FSqrt) {
         u32 rx = reg(a), p = newV(RC_VEC), z = vconst(VZERO);
         vbin(PFMUL, p, rsqrt(rx), rx);
-        put(vm(m2(PFCMPGE, z, rx)));
+        putVm2(PFCMPGE, z, rx);
         vbin(PANDN, v(i), z, p);
         break;
       }

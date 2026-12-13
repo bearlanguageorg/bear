@@ -2303,7 +2303,7 @@ struct Vectorizer : VecBase {
 
   // --- transformation ---
 
-  Block* block() {
+  RIVR_NOINLINE Block* block() {
     Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
     b->sealed = b->reachable = true;
@@ -2312,7 +2312,7 @@ struct Vectorizer : VecBase {
     return b;
   }
   // an invariant value in block b: constants, slots and globals of the loop are copied
-  Inst* use(Inst* x, Block* b) {
+  RIVR_NOINLINE Inst* use(Inst* x, Block* b) {
     if (!inLoop(x))
       return x;
     if (b == G && inG[x->id])
@@ -2323,7 +2323,7 @@ struct Vectorizer : VecBase {
       inG[x->id] = y;
     return y;
   }
-  Inst* splat(Inst* x) {
+  RIVR_NOINLINE Inst* splat(Inst* x) {
     u8 vt = vty(x);
     auto widen = [&](Block* b) {
       if (f16Max && x->ty == IT_F16 && x->op == Op::Const)
@@ -2358,7 +2358,7 @@ struct Vectorizer : VecBase {
   Inst* splatK(Inst*& s, i64 v) { return splatKAt(G, s, v); }
   // m's array in block b: its base, with an index term base + (ix << log2
   // sz) computed once in G
-  Inst* arr(Block* b, const Mem& m) {
+  RIVR_NOINLINE Inst* arr(Block* b, const Mem& m) {
     if (!m.ix)
       return use(m.base, b);
     for (const Mem& d : derived)
@@ -2369,7 +2369,7 @@ struct Vectorizer : VecBase {
     return a;
   }
   // the address of m's element idx + off; in a body once per array
-  Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
+  RIVR_NOINLINE Inst* addr(Block* b, const Mem& m, Inst* idx, i64 off = 0) {
     if (m.st > 1 && idx)
       return saddr(b, m.base, m.st * m.sz, m.disp, idx, off);
     i64 disp = (i64)((u64)m.disp + (u64)(m.rev ? -off : off) * m.sz);
@@ -2397,7 +2397,7 @@ struct Vectorizer : VecBase {
     return a;
   }
   // The last iteration of a descending vector touches its lowest address.
-  Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off) {
+  RIVR_NOINLINE Inst* vectorAddr(Block* b, const Mem& m, Inst* idx, i64 off) {
     return addr(b, m, idx, m.rev ? off + vbytes() / S - 1 : off);
   }
   const Mem* find(Inst* x) {
@@ -2913,7 +2913,7 @@ struct Vectorizer : VecBase {
   }
 
   // the vector form of lane operation x in block b
-  Inst* laneInst(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* laneInst(Block* b, Inst* x) {
     if (x->op == Op::FConv)
       return vec(x->args[0]);
     bool count = x->op == Op::Shl || x->op == Op::ShrL || x->op == Op::ShrA || x->op == Op::RotL || x->op == Op::RotR;
@@ -3003,7 +3003,7 @@ struct Vectorizer : VecBase {
 
   // an extension narrower than the lanes: the low imm bits masked, or
   // shifted up and arithmetically back
-  Inst* ext(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* ext(Block* b, Inst* x) {
     Inst* a = vec(x->args[0]);
     if (extIsLane(x))
       return a;
@@ -3021,7 +3021,7 @@ struct Vectorizer : VecBase {
   // the lane mask of compare x: a < b signed; constant bounds of <= folded to
   // <; unsigned against the sign bit as signed against 0/-1; other unsigned
   // with the sign bits flipped unless both fit below them
-  Inst* cmpMask(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* cmpMask(Block* b, Inst* x) {
     Inst *a = x->args[0], *c = x->args[1];
     if (mixed)
       return make(b, Op::ShrA, vty(x), vec(a), k(b, 8 * S - 1));
@@ -3043,7 +3043,7 @@ struct Vectorizer : VecBase {
   }
   // t where mask m is set, else e (or the vector ev): e ^ ((t ^ e) & m), an
   // and when one side is 0, the mask itself for all ones and 0
-  Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
+  RIVR_NOINLINE Inst* blend(Block* b, Inst* m, Inst* t, Inst* e, Inst* ev = nullptr) {
     u64 ones = S >= 8 ? ~0ull : (1ull << (8 * S)) - 1;
     // p < q ? p : q is FMin(p, q), p < q ? q : p FMax(q, p) (their definitions)
     bool neg = m->op == Op::Not && m->bb == b;
@@ -4341,7 +4341,7 @@ struct Vectorizer : VecBase {
     return i;
   }
 
-  void transform() {
+  RIVR_NOINLINE void transform() {
     loc = H->term()->loc;
     preheader();
     pb = H->preds[0] == L ? 0 : 1;
@@ -4667,7 +4667,7 @@ struct EarlyExit : VecBase {
   bool laneValue(Inst* x) { return inLoop(x) && (role[x->id] == 1 || x->op == Op::Load); }
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
 
-  bool analyze(Block* h, const Vec<i32>& domOrder, const Vec<i32>& domIdom) {
+  RIVR_NOINLINE bool analyze(Block* h, const Vec<i32>& domOrder, const Vec<i32>& domIdom) {
     if ((U.align && !U.alignOpt) || (!ff && !U.bytes))
       return false;
     CountedLoop cl;
@@ -4956,7 +4956,7 @@ struct EarlyExit : VecBase {
     return m.disp ? make(b, Op::Add, IT_W, a, k(b, m.disp)) : a;
   }
 
-  void transform() {
+  RIVR_NOINLINE void transform() {
     loc = H->term()->loc;
     // first-faulting units check one lane, the vector holds the lanes all loads read
     u32 lanes = ff ? 1 : U.bytes / S;
@@ -5519,7 +5519,7 @@ struct SLP {
   }
 
   // whether any instruction strictly between lo and hi blocks moving acc across it
-  bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore, Inst* const* skip = nullptr, u32 nskip = 0) const {
+  RIVR_NOINLINE bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore, Inst* const* skip = nullptr, u32 nskip = 0) const {
     for (u32 k = lo + 1; k < hi; k++) {
       Inst* m = B->insts[k];
       if (m->dead)
@@ -5545,7 +5545,7 @@ struct SLP {
     return false;
   }
 
-  bool canGroupLoads(Inst* const* ls, u32 w) const {
+  RIVR_NOINLINE bool canGroupLoads(Inst* const* ls, u32 w) const {
     for (u32 k = 0; k < w; k++) {
       Inst* l = ls[k];
       if (l->op != Op::Load || l->dead || l->vol || l->ty != curScalarTy || l->size != curElemBytes || l->bb != B ||
@@ -5571,7 +5571,7 @@ struct SLP {
     return true;
   }
 
-  bool canGroupStores(Inst* const* ss, u32 w) const {
+  RIVR_NOINLINE bool canGroupStores(Inst* const* ss, u32 w) const {
     Addr a0 = decomposeScaledAddr(ss[0]->args[0]);
     for (u32 k = 1; k < w; k++)
       if (!adjacentAt(a0, decomposeScaledAddr(ss[k]->args[0]), (i64)(k * curElemBytes)))

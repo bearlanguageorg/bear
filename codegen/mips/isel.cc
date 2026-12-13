@@ -154,7 +154,7 @@ struct Sel : ISel {
     putI(single ? MTC1 : DMTC1, d, t, 0);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -519,7 +519,7 @@ struct Sel : ISel {
   bool dispOk(i64 d) override { return fits16(d); }
   bool fpMem = false;
   u32 indexShifts(u32 size) override { return fpMem && (M.features & FT_INDEXED) ? ISel::indexShifts(size) : 0; }
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size, bool fl) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size, bool fl) {
     fpMem = fl;
     Addr r = address(a, size);
     fpMem = false;

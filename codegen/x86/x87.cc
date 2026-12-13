@@ -126,7 +126,7 @@ struct Stackifier {
         return (i32)(stk.n - 1 - k);
     return -1;
   }
-  void op(u16 o, u32 aux = 0, i64 imm = 0) {
+  RIVR_NOINLINE void op(u16 o, u32 aux = 0, i64 imm = 0) {
     MInst m;
     m.op = o;
     m.aux = aux;
@@ -142,7 +142,7 @@ struct Stackifier {
       fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
     stk.push(r);
   }
-  void toTop(u32 r) {
+  RIVR_NOINLINE void toTop(u32 r) {
     i32 i = pos(r);
     if (i < 0)
       fatal("internal: x87 register fp%u not on the stack in '%s'", r - FP0, S(f.name));
@@ -152,13 +152,13 @@ struct Stackifier {
     std::swap(stk[stk.n - 1], stk[stk.n - 1 - (u32)i]);
   }
   // fstp st(i): st(i) = st(0), pop
-  void drop(u32 r) {
+  RIVR_NOINLINE void drop(u32 r) {
     i32 i = pos(r);
     raw(0xDDD8, (u32)i);
     stk[stk.n - 1 - (u32)i] = stk.back();
     stk.pop();
   }
-  void dup(u32 r, u32 d) {
+  RIVR_NOINLINE void dup(u32 r, u32 d) {
     raw(0xD9C0, (u32)pos(r));  // fld st(i)
     push(d);
   }
@@ -242,7 +242,7 @@ struct Stackifier {
     }
     return x;
   }
-  void emitMem(const MInst& m, u32 opc, u32 digit) { out->push(memOp(m, opc, digit)); }
+  RIVR_NOINLINE void emitMem(const MInst& m, u32 opc, u32 digit) { out->push(memOp(m, opc, digit)); }
 
   // the x87 forms: load and store opcode, digit by XKind; arithmetic
   // st(0) = st(0) op st(i), st(i) = st(i) op st(0) with pop, and their
@@ -268,7 +268,7 @@ struct Stackifier {
     return rev ? r[a] : f[a];
   }
 
-  void inst(MInst& m, u8 after) {
+  RIVR_NOINLINE void inst(MInst& m, u8 after) {
     // placeEmms put emms between MMX code and the x87 code after it
     if (mmxInst(m) || emms(m)) {
       if (stk.n)

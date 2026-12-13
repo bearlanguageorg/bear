@@ -111,6 +111,35 @@ void vecResetRaw(VecRaw* v) {
   v->n = v->cap = 0;
 }
 
+void vecClearVecRaw(VecRaw* v) {
+  VecRaw* a = (VecRaw*)v->p;
+  for (u32 i = 0; i < v->n; i++)
+    free(a[i].p);
+  v->n = 0;
+}
+
+void vecResetVecRaw(VecRaw* v) {
+  vecClearVecRaw(v);
+  vecResetRaw(v);
+}
+
+void vecResizeVecRaw(VecRaw* v, u32 m) {
+  VecRaw* a = (VecRaw*)v->p;
+  if (m < v->n) {
+    for (u32 i = m; i < v->n; i++)
+      free(a[i].p);
+    v->n = m;
+    return;
+  }
+  if (m > v->cap) {
+    vecGrowRaw(v, m, sizeof(VecRaw));
+    a = (VecRaw*)v->p;
+  }
+  if (m > v->n)
+    memset(a + v->n, 0, (size_t)(m - v->n) * sizeof(VecRaw));
+  v->n = m;
+}
+
 void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
   if (m < v->n) {
     v->n = m;
@@ -302,4 +331,26 @@ Sym StrTab::intern(const char* s, u32 len) {
     place(id);
   }
   return id;
+}
+
+Sym StrTab::internf(const char* fmt, ...) {
+  char buf[256];
+  va_list ap, ap2;
+  va_start(ap, fmt);
+  va_copy(ap2, ap);
+  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n < 0) {
+    va_end(ap2);
+    return intern("", 0);
+  }
+  if ((size_t)n < sizeof(buf)) {
+    va_end(ap2);
+    return intern(buf, (u32)n);
+  }
+  Vec<char> big;
+  big.resize((u32)n + 1);
+  vsnprintf(big.p, big.n, fmt, ap2);
+  va_end(ap2);
+  return intern(big.p, (u32)n);
 }

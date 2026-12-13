@@ -549,7 +549,7 @@ struct I860Emitter : Emitter {
   u32 funcAlign() override { return 8; }
 
   // a constant into d
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     u32 u = (u32)v;
     if (fits16((i32)u))
       b32(rri(O_ADDS, u, R0, d));
@@ -561,7 +561,7 @@ struct I860Emitter : Emitter {
         b32(rri(O_OR, u, d, d));
     }
   }
-  void addi(u32 d, u32 a, i64 v) {
+  RIVR_NOINLINE void addi(u32 d, u32 a, i64 v) {
     if (fits16((i32)(u32)v)) {
       b32(rri(O_ADDU, v, a, d));
       return;
@@ -571,7 +571,7 @@ struct I860Emitter : Emitter {
   }
   // and, or, xor of any constant: the halves with the low and high forms
   // (and through andnot of the inverse where that is shorter)
-  void logic(u16 op, u32 d, u32 a, i64 v) {
+  RIVR_NOINLINE void logic(u16 op, u32 d, u32 a, i64 v) {
     u32 u = (u32)v, lo = op == ANDI ? O_AND : op == ORI ? O_OR
                                                         : O_XOR,
         hi = lo + 0x08000000;
@@ -611,7 +611,7 @@ struct I860Emitter : Emitter {
   // r31 (orh of its adjusted high half, the low half in the field) or base
   // + displacement: the 16-bit field holds it with the size bits (al - 1
   // low bits); st.x splits it around src1
-  void mem(const MInst& m, u32 op, u32 r, u32 base, u32 al, u32 bits, bool split) {
+  RIVR_NOINLINE void mem(const MInst& m, u32 op, u32 r, u32 base, u32 al, u32 bits, bool split) {
     if (m.aux & AUX_UREG) {
       b32(op | gr(base) << 21 | r << 16 | gr(m.r[m.nd + m.nu - 1]) << 11 | bits | 1);
       return;
@@ -660,7 +660,7 @@ struct I860Emitter : Emitter {
 
   // the compare of m into CC: a in r[ai], b in r[ai + 1] or the immediate
   // (CK_PFLE: its pfgt b, a; pfle() the pfeq after it)
-  void compare(const MInst& m, u32 ai) {
+  RIVR_NOINLINE void compare(const MInst& m, u32 ai) {
     u32 k = m.aux & 15, a = gr(m.r[ai]), b = 0;
     bool reg = m.nu == 2;
     if (k >= CK_PFEQ) {
@@ -743,7 +743,7 @@ struct I860Emitter : Emitter {
   void pfeq(const MInst& m, u32 ai) { fcmp(m, F_PFEQ, m.r[ai], m.r[ai + 1]); }
 
   // the sign bit of a single or of a pair's high word through r31
-  void sign(const MInst& m, bool neg) {
+  RIVR_NOINLINE void sign(const MInst& m, bool neg) {
     u32 d = m.r[0], a = m.r[1], dh = m.imm ? d : d + 1, ah = m.imm ? a : a + 1;
     b32(0x48000000 | R31 << 16 | fr(ah) << 11 | F_XFR);
     b32(rri(neg ? O_XORH : O_ANDNOTH, 0x8000, R31, R31));

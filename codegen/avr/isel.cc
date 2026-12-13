@@ -17,7 +17,7 @@ struct Sel : ISel {
     return RC_INT;
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       u32 t = newV();

@@ -180,9 +180,8 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 namespace {
-template <class Arg>
-Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Arg argFn) {
-  auto arg = [&](u32 k) { return argFn(x->args[k]); };
+RIVR_NOINLINE Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  auto arg = [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : Opt::ValBounds{(u8)W, (u8)W}; };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
@@ -385,8 +384,7 @@ Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Arg argFn) {
 }  // namespace
 
 Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  u32 W = M.wordBits;
-  return boundsOfImpl(W, x, [&](Inst* a) { return argFn ? argFn(a, ctx) : ValBounds{(u8)W, (u8)W}; });
+  return boundsOfImpl(M.wordBits, x, argFn, ctx);
 }
 
 void Opt::computeBounds() {
@@ -404,10 +402,13 @@ void Opt::computeBounds() {
   wl.clear();
   u32 W = M.wordBits;
   ValBounds full{(u8)W, (u8)W};
-  auto tabArg = [btabP, n, W](Inst* a) -> ValBounds {
-    if (a->ty == IT_W && a->id < n)
-      return btabP[a->id];
-    return ValBounds{(u8)W, (u8)W};
+  struct TabCtx {
+    ValBounds* p;
+    u32 n, W;
+  } tctx{btabP, n, W};
+  auto tabArg = [](Inst* a, void* c) -> ValBounds {
+    auto* t = (TabCtx*)c;
+    return a->ty == IT_W && a->id < t->n ? t->p[a->id] : ValBounds{(u8)t->W, (u8)t->W};
   };
   static Vec<u8> indW;
   bool hasInd = false;
@@ -423,7 +424,7 @@ void Opt::computeBounds() {
         btabP[x->id] = full;
         continue;
       }
-      ValBounds v = boundsOfImpl(W, x, tabArg);
+      ValBounds v = boundsOfImpl(W, x, tabArg, &tctx);
       if (op == Op::Phi) {
         u32 iw = inductionWidth(x);
         if (iw < W) {
@@ -459,7 +460,7 @@ void Opt::computeBounds() {
   while (wl.n) {
     Inst* x = wl.p[--wl.n];
     byteP[x->id] = 1;
-    ValBounds v = boundsOfImpl(W, x, tabArg);
+    ValBounds v = boundsOfImpl(W, x, tabArg, &tctx);
     ValBounds prev = btabP[x->id];
     if (x->op == Op::Phi) {
       if (hasInd && indW.p[x->id]) {
@@ -514,7 +515,12 @@ Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
   }
   if (!depth)
     return ValBounds{W, W};
-  return boundsOfImpl(W, x, [&](Inst* a) { return boundsTo(a, depth - 1); });
+  struct Ctx {
+    Opt* o;
+    u32 d;
+  } ctx{this, depth - 1};
+  return boundsOfImpl(
+      W, x, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching

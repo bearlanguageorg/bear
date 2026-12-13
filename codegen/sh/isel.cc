@@ -41,7 +41,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -227,7 +227,7 @@ struct Sel : ISel {
   // --- memory: @Rn, @(disp,Rn) of words, @(r0,Rn) with an index or
   // other displacements in r0 ---
   bool dispOk(i64 d) override { return d >= INT32_MIN && d <= INT32_MAX; }
-  void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 bi, u32 size) {
     Addr r = address(a, size);
     if (r.slot >= 0) {
       m.r[bi] = SP;

@@ -819,11 +819,11 @@ struct Ins {
   u32 line = 0, file = 0;
   // the rotating predicates p16-p63 are one resource
   static u32 res1(u32 x) { return x >= RES_P + 16 && x < RES_B ? RES_PROT : x; }
-  void r(u32 x) {
+  RIVR_NOINLINE void r(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
       rd[slot(nr, countof(rd))] = (u16)res1(x);
   }
-  void w(u32 x) {
+  RIVR_NOINLINE void w(u32 x) {
     if (x && !(x >= RES_F && x <= RES_F + 1) && x != RES_P)
       wr[slot(nw, countof(wr))] = (u16)res1(x);
   }
@@ -893,7 +893,7 @@ struct IaEmitter : Emitter {
   u32 tmpToggle = 0;
   const MInst* cur = nullptr;
 
-  Ins& add(u8 unit, u64 bits, u8 qp = 0) {
+  RIVR_NOINLINE Ins& add(u8 unit, u64 bits, u8 qp = 0) {
     if (!qp)
       qp = cur->pred;
     Ins& x = ins.add();
@@ -924,7 +924,7 @@ struct IaEmitter : Emitter {
   }
 
   // the alias class of access m at base register base
-  void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
+  RIVR_NOINLINE void memInfo(Ins& x, const MInst& m, u32 base, u32 size) {
     x.msz = (u8)size;
     x.mtc = (u8)(m.aux >> 8);
     x.mvec = (m.aux & 16) != 0;
@@ -967,7 +967,7 @@ struct IaEmitter : Emitter {
     return sz[k];
   }
 
-  void movi(u32 d, i64 v) {
+  RIVR_NOINLINE void movi(u32 d, i64 v) {
     if (fits22(v)) {
       add(U_A, addl(d, v)).w(res(d));
       return;
@@ -979,7 +979,7 @@ struct IaEmitter : Emitter {
     m.w(res(d));
   }
   // d = a + v
-  void addImm(u32 d, u32 a, i64 v) {
+  RIVR_NOINLINE void addImm(u32 d, u32 a, i64 v) {
     if (fits14(v)) {
       Ins& x = add(U_A, adds(d, v, a));
       x.r(a);
@@ -1001,17 +1001,17 @@ struct IaEmitter : Emitter {
     addImm(t, base, disp);
     return t;
   }
-  void mov(u32 d, u32 s, u8 qp = 0) {
+  RIVR_NOINLINE void mov(u32 d, u32 s, u8 qp = 0) {
     Ins& x = add(U_A, adds(d, 0, s), qp);
     x.r(s);
     x.w(d);
   }
-  void fmov(u32 d, u32 s) {
+  RIVR_NOINLINE void fmov(u32 d, u32 s) {
     Ins& x = add(U_F, fmerge(0x10, d, s, s));
     x.r(s);
     x.w(d);
   }
-  Ins& fm(u32 kind, u8 pc, u32 sf, u32 d, u32 a, u32 b, u32 c, u8 qp = 0) {
+  RIVR_NOINLINE Ins& fm(u32 kind, u8 pc, u32 sf, u32 d, u32 a, u32 b, u32 c, u8 qp = 0) {
     Ins& x = add(U_F, fmaOp(kind, pc, sf, d, a, b, c), qp);
     x.r(a);
     x.r(b);
@@ -1022,7 +1022,7 @@ struct IaEmitter : Emitter {
 
   // Intel's sequences, as gcc emits them for throughput (frcpa and
   // frsqrta give the IEEE result themselves for special operands, p6 clear)
-  void fdiv(bool dbl) {
+  RIVR_NOINLINE void fdiv(bool dbl) {
     const u32 P = 6, s1 = 1, A = F7, Y = F6;
     if (dbl) {
       fmov(A, F8);
@@ -1125,7 +1125,7 @@ struct IaEmitter : Emitter {
     x.w(d);
     x.lat = 6;
   }
-  void fsqrt(bool dbl) {
+  RIVR_NOINLINE void fsqrt(bool dbl) {
     const u32 P = 6, s1 = 1;
     if (dbl) {
       fmov(F9, F8);

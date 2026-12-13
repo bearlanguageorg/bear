@@ -489,7 +489,7 @@ struct M68kEmitter : Emitter {
     return x;
   }
   // the mode and register field
-  u32 ea(const Mem& x) {
+  RIVR_NOINLINE u32 ea(const Mem& x) {
     if (x.upd)
       return (x.upd == 2 ? 3u : 4u) << 3 | reg((u32)x.base);
     if (x.data && pic)
@@ -505,7 +505,7 @@ struct M68kEmitter : Emitter {
     return 6u << 3 | reg((u32)x.base);
   }
   // the extension words: displacement, brief or full extension word
-  void ext(const Mem& x) {
+  RIVR_NOINLINE void ext(const Mem& x) {
     if (x.upd)
       return;
     // PC-relative: from the extension word, 2 bytes before the displacement
@@ -601,7 +601,7 @@ struct M68kEmitter : Emitter {
     }
   }
   // d += imm: addq, subq, lea (d16, An) or addi / adda
-  void addImm(u32 d, i64 v) {
+  RIVR_NOINLINE void addImm(u32 d, i64 v) {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
     if (!s)
@@ -627,7 +627,7 @@ struct M68kEmitter : Emitter {
     b16(0x0680 | d);
     b32(imm);
   }
-  void movei(u32 d, i64 v) {
+  RIVR_NOINLINE void movei(u32 d, i64 v) {
     u32 imm = (u32)v;
     i64 s = (i32)imm;
     if (isA(d)) {
@@ -651,7 +651,7 @@ struct M68kEmitter : Emitter {
     b32(imm);
   }
   // fmove.x and the general operations between float registers
-  void fgen(u32 op, u32 d, u32 s) {
+  RIVR_NOINLINE void fgen(u32 op, u32 d, u32 s) {
     b16(0xF200);
     b16(reg(s) << 10 | reg(d) << 7 | op);
   }
@@ -665,7 +665,7 @@ struct M68kEmitter : Emitter {
   // has the side of the exact result: P / R in extended precision decides
   // where it is 1/4 or more from B, else the remainder of frem, exact as its
   // quotient is B. The result is k or k + 1 times 2^-1074
-  void ffix(const MInst& m) {
+  RIVR_NOINLINE void ffix(const MInst& m) {
     u32 d = m.r[0], b = m.r[2], t[5], nt = 0;
     for (u32 r = FP0; r < FP0 + NFILE && nt < countof(t); r++)
       if (r != d && r != b)

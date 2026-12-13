@@ -374,7 +374,7 @@ struct Sel : ISel {
   }
 
   // constants and addresses are rematerialized at each use
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
@@ -728,7 +728,7 @@ struct Sel : ISel {
   // auipc and the access with %pcrel_lo: any offset
   bool dataFold(Inst*, i64, u32) override { return !curInLoop(); }
 
-  void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     if (r.slot >= 0) {
       m.r[baseIdx] = SP;

@@ -351,29 +351,19 @@ ARM::ARM(bool macos, bool krnl) {
   prefetchLine = 64;
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
-  static const u32 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
-                              19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
-  for (u32 r : order) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
+  static constexpr u8 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+                                 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
+  initRegs(RC_INT, order, countof(order), 0, X16, X17, 3);
   for (u32 r = 0; r <= 17; r++)
     ri.callerSaved.set(r);
   for (u32 r = 19; r <= 28; r++)
     ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = X16;
-  ri.scratch[RC_INT][1] = X17;
   // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
-  for (u32 r = 16; r <= 29; r++)
-    ri.order[RC_FP].push(V0 + r);
-  for (u32 r = 8; r-- > 0;)
-    ri.order[RC_FP].push(V0 + r);
-  for (u32 r = 8; r <= 15; r++)
-    ri.order[RC_FP].push(V0 + r);
+  static constexpr u8 forder[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                                  7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15};
+  initRegs(RC_FP, forder, countof(forder), V0, V30, V31, 3);
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_FP;
-    if (r < 30)
-      ri.allocatable.set(V0 + r);
     // AAPCS64 saves only d8-d15, the low halves of v8-v15
     if (r >= 8 && r <= 15) {
       ri.calleeSaved.set(V0 + r);
@@ -382,9 +372,9 @@ ARM::ARM(bool macos, bool krnl) {
       ri.callerSaved.set(V0 + r);
   }
   // NEON vectors spill through the floats' pair too
-  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = V30;
-  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = V31;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
+  ri.scratch[RC_VEC][0] = V30;
+  ri.scratch[RC_VEC][1] = V31;
+  ri.scratchFree[RC_VEC] = 3;
 }
 
 u32 ARM::poolEntry(IRModule& M, u64 bits, u32 size) {
@@ -1256,7 +1246,7 @@ struct A64Emitter : Emitter {
     return fits19(d) ? 0 : 1;
   }
 
-  void li(u32 rd, u64 v) {
+  RIVR_NOINLINE void li(u32 rd, u64 v) {
     liGen(v, [&](u16 op, u32 imm, u32 hw) {
       u32 base = op == MOVZ ? 0xD2800000 : op == MOVN ? 0x92800000
                                                       : 0xF2800000;
@@ -1264,7 +1254,7 @@ struct A64Emitter : Emitter {
     });
   }
 
-  void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false, bool setf = false) {
+  RIVR_NOINLINE void addImm(bool sub, u32 rd, u32 rn, i64 v, bool w32 = false, bool setf = false) {
     if (v < 0) {
       v = -v;
       sub = !sub;
@@ -1283,7 +1273,7 @@ struct A64Emitter : Emitter {
     }
   }
 
-  void addvl(u32 rd, u32 rn, i64 n) {
+  RIVR_NOINLINE void addvl(u32 rd, u32 rn, i64 n) {
     u32 s = rn;
     while (n) {
       i64 d = n > 31 ? 31 : n < -32 ? -32
@@ -1294,7 +1284,7 @@ struct A64Emitter : Emitter {
     }
   }
 
-  void ldst(const MInst& m) {
+  RIVR_NOINLINE void ldst(const MInst& m) {
     u32 op = lsOps[m.op - LDRB].op;
     bool st = isStore(m.op);
     // update forms: post-index (aux 1), pre-index (aux 2), a store's value in r[2]
@@ -1304,7 +1294,7 @@ struct A64Emitter : Emitter {
       ldst(m, op, lsOps[m.op - LDRB].size, st);
   }
   // prfm: rt the prfop
-  void ldst(const MInst& m, u32 op, u32 sz, bool st, bool prfm = false) {
+  RIVR_NOINLINE void ldst(const MInst& m, u32 op, u32 sz, bool st, bool prfm = false) {
     u32 rt = prfm ? m.aux : E(st ? m.r[1] : m.r[0]), rn = E(st ? m.r[0] : m.r[1]);
     i64 v = m.imm;
     // the low 12 bits scaled off P_ADRP's page base in rn

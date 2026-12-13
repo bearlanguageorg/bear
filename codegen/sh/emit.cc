@@ -875,7 +875,7 @@ struct ShEmitter : Emitter {
     return alignUp(s, 4) + p.offs[(u32)curEnt];
   }
   // mov.l @(disp,PC),Rn or mova @(disp,PC),r0 of the literal
-  void litLoad(u32 rn, bool mova) {
+  RIVR_NOINLINE void litLoad(u32 rn, bool mova) {
     i64 d = 0;
     if (!sizing && curPool >= 0) {
       i64 ea = entryAddr(), base = (pc() & ~3ll) + 4;
@@ -894,7 +894,7 @@ struct ShEmitter : Emitter {
   }
   void movi(u32 d, i64 v) { h(0xE000 | d << 8 | ((u32)v & 0xff)); }
   // any constant into r (mov #imm8, else the instruction's literal)
-  void konst(u32 r, i64 v) {
+  RIVR_NOINLINE void konst(u32 r, i64 v) {
     if (fits8(v))
       movi(r, v);
     else
@@ -915,7 +915,7 @@ struct ShEmitter : Emitter {
   void bcond(bool t, i64 disp) { h((t ? 0x8900 : 0x8B00) | ((u32)disp & 0xff)); }
   // braf to dest with the offset built in r0 (mov sign extends, or does
   // not), its delay slot follows
-  void far(i64 dest, i64 at) {
+  RIVR_NOINLINE void far(i64 dest, i64 at) {
     i64 v = dest - (at + 14);
     if (v < -(1 << 23) || v >= (1 << 23))
       fatal("branch out of range in '%s'", S(f.name));
@@ -928,7 +928,7 @@ struct ShEmitter : Emitter {
   }
   // shifts by constants: shll/shlr by 1, 2, 8, 16 when two do it, else
   // shld/shad by r0
-  void shiftImm(u32 d, u32 s, int kind) {
+  RIVR_NOINLINE void shiftImm(u32 d, u32 s, int kind) {
     if (kind == 2 && s == 1) {
       h(0x4021 | d << 8);
       return;
@@ -950,7 +950,7 @@ struct ShEmitter : Emitter {
 
   // quads: four fmov.s @rn+ (stores @-rn from the last lane), else through
   // r0 holding the address
-  void vmem(const MInst& m) {
+  RIVR_NOINLINE void vmem(const MInst& m) {
     bool ld = m.op == VLD;
     u32 base = ld ? m.r[1] : m.r[0], fr = frOf(ld ? m.r[0] : m.r[1]);
     if (m.aux & AUX_UPD) {
@@ -974,7 +974,7 @@ struct ShEmitter : Emitter {
 
   // loads and stores: @Rn, mov.l @(disp,Rn), else @(r0,Rn) with the index
   // or the displacement in r0; doubles low word first
-  void mem(const MInst& m) {
+  RIVR_NOINLINE void mem(const MInst& m) {
     bool ld = isLoad(m.op) || m.op == FLDS || m.op == FLDD;
     u32 base = ld ? m.r[1] : m.r[0], v = ld ? m.r[0] : m.r[1];
     i64 d = m.imm;
@@ -1048,7 +1048,7 @@ struct ShEmitter : Emitter {
       h(0x600D | v << 8 | v << 4);
   }
 
-  void pool(const MInst& m) {
+  RIVR_NOINLINE void pool(const MInst& m) {
     Pool& p = pools[(u32)m.sym];
     if (p.island) {
       i64 end = alignUp(here0 + 4, 4) + p.bytes;

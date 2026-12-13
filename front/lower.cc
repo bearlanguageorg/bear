@@ -98,7 +98,7 @@ struct Lower {
 
   Lower(IRModule& m, Module& a) : M(m), mod(a) {}
 
-  Block* newBlock(bool sealed) {
+  RIVR_NOINLINE Block* newBlock(bool sealed) {
     Block* b = f->A.make<Block>();
     b->id = f->blocks.n;
     b->sealed = sealed;
@@ -130,7 +130,7 @@ struct Lower {
     i->loc = curLoc;
     return i;
   }
-  Inst* emit(Op op, Inst* a = nullptr, Inst* b = nullptr) {
+  RIVR_NOINLINE Inst* emit(Op op, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = mk(op, cur);
     if (a)
       addArg(i, a);
@@ -170,7 +170,7 @@ struct Lower {
   static u64 vnArgKey(Inst* a) {
     return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
   }
-  Inst* vnEmit(Op op, Inst* a = nullptr, Inst* b = nullptr, u8 ty = IT_W, i64 imm = 0, u8 size = 0, bool sign = false, u32 aux = 0) {
+  RIVR_NOINLINE Inst* vnEmit(Op op, Inst* a = nullptr, Inst* b = nullptr, u8 ty = IT_W, i64 imm = 0, u8 size = 0, bool sign = false, u32 aux = 0) {
     u32 nargs = (a ? 1u : 0u) + (b ? 1u : 0u);
     bool useAux = op == Op::Crc32 || op == Op::FMA;
     u64 h = (u64)op * 1000003u ^ (u64)ty * 7919u ^ (u64)imm * 31u ^ (u64)size << 8 ^ (u64)sign ^
@@ -245,7 +245,7 @@ struct Lower {
   }
   // word constants are kept sign extended from the word size
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
-  Inst* cnst(i64 v) { return vnEmit(Op::Const, nullptr, nullptr, IT_W, canon(v)); }
+  RIVR_NOINLINE Inst* cnst(i64 v) { return vnEmit(Op::Const, nullptr, nullptr, IT_W, canon(v)); }
   Inst* icnst(i64 v, u8 ty) {
     if (!isWideTy(ty))
       return cnst(v);
@@ -253,7 +253,7 @@ struct Lower {
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
-  Inst* bin(Op op, Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* bin(Op op, Inst* a, Inst* b) {
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s))
       return s.value ? s.value : isCmp(op) ? cnst(s.k)
@@ -562,13 +562,13 @@ struct Lower {
     from->succs.push(to);
     to->preds.push(from);
   }
-  void br(Block* t) {
+  RIVR_NOINLINE void br(Block* t) {
     Inst* i = emit(Op::Br);
     i->ty = IT_VOID;
     i->tgt[0] = t;
     edge(cur, t);
   }
-  void condbr(Inst* c, Block* t, Block* e) {
+  RIVR_NOINLINE void condbr(Inst* c, Block* t, Block* e) {
     if (isC(c)) {
       br(c->imm ? t : e);
       return;
@@ -818,7 +818,7 @@ struct Lower {
     phiWork.resize(base);
     return same;
   }
-  void seal(Block* b) {
+  RIVR_NOINLINE void seal(Block* b) {
     if (b->id < incomplete.n) {
       for (u32 k = 0; k < incomplete[b->id].n; k++) {
         auto p = incomplete[b->id][k];
@@ -1215,7 +1215,7 @@ struct Lower {
   }
   // a volatile access is never forwarded or removed, and nothing is
   // forwarded across it (like a call)
-  Inst* load(Inst* a, Type* t, u8 tc) {
+  RIVR_NOINLINE Inst* load(Inst* a, Type* t, u8 tc) {
     memSync();
     u32 size = (u32)t->size(), sl;
     i64 off;
@@ -1247,7 +1247,7 @@ struct Lower {
       mem.push(MemEnt{sl, off, size, i, nullptr});
     return i;
   }
-  void store(Inst* a, Inst* v, u32 size, bool vol = false, u8 tc = TC_ANY) {
+  RIVR_NOINLINE void store(Inst* a, Inst* v, u32 size, bool vol = false, u8 tc = TC_ANY) {
     memSync();
     u32 sl;
     i64 off;

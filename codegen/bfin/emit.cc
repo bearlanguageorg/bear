@@ -575,7 +575,7 @@ struct BfinEmit : Emitter {
     e16((u16)(0x3000 | (gd << 9) | (gs << 6) | ((d & 7) << 3) | (s & 7)));
   }
 
-  void li(u32 r, i32 v) {
+  RIVR_NOINLINE void li(u32 r, i32 v) {
     u32 grp = isP(r) ? 1 : 0, rn = r & 7;
     if (fits7(v)) {
       e16((u16)((grp ? 0x6800 : 0x6000) | ((v & 0x7F) << 3) | rn));
@@ -589,7 +589,7 @@ struct BfinEmit : Emitter {
     }
   }
 
-  void spAdd(i32 imm) {
+  RIVR_NOINLINE void spAdd(i32 imm) {
     if (imm == 0)
       return;
     if (fits7(imm)) {
@@ -605,7 +605,7 @@ struct BfinEmit : Emitter {
     }
   }
 
-  void loadStore(bool store, u32 sz, u32 Z, u32 base, u32 val, i64 off, bool post = false) {
+  RIVR_NOINLINE void loadStore(bool store, u32 sz, u32 Z, u32 base, u32 val, i64 off, bool post = false) {
     u32 W = store ? 1 : 0;
     // [Preg]: size, W, the indirect mode (2; 0 is [Preg++]), Z
     auto ind = [&](u32 p) {

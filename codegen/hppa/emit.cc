@@ -831,7 +831,7 @@ struct HppaEmitter : Emitter {
   }
 
   // r1 = b + d
-  void addr(u32 b, i64 d) {
+  RIVR_NOINLINE void addr(u32 b, i64 d) {
     if (fits14(d)) {
       b32(ldo(b, R1, d));
       return;
@@ -841,7 +841,7 @@ struct HppaEmitter : Emitter {
   }
   // r = the address after the delay slot of bl .+8, the next instruction
   // (the privilege level in its low two bits cleared in the slot)
-  void pcBase(u32 r) {
+  RIVR_NOINLINE void pcBase(u32 r) {
     b32(bl(r, 0, false));
     b32(depi(true, 0, r, 31, 2));
   }
@@ -850,7 +850,7 @@ struct HppaEmitter : Emitter {
   // r1 = the global's L' part: 32-bit absolute (ldil) or with pic from
   // the PC (pcBase), hppa64 PC-relative (mfia, addil); the access follows
   // at its R' part
-  void dataHigh(i64 d) {
+  RIVR_NOINLINE void dataHigh(i64 d) {
     if (pic) {
       pcBase(R1);
       reloc(REL_PCREL_LR, RS_DATA, data->sym, d - 4);
@@ -868,7 +868,7 @@ struct HppaEmitter : Emitter {
   }
   // loads and stores of 14-bit displacements, else from r1 = b + L'd; a
   // global's at R' of r1 = L'
-  void imem(u32 op, u32 b, u32 r, i64 d) {
+  RIVR_NOINLINE void imem(u32 op, u32 b, u32 r, i64 d) {
     if (data) {
       dataHigh(d);
       b32(memop(op, R1, r, 0));
@@ -882,7 +882,7 @@ struct HppaEmitter : Emitter {
     b32(memop(op, R1, r, rsel(d)));
   }
   // the address of an access that needs one register: r1 = global or b + d
-  u32 base(u32 b, i64& d, bool ok) {
+  RIVR_NOINLINE u32 base(u32 b, i64& d, bool ok) {
     if (data) {
       dataHigh(d);
       b32(ldo(R1, R1, 0));
@@ -896,7 +896,7 @@ struct HppaEmitter : Emitter {
     return R1;
   }
   // doublewords: the long form (PA 2.0, multiples of 8), the short one (5 bits)
-  void dwmem(bool store, bool fl, u32 b, u32 r, i64 d) {
+  RIVR_NOINLINE void dwmem(bool store, bool fl, u32 b, u32 r, i64 d) {
     bool lng = fits14(d) && !(d & 7) && pa20;
     b = base(b, d, lng || fits5(d));
     if (lng || !fits5(d)) {
@@ -909,7 +909,7 @@ struct HppaEmitter : Emitter {
     }
     b32(store ? 0x0c0012c0u | b << 21 | r << 16 | im5(d) : 0x0c0010c0u | b << 21 | im5(d) << 16 | r);
   }
-  void fwmem2(bool store, u32 b, u32 r, i64 d) {
+  RIVR_NOINLINE void fwmem2(bool store, u32 b, u32 r, i64 d) {
     bool lng = pa20 && fits14(d) && !(d & 3);
     b = base(b, d, lng || fits5(d));
     if (lng)
@@ -917,7 +917,7 @@ struct HppaEmitter : Emitter {
     else
       b32(fmems(true, store, b, d, r, w64));
   }
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     if (fits14(v)) {
       b32(ldo(R0, d, v));
       return;
@@ -960,7 +960,7 @@ struct HppaEmitter : Emitter {
   // shift of the next dividend bit through the carry (addc), as HP's
   // millicode $$divU, $$remU, $$divI and $$remI: n in
   // r26, d in r25, the result in r28, r29 the partial remainder
-  void divide(u16 op) {
+  RIVR_NOINLINE void divide(u16 op) {
     const u32 N = R26, D = 25, Q = RET0, T = RET1;
     auto steps = [&](u32 r, u32 s, bool last) {
       for (u32 k = 1; k < 32; k++) {

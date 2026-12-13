@@ -62,6 +62,9 @@ void vecPush4(VecRaw* v, u32 val);
 void vecPush8(VecRaw* v, u64 val);
 void vecPushBytes(VecRaw* v, const void* elem, size_t sz);
 void vecResetRaw(VecRaw* v);
+void vecClearVecRaw(VecRaw* v);
+void vecResetVecRaw(VecRaw* v);
+void vecResizeVecRaw(VecRaw* v, u32 m);
 void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz);
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
 void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
@@ -79,6 +82,11 @@ struct IsRelocatable<std::pair<A, B>>
     : std::integral_constant<bool, IsRelocatable<A>::value && IsRelocatable<B>::value> {};
 template <class T>
 struct IsRelocatable<T, std::enable_if_t<T::relocatable>> : std::true_type {};
+
+template <class T>
+struct IsPodVec : std::false_type {};
+template <class U>
+struct IsPodVec<Vec<U>> : std::is_trivially_destructible<U> {};
 
 template <class T>
 struct Vec {
@@ -111,6 +119,8 @@ struct Vec {
   ~Vec() {
     if constexpr (std::is_trivially_destructible<T>::value)
       free((void*)p);
+    else if constexpr (IsPodVec<T>::value)
+      vecResetVecRaw(raw());
     else
       resetObj();
   }
@@ -120,14 +130,20 @@ struct Vec {
     return (VecRaw*)this;
   }
   void clear() {
-    if constexpr (!std::is_trivially_destructible<T>::value)
-      for (u32 i = 0; i < n; i++)
-        p[i].~T();
-    n = 0;
+    if constexpr (IsPodVec<T>::value)
+      vecClearVecRaw(raw());
+    else {
+      if constexpr (!std::is_trivially_destructible<T>::value)
+        for (u32 i = 0; i < n; i++)
+          p[i].~T();
+      n = 0;
+    }
   }
   void reset() {
     if constexpr (std::is_trivially_destructible<T>::value)
       vecResetRaw(raw());
+    else if constexpr (IsPodVec<T>::value)
+      vecResetVecRaw(raw());
     else
       resetObj();
   }
@@ -210,6 +226,8 @@ struct Vec {
   void resize(u32 m) {
     if constexpr (std::is_scalar<T>::value)
       vecResizeZeroRaw(raw(), m, sizeof(T));
+    else if constexpr (IsPodVec<T>::value)
+      vecResizeVecRaw(raw(), m);
     else
       resizeObj(m);
   }
@@ -475,6 +493,7 @@ struct StrTab {
   Arena mem;
   Sym intern(const char* s, u32 len);
   Sym intern(std::string_view s) { return intern(s.data(), (u32)s.size()); }
+  Sym internf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
   const char* str(Sym s) const { return s < ents.n ? ents[s].s : ""; }
   u32 len(Sym s) const { return s < ents.n ? ents[s].len : 0; }
   u32 size() const { return ents.n; }

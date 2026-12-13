@@ -248,15 +248,31 @@ void SPARC::visUnit() {
 // T4) implies it: lane shifts, moves between the register files, lzcnt and
 // umulxhi. cbcond (T4): compare-and-branch
 bool SPARC::enableExt(std::string_view name) {
-  bool all = name == "all", v3 = name == "vis3", v2 = v3 || name == "vis2", v1 = v2 || name == "vis";
-  // V9's prefetch for the -O3 prefetching, on 32-bit SPARC once V8+
-  prefetch |= all || name == "prefetch";
-  if (prefetch && isa9())
-    features |= FT_PREFETCH;
-  if (name == "prefetch")
-    return true;
-  bool isa9 = all || v1 || name == "cbcond" || name == "fmaf" || name == "v8plus";
-  if (!v9 && isa9 && !v8plus) {
+  enum : u32 { S_PREF = 1,
+               S_V8 = 2,
+               S_V8P = 4,
+               S_VIS = 8,
+               S_VIS2 = 16,
+               S_VIS3 = 32,
+               S_CBC = 64,
+               S_FMA = 128 };
+  static constexpr ExtEntry exts[] = {
+      {"prefetch", S_PREF, 0},
+      {"v8", S_V8, FT_MUL | FT_DIV},
+      {"v8plus", S_V8 | S_V8P, FT_MUL | FT_DIV},
+      {"vis", S_V8 | S_V8P | S_VIS, FT_MUL | FT_DIV},
+      {"vis2", S_V8 | S_V8P | S_VIS | S_VIS2, FT_MUL | FT_DIV},
+      {"vis3", S_V8 | S_V8P | S_VIS | S_VIS2 | S_VIS3, FT_MUL | FT_DIV},
+      {"cbcond", S_V8 | S_V8P | S_CBC, FT_MUL | FT_DIV},
+      {"fmaf", S_V8 | S_V8P | S_FMA, FT_MUL | FT_DIV},
+  };
+  if (!enableExtTable(name, exts, countof(exts)))
+    return false;
+  if (ext & S_PREF)
+    prefetch = true;
+  if (ext & S_V8)
+    v8 = true;
+  if (!v9 && (ext & S_V8P) && !v8plus) {
     v8plus = true;
     features |= FT_SELECT | FT_MULDIV64 | FT_BSWAP_MEM | FT_UADDSAT;
     // 64-bit values only in %g and %o: Linux keeps their upper halves for
@@ -267,36 +283,30 @@ bool SPARC::enableExt(std::string_view name) {
     ri.sub[1].set(G3);
     elfMachine = 18;    // EM_SPARC32PLUS
     elfFlags |= 0x100;  // EF_SPARC_32PLUS
-    if (prefetch)
-      features |= FT_PREFETCH;
   }
-  if (isa9 || name == "v8") {
-    v8 = true;
-    features |= FT_MUL | FT_DIV;
-  }
-  if (!v9 && !v8plus)
-    return name == "v8";
-  if (all)
-    v1 = v2 = v3 = true;
-  if (v1 && !(features & FT_VEC))
+  if (prefetch && isa9())
+    features |= FT_PREFETCH;
+  if (!isa9())
+    return true;
+  if ((ext & S_VIS) && !(features & FT_VEC))
     visUnit();
-  if (all || name == "cbcond")
+  if (ext & S_CBC)
     cbcond = true;
-  if (all || name == "fmaf")
+  if (ext & S_FMA)
     features |= FT_FMA;
-  if (v2) {
+  if (ext & S_VIS2) {
     vis2 = true;
     elfFlags |= 0x800;  // EF_SPARC_SUN_US3
     vec.caps[1] |= VC_WIDEN;
     vec.widenCost = 9;  // serializing bmask + bshuffle (+ fxor/fpsub16 when signed)
   }
-  if (v3) {
+  if (ext & S_VIS3) {
     vis3 = true;
     features |= FT_FMOVE | FT_CLZ;
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
   }
-  return isa9 || name == "v8";
+  return true;
 }
 
 // V7: products by multiply steps in the helpers the generic expansion
@@ -797,13 +807,13 @@ struct SparcEmitter : Emitter {
   void ba(i64 d, bool annul) { br(C_ALWAYS, d, annul); }
   // a temporary for large offsets: %o7 is free in a window, %g1 in a leaf
   u32 tmp() { return leaf ? G1 : O7; }
-  void set32(u32 r, u64 v) {
+  RIVR_NOINLINE void set32(u32 r, u64 v) {
     b32(r << 25 | 4u << 22 | (u32)((v >> 10) & 0x3fffff));
     if (v & 0x3ff)
       b32(f3i(2, r, 0x02, r, (i64)(v & 0x3ff)));
   }
   // the absolute address of sym + addend into d (t: medany's temporary)
-  void absAddr(u32 d, u32 t, u8 sk, u32 sym, i64 addend) {
+  RIVR_NOINLINE void absAddr(u32 d, u32 t, u8 sk, u32 sym, i64 addend) {
     AddrModel am = T.addrModel();
     if (am == AM_MID) {
       reloc(REL_H44, sk, sym, addend);
@@ -873,7 +883,7 @@ struct SparcEmitter : Emitter {
   // MOVcc / FMOVcc condition fields: cc2 cc1 cc0 of icc, xcc, fcc0
   static u32 ccSel(u32 c) { return c & CC_F ? 0 : c & CC_X ? 6
                                                            : 4; }
-  void movcc(u32 d, u32 c, u32 rs2, bool imm) {
+  RIVR_NOINLINE void movcc(u32 d, u32 c, u32 rs2, bool imm) {
     u32 s = ccSel(c);
     b32(f3(2, d, 0x2c, 0, 0) | (s >> 2) << 18 | (c & 15) << 14 | (imm ? 1u << 13 : 0) | (s & 3) << 11 | (rs2 & (imm ? 0x7ff : 31)));
   }

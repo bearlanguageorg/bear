@@ -167,7 +167,7 @@ struct Sel : ISel {
       m.imm = (i64)bits;
     put(m);
   }
-  u32 reg(Inst* i) {
+  RIVR_NOINLINE u32 reg(Inst* i) {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {

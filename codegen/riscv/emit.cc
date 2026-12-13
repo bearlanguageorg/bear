@@ -481,25 +481,17 @@ RISCV::RISCV(bool krnl) {
   baseAddr = krnl ? 0x1000000000ull : 0x10000;
   schedModel = "generic";
   baseExts = "c";  // RV64GC
-  static const u32 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
-                              9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
-  for (u32 r : order) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
+  static constexpr u8 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
+                                 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
+  initRegs(RC_INT, order, countof(order), 0, T0, T1, 3);
   for (u32 r : {5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31})
     ri.callerSaved.set(r);
   for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})
     ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = T0;
-  ri.scratch[RC_INT][1] = T1;
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
-  static const u32 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
-                               8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
-  for (u32 r : forder) {
-    ri.order[RC_FP].push(F0 + r);
-    ri.allocatable.set(F0 + r);
-  }
+  static constexpr u8 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
+                                  8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
+  initRegs(RC_FP, forder, countof(forder), F0, FT10, FT11, 3);
   for (u32 r = 0; r < 32; r++) {
     ri.cls[F0 + r] = RC_FP;
     if (r == 8 || r == 9 || (r >= 18 && r <= 27))
@@ -507,9 +499,6 @@ RISCV::RISCV(bool krnl) {
     else
       ri.callerSaved.set(F0 + r);
   }
-  ri.scratch[RC_FP][0] = FT10;
-  ri.scratch[RC_FP][1] = FT11;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
   // vectors: v0 stays free for masks, all are caller saved
   for (u32 r = 0; r < 32; r++) {
     ri.cls[V0 + r] = RC_VEC;
