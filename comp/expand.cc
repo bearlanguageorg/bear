@@ -996,6 +996,9 @@ struct Expander {
       return w(Op::Xor, fv, w(Op::And, w(Op::Xor, tv, fv), w(Op::Neg, c)));
     }
     case Op::Load:
+      // of a size no load has (the three bytes of a struct's image): its bytes
+      if (i->size & (i->size - 1))
+        return loadBytes(a, i->size, false, i->sign);
       if (!misaligned(i) || has(FT_MISALIGNED) || swappedLoad(i, next))
         return nullptr;
       return loadBytes(a, i->size, false, i->sign);
