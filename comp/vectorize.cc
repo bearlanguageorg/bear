@@ -3986,7 +3986,7 @@ struct Vectorizer : VecBase {
         s->imm = (i64)comb(r);
         if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
           s = make(lxit, Op::And, IT_W, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
-        wout[q] = make(lxit, r.op->op, ty, r.wide, s);
+        wout[q] = make(lxit, comb(r), ty, r.wide, s);
       }
       br(lxit, exit);
     }

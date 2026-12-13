@@ -1,0 +1,39 @@
+// exit: 0
+// mayAlias peelShl: 32-bit wrapped offset must still alias, and negative shifted offsets must not UB
+fn u32 alias_wrap32(*u8 base, isize i, *isize sink) {
+    isize j = i + 0x100000;
+    *sink = j;
+    *u32 p0 = &base[i << 12] as *u32;
+    *u32 p1 = &base[j << 12] as *u32;
+    *p0 = 11;
+    *p1 = 22;
+    *p0
+}
+
+fn u32 alias_neg(*u8 base, isize i, *isize sink) {
+    isize j = i - 1;
+    *sink = j;
+    *u32 p0 = &base[(j << 2) + 4] as *u32;
+    *u32 p1 = &base[i << 2] as *u32;
+    *p0 = 33;
+    *p1 = 44;
+    *p0
+}
+
+fn isize main() {
+    [16]u32 buf;
+    for (isize k = 0; k < 16; k += 1)
+        buf[k] = 0;
+    isize sink = 0;
+
+    fn u32(*u8, isize, *isize) fneg = alias_neg;
+    if (fneg(&buf[0] as *u8, 3, &sink) != 44)
+        return 1;
+
+    if sizeof(usize) == 4 {
+        fn u32(*u8, isize, *isize) fwrap = alias_wrap32;
+        if (fwrap(&buf[0] as *u8, 0, &sink) != 22)
+            return 2;
+    }
+    0
+}

@@ -1881,8 +1881,8 @@ void Opt::ifConvert() {
         if (v0 != v1) {
           if (isFmm) {
             r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc);
-            addArg(r, c->args[0]);
-            addArg(r, c->args[1]);
+            addArg(r, v0);
+            addArg(r, v1);
           } else {
             r = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
             addArg(r, c);

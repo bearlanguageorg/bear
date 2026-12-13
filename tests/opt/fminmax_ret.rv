@@ -1,0 +1,97 @@
+// exit: 0
+// float-return if-convert to FMax/FMin must preserve argument order for NaN and signed zero
+fn f64 fmax_ret64(f64 p, f64 q) {
+    if (p < q)
+        return q;
+    return p;
+}
+
+fn f64 fmin_ret64(f64 p, f64 q) {
+    if (p < q)
+        return p;
+    return q;
+}
+
+fn f32 fmax_ret32(f32 p, f32 q) {
+    if (p < q)
+        return q;
+    return p;
+}
+
+fn f32 fmin_ret32(f32 p, f32 q) {
+    if (p < q)
+        return p;
+    return q;
+}
+
+fn u64 bits64(f64 x) {
+    bitcast(x)
+}
+
+fn u32 bits32(f32 x) {
+    bitcast(x)
+}
+
+fn isize main() {
+    fn f64(f64, f64) fmax64 = fmax_ret64;
+    fn f64(f64, f64) fmin64 = fmin_ret64;
+    fn f32(f32, f32) fmax32 = fmax_ret32;
+    fn f32(f32, f32) fmin32 = fmin_ret32;
+
+    u64 sign64 = (1 as u64) << 63;
+    f64 nan64 = bitcast(0x7ff8000000000000 as u64);
+    f64 nz64 = bitcast(sign64);
+    f64 pz64 = 0.0;
+
+    // p < q is false on NaN -> must return p for fmax_ret, q for fmin_ret
+    f64 r = fmax64(nan64, 1.0);
+    if (r == r)
+        return 1;
+    if (fmax64(1.0, nan64) != 1.0)
+        return 2;
+    if (bits64(fmax64(nz64, pz64)) != sign64)
+        return 3;
+    if (bits64(fmax64(pz64, nz64)) != 0)
+        return 4;
+    if (fmax64(1.0, 2.0) != 2.0 || fmax64(2.0, 1.0) != 2.0)
+        return 5;
+
+    if (fmin64(nan64, 1.0) != 1.0)
+        return 6;
+    r = fmin64(1.0, nan64);
+    if (r == r)
+        return 7;
+    if (bits64(fmin64(nz64, pz64)) != 0)
+        return 8;
+    if (bits64(fmin64(pz64, nz64)) != sign64)
+        return 9;
+
+    u32 sign32 = (1 as u32) << 31;
+    f32 nan32 = bitcast(0x7fc00000 as u32);
+    f32 nz32 = bitcast(sign32);
+    f32 pz32 = 0.0 as f32;
+
+    f32 r32 = fmax32(nan32, 1.0 as f32);
+    if (r32 == r32)
+        return 10;
+    if (fmax32(1.0 as f32, nan32) != 1.0 as f32)
+        return 11;
+    if (bits32(fmax32(nz32, pz32)) != sign32)
+        return 12;
+    if (bits32(fmax32(pz32, nz32)) != 0)
+        return 13;
+    if (fmax32(1.0 as f32, 2.0 as f32) != 2.0 as f32)
+        return 14;
+
+    if (fmin32(nan32, 1.0 as f32) != 1.0 as f32)
+        return 15;
+    r32 = fmin32(1.0 as f32, nan32);
+    if (r32 == r32)
+        return 16;
+    if (bits32(fmin32(nz32, pz32)) != 0)
+        return 17;
+    if (bits32(fmin32(pz32, nz32)) != sign32)
+        return 18;
+
+    0
+}

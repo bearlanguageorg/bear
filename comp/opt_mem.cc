@@ -764,7 +764,7 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
           s += (u32)p->args[1]->imm;
           p = p->args[0];
           if (p->op == Op::Add && isC(p->args[1]) && p->args[1]->imm >= -(1ll << 20) && p->args[1]->imm <= (1ll << 20)) {
-            off += p->args[1]->imm << s;
+            off += (i64)((u64)p->args[1]->imm << s);
             p = p->args[0];
           }
         }
@@ -779,8 +779,10 @@ bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
         db = tbl;
       }
     }
-    if (ps == pl)
-      return da < db + (i64)nb && db < da + (i64)na;
+    if (ps == pl) {
+      u64 wm = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
+      return (((u64)(da - db)) & wm) < nb || (((u64)(db - da)) & wm) < na;
+    }
     Inst* diffAdd = nullptr;
     if (ps->op == Op::Add && (ps->args[0] == pl || ps->args[1] == pl)) {
       diff = ps->args[0] == pl ? ps->args[1] : ps->args[0];
