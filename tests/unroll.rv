@@ -60,6 +60,29 @@ fn isize once(isize a, isize n) {
     k
 }
 
+// A guarded countdown with live results and a post-tested loop that
+// must still execute once on a nonpositive input.
+fn isize descend(isize n, *isize last) {
+    isize s = 0;
+    while n > 0 {
+        s = s * 3 + n;
+        n -= 1;
+    }
+    *last = n;
+    s
+}
+
+fn isize post(isize n) {
+    isize s = 0;
+    while true {
+        s += 1;
+        n -= 1;
+        if (n <= 0)
+            break;
+    }
+    s
+}
+
 fn main() {
     usize top = 0;
     top -= 1;
@@ -84,4 +107,10 @@ fn main() {
         h = h * 31 + o[i] as i64;
     printf("%d\n", h);
     printf("%d %d %d %d\n", once(3, 1), once(0, 9), once(max - 1, max), once(-3, 4));
+    isize left;
+    for (isize n = -1; n <= 9; n += 1) {
+        isize s = descend(n, &left);
+        printf("%d/%d ", s, left);
+    }
+    printf("%d %d %d\n", post(-3), post(0), post(9));
 }

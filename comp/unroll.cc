@@ -25,6 +25,7 @@ struct Unroller {
   Vec<Block*> body;
   Vec<u8> in;
   Inst *iv = nullptr, *inc = nullptr, *n = nullptr, *cmp = nullptr, *tc = nullptr;
+  Inst *down = nullptr, *count = nullptr;  // countdown after the step and on entry, at the tested width
   u32 pk = 0, lk = 0, ops = 0;
   bool cont = true;  // the latch continues on a true condition
   bool grd = false;  // i0 < n on entry
@@ -77,7 +78,7 @@ struct Unroller {
     Inst* pt = P ? P->term() : nullptr;
     if (!L || !pt || (pt->op != Op::Br && pt->op != Op::CondBr) || pt->tgt[0] == pt->tgt[1])
       return false;
-    // the counter: i += s, continuing while i < n
+    // the counter: i += s while i < n, or i -= 1 while 0 < i
     Inst* t = L->term();
     if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1])
       return false;
@@ -96,11 +97,22 @@ struct Unroller {
       lt = cmp->op == Op::LeS ? Op::LtS : Op::LtU;
     } else
       return false;
+    down = count = nullptr;
+    if (inc->op == Op::Const && !inc->imm) {
+      down = n;
+      n = inc;
+      inc = down->op == (lt == Op::LtS ? Op::SExt : Op::ZExt) ? down->args[0] : down;
+    }
     if (n->ty != IT_W || inc->op != Op::Add || inc->ty != IT_W || inc->args[1]->op != Op::Const)
       return false;
     iv = inc->args[0];
     step = inc->args[1]->imm;
-    if (!(iv->op == Op::Phi && iv->bb == H && iv->args[lk] == inc && step > 0 && step <= 0xffff && !(step & (step - 1))))
+    if (iv->op != Op::Phi || iv->bb != H || iv->args[lk] != inc)
+      return false;
+    if (down) {
+      if (down->ty != IT_W || step != -1 || !guarded(iv->args[pk]))
+        return false;
+    } else if (step <= 0 || step > 0xffff || (step & (step - 1)))
       return false;
     irLoopBody(f, H, L, in, &body, &f->rpo);
     if (inLoop(n))
@@ -228,14 +240,14 @@ struct Unroller {
   u64 constTrips() {
     Inst* i0 = iv->args[pk];
     i64 ok = 0;
-    if (i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
+    if (down || i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
       return 0;
     u64 mask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
     u64 d = ((u64)n->imm - (u64)i0->imm) & mask;
     return ((d - 1) >> log2u((u64)step)) + 1;
   }
 
-  // i0 < n holds on entry: a branch on it into H or a dominator of P, the
+  // i0 < n (0 < i0 for a countdown) holds on entry: a branch on it into H or a dominator of P, the
   // blocks between entered only from their dominator or over back edges
   bool guarded(Inst* i0) {
     if (constTrips())
@@ -250,10 +262,22 @@ struct Unroller {
           return false;
         continue;
       }
-      bool lt0 = q->op == lt && same(q->args[0], i0) && same(q->args[1], n);
-      bool le1 = q->op == (lt == Op::LtS ? Op::LeS : Op::LeU) && same(q->args[0], n) && same(q->args[1], i0);
-      if ((lt0 && t->tgt[0] == c) || (le1 && t->tgt[1] == c))
-        return true;
+      bool less = q->op == lt && t->tgt[0] == c;
+      bool le = q->op == (lt == Op::LtS ? Op::LeS : Op::LeU) && t->tgt[1] == c;
+      if (less || le) {
+        Inst *a = q->args[le], *b = q->args[less];
+        if (!down && same(a, i0) && same(b, n))
+          return true;
+        // A positive countdown cannot wrap. Match any extension on both tests.
+        if (down && same(a, n)) {
+          bool match = down == inc ? same(b, i0)
+                                   : b->op == down->op && b->imm == down->imm && same(b->args[0], i0);
+          if (match) {
+            count = b;
+            return true;
+          }
+        }
+      }
       if (!d->id)
         return false;
     }
@@ -346,7 +370,9 @@ struct Unroller {
 
   void transform(u32 K) {
     loc = L->term()->loc;
-    grd = guarded(iv->args[pk]) && noWrap();
+    grd = !down && guarded(iv->args[pk]) && noWrap();
+    if (down)
+      cmp->op = cont ? Op::Ne : Op::Eq;  // nonnegative even on the last step
     // constants move to P: shared by the copies, no exit phis (operands
     // such as a vector length stay constants)
     for (Block* b : body)
@@ -421,8 +447,10 @@ struct Unroller {
     while (f->blocks[at] != H)
       at++;
     Block* PE = block(at);
-    Inst *m = steps(PE, K), *zero = k(PE, 0);
-    Inst* enter = make(PE, Op::LtU, IT_W, zero, m);
+    // A countdown supplies the remaining trip count directly: enter and repeat while K - 1 < count.
+    Inst *m = down ? count : steps(PE, K), *zero = down ? nullptr : k(PE, 0);
+    Inst* limit = down ? k(PE, K - 1) : zero;
+    Inst* enter = make(PE, Op::LtU, IT_W, limit, m);
     Inst* pt = P->term();
     for (u32 q = 0; q < countof(pt->tgt); q++)
       if (pt->tgt[q] == H)
@@ -458,7 +486,7 @@ struct Unroller {
         map[x->id] = j ? hv[q] : phis0[q];
         q++;
       }
-      if (!j)
+      if (!j && !down)
         u = make(H0, Op::Phi, IT_W);
       for (u32 b = 0; b < body.n; b++)
         for (Inst* x : body[b]->insts) {
@@ -491,11 +519,12 @@ struct Unroller {
         br(prevL, cb[0]);
       prevL = cb[idx[L->id]];
     }
-    // guarded loops run the remainder tc mod K times, counted by a counter
+    // guarded ascending loops run the remainder tc mod K times, counted by a counter
     // of its own after a test of that count (the guard of counted loops)
     Block *R = block(at), *RJ = block(at), *RH = grd ? block(at) : nullptr;
-    Inst* u1 = make(prevL, Op::Add, IT_W, u, k(prevL, 1));
-    condbr(prevL, make(prevL, Op::LtU, IT_W, u1, m), H0, R);
+    Inst* u1 = down ? nullptr : make(prevL, Op::Add, IT_W, u, k(prevL, 1));
+    Inst* more = down ? make(prevL, Op::LtU, IT_W, limit, mapped(down)) : make(prevL, Op::LtU, IT_W, u1, m);
+    condbr(prevL, more, H0, R);
     condbr(PE, enter, H0, RJ);
     if (grd)
       br(R, RJ);
@@ -503,8 +532,9 @@ struct Unroller {
       condbr(R, mapped(cmp), RJ, XE);
     else
       condbr(R, mapped(cmp), XE, RJ);
-    for (Block* p : H0->preds)
-      addArg(u, p == PE ? zero : u1);
+    if (u)
+      for (Block* p : H0->preds)
+        addArg(u, p == PE ? zero : u1);
     // a loop value after the loop from PE (only where i0 < n fails: never)
     Vec<Inst*> none;
     for (Inst* v : outs) {
@@ -753,7 +783,7 @@ bool unrollRuntime(IRModule& m, IRFunc* f) {
       continue;
     u32 maxOps = exact ? UNROLL_CONST_OPS : UNROLL_OPS;
     u32 K = m.unroll;
-    if (!exact)
+    if (!exact && !u.down)
       if (Inst* i0 = u.iv->args[u.pk]; i0->op == Op::Const && i0->imm == 0) {
         i64 bound = -1;
         if ((u.n->op == Op::RemS || u.n->op == Op::RemU) && u.n->args[1]->op == Op::Const && u.n->args[1]->imm > 0)

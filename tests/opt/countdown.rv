@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-flags: --unroll 4
+// ir: const -4
+// The main loop decrements by four, the remainder by one. The guard and
+// decrement test the low 32 bits even when the difference wraps.
+fn fill(*u8 p, i32 hi, i32 lo) {
+    i32 n = hi - lo;
+    while n > 0 {
+        p[0] = n as u8;
+        p = &p[3];
+        n -= 1;
+    }
+}
+
+fn isize main() {
+    [40]u8 a;
+    for (i32 n = -2; n <= 12; n += 1) {
+        a[0] = 99;
+        fill(&a[0], n, 0);
+        if (n <= 0 && a[0] != 99)
+            return 1;
+        for (i32 j = 0; j < n; j += 1)
+            if (a[j * 3] != (n - j) as u8)
+                return 2;
+    }
+    fill(&a[0], -2147483647, 2147483642);
+    if (a[0] != 7 || a[18] != 1)
+        return 3;
+    0
+}
