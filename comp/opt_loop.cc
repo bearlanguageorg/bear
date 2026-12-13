@@ -634,6 +634,21 @@ bool Opt::unroll(Block* H) {
   static u32 inGen = 0;
   static Vec<EVal> phis;
   static Vec<u32> starts;
+  struct UnrollTrim {
+    ~UnrollTrim() {
+      trimScratchVec(latches);
+      trimScratchVec(outside);
+      trimScratchVec(work);
+      trimScratchVec(loop);
+      trimScratchVec(path);
+      trimScratchVec(phis);
+      trimScratchVec(starts);
+      if ((size_t)inMark.cap * sizeof(u32) > 16384) {
+        inMark.reset();
+        inGen = 0;
+      }
+    }
+  } unrollTrim;
   auto bumpGen = [&]() {
     u32 old = inMark.n;
     if (old < f->blocks.n) {
@@ -1025,6 +1040,16 @@ bool Opt::rotate(Block* H) {
   if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0] || H->preds.n < 2)
     return false;
   static Vec<Block*> latches, outside;
+  static Vec<u8> in;
+  static Vec<Block*> work;
+  struct RotateTrim {
+    ~RotateTrim() {
+      trimScratchVec(latches);
+      trimScratchVec(outside);
+      trimScratchVec(in);
+      trimScratchVec(work);
+    }
+  } rotateTrim;
   latches.clear();
   outside.clear();
   for (Block* p : H->preds)
@@ -1032,11 +1057,9 @@ bool Opt::rotate(Block* H) {
   if (!latches.n || !outside.n)
     return false;
   // the loop: blocks that reach a latch without passing H
-  static Vec<u8> in;
   in.resize(f->blocks.n);
   in.fill(0);
   in[H->id] = 1;
-  static Vec<Block*> work;
   work.clear();
   for (Block* l : latches)
     if (!in[l->id]) {
@@ -1247,7 +1270,7 @@ bool Opt::passes(Inst* v, Inst* x, u32 depth) {
 bool Opt::separateNested(Block* H) {
   if (H->preds.n < 2)
     return false;
-  static Vec<u8> latch;
+  Vec<u8> latch;
   latch.resize(H->preds.n);
   u32 nl = 0;
   for (u32 k = 0; k < H->preds.n; k++) {
@@ -1260,7 +1283,7 @@ bool Opt::separateNested(Block* H) {
   }
   if (nl < 2)
     return false;
-  static Vec<Block*> outer;
+  Vec<Block*> outer;
   for (Inst* x : H->insts) {
     if (x->dead || x->op != Op::Phi)
       continue;
@@ -1287,8 +1310,7 @@ bool Opt::rotateLoops() {
   dominators();
   if (!loopHeaders.n)
     return false;
-  static Vec<Block*> heads, orig;
-  heads.clear();
+  Vec<Block*> heads, orig;
   for (Block* b : loopHeaders)
     heads.push(b);
   msort(heads, [](Block* a, Block* b) { return a->id < b->id; });

@@ -1743,6 +1743,8 @@ void Opt::simpPush(Inst* x) {
 
 // the known widths stay true while the rules keep every value
 void Opt::simplify() {
+  if (simpEpoch == irEpoch && simpCfgEpoch == f->cfgEpoch)
+    return;
   if (wEpoch != irEpoch)
     wEpoch = 0;
   wKeep = true;
@@ -1783,6 +1785,8 @@ void Opt::simplify() {
   }
   simpActive = false;
   wKeep = false;
+  simpEpoch = irEpoch;
+  simpCfgEpoch = f->cfgEpoch;
 }
 
 u64 Opt::rankOf(Inst* x) { return isC(x) ? 0 : x->id < rank.n ? rank[x->id]
@@ -2218,6 +2222,8 @@ void Opt::hoist(Block* s, Block* B) {
 }
 
 void Opt::ifConvert() {
+  if (f->blocks.n <= 1)
+    return;
   auto sideStore = [&](Block* s, Block* B, Block* J, u32& cost, Inst*& st) -> bool {
     Inst* t = s->term();
     if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
@@ -2709,6 +2715,8 @@ Inst* Opt::emitTest(Block* A, Inst* x, const Test& te) {
 // per branch (c >= '0' && c <= '9' one, st == 3 || st == 0 || st == 1
 // two); the prefix of the chain that saves the most branches.
 void Opt::mergeConditions() {
+  if (f->blocks.n <= 1)
+    return;
   u64 m = wmask();
   Vec<Block*> chain, finals;
   Vec<Vec<Range>> sets;
@@ -2895,6 +2903,8 @@ void Opt::mergeConditions() {
 // a block ending in a jump to its only successor, which has no other
 // predecessor, takes over that successor's instructions
 void Opt::mergeBlocks() {
+  if (f->blocks.n <= 1)
+    return;
   for (Block* b : f->blocks) {
     for (;;) {
       Inst* t = b->term();
@@ -2934,6 +2944,8 @@ void Opt::mergeBlocks() {
 // the target's phis take the block's value for each of them; only: just
 // the blocks it marks (by id), into targets without phis
 void Opt::forward(const Vec<u8>* only) {
+  if (f->blocks.n <= 1)
+    return;
   for (Block* X : f->blocks) {
     Inst* t = X->term();
     if (!t || t->op != Op::Br || X == f->blocks[0] || !X->preds.n || (only && !(*only)[X->id]))
@@ -3163,6 +3175,7 @@ void Opt::dominators() {
         stk.pop();
       }
     }
+    trimScratchVec(stk);
   }
   loopHeaders.clear();
   for (Block* b : rpo)
@@ -3302,6 +3315,8 @@ void Opt::moveToEnd(Inst* i, Block* B) {
 }
 
 void Opt::hoistCommon() {
+  if (f->blocks.n <= 1)
+    return;
   Vec<u8>& late = scrByte;
   Vec<HEnt>& ents = scrHEnts;
   Vec<i32>& heads = scrI32;
@@ -3374,6 +3389,8 @@ void Opt::hoistCommon() {
 }
 
 void Opt::sinkCommon() {
+  if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
+    return;
   dominators();
   Vec<u32> idx;
   Vec<Inst*> cand;
@@ -3961,6 +3978,8 @@ bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i6
 // dominators decide (factsAt: the edge dominates it) takes the known
 // value, so a loop's test of an invariant its guard tested folds.
 void Opt::dominatingConditions() {
+  if (f->blocks.n <= 1)
+    return;
   dominators();
   if (!rpo.n)
     return;
@@ -4160,9 +4179,14 @@ void Opt::dominatingConditions() {
       dfs.pop();
     }
   }
+  trimScratchVec(dfs);
+  trimScratchVec(depthStart);
+  trimScratchVec(eqs);
 }
 
 void Opt::thread() {
+  if (f->blocks.n <= 1)
+    return;
   if (threadBudget < 0) {
     threadBudget = 0;
     for (Block* b : f->blocks)
@@ -4923,6 +4947,7 @@ void Opt::narrow(bool setZero) {
         }
       }
     }
+    trimScratchVec(us);
   }
   bool needSign = false;
   if (hasSExt)
@@ -4977,6 +5002,7 @@ void Opt::narrow(bool setZero) {
       }
   }
   splitPhis(dem);
+  trimScratchVec(cands);
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     narrowEpoch = irEpoch;
     narrowCfgEpoch = f->cfgEpoch;
@@ -5415,7 +5441,15 @@ void Opt::postDominators() {
         pStk.pop();
       }
     }
+    trimScratchVec(pFirstKid);
+    trimScratchVec(pNextSib);
+    trimScratchVec(pStk);
   }
+  trimScratchVec(dfnum);
+  trimScratchVec(vertex);
+  trimScratchVec(path);
+  trimScratchVec(sn);
+  trimScratchVec(st);
 }
 
 // the probability of two-way branch b to its successor succs[0]
@@ -6891,8 +6925,12 @@ void Opt::run() {
     }
   }
   changed = false;
-  if (M.level >= 2)
+  if (M.level >= 2) {
+    loadIn.reset();
+    loadOut.reset();
     deadStores();
+    dseIn.reset();
+  }
   for (Block* b : f->blocks) {
     combineLoads(b);
     combineStores(b);
@@ -6917,6 +6955,78 @@ void Opt::run() {
   }
   if (splitCritical())
     irCleanup(f);
+}
+
+void Opt::trimScratch() {
+  trimNestedVec(loadIn, 64, 1024);
+  trimNestedVec(loadOut, 64, 1024);
+  trimNestedVec(dseIn, 64, 1024);
+  trimScratchVec(btab);
+  trimScratchVec(simpWl);
+  trimScratchVec(simpIn);
+  trimScratchVec(rank);
+  trimScratchVec(fedAt);
+  trimScratchVec(seenAt);
+  trimScratchVec(treeAt);
+  trimScratchVec(height);
+  trimScratchVec(fedMemo);
+  trimScratchVec(outerLoop);
+  trimScratchVec(rpo);
+  trimScratchVec(loopHeaders);
+  trimScratchVec(order);
+  trimScratchVec(idom);
+  trimScratchVec(firstKid);
+  trimScratchVec(nextSib);
+  trimScratchVec(domIn);
+  trimScratchVec(domOut);
+  trimScratchVec(ents);
+  trimScratchVec(heads);
+  trimScratchVec(dfaMade);
+  trimScratchVec(slotEscapes);
+  trimScratchVec(slotReachBits);
+  trimScratchVec(slotBit);
+  trimScratchVec(aoVal);
+  if (!aoVal.n || (size_t)aoSeen.cap * sizeof(u32) > 16384) {
+    aoVal.reset();
+    aoSeen.reset();
+    aoGen = 0;
+  }
+  trimScratchVec(blkMem);
+  trimScratchVec(scrMemOps);
+  trimScratchVec(memOpIdx);
+  trimScratchVec(scrDem);
+  trimScratchVec(scrByte);
+  trimScratchVec(scrByte2);
+  trimScratchVec(scrU32);
+  trimScratchVec(scrU32b);
+  trimScratchVec(scrI32);
+  trimScratchVec(scrI32b);
+  trimScratchVec(scrI16);
+  trimScratchVec(scrU64);
+  trimScratchVec(scrBlocks);
+  trimScratchVec(scrBlocks2);
+  trimScratchVec(scrInsts);
+  trimScratchVec(scrInsts2);
+  trimScratchVec(scrInsts3);
+  trimScratchVec(scrAv);
+  trimScratchVec(scrWl);
+  trimScratchVec(scrFacts);
+  trimScratchVec(scrHEnts);
+  trimScratchVec(scrBytes);
+  trimScratchVec(scrBytes2);
+  trimScratchVec(dseOps);
+  trimScratchVec(availSeen);
+  trimScratchVec(unrollEnv);
+  trimScratchVec(unrollSlotOf);
+  trimScratchVec(unrollMap);
+  if (!fedAt.n && !seenAt.n)
+    stamp = 0;
+  if (!treeAt.n)
+    tree = 0;
+  if (!aoSeen.n)
+    aoGen = 0;
+  if (!availSeen.n)
+    availGen = 0;
 }
 
 static Opt& getOpt(IRModule& m, IRFunc* f) {
@@ -6988,6 +7098,7 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     irCleanup(f);
   o.layout();
   o.sinkCompares();
+  o.trimScratch();
 }
 
 void optimize(IRModule& m, IRFunc* f, u32 level) {
@@ -6995,6 +7106,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level) {
     return;
   Opt& o = getOpt(m, f);
   o.run();
+  o.trimScratch();
 }
 
 // Stack slot coloring (LLVM's StackColoring): a slot is live from each use

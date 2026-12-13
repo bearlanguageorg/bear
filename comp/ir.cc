@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "fold.h"
 
+template <class T>
+static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
+  if ((size_t)v.cap * sizeof(T) > maxBytes)
+    v.reset();
+}
+
 static const char* opNames[] = {
     "const",
     "arg",
@@ -547,6 +553,7 @@ u32 markReachable(IRFunc* f) {
       }
     }
   }
+  trimVec(work);
   return reached;
 }
 
@@ -563,45 +570,56 @@ void irCleanup(IRFunc* f) {
   if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId)
     return;
   if (!cfgSame) {
-    // reachability from entry (also of edges passes change directly)
-    const Vec<Block*>& rpo = irRPO(f);
-    bool all = rpo.n == f->blocks.n;
-    if (all) {
-      for (Block* b : f->blocks)
-        b->reachable = true;
+    if (f->blocks.n <= 1) {
+      if (f->blocks.n) {
+        f->blocks[0]->reachable = true;
+        f->blocks[0]->id = 0;
+      }
       if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
         f->cleanCfgEpoch = f->cfgEpoch;
         return;
       }
     } else {
-      for (Block* b : f->blocks)
-        b->reachable = false;
-      for (Block* b : rpo)
-        b->reachable = true;
-      for (Block* b : f->blocks) {
-        if (b->reachable)
-          continue;
-        for (Block* s : b->succs)
-          if (s->reachable)
-            removePred(s, b);
-        for (Inst* i : b->insts) {
-          irEpoch++;
-          for (Inst* a : i->args)
-            if (a->bb->reachable)
-              removeUser(a, i);
-          i->args.reset();
-          i->users.reset();
-          i->dead = true;
+      // reachability from entry (also of edges passes change directly)
+      const Vec<Block*>& rpo = irRPO(f);
+      bool all = rpo.n == f->blocks.n;
+      if (all) {
+        for (Block* b : f->blocks)
+          b->reachable = true;
+        if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
+          f->cleanCfgEpoch = f->cfgEpoch;
+          return;
         }
+      } else {
+        for (Block* b : f->blocks)
+          b->reachable = false;
+        for (Block* b : rpo)
+          b->reachable = true;
+        for (Block* b : f->blocks) {
+          if (b->reachable)
+            continue;
+          for (Block* s : b->succs)
+            if (s->reachable)
+              removePred(s, b);
+          for (Inst* i : b->insts) {
+            irEpoch++;
+            for (Inst* a : i->args)
+              if (a->bb->reachable)
+                removeUser(a, i);
+            i->args.reset();
+            i->users.reset();
+            i->dead = true;
+          }
+        }
+        u32 nb = 0;
+        for (Block* b : f->blocks)
+          if (b->reachable)
+            f->blocks[nb++] = b;
+        f->blocks.resize(nb);
+        f->cfgEpoch++;
+        f->rpoEpoch = f->cfgEpoch;
+        f->rpoBlocks = nb;
       }
-      u32 nb = 0;
-      for (Block* b : f->blocks)
-        if (b->reachable)
-          f->blocks[nb++] = b;
-      f->blocks.resize(nb);
-      f->cfgEpoch++;
-      f->rpoEpoch = f->cfgEpoch;
-      f->rpoBlocks = nb;
     }
   }
 
@@ -654,6 +672,7 @@ void irCleanup(IRFunc* f) {
       }
       phiBlocks.n = k;
     }
+    trimVec(phiBlocks);
   }
 
   // dead code elimination: live is what effects and terminators read,
@@ -681,16 +700,25 @@ void irCleanup(IRFunc* f) {
   slotInsts.clear();
   slotEnds.clear();
   bool hasSlots = f->slots.n != 0;
+  u32 totalAlive = 0, deadSeen = 0, dbgSeen = 0, liveCount = 0;
+  bool idsOk = true;
   for (Block* b : f->blocks) {
     Inst** ip = b->insts.p;
     u32 ni = b->insts.n;
     for (u32 idx = 0; idx < ni; idx++) {
       Inst* i = ip[idx];
-      if (i->dead)
+      if (i->dead) {
+        deadSeen++;
         continue;
+      }
+      if (i->id != totalAlive)
+        idsOk = false;
+      totalAlive++;
       Op op = i->op;
-      if (op == Op::DbgValue)
+      if (op == Op::DbgValue) {
+        dbgSeen++;
         continue;
+      }
       if (op == Op::SlotEnd) {
         if (hasSlots)
           slotEnds.push(i);
@@ -700,6 +728,7 @@ void irCleanup(IRFunc* f) {
         slotInsts.push(i);
       if (!isPure(op) || i->vol) {
         liveP[i->id] = mark;
+        liveCount++;
         if (i->args.n)
           wlP[wlN++] = i;
       }
@@ -713,6 +742,7 @@ void irCleanup(IRFunc* f) {
       Inst* a = ap[k];
       if (!a->dead && liveP[a->id] != mark) {
         liveP[a->id] = mark;
+        liveCount++;
         if (a->op > Op::Func && a->args.n)
           wlP[wlN++] = a;
       }
@@ -728,8 +758,79 @@ void irCleanup(IRFunc* f) {
       if (liveP[s->id] == mark)
         used.p[(u32)s->imm] = 1;
     for (Inst* e : slotEnds)
-      if (used.p[(u32)e->imm])
+      if (used.p[(u32)e->imm]) {
         liveP[e->id] = mark;
+        liveCount++;
+      }
+    trimVec(used);
+  }
+
+  // fast path: nothing dead and ids already contiguous
+  if (!deadSeen && liveCount + dbgSeen == totalAlive && idsOk && f->nextId == totalAlive) {
+    if (!cfgSame) {
+      u32 bid = 0;
+      for (Block* b : f->blocks)
+        b->id = bid++;
+    }
+    f->cleanEpoch = irEpoch;
+    f->cleanCfgEpoch = f->cfgEpoch;
+    f->cleanBlocks = f->blocks.n;
+    f->cleanNext = f->nextId;
+    trimVec(wl, 65536);
+    if (live.cap > 65536) {
+      live.reset();
+      liveMark = 0;
+    }
+    trimVec(slotInsts, 65536);
+    trimVec(slotEnds, 65536);
+    return;
+  }
+
+  // fast path 2: no newly dead values (only already-dead insts to compact and renumber in one pass)
+  if (liveCount + dbgSeen == totalAlive) {
+    bool changed = false;
+    u32 bid = 0, id = 0;
+    for (Block* b : f->blocks) {
+      if (!cfgSame)
+        b->id = bid++;
+      Inst** ip = b->insts.p;
+      u32 ni = b->insts.n, k = 0;
+      for (u32 idx = 0; idx < ni; idx++) {
+        Inst* i = ip[idx];
+        if (i->dead) {
+          i->args.reset();
+          if (!i->users.n)
+            i->users.reset();
+          changed = true;
+          continue;
+        }
+        if (i->id != id) {
+          i->id = id;
+          changed = true;
+        }
+        id++;
+        ip[k++] = i;
+      }
+      b->insts.n = k;
+    }
+    if (f->nextId != id) {
+      f->nextId = id;
+      changed = true;
+    }
+    if (changed)
+      irEpoch++;
+    f->cleanEpoch = irEpoch;
+    f->cleanCfgEpoch = f->cfgEpoch;
+    f->cleanBlocks = f->blocks.n;
+    f->cleanNext = f->nextId;
+    trimVec(wl, 65536);
+    if (live.cap > 65536) {
+      live.reset();
+      liveMark = 0;
+    }
+    trimVec(slotInsts, 65536);
+    trimVec(slotEnds, 65536);
+    return;
   }
 
   // kill dead values (marking their debug markers unavailable), compact and renumber
@@ -798,6 +899,13 @@ void irCleanup(IRFunc* f) {
   f->cleanCfgEpoch = f->cfgEpoch;
   f->cleanBlocks = f->blocks.n;
   f->cleanNext = f->nextId;
+  trimVec(wl, 65536);
+  if (live.cap > 65536) {
+    live.reset();
+    liveMark = 0;
+  }
+  trimVec(slotInsts, 65536);
+  trimVec(slotEnds, 65536);
 }
 
 void irPrint(IRModule& m, FILE* out, const Vec<u8>* only) {
@@ -988,6 +1096,7 @@ static u32 postorder(Block* entry, u32 mark, u32 maxBlocks, Vec<Block*>& out) {
     cur = top.b;
     idx = top.next;
   }
+  trimVec(st);
   return outN;
 }
 
@@ -1007,6 +1116,7 @@ const Vec<Block*>& irRPO(IRFunc* f) {
   Block** src = po.p;
   for (u32 k = 0; k < n; k++)
     dst[k] = src[n - 1 - k];
+  trimVec(po);
   f->rpoEpoch = f->cfgEpoch;
   f->rpoBlocks = f->blocks.n;
   return f->rpo;
@@ -1166,6 +1276,12 @@ void ensureDominators(IRFunc* f) {
           idomP[vertexP[w]] = (i32)vertexP[d];
         }
       }
+      trimVec(dfnum);
+      trimVec(vertex);
+      trimVec(path);
+      trimVec(sn);
+      trimVec(stack);
+      trimVec(po);
     }
     f->domEpoch = f->cfgEpoch;
     f->domBlocks = nb;
@@ -1489,8 +1605,14 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
   }
   // values defined outside in that are live through in (used after its exits
   // or in an enclosing outer loop)
-  if (!liveThrough)
+  if (!liveThrough) {
+    trimVec(seen);
+    trimVec(from);
+    trimVec(to);
+    trimVec(delta);
+    trimVec(vals);
     return inv + most;
+  }
   Block* hdr = nullptr;
   for (Block* b : f->blocks)
     if (in[b->id])
@@ -1569,7 +1691,17 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
         }
       }
     }
+    trimVec(doms);
+    trimVec(q);
+    trimVec(dom);
+    trimVec(reach);
+    trimVec(hdrHit);
   }
+  trimVec(seen);
+  trimVec(from);
+  trimVec(to);
+  trimVec(delta);
+  trimVec(vals);
   return inv + most;
 }
 

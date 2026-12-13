@@ -233,6 +233,14 @@ static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
             if (r == x + VREG0)
               fatal("internal: '%s' reads v%u, never defined in '%s'", T.opName(m.op), x, S(f->name));
         }
+  if (state.cap > 16384)
+    state.reset();
+  if (uses.cap > 4096)
+    uses.reset();
+  if (defs.cap > 4096)
+    defs.reset();
+  if (pending.cap > 4096)
+    pending.reset();
 }
 
 // the 64-bit helpers a backend with FT_MULDIV64 selects inline: no call
@@ -465,10 +473,10 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
   loadImports(m, opt, T.name);
   for (Vec<Token>& t : srcToks)
     parseTokens(t, m);
-  srcToks.clear();
-  srcIds.clear();
-  srcFromLib.clear();
-  loadedPath.clear();
+  srcToks.reset();
+  srcIds.reset();
+  srcFromLib.reset();
+  loadedPath.reset();
   exitOnErrors();
   sema(m, W / 8, T.maxAlign, !lib, T.syscallFn && !T.argsFn, &T, opt.dumpIr);
   exitOnErrors();

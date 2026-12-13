@@ -4,6 +4,12 @@
 #include "codegen/frame.h"
 #include "codegen/target.h"
 
+template <class T>
+static inline void trimVec(Vec<T>& v, u32 maxBytes = 16384) {
+  if ((size_t)v.cap * sizeof(T) > maxBytes)
+    v.reset();
+}
+
 void blockPreds(const MFunc& f, Vec<Vec<u32>>& preds) {
   preds.clear();
   preds.resize(f.blocks.n);
@@ -171,6 +177,23 @@ void blockDominators(const MFunc& f, Vec<i32>& idom, Vec<i32>* place) {
       domP[w] = domP[domP[w]];
     idomP[vertexP[w]] = (i32)vertexP[domP[w]];
   }
+  trimVec(dfnum);
+  trimVec(vertex);
+  trimVec(parent);
+  trimVec(predHead);
+  trimVec(predSrc);
+  trimVec(predNext);
+  trimVec(order);
+  trimVec(stack);
+  trimVec(semi);
+  trimVec(ancestor);
+  trimVec(label);
+  trimVec(size);
+  trimVec(child);
+  trimVec(dom);
+  trimVec(bHead);
+  trimVec(bNext);
+  trimVec(path);
 }
 
 bool blockDominates(const Vec<i32>& idom, u32 a, u32 b) {
@@ -226,6 +249,9 @@ void blockDomTour(const Vec<i32>& idom, Vec<u32>& domIn, Vec<u32>& domOut) {
       stack.pop();
     }
   }
+  trimVec(firstChild);
+  trimVec(nextSib);
+  trimVec(stack);
 }
 
 void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>>& loops) {
@@ -256,6 +282,10 @@ void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>
           work.push(p);
     }
   }
+  trimVec(domIn);
+  trimVec(domOut);
+  trimVec(mark);
+  trimVec(work);
 }
 
 bool hasBackEdge(const MFunc& f) {
@@ -274,8 +304,11 @@ bool hasBackEdge(const MFunc& f) {
     const MBlock& mb = f.blocks[top.first];
     if (top.second < mb.succs.n) {
       u32 s = mb.succs[top.second++];
-      if (state[s] == 1)
+      if (state[s] == 1) {
+        trimVec(state);
+        trimVec(st);
         return true;
+      }
       if (!state[s]) {
         state[s] = 1;
         st.push(std::make_pair(s, 0u));
@@ -285,6 +318,8 @@ bool hasBackEdge(const MFunc& f) {
       st.pop();
     }
   }
+  trimVec(state);
+  trimVec(st);
   return false;
 }
 
@@ -311,8 +346,11 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
           any = true;
           break;
         }
-  if (!any)
+  if (!any) {
+    trimVec(domInBuf);
+    trimVec(domOutBuf);
     return;
+  }
   predOff.resize(nb + 1);
   predOff.fill(0);
   for (u32 b = 0; b < nb; b++)
@@ -355,6 +393,13 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
       }
     }
   }
+  trimVec(domInBuf);
+  trimVec(domOutBuf);
+  trimVec(predOff);
+  trimVec(predData);
+  trimVec(fill);
+  trimVec(mark);
+  trimVec(work);
 }
 
 void loopDepth(const MFunc& f, Vec<u32>& depth) {
@@ -395,8 +440,14 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
       st.pop();
     }
   }
-  if (!tail.n)
+  if (!tail.n) {
+    trimVec(state);
+    trimVec(st);
+    trimVec(head);
+    trimVec(next);
+    trimVec(tail);
     return;
+  }
   static Vec<u32> predOff, predData, fill, mark, work;
   predOff.resize(nb + 1);
   predOff.fill(0);
@@ -437,6 +488,16 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
       }
     }
   }
+  trimVec(state);
+  trimVec(st);
+  trimVec(head);
+  trimVec(next);
+  trimVec(tail);
+  trimVec(predOff);
+  trimVec(predData);
+  trimVec(fill);
+  trimVec(mark);
+  trimVec(work);
 }
 
 void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& kill, Vec<u64>& liveIn, Vec<u64>* liveOut) {
@@ -573,6 +634,10 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
         }
     }
   }
+  trimVec(predOff);
+  trimVec(predData);
+  trimVec(fill);
+  trimVec(dirty);
 }
 
 void vregLiveness(MFunc& f, Target& T, Vec<u64>& liveIn, Vec<u64>* liveOut) {

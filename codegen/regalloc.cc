@@ -32,6 +32,105 @@ struct Range {
   u32 s, e;
 };
 
+static inline void insertionSortRanges(Range* p, u32 m) {
+  for (u32 i = 1; i < m; i++) {
+    Range key = p[i];
+    u32 j = i;
+    while (j && key.s < p[j - 1].s) {
+      p[j] = p[j - 1];
+      j--;
+    }
+    p[j] = key;
+  }
+}
+
+static void heapSortRanges(Range* p, u32 m) {
+  auto sift = [&](u32 root, u32 end) {
+    Range v = p[root];
+    for (;;) {
+      u32 c = root * 2 + 1;
+      if (c >= end)
+        break;
+      if (c + 1 < end && p[c].s < p[c + 1].s)
+        c++;
+      if (!(v.s < p[c].s))
+        break;
+      p[root] = p[c];
+      root = c;
+    }
+    p[root] = v;
+  };
+  for (u32 i = m / 2; i--;)
+    sift(i, m);
+  for (u32 end = m; end > 1;) {
+    end--;
+    Range tmp = p[0];
+    p[0] = p[end];
+    p[end] = tmp;
+    sift(0, end);
+  }
+}
+
+static void introSortRanges(Range* p, u32 m, u32 depth) {
+  while (m > 24) {
+    if (!depth) {
+      heapSortRanges(p, m);
+      return;
+    }
+    depth--;
+    u32 mid = m >> 1;
+    if (p[mid].s < p[0].s)
+      std::swap(p[0], p[mid]);
+    if (p[m - 1].s < p[0].s)
+      std::swap(p[0], p[m - 1]);
+    if (p[m - 1].s < p[mid].s)
+      std::swap(p[mid], p[m - 1]);
+    u32 pivot = p[mid].s;
+    u32 i = 0, j = m;
+    for (;;) {
+      do
+        i++;
+      while (p[i].s < pivot);
+      do
+        j--;
+      while (pivot < p[j].s);
+      if (i >= j)
+        break;
+      std::swap(p[i], p[j]);
+    }
+    u32 left = j + 1, right = m - left;
+    if (left < right) {
+      introSortRanges(p, left, depth);
+      p += left;
+      m = right;
+    } else {
+      introSortRanges(p + left, right, depth);
+      m = left;
+    }
+  }
+  insertionSortRanges(p, m);
+}
+
+static void sortRanges(Range* p, u32 m) {
+  // liveness pushes ranges in reverse block/inst order, so descending is common
+  if (p[0].s > p[m - 1].s)
+    for (u32 lo = 0, hi = m - 1; lo < hi; lo++, hi--)
+      std::swap(p[lo], p[hi]);
+  bool sorted = true;
+  for (u32 i = 1; i < m; i++)
+    if (p[i].s < p[i - 1].s) {
+      sorted = false;
+      break;
+    }
+  if (sorted)
+    return;
+  if (m <= 24) {
+    insertionSortRanges(p, m);
+    return;
+  }
+  introSortRanges(p, m, 2u * (31u - (u32)__builtin_clz(m)));
+}
+
 // sorted, disjoint ranges
 struct Ranges {
   static constexpr bool relocatable = true;
@@ -75,22 +174,24 @@ struct Ranges {
       }
       return;
     }
-    msort(ext, [](const Range& a, const Range& b) { return a.s < b.s; });
+    Range* p = ext.p;
+    u32 m = ext.n;
+    sortRanges(p, m);
     u32 k = 0;
-    for (u32 i = 0; i < ext.n; i++) {
-      if (k && ext[i].s <= ext[k - 1].e + 1) {
-        if (ext[i].e > ext[k - 1].e)
-          ext[k - 1].e = ext[i].e;
+    for (u32 i = 0; i < m; i++) {
+      if (k && p[i].s <= p[k - 1].e + 1) {
+        if (p[i].e > p[k - 1].e)
+          p[k - 1].e = p[i].e;
       } else
-        ext[k++] = ext[i];
+        p[k++] = p[i];
     }
     if (k <= 2) {
       for (u32 i = 0; i < k; i++)
-        inl[i] = ext[i];
+        inl[i] = p[i];
       ext.clear();
       n = k;
     } else {
-      ext.resize(k);
+      ext.n = k;
       n = k;
     }
   }

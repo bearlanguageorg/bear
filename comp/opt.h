@@ -18,6 +18,7 @@
 struct OptEpochs {
   u64 wEpoch = 0, zeroEpoch = 0;
   u64 narrowEpoch = 0, narrowCfgEpoch = 0, sroaEpoch = 0;
+  u64 simpEpoch = 0, simpCfgEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   u64 domEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
@@ -844,5 +845,25 @@ struct Opt : OptEpochs {
   Vec<i32> unrollSlotOf;
   Vec<Inst*> unrollMap;
 
+  void trimScratch();
   void run();
 };
+
+template <class T>
+static inline void trimScratchVec(Vec<T>& v, u32 maxBytes = 16384) {
+  if ((size_t)v.cap * sizeof(T) > maxBytes)
+    v.reset();
+}
+
+template <class T>
+static inline void trimNestedVec(Vec<Vec<T>>& v, u32 maxOuter = 64, u32 maxInnerBytes = 4096) {
+  if (v.cap > maxOuter) {
+    v.reset();
+    return;
+  }
+  for (u32 i = 0; i < v.n; i++)
+    if ((size_t)v[i].cap * sizeof(T) > maxInnerBytes)
+      v[i].reset();
+    else
+      v[i].clear();
+}
