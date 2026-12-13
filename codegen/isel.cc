@@ -1617,7 +1617,8 @@ void ISel::run() {
   bool doFu = hasFoldsUse();
   vr.resize(f.nextId);
   folded.resize(f.nextId);
-  if (doMem || doUpd)
+  bool doAt = hasMemOps() || doUpd;
+  if (doAt)
     at.resize(f.nextId);
   if (doUpd)
     updStep.resize(f.nextId);
@@ -1679,7 +1680,7 @@ void ISel::run() {
       notOperands(b);
     if (doBit)
       singleBits(b);
-    if (doMem || doUpd)
+    if (doAt)
       for (u32 k = 0; k < b->insts.n; k++)
         at[b->insts[k]->id] = k;
     if (doMem)
