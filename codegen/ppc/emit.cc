@@ -452,7 +452,6 @@ static bool ppcRecordable(u16 op) {
   case ADDC:
   case ADDME:
   case ADDIC:
-  case SUBFIC:
   case SLD:
   case SRD:
   case SRAD:

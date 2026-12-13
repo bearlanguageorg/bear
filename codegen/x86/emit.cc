@@ -1735,14 +1735,14 @@ void X86::finalize(MFunc& f) {
     // wide VEX/EVEX def of XMM0..XMM15; erase vzeroupper reached clean
     if (hasVz) {
       auto wideDef = [](const MInst& m) {
-        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+        if (m.op != LDF && m.op != XLD && (m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
           for (u32 j = 0; j < m.nd; j++)
             if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
               return true;
         return false;
       };
       auto wideUse = [](const MInst& m) {
-        if ((m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+        if (m.op != VPBROADCAST && (m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
           for (u32 j = m.nd; j < m.nd + m.nu; j++)
             if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
               return true;

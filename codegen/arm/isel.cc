@@ -1164,9 +1164,10 @@ struct Sel : ISel {
       cc = swapped(cc);
     }
     if (isC(b) && addImm(b->imm)) {
+      u32 ra = regN(a);
       MInst& m = putP(CMPI);
       m.nu = 1;
-      m.r[0] = regN(a);
+      m.r[0] = ra;
       m.imm = b->imm;
       m.aux = w;
       return cc;

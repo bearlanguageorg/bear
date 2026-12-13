@@ -2501,14 +2501,19 @@ struct Sel : ISel {
         return false;
     return true;
   }
+  bool isMaskCmp(Inst* e, Inst* u) {
+    return e && (e->op == ::Op::Eq || e->op == ::Op::LtS || e->op == ::Op::LtU) && isVecTy(e->ty) && !isVecFloat(e->ty) &&
+           realUser(e) == u && realUsers(e) == 1 && u->bb == e->bb && u->ty == e->ty;
+  }
   bool fusedMaskAcc(Inst* e) {
-    if (!evex() || (e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if (!evex())
       return false;
     Inst* u = realUser(e);
-    if (!u || realUsers(e) != 1 || u->bb != e->bb || u->ty != e->ty)
+    if (!u || !isMaskCmp(e, u))
       return false;
     return (u->op == ::Op::Sub && u->args[1] == e && u->args[0] != e) ||
-           (u->op == ::Op::Add && (u->args[0] == e || u->args[1] == e) && u->args[0] != u->args[1]);
+           (u->op == ::Op::Add && u->args[0] != u->args[1] &&
+            (u->args[0] == e || (u->args[1] == e && !isMaskCmp(u->args[0], u))));
   }
   bool fusedEq(Inst* e) {
     if (fusedMaskAcc(e))
