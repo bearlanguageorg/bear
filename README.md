@@ -7,7 +7,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Goal
 
-- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~3.4 MB, or ~2.0 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
+- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~3.1 MB, or ~1.9 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
 - **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
@@ -186,7 +186,7 @@ Host x86-64 (`Ryzen 9 9950X3D`, `rivr -O2` vs `gcc 16.1`):
 - **SciMark 2.0** (`avx512`): 8,909 MFLOPS composite (1.15× `gcc -O3 -march=native`; `FFT` 7,092 = 1.26×, `sparse` 8,765 = 1.21×)
 - **CoreMark workloads / Richards**: 67,119 iter/s (1.15×) / 17.8–18.1 ms (1.27–1.29× faster than `gcc -O3 -march=native`)
 - **Image (`avx512`) / NN16 (`avx2`/`avx512`) / UTF-8 (`avx512`)**: `blur` 25.8 / `sobel` 21.3 Gpx/s (1.27× / 1.15×) / 1.04–53.3× across all 5 kernels (`relu` 148.2 G/s) / up to 245 GB/s (up to 11.9× `gcc -O3 -march=native`)
-- **Compile time & RSS**: 5,800-line `tests/tools/sh.rv` compiles in ~40 ms at `-O0` and ~290 ms at `-O2` (~40 MB RSS); `tests/tools/rurl.rv` in ~46 ms at `-O0` and ~370 ms at `-O2` (48.7 MB RSS).
+- **Compile time & RSS**: 5,800-line `tests/tools/sh.rv` compiles in ~40 ms at `-O0` and ~290 ms at `-O2` (~39 MB RSS); `tests/tools/rurl.rv` in ~46 ms at `-O0` and ~370 ms at `-O2` (44.3 MB RSS).
 
 HP rx2660 (`Itanium 2 9140M`, `ia64`, `rivr -O2` vs `gcc 16.1`):
 
