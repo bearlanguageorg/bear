@@ -100,6 +100,9 @@ make bench                                   # SHA-256, Dhrystone, and kernel su
 Reduced fuzz cases run with `make test`. The PA-RISC regression in
 `tests/opt/fuzz_hppa.rv` checks that delay-slot filling preserves the
 carry across both halves of a 64-bit addition.
+The RISC-V test in `tests/opt/fuzz_rvv.rv` checks that vector register
+groups leave room for both inputs and the accumulator copy when the
+compiler fuses a multiply and an add.
 
 `make bench` calibrates each implementation of each kernel separately. A short
 pilot estimates how much work fits in 100 ms. The driver then times that

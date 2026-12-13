@@ -2109,9 +2109,9 @@ struct Sel : ISel {
 
 // maximum simultaneously live RVV register groups across f, accounting for
 // folded splats/compares, segment fields, narrowing/widening temps and phis
-static u32 vecMaxLive(IRFunc& f) {
-  auto isVecVal = [](Inst* i) {
-    if (!isVecTy(i->ty))
+static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
+  auto isVecVal = [&](Inst* i) {
+    if (!isVecTy(i->ty) || sel.vmulFused[i->id])
       return false;
     if (i->op == ::Op::VLoad && i->imm >= 2)
       return false;
@@ -2146,7 +2146,7 @@ static u32 vecMaxLive(IRFunc& f) {
     }
   };
   auto vecUses = [&](Inst* i, auto&& fn) {
-    if (i->op == ::Op::DbgValue || i->op == ::Op::Phi || i->op == ::Op::VField)
+    if (i->op == ::Op::DbgValue || i->op == ::Op::Phi || i->op == ::Op::VField || sel.vmulFused[i->id])
       return;
     if (i->op == ::Op::VSplat && splatFolded(i))
       return;
@@ -2176,6 +2176,11 @@ static u32 vecMaxLive(IRFunc& f) {
       stopUses(i->args[0]->args[0]);
       return;
     }
+    // A fused multiply has no result register. Its inputs live until
+    // the multiply-accumulate, across the copy of the accumulator.
+    if (Inst* mul = sel.vmacMul[i->id])
+      for (Inst* a : mul->args)
+        addArg(a);
     for (Inst* a : i->args)
       addArg(a);
   };
@@ -2302,7 +2307,7 @@ static u32 vecMaxLive(IRFunc& f) {
       } else if (i->op == ::Op::VIota && !(i->args[0]->op == ::Op::Const && i->args[0]->imm == 0)) {
         extra = 1;
       }
-      bool overlap = i->op == ::Op::FMA || (i->op == ::Op::VLoad && i->imm >= 2) ||
+      bool overlap = i->op == ::Op::FMA || sel.vmacMul[i->id] || (i->op == ::Op::VLoad && i->imm >= 2) ||
                      (i->op == ::Op::FMul && i->ty == IT_VF32);
       u32 cur = 0;
       if (overlap) {
@@ -2330,7 +2335,7 @@ static u32 vecMaxLive(IRFunc& f) {
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext);
   // the largest register groups the function's simultaneous live vector values fit in
-  u32 need = vecMaxLive(f);
+  u32 need = vecMaxLive(f, s);
   if (need) {
     static const u32 groups[] = {31, 15, 7, 3};
     u32 l = countof(groups) - 1;

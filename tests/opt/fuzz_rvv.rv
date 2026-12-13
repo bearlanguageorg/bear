@@ -1,0 +1,31 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// The multiply operands stay live until vmacc, together with the
+// accumulator and the copy it needs when the accumulator is reused.
+// ir-target: rv64
+// ir-flags: --cpu +v
+// asm: vmacc.vv
+// modes: ext
+const isize N = 65;
+[N]u64 x, y, z;
+
+fn run(isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u64 s = x[i] * y[i] + z[i];
+        x[i] = if (s < z[i]) s else z[i];
+        y[i] &= ~z[i];
+    }
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1) {
+        x[i] = 0xffffffffffffffff;
+        y[i] = 7;
+        z[i] = 10;
+    }
+    run(N);
+    for (isize i = 0; i < N; i += 1)
+        if (x[i] != 3 || y[i] != 5)
+            return 1;
+    0
+}
