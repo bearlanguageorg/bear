@@ -1,0 +1,41 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir-flags: --unroll 0
+// ir-count: 6 = shrl %
+// The previous iteration already extracted the first bit of each pair.
+
+pub fn usize transitions(*u8 data, usize n) {
+    usize count = 0;
+    for (usize i = 0; i < n; i += 1) {
+        usize j = i + 1;
+        usize a = (data[i >> 3] as usize >> (i & 7)) & 1;
+        usize b = (data[j >> 3] as usize >> (j & 7)) & 1;
+        count += a ^ b;
+    }
+    count
+}
+
+// A write can change the next pair, even across a byte boundary.
+pub fn usize update(*u8 data, usize n) {
+    usize count = 0;
+    for (usize i = 0; i < n; i += 1) {
+        usize j = i + 1;
+        usize a = (data[i >> 3] as usize >> (i & 7)) & 1;
+        usize b = (data[j >> 3] as usize >> (j & 7)) & 1;
+        count += a ^ b;
+        data[j >> 3] ^= (1 as u8) << (j & 7);
+    }
+    count
+}
+
+fn isize main() {
+    [3]u8 data = [0xaa, 0x55, 0x01];
+    fn usize(*u8, usize) t = transitions, u = update;
+    if (t(null, 0) != 0 || t(&data[0], 1) != 1 || t(&data[0], 16) != 15)
+        return 1;
+    if (u(&data[0], 16) != 2)
+        return 2;
+    42
+}

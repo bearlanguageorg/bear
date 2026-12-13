@@ -3710,6 +3710,123 @@ u8 Opt::accessTy(Inst* i) {
   return ok ? ty : (u8)IT_VOID;
 }
 
+// Predictive commoning beyond affine addresses (Callahan, Carr and Kennedy,
+// PLDI 1990). In a read-only loop, find the header expressions that already
+// compute next iteration's value, including operations on a loaded word.
+bool Opt::carryLoads(Loop& L, const Vec<Inst*>& ivs, u32 budget) {
+  Block* H = L.H;
+  u32 loads = 0, work = 0;
+  for (Inst* i : H->insts)
+    if (!i->dead && i->op != Op::DbgValue) {
+      work += 4;
+      loads += i->op == Op::Load && i->ty == IT_W;
+    }
+  if (loads < 2 || !ivs.n || (L.P->succs.n != 1 && L.P->term()->op != Op::CondBr))
+    return false;
+
+  Vec<Inst*>&next = scrInsts, &seed = scrInsts2;
+  next.resize(f->nextId);
+  seed.resize(f->nextId);
+  for (Inst* i : H->insts)
+    next[i->id] = seed[i->id] = nullptr;
+  for (Inst* iv : ivs)
+    next[iv->id] = ivStep(L, iv);
+
+  // Translate operands in definition order. Look up a match among users
+  // of a translated operand, bounding the work for high fanout values.
+  Inst key;
+  for (Inst* i : H->insts) {
+    if (i->dead || i->op == Op::DbgValue)
+      continue;
+    if ((ordered(i) && i->op != Op::Load) || effect(i))
+      break;
+    if (i->ty != IT_W || !i->args.n || i->args.n > 2 || (i->op != Op::Load && !numberable(i)))
+      continue;
+    key.args.clear();
+    Inst* pivot = nullptr;
+    for (Inst* a : i->args) {
+      if (a->bb == H && !leaf(a)) {
+        a = next[a->id];
+        if (!a)
+          break;
+        pivot = a;
+      }
+      key.args.push(a);
+    }
+    if (!pivot || key.args.n != i->args.n)
+      continue;
+    key.op = i->op;
+    key.ty = i->ty;
+    key.imm = i->imm;
+    key.aux = i->aux;
+    key.size = i->size;
+    key.sign = i->sign;
+    for (Inst* u : pivot->users) {
+      if (u->dead || u->op == Op::DbgValue)
+        continue;
+      if (!work--)
+        return false;
+      if (u->bb == H && u != i && i->ptr == u->ptr && i->tc == u->tc && sameOp(&key, u)) {
+        next[i->id] = u;
+        break;
+      }
+    }
+  }
+
+  Vec<Inst*> roots;
+  for (Inst* i : H->insts) {
+    if (i->dead || i->op != Op::Load || !next[i->id])
+      continue;
+    // Carry the last single-use transformation, saving its inputs too.
+    Inst* x = i;
+    while (Inst* u = soleUser(x)) {
+      if (u->bb != H || u->op == Op::Phi || !next[u->id])
+        break;
+      x = u;
+    }
+    if (!seed[x->id]) {
+      roots.push(x);
+      seed[x->id] = x;
+    }
+    if (roots.n == budget)
+      break;
+  }
+  if (!roots.n)
+    return false;
+
+  // Seed only on the entry edge. Copy each required instruction once.
+  for (u32 j = H->insts.n; j--;) {
+    Inst* i = H->insts[j];
+    if (seed[i->id] && i->op != Op::Phi)
+      for (Inst* a : i->args)
+        if (a->bb == H)
+          seed[a->id] = a;
+  }
+  Block* P = L.P->succs.n == 1 ? L.P : splitEdge(H, L.pk);
+  Inst* t = P->term();
+  P->insts.pop();
+  for (Inst* i : H->insts)
+    if (seed[i->id]) {
+      if (i->op == Op::Phi) {
+        seed[i->id] = i->args[L.pk];
+        continue;
+      }
+      Inst* c = seed[i->id] = clone(i, P);
+      for (Inst* a : i->args)
+        addArg(c, a->bb == H ? seed[a->id] : a);
+    }
+  P->insts.push(t);
+  for (Inst* x : roots) {
+    Inst* p = insertAt(H, 0, Op::Phi, IT_W, x->loc);
+    for (u32 k = 0; k < H->preds.n; k++)
+      addArg(p, k == L.pk ? seed[x->id] : next[x->id]);
+    seed[x->id] = p;
+  }
+  for (Inst* x : roots)
+    replace(x, seed[x->id]);
+  return true;
+}
+
 bool Opt::replaceRefs(Loop& L, const u32* budget) {
   Block* H = L.H;
   if (L.latches.n != 1 || H->preds.n != 2)
@@ -3940,6 +4057,8 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
       }
     }
   }
+  if (!any && !hasInner && !st.n)
+    return carryLoads(L, ivs, budget[0]);
   return any;
 }
 

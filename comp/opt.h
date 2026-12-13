@@ -1302,6 +1302,7 @@ struct Opt {
   bool ivAffine(const Loop& L, Inst* e, Inst* iv, i64 s, Inst*& B, i64& m, i64& k, u32 depth = 0);
   static bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a, b)); }
   u8 accessTy(Inst* i);
+  bool carryLoads(Loop& L, const Vec<Inst*>& ivs, u32 budget);
   bool replaceRefs(Loop& L, const u32* budget);
   bool replaceArrayRefs();
   bool foldOp(Inst* u, Inst* v);
