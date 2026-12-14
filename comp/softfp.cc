@@ -389,7 +389,7 @@ struct SoftFP {
 
   SoftFP(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
-  u8 intTy(u8 ty) const {
+  RIVR_NOINLINE u8 intTy(u8 ty) const {
     if (ty == IT_F32)
       return M.wordBits >= 32 ? (u8)IT_W : (u8)IT_I32;
     if (ty == IT_F64)
@@ -397,12 +397,12 @@ struct SoftFP {
     return ty;
   }
 
-  Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
+  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = f->newInst(op, ty, cur, loc, a, b);
     out.push(i);
     return i;
   }
-  Inst* kc(u8 ty, i64 v) {
+  RIVR_NOINLINE Inst* kc(u8 ty, i64 v) {
     Inst* c = mk(Op::Const, ty);
     c->imm = canonTy(v, ty, M.wordBits);
     return c;

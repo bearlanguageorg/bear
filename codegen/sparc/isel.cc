@@ -91,7 +91,7 @@ struct Sel : ISel {
     wideHi[i->id] = hi;
     return true;
   }
-  u32 wideV() {
+  RIVR_NOINLINE u32 wideV() {
     u32 r = newV();
     mf.restrict(r, 1);
     return r;
@@ -280,7 +280,7 @@ struct Sel : ISel {
 
   // the condition of a compare after its CMP or FCMP: Bicc/FBfcc code,
   // CC_X for whole V9 words (xcc), CC_F for floats
-  static u32 swapped(u32 c) {
+  RIVR_NOINLINE static u32 swapped(u32 c) {
     switch (c) {
     case C_L: return C_G;
     case C_LE: return C_GE;
@@ -339,7 +339,7 @@ struct Sel : ISel {
     flagsSet(c, (u8)res);
     return res;
   }
-  static u32 rcondOf(u32 c) {
+  RIVR_NOINLINE static u32 rcondOf(u32 c) {
     switch (c) {
     case C_E: return RC_Z;
     case C_NE: return RC_NZ;
@@ -478,7 +478,7 @@ struct Sel : ISel {
     m.index = (u8)x;
   }
 
-  void asiAddr(Inst* a, MInst& m, u32 baseIdx, u32 size) {
+  RIVR_NOINLINE void asiAddr(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     if (r.slot < 0 && !r.disp && r.index) {
       m.r[baseIdx] = reg(r.base);
@@ -673,7 +673,7 @@ struct Sel : ISel {
     return d;
   }
   // the truncated integer of float a through memory
-  u32 fToX(u32 a, bool single) {
+  RIVR_NOINLINE u32 fToX(u32 a, bool single) {
     u32 t = newV(RC_FP), d = newV();
     putI(FTOX, t, a, single);
     if (T.vis3)
@@ -685,7 +685,7 @@ struct Sel : ISel {
     return d;
   }
   // the doubleword x into the double t (VIS 3 movxtod, else through memory)
-  void toFpr(u32 t, u32 x) {
+  RIVR_NOINLINE void toFpr(u32 t, u32 x) {
     if (T.vis3) {
       putI(MOVXTOD, t, x, 0);
       return;
@@ -807,7 +807,7 @@ struct Sel : ISel {
       putI(P_MV, v(i), O0, 0);
   }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 rc = 0;
     if (!T.cbcond)
@@ -841,7 +841,7 @@ struct Sel : ISel {
   }
 
   // the table holds the targets' offsets from its start
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     MInst l = mP(P_LAB);
     l.nd = T.laTemp() ? 2 : 1;
@@ -870,7 +870,7 @@ struct Sel : ISel {
     return v & (v + 1) ? 0 : 64 - (u32)__builtin_clzll(v);
   }
   // V9: the low word of x zero extended (ZExt 32 or a mask), else null
-  Inst* low32(Inst* x) {
+  RIVR_NOINLINE Inst* low32(Inst* x) {
     if (!v9)
       return nullptr;
     if (x->op == ::Op::ZExt && x->imm == 32)
@@ -895,7 +895,7 @@ struct Sel : ISel {
     return true;
   }
 
-  void shift(Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void shift(Inst* i, Inst* a, Inst* b) {
     int k = (int)i->op - (int)::Op::Shl;
     u32 bits = v9 ? 64 : 32;
     u16 op = (u16)((v9 ? SLLX : SLL) + k);
@@ -919,7 +919,7 @@ struct Sel : ISel {
   }
 
   // V9 high doubleword of the unsigned product from the four 32-bit products
-  void mulhu64(u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void mulhu64(u32 d, u32 a, u32 b) {
     u32 al = newV(), ah = newV(), bl = newV(), bh = newV();
     putI(SRL, al, a, 0);
     putI(SRLX, ah, a, 32);
@@ -1023,7 +1023,7 @@ struct Sel : ISel {
     }
   }
 
-  void divide(Inst* i, Inst* a, Inst* b, u32 d) {
+  RIVR_NOINLINE void divide(Inst* i, Inst* a, Inst* b, u32 d) {
     bool s = i->op == ::Op::DivS || i->op == ::Op::RemS;
     if (v9) {
       alu(s ? SDIVX : UDIVX, d, a, b, false);
@@ -1057,7 +1057,7 @@ struct Sel : ISel {
     return true;
   }
   // a not that each of its users (vector ands) takes as fandnot2
-  static bool andNot(Inst* x) {
+  RIVR_NOINLINE static bool andNot(Inst* x) {
     if (x->op != ::Op::Not || !isVecTy(x->ty) || vcmp(x->args[0]) || !realUsers(x))
       return false;
     for (Inst* u : x->users)
@@ -1067,7 +1067,7 @@ struct Sel : ISel {
   }
   // the lane mask of compare m (Eq, LtS as b > a, or a not of one): its
   // fpcmp bits, the mask from the module's table of 16 (or 4) doubles
-  void mask(Inst* m) {
+  RIVR_NOINLINE void mask(Inst* m) {
     bool inv = m->op == ::Op::Not;
     Inst* c = inv ? m->args[0] : m;
     bool eq = c->op == ::Op::Eq, w32 = laneBytes(c->ty) == 4;
@@ -1082,7 +1082,7 @@ struct Sel : ISel {
     l.index = 2;
   }
   // the lane masks of the fpcmp bits b of 16-bit (or 32-bit) lanes, once per module
-  u32 maskTable(bool w32) {
+  RIVR_NOINLINE u32 maskTable(bool w32) {
     Sym name = strtab.intern(w32 ? ".Lvismask32" : ".Lvismask16");
     if (T.tabMod != &M) {
       T.tabMod = &M;
@@ -1102,7 +1102,7 @@ struct Sel : ISel {
     return g;
   }
   // VIS 2: d = the bytes of x:y that the nibbles of m select (bmask, bshuffle)
-  void shuffle(u32 d, u32 x, u32 y, u32 m) {
+  RIVR_NOINLINE void shuffle(u32 d, u32 x, u32 y, u32 m) {
     if (!bmaskOk || bmaskVal != m) {
       u32 k = newV();
       li(k, (i32)m);
@@ -1117,7 +1117,7 @@ struct Sel : ISel {
   // the n = lanes * s bytes of a load of s-byte elements, aligned to n
   // (VLoad aux 2), in the upper single, each moved to the low end of its
   // lane next to zeros (byte 8 of x:0); signed: (v ^ h) - h, h the sign bit
-  void widen(Inst* i) {
+  RIVR_NOINLINE void widen(Inst* i) {
     u32 L = laneBytes(i->ty), s = i->size, n = 8 / L * s, m = 0;
     if (n != 4 || i->aux != 2)
       fatal("internal: no VIS form of this extending load");
@@ -1149,7 +1149,7 @@ struct Sel : ISel {
     putR(L == 2 ? FPSUB16 : FPSUB32, v(i), t, c);
   }
   // lanes truncated to s bytes, packed into the upper single, stored there
-  void narrow(Inst* i) {
+  RIVR_NOINLINE void narrow(Inst* i) {
     Inst* x = i->args[1];
     u32 L = laneBytes(x->ty), s = i->size, n = 8 / L * s, m = 0;
     if (n != 4 || i->aux != 2)
@@ -1163,7 +1163,7 @@ struct Sel : ISel {
     put(st);
   }
   // a word in every lane of a double
-  void splat(Inst* i) {
+  RIVR_NOINLINE void splat(Inst* i) {
     u32 S = laneBytes(i->ty), w = 8 * S;
     Inst* a = i->args[0];
     if (isC(a)) {
@@ -1203,7 +1203,7 @@ struct Sel : ISel {
     }
     toFpr(v(i), z);
   }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {

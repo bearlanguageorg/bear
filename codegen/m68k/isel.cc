@@ -35,7 +35,7 @@ struct Sel : ISel {
   // --- register classes: a value an address register can compute goes
   // there when it is the base of memory accesses, the target of indirect
   // calls, or a phi web with one (its other values join it) ---
-  static bool canAddr(Inst* x) {
+  RIVR_NOINLINE static bool canAddr(Inst* x) {
     if (x->ty != IT_W)
       return false;
     switch (x->op) {
@@ -56,10 +56,8 @@ struct Sel : ISel {
     u32 n = f.nextId;
     Vec<u8> want, ptr;
     Vec<u32> up;
-    want.resize(n);
-    want.fill(0);
-    ptr.resize(n);
-    ptr.fill(0);
+    want.assign(n, 0);
+    ptr.assign(n, 0);
     up.resize(n);
     for (u32 k = 0; k < n; k++)
       up[k] = k;
@@ -124,12 +122,10 @@ struct Sel : ISel {
       want[b->id] = 1;
     }
     Vec<u8> web;
-    web.resize(n);
-    web.fill(0);
+    web.assign(n, 0);
     for (u32 k = 0; k < n; k++)
       web[find(k)] |= want[k];
-    inA.resize(n);
-    inA.fill(0);
+    inA.assign(n, 0);
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
         inA[i->id] = web[find(i->id)] && canAddr(i);
@@ -265,7 +261,7 @@ struct Sel : ISel {
     m.base = (u8)(m.nd + m.nu);
     m.r[m.nd + m.nu++] = x.base;
   }
-  void addIndex(MInst& m, const Mem& x) {
+  RIVR_NOINLINE void addIndex(MInst& m, const Mem& x) {
     if (!x.index)
       return;
     u32 k = m.nd + m.nu++;
@@ -280,7 +276,7 @@ struct Sel : ISel {
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = ISel::update(i);
     if (!up.u)
       return false;
@@ -494,7 +490,7 @@ struct Sel : ISel {
     put2(rr[k], v(i), t);
   }
 
-  static u8 cond(::Op op) {
+  RIVR_NOINLINE static u8 cond(::Op op) {
     switch (op) {
     case ::Op::Eq: return CEQ;
     case ::Op::Ne: return CNE;
@@ -506,7 +502,7 @@ struct Sel : ISel {
     }
   }
   // the condition for swapped operands
-  static u8 mirror(u8 cc) {
+  RIVR_NOINLINE static u8 mirror(u8 cc) {
     switch (cc) {
     case CLT: return CGT;
     case CLE: return CGE;
@@ -622,7 +618,7 @@ struct Sel : ISel {
   // exponent range, then again where subnormal; FFIX corrects it (sums and
   // singles round once as they are)
   bool fixed(Inst* i) { return ieee && i->ty == IT_F64 && (i->op == ::Op::FMul || i->op == ::Op::FDiv); }
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     switch (i->op) {
@@ -722,7 +718,7 @@ struct Sel : ISel {
                                               : r == FP0  ? B_FP0
                                                           : B_FP1; }
 
-  void call(Inst* i) {
+  RIVR_NOINLINE void call(Inst* i) {
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? ar(i->args[0]) : 0;
     if (g.argStack > mf.outArgs)
@@ -777,7 +773,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -802,7 +798,7 @@ struct Sel : ISel {
   }
   // a data register for i, moved to an address register i is in
   u32 dataV(Inst* i) { return rc(v(i)) == RC_INT ? v(i) : newV(RC_INT); }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = dr(r.y), d = dataV(i);
     if (r.off) {
       u32 t = newV(RC_INT);

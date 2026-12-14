@@ -88,6 +88,10 @@ void vecFill1(VecRaw* v, u8 val);
 void vecFill2(VecRaw* v, u16 val);
 void vecFill4(VecRaw* v, u32 val);
 void vecFill8(VecRaw* v, u64 val);
+void vecAssign1(VecRaw* v, u32 m, u8 val);
+void vecAssign2(VecRaw* v, u32 m, u16 val);
+void vecAssign4(VecRaw* v, u32 m, u32 val);
+void vecAssign8(VecRaw* v, u32 m, u64 val);
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
 void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
 
@@ -277,6 +281,28 @@ struct Vec {
         p[i] = v;
     }
   }
+  void assign(u32 m, const T& v) {
+    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
+      u8 b;
+      memcpy(&b, &v, 1);
+      vecAssign1(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
+      u16 b;
+      memcpy(&b, &v, 2);
+      vecAssign2(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
+      u32 b;
+      memcpy(&b, &v, 4);
+      vecAssign4(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
+      u64 b;
+      memcpy(&b, &v, 8);
+      vecAssign8(raw(), m, b);
+    } else {
+      resize(m);
+      fill(v);
+    }
+  }
   void insert(u32 i, const T& v) {
     if constexpr (std::is_trivially_copyable<T>::value) {
       static_assert(alignof(T) <= alignof(std::max_align_t), "Vec<T> alignment exceeds malloc");
@@ -423,6 +449,28 @@ struct SmallVec {
     } else {
       for (u32 i = 0; i < n; i++)
         p[i] = v;
+    }
+  }
+  void assign(u32 m, const T& v) {
+    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
+      u8 b;
+      memcpy(&b, &v, 1);
+      vecAssign1(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
+      u16 b;
+      memcpy(&b, &v, 2);
+      vecAssign2(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
+      u32 b;
+      memcpy(&b, &v, 4);
+      vecAssign4(raw(), m, b);
+    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
+      u64 b;
+      memcpy(&b, &v, 8);
+      vecAssign8(raw(), m, b);
+    } else {
+      resize(m);
+      fill(v);
     }
   }
   void insert(u32 i, const T& v) { smallVecInsertRaw(raw(), (const void*)inl, i, &v, sizeof(T)); }

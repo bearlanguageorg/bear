@@ -25,7 +25,7 @@ struct Half {
 
   bool half(Inst* x) const { return x->ty == IT_F16 || (x->id < words.n && words[x->id]); }
 
-  Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
+  RIVR_NOINLINE Inst* mk(Op op, u8 ty, Inst* a = nullptr, Inst* b = nullptr) {
     Inst* i = f->newInst(op, ty, cur, loc, a, b);
     out.push(i);
     return i;
@@ -59,7 +59,7 @@ struct Half {
   }
   // v (f32 or f64) rounded to f16
   // (without a direct f64 conversion, F16C, by the soft rounding to odd)
-  Inst* narrow(Inst* v) {
+  RIVR_NOINLINE Inst* narrow(Inst* v) {
     if (conv && (v->ty == IT_F32 || M.halfFromDouble))
       return mk(Op::FConv, IT_F16, v);
     Inst* c = call(v->ty == IT_F32 ? "__truncsfhf2" : "__truncdfhf2", IT_W, v);

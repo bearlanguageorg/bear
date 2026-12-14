@@ -261,7 +261,7 @@ struct Legalizer {
     setPair(i, lo, h(Op::Or, h(Op::And, his, nm), fill));
   }
 
-  Inst* compare(Inst* i) {
+  RIVR_NOINLINE Inst* compare(Inst* i) {
     Pair a = P(i->args[0]), b = P(i->args[1]);
     switch (i->op) {
     case Op::Eq:
@@ -279,7 +279,7 @@ struct Legalizer {
 
   // the high half of the product of two wide values: the four half
   // products with their carries (algorithm M for two digits)
-  void mulHigh(Inst* i) {
+  RIVR_NOINLINE void mulHigh(Inst* i) {
     Pair a = P(i->args[0]), b = P(i->args[1]);
     Inst* t = h(Op::MulHU, a.lo, b.lo);
     Inst* s1 = h(Op::Add, t, h(Op::Mul, a.hi, b.lo));
@@ -294,7 +294,7 @@ struct Legalizer {
   }
 
   // byte order decides which half is the high one
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     Inst* a = i->args[0];
     Inst* a2 = w(Op::Add, a, kw(H / 8));
     Inst *first = h(Op::Load, a), *second = h(Op::Load, a2);
@@ -307,7 +307,7 @@ struct Legalizer {
     else
       setPair(i, first, second);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* a = i->args[0];
     Pair v = P(i->args[1]);
     Inst* a2 = w(Op::Add, a, kw(H / 8));
@@ -322,7 +322,7 @@ struct Legalizer {
   // a float of the split width loaded only for its bits is loaded as
   // halves, without a float register (the 68881 converts on loading,
   // signaling NaNs become quiet); debug values are no users
-  bool wordsLoad(Inst* i) {
+  RIVR_NOINLINE bool wordsLoad(Inst* i) {
     if (i->op != Op::Load || !isFloatTy(i->ty) || floatBits(i->ty) != 2 * H || i->vol)
       return false;
     u32 n = 0;
@@ -338,7 +338,7 @@ struct Legalizer {
   // a float whose halves are known (its loaded halves, or the pair it is
   // made of): its bits as an integer are those, without the round trip
   bool wordsOf(Inst* i) { return isFloatTy(i->ty) && i->id < parts.n && parts[i->id].lo; }
-  bool usesWide(Inst* i) {
+  RIVR_NOINLINE bool usesWide(Inst* i) {
     if (i->ty == WT)
       return true;
     if (i->op == Op::CallRes && i->id < resIdx.n && resIdx[i->id] != i->imm)
@@ -356,7 +356,7 @@ struct Legalizer {
   }
 
   // returns the replacement for a narrower or float result, or null
-  Inst* expand(Inst* i) {
+  RIVR_NOINLINE Inst* expand(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     const char* sfx = mode();
@@ -654,7 +654,7 @@ struct Legalizer {
     }
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     Vec<Block*> rpo;
     reversePostorder(f, rpo);
     // phis first, their operands may be defined later in loops

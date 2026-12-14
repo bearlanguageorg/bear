@@ -824,7 +824,7 @@ struct Ins {
       wr[slot(nw, countof(wr))] = (u16)res1(x);
   }
   // the next entry of a resource list, fatal past INS_RES
-  static u32 slot(u8& n, u32 cap) {
+  RIVR_NOINLINE static u32 slot(u8& n, u32 cap) {
     if (n == cap)
       fatal("ia64: more than %u resources in one instruction", cap);
     return n++;
@@ -918,17 +918,17 @@ struct IaEmitter : Emitter {
       multimedia(x);
     return x;
   }
-  u32 addrTmp() {
+  RIVR_NOINLINE u32 addrTmp() {
     tmpToggle ^= 1;
     return tmpToggle ? R2 : R3;
   }
-  void cfiOf(Ins& x, const MInst& m) {
+  RIVR_NOINLINE void cfiOf(Ins& x, const MInst& m) {
     x.cfi = m.cfi;
     x.creg = m.creg;
     x.coff = m.coff;
   }
   static const i32 HERE = -2;  // a relocation's block: the bundle of its instruction (Op::Pc)
-  void reloc(Ins& x, u16 kind, u8 skind, u32 sym, i64 addend, i32 block = -1) {
+  RIVR_NOINLINE void reloc(Ins& x, u16 kind, u8 skind, u32 sym, i64 addend, i32 block = -1) {
     x.rel = (i32)prel.n;
     prel.push(PendingRel{kind, skind, sym, addend, block});
   }
@@ -969,7 +969,7 @@ struct IaEmitter : Emitter {
     x.moff = (m.aux & 1) ? 0 : disp;
   }
   // bytes of the loads LD1-LDFF and the stores ST1-STFSP
-  static u32 accessSize(u16 op) {
+  RIVR_NOINLINE static u32 accessSize(u16 op) {
     static const u8 sz[] = {1, 2, 4, 8, 4, 8, 16};
     u32 k = op >= ST1 ? op - ST1 : op - LD1;
     if (op < LD1 || k >= countof(sz))
@@ -1004,7 +1004,7 @@ struct IaEmitter : Emitter {
     x.w(d);
   }
   // the address register of a memory operand with a displacement
-  u32 address(u32 base, i64 disp) {
+  RIVR_NOINLINE u32 address(u32 base, i64 disp) {
     if (!disp)
       return base;
     u32 t = addrTmp();
@@ -1067,7 +1067,7 @@ struct IaEmitter : Emitter {
   }
   // word division as libgcc's __divdi3 family (Intel's frcpa sequence in
   // the 82-bit format), the remainder by a + q * -b
-  void idiv(bool sign, bool rem, u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void idiv(bool sign, bool rem, u32 d, u32 a, u32 b) {
     const u32 P = 6, s1 = 1;
     Ins& sa = add(U_M, setf(0x1c, F14, a));
     sa.r(a);
@@ -1808,7 +1808,7 @@ struct IaEmitter : Emitter {
                                             : u == U_F             ? 3
                                                                    : 4; }
   // a dependency the architecture allows within an instruction group
-  bool sameGroup(const Ins& w, const Ins& x, u32 r) {
+  RIVR_NOINLINE bool sameGroup(const Ins& w, const Ins& x, u32 r) {
     if (mutex(w.qp, x.qp))
       return true;
     return x.unit == U_B && !(x.flags & SF_SLOT2) && r >= RES_P && r <= RES_PFS && !(r < RES_B && w.unit == U_F);
@@ -1852,8 +1852,7 @@ struct IaEmitter : Emitter {
     Vec<u32> R, mems;
     Vec<i32> lw, ver;
     const RegSet* exitL = nullptr;  // live at the last side exit
-    lw.resize(RES_COUNT);
-    lw.fill(-1);
+    lw.assign(RES_COUNT, -1);
     ver.resize(R0.n);
     for (u32 j = 0; j < R0.n; j++) {
       u32 x = R0[j];
@@ -1912,7 +1911,7 @@ struct IaEmitter : Emitter {
   const RegSet* exitLive(const Ins& e) { return e.ret ? &retLive : e.target >= 0 ? &liveIn[(u32)e.target]
                                                                                  : nullptr; }
   // whether x may move above side exit e (superblocks)
-  bool crosses(const Ins& x, const Ins& e) {
+  RIVR_NOINLINE bool crosses(const Ins& x, const Ins& e) {
     const RegSet* L = exitLive(e);
     if (!L || x.unit == U_B || (x.flags & (SF_STORE | SF_CALL | SF_BARRIER | SF_FIRST | SF_CHECK)))
       return false;
@@ -1932,7 +1931,7 @@ struct IaEmitter : Emitter {
   // seq gets the instructions in order, meta per one its cycle << 8 and a
   // mask of the earlier ones of its cycle it must follow (bundle())
   u32 cycTag = 0;
-  void unscheduled(u32 k, Vec<u32>& seq, Vec<u32>& meta) {
+  RIVR_NOINLINE void unscheduled(u32 k, Vec<u32>& seq, Vec<u32>& meta) {
     seq.push(k);
     meta.push(++cycTag << 8);
   }
@@ -2000,14 +1999,13 @@ struct IaEmitter : Emitter {
     take(plain, pmeta);
   }
   // the cycles of the schedule
-  u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq, Vec<u32>& meta) {
+  RIVR_NOINLINE u32 listSchedule(const Vec<u32>& R, Vec<u32>& seq, Vec<u32>& meta) {
     u32 n = R.n;
     Vec<Vec<Dep>> succ, pred;
     succ.resize(n);
     pred.resize(n);
     Vec<u32> npred, height;
-    npred.resize(n);
-    npred.fill(0);
+    npred.assign(n, 0);
     Vec<u32> touched, mems;
     Vec<i32> ver;
     ver.resize(n);
@@ -2088,10 +2086,8 @@ struct IaEmitter : Emitter {
     }
     Vec<u32> earliest, ready, cycle;
     Vec<i32> at;
-    earliest.resize(n);
-    earliest.fill(0);
-    at.resize(n);
-    at.fill(-1);
+    earliest.assign(n, 0);
+    at.assign(n, -1);
     for (u32 i = 0; i < n; i++)
       if (!npred[i])
         ready.push(i);
@@ -2140,8 +2136,7 @@ struct IaEmitter : Emitter {
       cycTag++;
       Vec<u32> order;
       Vec<u8> emitted;
-      emitted.resize(cycle.n);
-      emitted.fill(0);
+      emitted.assign(cycle.n, 0);
       for (u32 e = 0; e < cycle.n; e++) {
         i32 pick = -1;
         for (u32 k = 0; k < cycle.n; k++) {
@@ -2194,7 +2189,7 @@ struct IaEmitter : Emitter {
   // the load first or a stop between), so such a load starts a new group
   bool groupStore = false;
   bool groupAny = false;
-  bool needStop(const Ins& x) {
+  RIVR_NOINLINE bool needStop(const Ins& x) {
     if (forceStop)
       return true;
     if (groupStore && (x.flags & SF_LOAD))
@@ -2231,7 +2226,7 @@ struct IaEmitter : Emitter {
     n = 0;
   }
   Vec<u32> tmplIdx;
-  void start() {
+  RIVR_NOINLINE void start() {
     n = 0;
     mask = (1u << NT) - 1;
     for (i32& s : cb.slot)
@@ -2373,8 +2368,7 @@ struct IaEmitter : Emitter {
   // ready and takes a cycle per two bundles (Itanium 2's dispersal)
   Vec<u32> readyAt;
   RIVR_NOINLINE u32 issueCycles(u32 from) {
-    readyAt.resize(RES_COUNT);
-    readyAt.fill(0);
+    readyAt.assign(RES_COUNT, 0);
     u32 t = 0, start = 0, touched = 0;
     i32 lastB = -1;
     bool open = false;
@@ -2555,10 +2549,8 @@ struct IaEmitter : Emitter {
   RIVR_NOINLINE bool foldLoopLatch() {
     u32 nb = f.blocks.n;
     Vec<u32> refs, preds;
-    refs.resize(nb);
-    refs.fill(0);
-    preds.resize(nb);
-    preds.fill(0);
+    refs.assign(nb, 0);
+    preds.assign(nb, 0);
     for (MBlock& b : f.blocks) {
       for (MInst& m : b.insts)
         if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == OP_TABLE || m.op == P_LAB))
@@ -2642,7 +2634,7 @@ struct IaEmitter : Emitter {
     return any;
   }
   // op t <- ...; cmp; sel d <- t, d (with t dead) -> cmp; (p6) op d <- ...
-  void predicateSelect(u32 b) {
+  RIVR_NOINLINE void predicateSelect(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
     if (in.n < 3)
       return;
@@ -2828,11 +2820,10 @@ struct IaEmitter : Emitter {
     to = ret ? 0 : in.back().sym;
     return n <= (usedMask ? MAXSIDE_NEST : MAXSIDE);
   }
-  void ifConvert() {
+  RIVR_NOINLINE void ifConvert() {
     u32 nb = f.blocks.n;
     Vec<u32> refs;
-    refs.resize(nb);
-    refs.fill(0);
+    refs.assign(nb, 0);
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
         if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == OP_TABLE || m.op == P_LAB))
@@ -3367,7 +3358,7 @@ struct IaEmitter : Emitter {
   // convert single-block stride-k CMP_EQ + BRC self-loops (like unrolled
   // loops stepping a pointer by 2^k until it equals an invariant limit) to
   // counted CLOOP loops so renameFalse keeps FP regs in f8..f15 and SWP runs
-  bool countStrideLoops() {
+  RIVR_NOINLINE bool countStrideLoops() {
     bool hasLcSave = false;
     for (MBlock& b : f.blocks)
       for (MInst& m : b.insts)
@@ -3575,7 +3566,7 @@ struct IaEmitter : Emitter {
     x.off = (m.aux & 1) ? 0 : disp;
     return true;
   }
-  bool pipeline(u32 h) {
+  RIVR_NOINLINE bool pipeline(u32 h) {
     Vec<MInst>& in = f.blocks[h].insts;
     i32 cl = -1;
     bool isWhile = false;
@@ -3976,8 +3967,7 @@ struct IaEmitter : Emitter {
     // definition of the previous iteration, or NOREACH (from before the loop)
     const i32 NOREACH = INT32_MIN;
     Vec<i32> reach;
-    reach.resize(n * MI_OPS);
-    reach.fill(NOREACH);
+    reach.assign(n * MI_OPS, NOREACH);
     Vec<u32> lat;
     lat.resize(n);
     for (u32 j = 0; j < n; j++)
@@ -4051,8 +4041,7 @@ struct IaEmitter : Emitter {
     Vec<i64> before;  // per node: the base's steps before it in the body
     before.resize(n);
     Vec<u8> vseen;
-    vseen.resize(NPHYS);
-    vseen.fill(0);
+    vseen.assign(NPHYS, 0);
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       SMem x;
@@ -4075,8 +4064,7 @@ struct IaEmitter : Emitter {
       }
     }
     Vec<i64> acc;
-    acc.resize(NPHYS);
-    acc.fill(0);
+    acc.assign(NPHYS, 0);
     for (u32 j = 0; j < n; j++) {
       const MInst& m = body[j];
       SMem x;
@@ -4185,8 +4173,7 @@ struct IaEmitter : Emitter {
         resMII = c;
     // the length of one iteration alone (dist 0 edges form a DAG in order)
     Vec<i32> asap;
-    asap.resize(n);
-    asap.fill(0);
+    asap.assign(n, 0);
     for (u32 j = 0; j < n; j++)
       for (SDep& d : deps)
         if (!d.dist && d.to == j && asap[d.from] + d.lat > asap[j])
@@ -4331,13 +4318,12 @@ struct IaEmitter : Emitter {
     }
     return false;
   }
-  bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
-             const Vec<u8>& fixedReg, const Vec<u8>& cmpPair, const Vec<i32>& predSrc, i32 wCmpBodyIdx, u8 wBrP, u32 II) {
+  RIVR_NOINLINE bool tryII(u32 h, i32 P, u32 X, const Vec<MInst>& body, const Vec<SDep>& deps, const Vec<i32>& reach, const Vec<u32>& lat,
+                           const Vec<u8>& fixedReg, const Vec<u8>& cmpPair, const Vec<i32>& predSrc, i32 wCmpBodyIdx, u8 wBrP, u32 II) {
     u32 n = body.n;
     // a modulo reservation table
     Vec<u32> mrt;
-    mrt.resize(II * SWP_CLASSES);
-    mrt.fill(0);
+    mrt.assign(II * SWP_CLASSES, 0);
     auto fits = [&](u32 row, u32 u) {
       u32* c = &mrt[row * SWP_CLASSES];
       u32 m = c[0] + c[1] + c[2] + (u <= 2), i = c[3] + c[6] + (u == 3 || u == 6);
@@ -4392,8 +4378,7 @@ struct IaEmitter : Emitter {
       for (u32 k = 0; k < MI_OPS; k++)
         last[j * MI_OPS + k] = t[j];
     Vec<i32> lastDef;
-    lastDef.resize(NPHYS);
-    lastDef.fill(-1);
+    lastDef.assign(NPHYS, -1);
     for (u32 j = 0; j < n; j++)
       for (u32 k = 0; k < body[j].nd; k++)
         lastDef[body[j].r[k]] = (i32)(j * MI_OPS + k);
@@ -4412,8 +4397,7 @@ struct IaEmitter : Emitter {
       }
     }
     Vec<i32> rowDef;
-    rowDef.resize(NPHYS * II);
-    rowDef.fill(-1);
+    rowDef.assign(NPHYS * II, -1);
     u32 rotBase = 0;
     Vec<u32> base;
     base.resize(n * MI_OPS);
@@ -4497,7 +4481,7 @@ struct IaEmitter : Emitter {
   Vec<MInst> kOut;
   u32 sOut = 0;
   // the position before a block's closing branches
-  static u32 beforeBranches(Vec<MInst>& pi) {
+  RIVR_NOINLINE static u32 beforeBranches(Vec<MInst>& pi) {
     u32 at = pi.n;
     while (at && !(pi[at - 1].flags & MF_DBG) && (pi[at - 1].op == BRC || pi[at - 1].op == P_J || pi[at - 1].op == CLOOP || pi[at - 1].op == WTOP))
       at--;
@@ -4760,7 +4744,7 @@ struct IaEmitter : Emitter {
   // readers up to the next definition too, so it may move above the exit;
   // a copy to the old name stays where it was when that is read later (at
   // an exit, implicitly, after the superblock or past a predicated write)
-  bool renameSuperblock(u32 b, u32 e) {
+  RIVR_NOINLINE bool renameSuperblock(u32 b, u32 e) {
     Vec<u32> us, ds;
     bool clob, any = false;
     u32 sol = 0;
@@ -4806,8 +4790,7 @@ struct IaEmitter : Emitter {
       for (u32 r = 32; r < 128; r++)
         pool.push(F0 + r);
     Vec<u8> taken;
-    taken.resize(pool.n);
-    taken.fill(0);
+    taken.assign(pool.n, 0);
     for (u32 k = 0; k < pool.n; k++)
       taken[k] = used.has(pool[k]);
     RegSet ex;
@@ -4939,7 +4922,7 @@ struct IaEmitter : Emitter {
   // leaves in block b for the schedulers: a value
   // defined and read in it takes the free scratch register referenced
   // longest ago; a counted loop of a leaf also registers past the frame
-  void renameFalse(u32 b) {
+  RIVR_NOINLINE void renameFalse(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
     u32 n = in.n, sol = 0;
     Vec<u32> us, ds;
@@ -5012,8 +4995,7 @@ struct IaEmitter : Emitter {
     };
     liveAfter();
     Vec<i32> tick;
-    tick.resize(NPHYS);
-    tick.fill(-1);
+    tick.assign(NPHYS, -1);
     for (u32 k = 0; k < n; k++) {
       MInst& m = in[k];
       if (m.flags & MF_DBG)
@@ -5301,8 +5283,7 @@ struct IaEmitter : Emitter {
   RIVR_NOINLINE void parallelCompares() {
     u32 nb = f.blocks.n;
     Vec<u32> refs;
-    refs.resize(nb);
-    refs.fill(0);
+    refs.assign(nb, 0);
     for (MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
         if (!(m.flags & MF_DBG) && (m.op == BRC || m.op == P_J || m.op == CLOOP || m.op == CTOP || m.op == P_LAB || m.op == OP_TABLE))
@@ -5490,8 +5471,7 @@ struct IaEmitter : Emitter {
       }
       parallelCompares();
     }
-    kernel.resize(f.blocks.n);
-    kernel.fill(0);
+    kernel.assign(f.blocks.n, 0);
     if (f.level) {
       liveness(true);
       bool rel = foldLoopLatch();
@@ -5569,8 +5549,7 @@ struct IaEmitter : Emitter {
     }
     first[nb] = ins.n;
     where.resize(ins.n);
-    lastW.resize(RES_COUNT);
-    lastW.fill(-1);
+    lastW.assign(RES_COUNT, -1);
     readers.resize(RES_COUNT);
     Vec<u32> seq, meta, region;
     boff.resize(nb + 1);

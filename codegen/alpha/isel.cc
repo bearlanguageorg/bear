@@ -67,7 +67,7 @@ struct Sel : ISel {
 
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
-  u32 gp() {
+  RIVR_NOINLINE u32 gp() {
     if (!gpv)
       gpv = newV();
     return gpv;
@@ -89,7 +89,7 @@ struct Sel : ISel {
   }
 
   // the stack slot of moves between integer and float registers
-  void atSlot(MInst& m) {
+  RIVR_NOINLINE void atSlot(MInst& m) {
     if (xslot < 0) {
       mf.slots.push(MSlot{8, 8, 0});
       xslot = (i32)mf.slots.n - 1;
@@ -195,7 +195,7 @@ struct Sel : ISel {
   // arguments in slots k = 0..5: $16+k or $f16+k; results in $0, $f0, $f1,
   // rivr's further ones in a0-a5, $f16-$f21; mask bits by maskBit
   static u32 argReg(const ArgLoc& l) { return (l.fp ? FA0 : A0) + l.reg; }
-  static u32 retReg(const ArgLoc& l) {
+  RIVR_NOINLINE static u32 retReg(const ArgLoc& l) {
     if (l.fp)
       return l.reg < 2 ? F0 + l.reg : FA0 + l.reg - 2;
     return l.reg ? A0 + l.reg - 1 : V0;
@@ -262,7 +262,7 @@ struct Sel : ISel {
     }
     return 0;
   }
-  static u16 cmovOf(u16 br) {
+  RIVR_NOINLINE static u16 cmovOf(u16 br) {
     switch (br) {
     case BEQ: return CMOVEQ;
     case BNE: return CMOVNE;
@@ -368,7 +368,7 @@ struct Sel : ISel {
   }
 
   // n for a constant whose bytes are all 0 or 0xff: the zapnot byte mask
-  static i32 byteMask(Inst* c) {
+  RIVR_NOINLINE static i32 byteMask(Inst* c) {
     if (!isC(c))
       return -1;
     u64 v = (u64)c->imm;
@@ -407,7 +407,7 @@ struct Sel : ISel {
   }
 
   // and-not, or-not, xor-not: the operand under a Not
-  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
     Inst* y = b->op == ::Op::Not ? b->args[0] : nullptr;
     if (!y && a->op == ::Op::Not) {
       y = a->args[0];
@@ -420,7 +420,7 @@ struct Sel : ISel {
     return true;
   }
   // and, or, xor with a constant whose complement is a literal: bic, ornot, eqv
-  bool notLit(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE bool notLit(u16 op, Inst* d, Inst* a, Inst* b) {
     if (!isC(b) || fitsLit(b->imm) || !fitsLit(~b->imm))
       return false;
     putI(op, v(d), reg(a), ~b->imm);
@@ -507,7 +507,7 @@ struct Sel : ISel {
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // number in v0, arguments in a0-a5
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -528,7 +528,7 @@ struct Sel : ISel {
     Inst* x;
     return zeroTest(c, x) != 0 || c->op == ::Op::Ne;
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
     Inst* x = nullptr;
@@ -568,7 +568,7 @@ struct Sel : ISel {
   u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 vecZero() override { return ZERO; }
 
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (vecForm(i))
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;

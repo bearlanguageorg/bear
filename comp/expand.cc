@@ -203,7 +203,7 @@ struct Expander {
     bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
     return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & mask(n));
   }
-  static Inst* onlyUser(Inst* i) {
+  RIVR_NOINLINE static Inst* onlyUser(Inst* i) {
     Inst* x = nullptr;
     for (Inst* u : i->users) {
       if (u->op == Op::DbgValue)
@@ -221,7 +221,7 @@ struct Expander {
     Inst* u = onlyUser(ld);
     return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
   }
-  bool canSinkLoad(Inst* ld, Inst* use) {
+  RIVR_NOINLINE bool canSinkLoad(Inst* ld, Inst* use) {
     if (ld->bb != use->bb || ld->vol)
       return false;
     bool after = false;
@@ -244,7 +244,7 @@ struct Expander {
     return false;
   }
   // a byte swap whose stores all write its operand's bytes reversed
-  bool swappedStores(Inst* s) {
+  RIVR_NOINLINE bool swappedStores(Inst* s) {
     bool any = false;
     for (Inst* u : s->users) {
       if (u->op == Op::DbgValue)
@@ -291,7 +291,7 @@ struct Expander {
     });
     return best;
   }
-  Inst* mulChain(Inst* x, u64 n, u32 cost) {
+  RIVR_NOINLINE Inst* mulChain(Inst* x, u64 n, u32 cost) {
     if (n == 1)
       return x;
     Inst* r = nullptr;
@@ -321,7 +321,7 @@ struct Expander {
   // a product with a constant as shifts and adds where they are cheaper, or
   // null: what mulDigits signed digits take (d shifts, d - 1 adds; of a
   // constant that fits mulImm bits mulImmDigits), at least two instructions
-  Inst* mulK(Inst* x, u64 c) {
+  RIVR_NOINLINE Inst* mulK(Inst* x, u64 c) {
     if (!c)
       return k(0);
     i64 sc = (i64)(c << (64 - W)) >> (64 - W);
@@ -443,7 +443,7 @@ struct Expander {
   }
   // whether a reachable function other than the helpers divides by a
   // variable or calls one
-  bool divCalled(const DivHelpers& names) {
+  RIVR_NOINLINE bool divCalled(const DivHelpers& names) {
     auto helper = [&](IRFunc* g) { return divHelper(g, names); };
     for (IRFunc* g : M.funcs) {
       if (helper(g) || (g->index < M.reach.n && !M.reach[g->index]))
@@ -462,7 +462,7 @@ struct Expander {
     return false;
   }
   // the leading zeros s of a word x (W - 1 for 0) by a binary search, and x << s
-  Inst* clzSearch(Inst* x, Inst*& norm) {
+  RIVR_NOINLINE Inst* clzSearch(Inst* x, Inst*& norm) {
     Inst* s = k(0);
     for (i32 l = (i32)log2u(W) - 1; l >= 0; l--) {
       Inst* sh = w(Op::Shl, w(Op::Eq, w(Op::ShrL, x, k(W - (1u << l))), k(0)), k(l));
@@ -660,7 +660,7 @@ struct Expander {
     return !hi && n < W ? w(Op::And, pRes, k((i64)mask(n))) : pRes;
   }
 
-  bool wordAligned(Inst* a) const {
+  RIVR_NOINLINE bool wordAligned(Inst* a) const {
     u32 wb = W / 8;
     if (a->op == Op::Slot)
       return f->slots[(u32)a->imm].align >= wb;
@@ -805,7 +805,7 @@ struct Expander {
   }
   // the table of the reciprocal's first 11 bits, floor((2^19 - 3 * 2^8) / d9)
   // for the top 9 bits d9 of the normalized divisor
-  u32 recipTable() {
+  RIVR_NOINLINE u32 recipTable() {
     Sym nm = strtab.intern(".Lrecip");
     for (u32 g = 0; g < M.globals.n; g++)
       if (M.globals[g].name == nm)
@@ -886,7 +886,7 @@ struct Expander {
     }
     return {top, q};
   }
-  static u32 ceilLog2(u64 d) {
+  RIVR_NOINLINE static u32 ceilLog2(u64 d) {
     u32 l = 0;
     while (l < 64 && (1ull << l) < d)
       l++;
@@ -922,7 +922,7 @@ struct Expander {
   }
   // the bits of x as an unsigned value, and as a signed one (|x| <= 2^(b - 1))
   u32 unsignedBits(Inst* x) const { return ::unsignedBits(x, W); }
-  u32 signedBits(Inst* x) const {
+  RIVR_NOINLINE u32 signedBits(Inst* x) const {
     u32 b = unsignedBits(x);
     b = b < W ? b + 1 : W;
     if (x->op == Op::SExt && x->imm < b)
@@ -1242,7 +1242,7 @@ struct Expander {
     }
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     dead.clear();
     if (!has(FT_MISALIGNED))
       for (Block* b : f->blocks)

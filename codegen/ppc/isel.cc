@@ -224,7 +224,7 @@ struct Sel : ISel {
   Vec<u8> vstoreGpos, vstoreGlen;
   Vec<StoreGrp> vstoreGrps;
   bool swapLE = false;
-  static bool narrow(Inst* i) {
+  RIVR_NOINLINE static bool narrow(Inst* i) {
     return (i->op == ::Op::VLoad || i->op == ::Op::VStore) &&
            i->size < laneBytes(i->op == ::Op::VLoad ? i->ty : i->args[1]->ty);
   }
@@ -247,7 +247,7 @@ struct Sel : ISel {
   u32 fmaNegs(u8 ty) override { return 2; }
   bool notForms() override { return true; }
   // x & ~y, x | ~y, x ^ ~y as andc, orc, eqv
-  bool notOperand(Inst* i) {
+  RIVR_NOINLINE bool notOperand(Inst* i) {
     Inst *x = i->args[0], *y = i->args[1];
     if (folded[x->id] == F_NOT && x->op == ::Op::Not)
       std::swap(x, y);
@@ -292,14 +292,14 @@ struct Sel : ISel {
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // FPUs before POWER8 cannot move to and from GPRs, data goes through memory
-  u32 cvtSlot() {
+  RIVR_NOINLINE u32 cvtSlot() {
     if (cvtNext == cvtSlots.n) {
       mf.slots.push(MSlot{8, 8, 0});
       cvtSlots.push(mf.slots.n - 1);
     }
     return cvtSlots[cvtNext++];
   }
-  static void atSlot(MInst& m, i64 off, u32 s) {
+  RIVR_NOINLINE static void atSlot(MInst& m, i64 off, u32 s) {
     m.flags = MF_FRAME;
     m.sym = s;
     m.imm = off;
@@ -773,7 +773,7 @@ struct Sel : ISel {
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u)
       return false;
@@ -859,7 +859,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -974,7 +974,7 @@ struct Sel : ISel {
     }
   }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -994,7 +994,7 @@ struct Sel : ISel {
   // PowerPC Compiler Writer's Guide, appendix D.1) == by leading zeros,
   // != and unsigned < by the carry, signed < by the sign bits and the carry,
   // tests of 0 by the sign bit, of low words by the sign of a wide difference
-  void setCond(Inst* i) {
+  RIVR_NOINLINE void setCond(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     u32 bit, d = v(i);
     bool tr, uns, w = w32 || i->imm == 32, full = w32 || i->imm != 32;
@@ -1105,7 +1105,7 @@ struct Sel : ISel {
   bool carryForm(Inst* c) { return (c->op == ::Op::LtU || c->op == ::Op::LeU) && (w32 || c->imm != 32); }
   // a low word's extension: none where the value is one already
   using ISel::ext32;
-  u32 ext32(Inst* x, bool uns) {
+  RIVR_NOINLINE u32 ext32(Inst* x, bool uns) {
     u32 r = reg(x);
     if (x->zeroAbove && x->zeroAbove <= (uns ? 32 : 31))
       return r;
@@ -1294,7 +1294,7 @@ struct Sel : ISel {
     return m.r[0];
   }
   // 0x80000000 in every word: -1 shifted by 31, the low bits of -1
-  u32 signMask() {
+  RIVR_NOINLINE u32 signMask() {
     u32 o = vsplti(2, -1), t = newV(RC_VEC);
     putR(VSLW, t, o, o);
     return t;
@@ -1350,11 +1350,11 @@ struct Sel : ISel {
   }
   // a lane compare that only its block's VAll tests, in the record form there;
   // an And tree of (-1 < x) (all lanes non-negative) folds to a vor tree + one vcmpgts.
-  static bool isNonNeg(Inst* c) {
+  RIVR_NOINLINE static bool isNonNeg(Inst* c) {
     return c->op == ::Op::LtS && !isVecFloat(c->ty) && c->args[0]->op == ::Op::VSplat &&
            isC(c->args[0]->args[0]) && c->args[0]->args[0]->imm == -1;
   }
-  bool allNonNeg(Inst* x, Block* bb) {
+  RIVR_NOINLINE bool allNonNeg(Inst* x, Block* bb) {
     return x->bb == bb && realUsers(x) == 1 &&
            (isNonNeg(x) || (x->op == ::Op::And && allNonNeg(x->args[0], bb) && allNonNeg(x->args[1], bb)));
   }
@@ -1443,7 +1443,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  bool inBlend(Inst* x) {
+  RIVR_NOINLINE bool inBlend(Inst* x) {
     Inst* u = realUser(x);
     Blend r;
     if (!u || realUsers(x) != 1)
@@ -1455,7 +1455,7 @@ struct Sel : ISel {
   }
 
   // a 16-bit lane product only add x takes: vmladduhm a, b, the other addend
-  Inst* mulOf(Inst* x) {
+  RIVR_NOINLINE Inst* mulOf(Inst* x) {
     for (u32 k = 0; x->op == ::Op::Add && x->ty == IT_V16 && k < 2; k++) {
       Inst* p = x->args[k];
       if (p->op == ::Op::Mul && p->bb == x->bb && realUsers(p) == 1)
@@ -1563,7 +1563,7 @@ struct Sel : ISel {
   }
 
   // a load of a permute control, which only VPerm takes as such
-  static bool permCtl(Inst* c) {
+  RIVR_NOINLINE static bool permCtl(Inst* c) {
     bool any = false;
     for (Inst* u : c->users) {
       if (u->op == ::Op::DbgValue)

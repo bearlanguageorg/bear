@@ -103,6 +103,29 @@ MInst& pushS(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 imm) {
   return out.back();
 }
 
+MInst& pushR3(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b, u32 c) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 3;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  m.r[3] = c;
+  out.push(m);
+  return out.back();
+}
+
+MInst& pushU(Vec<MInst>& out, u16 op, u32 d, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.r[0] = d;
+  m.imm = imm;
+  out.push(m);
+  return out.back();
+}
+
 bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit) {
   clobber = false;
   if (pushExplicit) {
@@ -362,11 +385,11 @@ u32 ISel::v(Inst* i) {
 }
 
 void ISel::stdEntry(u16 opEntry) {
-  MInst e = mP(opEntry);
+  u32 aux = 0;
   for (ArgLoc& l : f.abi.locs)
     if (!l.stack)
-      e.aux |= abiArgBit(l);
-  put(e);
+      aux |= abiArgBit(l);
+  putP(opEntry).aux = aux;
 }
 
 void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
@@ -406,24 +429,25 @@ void ISel::stdTailCall(Inst* i, u16 opTail) {
   for (u32 k = 0; k < av.n; k++)
     if (al[k].stack)
       abiStoreArg(al[k], av[k], i->args[k]->ty, true);
-  MInst c = mP(opTail);
+  u32 aux = 0;
   for (u32 k = 0; k < av.n; k++)
     if (!al[k].stack) {
       abiMoveArg(al[k], av[k], i->args[k]->ty, true);
-      c.aux |= abiArgBit(al[k]);
+      aux |= abiArgBit(al[k]);
     }
+  MInst& c = putP(opTail);
+  c.aux = aux;
   c.sym = (u32)i->imm;
-  put(c);
 }
 
 void ISel::stdRet(Inst* i, u16 opRet) {
-  MInst r = mP(opRet);
+  u32 aux = 0;
   for (u32 k = 0; k < i->args.n; k++) {
     const ArgLoc& l = f.abi.rets[k];
     copyTo(abiRetReg(l), i->args[k]);
-    r.aux |= abiRetBit(l);
+    aux |= abiRetBit(l);
   }
-  put(r);
+  putP(opRet).aux = aux;
 }
 
 void ISel::selectAsm(Inst* i) {
@@ -432,11 +456,9 @@ void ISel::selectAsm(Inst* i) {
     copyTo(b.inRegs[k], i->args[k]);
     mf.usedRegs.set(b.inRegs[k]);
   }
-  MInst m;
-  m.op = OP_ASM;
+  MInst& m = putP(OP_ASM);
   m.sym = (u32)i->imm;
   m.flags = b.vol ? MF_VOL : 0;
-  put(m);
   for (u32 r : b.outRegs)
     mf.usedRegs.set(r);
   for (u32 r : b.clobRegs)
@@ -1360,8 +1382,7 @@ RIVR_NOINLINE bool ISel::privateObj(Inst* o) {
   if (o->op == Op::Global)
     return o->imm < M.escapes.n && !M.escapes[(u32)o->imm];
   if (!slotEsc.n) {
-    slotEsc.resize(f.slots.n + 1);
-    slotEsc.fill(0);
+    slotEsc.assign(f.slots.n + 1, 0);
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Slot && addressEscapes(i))
@@ -1976,8 +1997,7 @@ void ISel::run() {
   if (doBit)
     bitIdx.resize(f.nextId);
   if (foldsData) {
-    gMark.resize(M.globals.n);
-    gMark.fill(0);
+    gMark.assign(M.globals.n, 0);
     gCost.resize(M.globals.n);
     gReg.resize(M.globals.n);
   }
@@ -1992,8 +2012,7 @@ void ISel::run() {
   bool anyTail = false;
   Vec<u32> weightIdx;
   if (f.blockWeights.n) {
-    weightIdx.resize(f.blocks.n);
-    weightIdx.fill(~0u);
+    weightIdx.assign(f.blocks.n, ~0u);
     for (u32 k = 0; k < f.blockWeights.n; k++) {
       Block* wb = f.blockWeights[k].b;
       if (wb->id < f.blocks.n && f.blocks[wb->id] == wb)
@@ -2005,10 +2024,8 @@ void ISel::run() {
     flagsCond = nullptr;
     Inst* tail = sibling(b);
     if (tail) {
-      if (!tailEnd.n) {
-        tailEnd.resize(f.blocks.n);
-        tailEnd.fill(0);
-      }
+      if (!tailEnd.n)
+        tailEnd.assign(f.blocks.n, 0);
       tailEnd[b->id] = 1;
       anyTail = true;
     }

@@ -196,8 +196,7 @@ RIVR_NOINLINE static void checkDefined(MFunc& mf, Target& T, IRFunc* f) {
     return;
   static Vec<u8> state;
   static Vec<u32> uses, defs, pending;
-  state.resize(nv);
-  state.fill(0);
+  state.assign(nv, 0);
   pending.clear();
   u8* st = state.p;
   bool clobber;
@@ -255,8 +254,7 @@ static bool inlineHelper(IRModule& M, u32 fn) {
 // functions call, both those whose addresses are in data; helpers: and the
 // builtin ones
 static void reachRoots(IRModule& M, bool object, bool helpers, Vec<u8>& live, Vec<u32>& work) {
-  live.resize(M.funcs.n);
-  live.fill(0);
+  live.assign(M.funcs.n, 0);
   // the runtime function of main's arguments, where main takes them (Target::argsFn)
   IRFunc* argsFn = nullptr;
   if (M.argsFn && M.hasMain && M.funcs[M.mainIdx]->nparams)
@@ -355,8 +353,7 @@ static void buildErrors(IRModule& M, const Vec<u8>& done) {
 // returns the reserved words' global
 static i32 indirectExported(IRModule& M, bool got) {
   Vec<u32> word;  // by global: its address word + 1
-  word.resize(M.globals.n);
-  word.fill(0);
+  word.assign(M.globals.n, 0);
   u32 W = M.wordBits / 8, n = M.globals.n;
   auto add = [&](const std::string& name) -> Global& {
     Global& s = M.globals.add();
@@ -638,8 +635,7 @@ RIVR_NOINLINE static void compileFused(IRModule& M, Target& T, const CompileOpti
   if (opt.startStub && M.hasMain)
     T.emitStart(o, M.mainIdx, M.funcs[M.mainIdx]->retTy, M.funcs[M.mainIdx]->nparams != 0);
   Vec<u32> fnWork, fnSize;
-  fnSize.resize(M.funcs.n);
-  fnSize.fill(0);
+  fnSize.assign(M.funcs.n, 0);
   for (IRFunc* g : M.funcs)
     if (done[g->index]) {
       u32 n = 0;
@@ -781,8 +777,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   // the data neither the code nor the data kept refers to is left out
   // (constants used by value); libraries keep what they export
   Vec<u8> keep;
-  keep.resize(M.globals.n);
-  keep.fill(0);
+  keep.assign(M.globals.n, 0);
   Vec<u32> work;
   auto use = [&](u32 g) {
     if (!keep[g]) {
@@ -816,12 +811,10 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   Vec<std::pair<u32, u32>> ehStarts;
   if (M.ehFrame >= 0 && keep[(u32)M.ehFrame]) {
     Global& g = M.globals[(u32)M.ehFrame];
-    if (T.dataVA) {
-      g.data.resize(4);
-      g.data.fill(0);
-    } else {
+    if (T.dataVA)
+      g.data.assign(4, 0);
+    else
       buildEhFrame(o, T, g.data, ehStarts);
-    }
     g.size = g.data.n;
   }
   for (u32 gi = 0; gi < M.globals.n; gi++) {
@@ -857,8 +850,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   // an executable's descriptors of the functions whose values are taken:
   // the entry, and gp 0 (rivr code does not use it; LS_GP with pic, the
   // loader's DT_PLTGOT); objects get the linker's
-  o.fdesc.resize(M.funcs.n);
-  o.fdesc.fill(-1);
+  o.fdesc.assign(M.funcs.n, -1);
   if (!T.funcDesc || opt.object)
     return;
   auto desc = [&](u8 skind, u32 sym) {

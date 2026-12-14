@@ -54,7 +54,7 @@ struct Sel : ISel {
       findLoops();
   }
   // the address operand of pic addresses and calls
-  void addBase(MInst& m) {
+  RIVR_NOINLINE void addBase(MInst& m) {
     if (!pic)
       return;
     if (!base)
@@ -80,7 +80,7 @@ struct Sel : ISel {
     }
     return (u32)cvtSlot;
   }
-  void atSlot(MInst& m, i64 off) {
+  RIVR_NOINLINE void atSlot(MInst& m, i64 off) {
     m.flags = MF_FRAME;
     m.sym = slot();
     m.imm = off;
@@ -193,7 +193,7 @@ struct Sel : ISel {
   bool mul32(Inst* i) const { return w64 && i->op == ::Op::Mul && i->lowBits && i->lowBits <= 32; }
   // x's register holds a sign extended 32-bit value: narrow loads and
   // extensions, values below 2^31 and the results of the 32-bit forms
-  bool isSext32(Inst* x) const {
+  RIVR_NOINLINE bool isSext32(Inst* x) const {
     if (cI(x))
       return cv(x) == (i32)cv(x);
     if ((x->op == ::Op::Load || x->op == ::Op::Arg) && x->size && x->size * 8u <= (x->sign ? 32u : 31u))
@@ -215,7 +215,7 @@ struct Sel : ISel {
   // HI and LO of the block's last multiply or divide hold op of a, b (lo:
   // the low product, mult's and multu's alike) unless something since
   // changed a or b or called: a quotient and remainder share one div
-  bool hiloOf(u16 op, u32 a, u32 b, bool lo, bool w) {
+  RIVR_NOINLINE bool hiloOf(u16 op, u32 a, u32 b, bool lo, bool w) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       const MInst& m = cb->insts[k];
       if (m.flags & MF_DBG)
@@ -250,7 +250,7 @@ struct Sel : ISel {
   }
 
   // n for a constant of n low ones (2^n - 1), else 0
-  u32 lowOnes(Inst* c) {
+  RIVR_NOINLINE u32 lowOnes(Inst* c) {
     if (!cI(c) || !cv(c))
       return 0;
     u64 v = (u64)cv(c) & (w64 ? ~0ull : 0xffffffffull);
@@ -393,7 +393,7 @@ struct Sel : ISel {
     return op == ::Op::FLt ? C_OLT : op == ::Op::FLe ? C_OLE
                                                      : C_EQ;
   }
-  void fcmp(Inst* c, bool& inv) {
+  RIVR_NOINLINE void fcmp(Inst* c, bool& inv) {
     u32 ra = reg(c->args[0]), rb = reg(c->args[1]);
     auto _h0 = fcond(c->op, inv) | (c->args[0]->ty == IT_F32 ? 0x10 : 0);
     MInst& m = putP(FCMP);
@@ -421,7 +421,7 @@ struct Sel : ISel {
   bool insertOk(const Insert& r) override {
     return r2 && r.bits == W() && (r.y || !r.k) && (!r.off || (r.off < 32 && r.width <= 32 && r.off + r.width <= W()));
   }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : ZERO;
     if (r.off) {
       u32 t = newV();
@@ -432,7 +432,7 @@ struct Sel : ISel {
     putI(P_MV, d, reg(r.x));
     putRI(DINS, d, s, d, r.lsb | r.width << 8);
   }
-  MInst br2(u16 op, u32 a, u32 b, u32 blk) {
+  RIVR_NOINLINE MInst br2(u16 op, u32 a, u32 b, u32 blk) {
     MInst m = mP(op);
     m.nu = 2;
     m.r[0] = a;
@@ -447,7 +447,7 @@ struct Sel : ISel {
     m.sym = blk;
     return m;
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id;
     if (folded[c->id] && isFCmp(c->op)) {
@@ -527,7 +527,7 @@ struct Sel : ISel {
     }
     m.imm = r.disp;
   }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -539,7 +539,7 @@ struct Sel : ISel {
     addrMode(i->args[0], m, 1, i->size, isFloatTy(i->ty));
     put(m);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {SB, SH, SW, SD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -602,7 +602,7 @@ struct Sel : ISel {
 
   // o32 passes the fifth and sixth argument at 16(sp) and 20(sp); the
   // number goes into v0 last
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (u32 k = 1; k < i->args.n; k++)
       av.push(reg(i->args[k]));
@@ -620,7 +620,7 @@ struct Sel : ISel {
       putI(P_MV, v(i), V0);
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -741,7 +741,7 @@ struct Sel : ISel {
     }
   }
 
-  void rotate(Inst* i) {
+  RIVR_NOINLINE void rotate(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     u32 bits = (u32)i->imm;
     bool left = i->op == ::Op::RotL, word = w64 && bits == 32;
@@ -772,7 +772,7 @@ struct Sel : ISel {
       zext(v(i), d, 32);
   }
   // r2: bytes swapped within halfwords, then halfwords within the word
-  void bswap(Inst* i) {
+  RIVR_NOINLINE void bswap(Inst* i) {
     u32 bits = (u32)i->imm, x = reg(i->args[0]);
     if (!w64) {
       u32 t = bits == 16 ? newV() : v(i);

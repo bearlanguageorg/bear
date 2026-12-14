@@ -960,17 +960,17 @@ void PPC::finalize(MFunc& f) {
 void PPC::saveReg(Vec<MInst>& out, u32 r, i64 off, i64 F, bool restore) {
   u8 c = ri.cls[r];
   if (restore)
-    out.push(cfiRestore(mI(c == RC_VEC ? (ext & EXT_ISA3 ? LXV : LVX) : c == RC_FP ? LFD
-                                                                    : w32          ? LWZ
-                                                                                   : LD,
-                           r, R1, off),
-                        dwarfReg(r)));
+    markCfiRestore(pushI(out, c == RC_VEC ? (ext & EXT_ISA3 ? LXV : LVX) : c == RC_FP ? LFD
+                                                                       : w32          ? LWZ
+                                                                                      : LD,
+                         r, R1, off),
+                   dwarfReg(r));
   else
-    out.push(cfiSave(mS(c == RC_VEC ? (ext & EXT_ISA3 ? STXV : STVX) : c == RC_FP ? STFD
-                                                                   : w32          ? STW
-                                                                                  : STD,
-                        R1, r, off),
-                     dwarfReg(r), off - F));
+    markCfiSave(pushS(out, c == RC_VEC ? (ext & EXT_ISA3 ? STXV : STVX) : c == RC_FP ? STFD
+                                                                      : w32          ? STW
+                                                                                     : STD,
+                      R1, r, off),
+                dwarfReg(r), off - F);
 }
 
 // r0..r31 are 0..31, f0..f31 32..63, the link register 65
@@ -980,7 +980,7 @@ u32 PPC::dwarfReg(u32 r) { return r >= V0 ? 77 + r - V0 : r >= F0 ? 32 + r - F0
 
 // SysV 32-bit frame: back chain and the LR save word of callees, the
 // outgoing argument area, locals and saved registers (words, FPRs 8 bytes)
-static u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }
+static constexpr u32 dform(u32 op, u32 rt, u32 ra, i64 d) { return op << 26 | rt << 21 | ra << 16 | ((u32)d & 0xffff); }
 static u32 xform(u32 rt, u32 ra, u32 rb, u32 xo) { return 31u << 26 | rt << 21 | ra << 16 | rb << 11 | xo << 1; }
 static u32 rlwinm(u32 rs, u32 ra, u32 sh, u32 mb, u32 me) {
   return 21u << 26 | rs << 21 | ra << 16 | (sh & 31) << 11 | (mb & 31) << 6 | (me & 31) << 1;
@@ -1636,28 +1636,31 @@ void PPC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     }
     // Align r1 to 64 bytes (rlwinm for 32-bit, rldicr r1, r1, 0, 57 for 64-bit), allocate & zero 1344-byte abi::IoRing
     put(w32 ? 0x54210032u : 0x78210064u);
-    put(dform(14, R1, R1, -1344));                                   // addi r1, r1, -1344
-    put(dform(14, 5, 0, 0));                                         // li r5, 0
-    put(dform(14, 6, 0, 0));                                         // li r6, 0
-    put(dform(14, 7, 0, 1344));                                      // li r7, 1344
-    put(31u << 26 | 5u << 21 | 1u << 16 | 6u << 11 | 151u << 1);     // stwx r5, r1, r6
-    put(dform(14, 6, 6, 4));                                         // addi r6, r6, 4
-    put(31u << 26 | 6u << 16 | 7u << 11);                            // cmpw r6, r7
-    put(16u << 26 | 12u << 21 | 0u << 16 | ((u32)(-12) & 0xFFFCu));  // blt -12
-    put(dform(14, 5, 0, 1));
-    put(dform(36, 5, R1, 4));  // stw r5, 4(r1)  (sq_tail = 1)
-    put(dform(14, 5, 0, 16));
-    put(dform(36, 5, R1, 16));  // stw r5, 16(r1) (capacity = 16)
-    put(dform(14, 5, 0, 15));
-    put(dform(36, 5, R1, 20));  // stw r5, 20(r1) (mask = 15)
-    put(dform(14, 5, 0, 5));
-    put(dform(38, 5, R1, 64));                                    // stb r5, 64(r1) (sq[0].opcode = kExit)
-    put(dform(36, 30, R1, 92));                                   // stw r30, 92(r1) (sq[0].op_flags = exit_code)
-    put(31u << 26 | 1u << 21 | 3u << 16 | 1u << 11 | 444u << 1);  // mr r3, r1 (ring)
-    put(dform(14, 4, 0, 0));                                      // li r4, 0 (flags)
-    put(dform(14, R0, 0, 1));                                     // li r0, 1 (kRingEnter)
-    put(0x44000002u);                                             // sc
-    put(0x48000000u);                                             // b .
+    static constexpr u32 krnlExit[] = {
+        dform(14, R1, R1, -1344),
+        dform(14, 5, 0, 0),
+        dform(14, 6, 0, 0),
+        dform(14, 7, 0, 1344),
+        31u << 26 | 5u << 21 | 1u << 16 | 6u << 11 | 151u << 1,
+        dform(14, 6, 6, 4),
+        31u << 26 | 6u << 16 | 7u << 11,
+        16u << 26 | 12u << 21 | 0u << 16 | ((u32)(-12) & 0xFFFCu),
+        dform(14, 5, 0, 1),
+        dform(36, 5, R1, 4),
+        dform(14, 5, 0, 16),
+        dform(36, 5, R1, 16),
+        dform(14, 5, 0, 15),
+        dform(36, 5, R1, 20),
+        dform(14, 5, 0, 5),
+        dform(38, 5, R1, 64),
+        dform(36, 30, R1, 92),
+        31u << 26 | 1u << 21 | 3u << 16 | 1u << 11 | 444u << 1,
+        dform(14, 4, 0, 0),
+        dform(14, R0, 0, 1),
+        0x44000002u,
+        0x48000000u,
+    };
+    putWords(o.text, krnlExit, bigEndian);
     o.startSize = o.text.n - o.startOff;
     return;
   }

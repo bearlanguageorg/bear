@@ -372,7 +372,7 @@ struct FuncInfo {
   Vec<Vec<u32>> siteVars;                // by site: dbgVar indices
 
   // a range whose value is the address of data the program left out, or empty
-  bool gone(const VarRange& r) {
+  RIVR_NOINLINE bool gone(const VarRange& r) {
     if (!r.pieces || (r.pieces == 1 && r.kind[0] == DK_NONE))
       return true;
     for (u32 p = 0; p < r.pieces; p++)
@@ -381,7 +381,7 @@ struct FuncInfo {
     return false;
   }
 
-  void var(u32 vi) {
+  RIVR_NOINLINE void var(u32 vi) {
     const DbgVar& v = irf.dbgVars[vi];
     u32 size = M.dbgTypes[v.type].size;
     u32 base = v.param ? AB_PARAM_LIST : AB_VAR_LIST;
@@ -442,7 +442,7 @@ struct FuncInfo {
     }
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     u32 ns = irf.sites.n + 1;
     ranges.resize(ns);
     kids.resize(ns);

@@ -401,10 +401,8 @@ void MIPS::finalize(MFunc& f) {
   if (F) {
     // an o32 double register is a pair: the odd one holds the high word
     auto cfiPair = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
-      MInst n = mP(P_NOP);
-      n.imm = 1;
-      u32 odd = dwarfReg(r) + 1;
-      out.push(save ? cfiSave(n, odd, at + (bigEndian ? 0 : 4) - F) : cfiRestore(n, odd));
+      pushCfi(out, P_NOP, dwarfReg(r) + 1, at + (bigEndian ? 0 : 4) - F, save);
+      out.back().imm = 1;
     };
     auto saveOp = [&](u32 r, bool load) {
       bool fpr = ri.cls[r] == RC_FP;
@@ -508,8 +506,8 @@ void MIPS::hazards(MFunc& f) {
 
 static u32 gpr(u32 r) { return r & 31; }
 static u32 fpr(u32 r) { return (r - F0) & 31; }
-static u32 rtype(u32 rs, u32 rt, u32 rd, u32 sa, u32 fn) { return rs << 21 | rt << 16 | rd << 11 | (sa & 31) << 6 | fn; }
-static u32 itype(u32 op, u32 rs, u32 rt, i64 imm) { return op << 26 | rs << 21 | rt << 16 | ((u32)imm & 0xffff); }
+static constexpr u32 rtype(u32 rs, u32 rt, u32 rd, u32 sa, u32 fn) { return rs << 21 | rt << 16 | rd << 11 | (sa & 31) << 6 | fn; }
+static constexpr u32 itype(u32 op, u32 rs, u32 rt, i64 imm) { return op << 26 | rs << 21 | rt << 16 | ((u32)imm & 0xffff); }
 static u32 cop1(u32 fmt, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x11u << 26 | fmt << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
 // COP1X (MIPS IV): fr, ft, fs, fd fields; madd.fmt fd, fr, fs, ft is fs * ft
 // + fr; the indexed accesses have the base in fr, the index in ft
@@ -605,7 +603,7 @@ struct MipsEmitter : Emitter {
   void beforeDelaySlots() override { T.hazards(f); }
 
   void nop() { b32(0); }
-  void slotNop(const MInst& m) {
+  RIVR_NOINLINE void slotNop(const MInst& m) {
     if (!(m.ds & DS_SLOT))
       nop();
   }
@@ -992,30 +990,33 @@ void MIPS::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     // Save exit code in s0 ($16)
     put(mainTy == IT_VOID ? itype(9, 0, 16, 0) : rtype(V0, 0, 16, 0, 0x25));
     // Align sp to 64 bytes, allocate & zero 1344-byte abi::IoRing on sp, submit kExit
-    put(itype(25, 0, 12, -64));       // daddiu $12, zero, -64
-    put(rtype(SP, 12, SP, 0, 0x24));  // and sp, sp, $12
-    put(itype(25, SP, SP, -1344));    // daddiu sp, sp, -1344
-    put(rtype(SP, 0, 12, 0, 0x25));   // move $12, sp
-    put(itype(25, SP, 13, 1344));     // daddiu $13, sp, 1344
-    put(itype(63, 12, 0, 0));         // sd zero, 0($12)
-    put(itype(25, 12, 12, 8));        // daddiu $12, $12, 8
-    put(itype(5, 12, 13, -3));        // bne $12, $13, -3
-    put(0u);                          // nop
-    put(itype(9, 0, 12, 1));
-    put(itype(43, SP, 12, 4));  // sw $12, 4(sp)  (sq_tail = 1)
-    put(itype(9, 0, 12, 16));
-    put(itype(43, SP, 12, 16));  // sw $12, 16(sp) (capacity = 16)
-    put(itype(9, 0, 12, 15));
-    put(itype(43, SP, 12, 20));  // sw $12, 20(sp) (mask = 15)
-    put(itype(9, 0, 12, 5));
-    put(itype(40, SP, 12, 64));         // sb $12, 64(sp) (sq[0].opcode = kExit)
-    put(itype(43, SP, 16, 92));         // sw s0, 92(sp) (sq[0].op_flags = exit_code)
-    put(rtype(SP, 0, A0, 0, 0x25));     // move a0, sp (ring)
-    put(rtype(0, 0, A0 + 1, 0, 0x25));  // move a1, zero (flags)
-    put(itype(9, 0, V0, 1));            // addiu v0, zero, 1 (kRingEnter)
-    put(0x0000000cu);                   // syscall
-    put(0x1000FFFFu);                   // b .
-    put(0u);                            // nop
+    static constexpr u32 krnlExit[] = {
+        itype(25, 0, 12, -64),
+        rtype(SP, 12, SP, 0, 0x24),
+        itype(25, SP, SP, -1344),
+        rtype(SP, 0, 12, 0, 0x25),
+        itype(25, SP, 13, 1344),
+        itype(63, 12, 0, 0),
+        itype(25, 12, 12, 8),
+        itype(5, 12, 13, -3),
+        0u,
+        itype(9, 0, 12, 1),
+        itype(43, SP, 12, 4),
+        itype(9, 0, 12, 16),
+        itype(43, SP, 12, 16),
+        itype(9, 0, 12, 15),
+        itype(43, SP, 12, 20),
+        itype(9, 0, 12, 5),
+        itype(40, SP, 12, 64),
+        itype(43, SP, 16, 92),
+        rtype(SP, 0, A0, 0, 0x25),
+        rtype(0, 0, A0 + 1, 0, 0x25),
+        itype(9, 0, V0, 1),
+        0x0000000cu,
+        0x1000FFFFu,
+        0u,
+    };
+    putWords(o.text, krnlExit, bigEndian);
     o.startSize = o.text.n - o.startOff;
     return;
   }

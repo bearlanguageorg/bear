@@ -381,12 +381,12 @@ void M68K::finalize(MFunc& f) {
     return;
   // a save of several registers is one instruction with an event per register
   auto cfi = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
-    out.push(save ? cfiSave(mP(P_CFI), dwarfReg(r), at - F - 4) : cfiRestore(mP(P_CFI), dwarfReg(r)));
+    pushCfi(out, P_CFI, dwarfReg(r), at - F - 4, save);
   };
   Vec<MInst> pro, epi;
-  pro.push(cfiDef(m2i(ADDI, SP, -F), F + 4));
+  markCfiDef(push2i(pro, ADDI, SP, -F), F + 4);
   if (isaved.n == 1) {
-    pro.push(cfiSave(mSt(ST32, SP, isaved[0], ioff), dwarfReg(isaved[0]), ioff - F - 4));
+    markCfiSave(pushSt(pro, ST32, SP, isaved[0], ioff), dwarfReg(isaved[0]), ioff - F - 4);
   } else if (isaved.n) {
     MInst& m = pushP(pro, MOVEM_ST);
     m.aux = imask;
@@ -407,7 +407,7 @@ void M68K::finalize(MFunc& f) {
       cfi(epi, r, 0, false);
   }
   if (isaved.n == 1) {
-    epi.push(cfiRestore(mLd(LD32, isaved[0], SP, ioff), dwarfReg(isaved[0])));
+    markCfiRestore(pushLd(epi, LD32, isaved[0], SP, ioff), dwarfReg(isaved[0]));
   } else if (isaved.n) {
     MInst& m = pushP(epi, MOVEM_LD);
     m.aux = imask;
@@ -415,7 +415,7 @@ void M68K::finalize(MFunc& f) {
     for (u32 r : isaved)
       cfi(epi, r, 0, false);
   }
-  epi.push(cfiDef(m2i(ADDI, SP, F), 4));
+  markCfiDef(push2i(epi, ADDI, SP, F), 4);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 

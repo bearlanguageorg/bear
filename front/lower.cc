@@ -142,13 +142,11 @@ struct Lower {
   Vec<i32> vnHeads;
   void vnReset() {
     vnEnts.clear();
-    vnHeads.resize(1024);
-    vnHeads.fill(-1);
+    vnHeads.assign(1024, -1);
   }
-  void vnGrow() {
+  RIVR_NOINLINE void vnGrow() {
     u32 n = vnHeads.n * 2;
-    vnHeads.resize(n);
-    vnHeads.fill(-1);
+    vnHeads.assign(n, -1);
     for (u32 k = 0; k < vnEnts.n; k++) {
       u32 b = (u32)(vnEnts[k].h & (n - 1));
       vnEnts[k].next = vnHeads[b];
@@ -210,13 +208,13 @@ struct Lower {
   };
   Vec<MemEnt> mem;
   Block* memBlock = nullptr;
-  void memSync() {
+  RIVR_NOINLINE void memSync() {
     if (memBlock != cur) {
       mem.clear();
       memBlock = cur;
     }
   }
-  static bool slotLoc(Inst* a, u32& slot, i64& off) {
+  RIVR_NOINLINE static bool slotLoc(Inst* a, u32& slot, i64& off) {
     off = 0;
     if (a->op == Op::Add && a->args[1]->op == Op::Const && a->args[0]->op == Op::Slot) {
       off = a->args[1]->imm;
@@ -281,7 +279,7 @@ struct Lower {
       return t->bits > 32 ? IT_I64 : IT_I32;
     return t->kind == Type::Void ? IT_VOID : IT_W;
   }
-  u32 newTemp(u8 ty) {
+  RIVR_NOINLINE u32 newTemp(u8 ty) {
     varTy.push(ty);
     return nvars++;
   }
@@ -549,7 +547,7 @@ struct Lower {
     return rvU32(t) ? ext(Op::SExt, v, 32) : v;
   }
 
-  void edge(Block* from, Block* to) {
+  RIVR_NOINLINE void edge(Block* from, Block* to) {
     from->succs.push(to);
     to->preds.push(from);
   }
@@ -578,7 +576,7 @@ struct Lower {
       v = v->fwd;
     return v;
   }
-  static u32 phiEnd(Block* b) {
+  RIVR_NOINLINE static u32 phiEnd(Block* b) {
     u32 k = 0;
     while (k < b->insts.n && b->insts[k]->op == Op::Phi)
       k++;
@@ -697,7 +695,7 @@ struct Lower {
   Vec<DefEnt> defTab;
   u32 defCount = 0;
   Vec<Vec<std::pair<u32, Inst*>>> incomplete;
-  void ssaReset() {
+  RIVR_NOINLINE void ssaReset() {
     defCount = 0;
     if (!defTab.n)
       defTab.resize(64);
@@ -707,17 +705,16 @@ struct Lower {
     for (u32 k = 0; k < incomplete.n; k++)
       incomplete[k].clear();
   }
-  static u32 defHash(u64 k) {
+  RIVR_NOINLINE static u32 defHash(u64 k) {
     k ^= k >> 33;
     k *= 0xff51afd7ed558ccdull;
     k ^= k >> 33;
     return (u32)k;
   }
-  void defGrow() {
+  RIVR_NOINLINE void defGrow() {
     u32 n = defTab.n * 2, mask = n - 1;
     Vec<DefEnt> nxt;
-    nxt.resize(n);
-    nxt.fill(DefEnt{0, nullptr});
+    nxt.assign(n, DefEnt{0, nullptr});
     for (const DefEnt& e : defTab) {
       if (!e.val)
         continue;
@@ -753,7 +750,7 @@ struct Lower {
     }
     return readVarRec(v, b);
   }
-  Inst* readVarRec(u32 v, Block* b) {
+  RIVR_NOINLINE Inst* readVarRec(u32 v, Block* b) {
     Inst* val;
     if (!b->sealed) {
       val = newPhi(b, varTy[v]);
@@ -779,7 +776,7 @@ struct Lower {
       addArg(phi, readVar(v, phi->bb->preds[k]));
     return tryRemoveTrivialPhi(phi);
   }
-  Inst* tryRemoveTrivialPhi(Inst* phi) {
+  RIVR_NOINLINE Inst* tryRemoveTrivialPhi(Inst* phi) {
     Inst* same = nullptr;
     for (Inst* op : phi->args) {
       op = res(op);
@@ -858,7 +855,7 @@ struct Lower {
     }
   }
   // the conventions classify aggregates of up to 64 bytes by their fields
-  void abiArg(Type* t, AbiArg& a) {
+  RIVR_NOINLINE void abiArg(Type* t, AbiArg& a) {
     if (t->kind != Type::Struct) {
       a.ty = t->kind == Type::Void ? (u8)IT_VOID : t->isFloat() && t->bits == 16 ? (u8)IT_W
                                                                                  : ity(t);
@@ -888,7 +885,7 @@ struct Lower {
       s.pop = 0;
     return s;
   }
-  void signature(Type* ft, bool retWord, AbiSig& s) {
+  RIVR_NOINLINE void signature(Type* ft, bool retWord, AbiSig& s) {
     Vec<AbiArg> ps;
     for (Type* p : ft->params)
       abiArg(p, ps.add());
@@ -940,7 +937,7 @@ struct Lower {
     store(x.off ? bin(Op::Add, a, cnst(x.off)) : a, v, x.size);
   }
   // a value as another type of the same bits (a float in an integer register)
-  Inst* bits(Inst* v, u8 ty, u32 size) {
+  RIVR_NOINLINE Inst* bits(Inst* v, u8 ty, u32 size) {
     Inst* a = slotAt(newSlot(types.tu64));
     store(a, v, size);
     AbiPiece x{ty, (u8)size, false, 0, 0};
@@ -982,7 +979,7 @@ struct Lower {
   }
   // return g(); of the same several results in registers: its pieces
   // passed on, after the defers
-  bool retCall(Expr* e) {
+  RIVR_NOINLINE bool retCall(Expr* e) {
     if (!e || e->k != EK::Call || !e->ty->sd->multi || sigOf(fn).sret)
       return false;
     u32 tm = tempDtors.n;
@@ -1047,7 +1044,7 @@ struct Lower {
     for (u32 j = 0; j < n; j++)
       out[at + j] = (u8)(v >> (8 * (M.bigEndian ? n - 1 - j : j)));
   }
-  static bool hasAddr(Expr* e) {
+  RIVR_NOINLINE static bool hasAddr(Expr* e) {
     if (e->k == EK::Addr)
       return true;
     if (e->k == EK::ArrayLit || e->k == EK::StructLit)
@@ -1079,10 +1076,8 @@ struct Lower {
         g.size = sz;
         g.sect = !v->mut ? (s->e && hasAddr(s->e) ? Global::RELRO : Global::RODATA) : s->e ? Global::DATA
                                                                                            : Global::BSS;
-        if (g.sect != Global::BSS) {
-          g.data.resize((u32)sz);
-          g.data.fill(0);
-        }
+        if (g.sect != Global::BSS)
+          g.data.assign((u32)sz, 0);
       }
       if (M.globals[id].sect != Global::BSS && s->e)
         encode(s->e, v->ty, id, 0);
@@ -1178,7 +1173,7 @@ struct Lower {
   }
   // the TypeClass of a scalar access of type t: integers (enums, pointers)
   // and floats by width; bytes and bools access anything
-  static u8 typeClass(Type* t) {
+  RIVR_NOINLINE static u8 typeClass(Type* t) {
     u32 n = (u32)t->size();
     if (n < 2 || !(t->isInt() || t->isFloat() || t->kind == Type::Ptr))
       return TC_ANY;
@@ -1358,7 +1353,7 @@ struct Lower {
   }
 
   // --- expressions ---
-  Inst* arith(Tok op, Inst* a, Inst* b, Type* t) {
+  RIVR_NOINLINE Inst* arith(Tok op, Inst* a, Inst* b, Type* t) {
     if (t->isFloat())
       return farith(op, a, b);
     bool s = t->sign;
@@ -1671,7 +1666,7 @@ struct Lower {
   }
   // the TypeClass of the scalar field of t at exactly bytes [off, off + n),
   // TC_ANY for parts of several fields, padding and unions
-  static u8 classAt(Type* t, u64 off, u32 n) {
+  RIVR_NOINLINE static u8 classAt(Type* t, u64 off, u32 n) {
     if (t->kind == Type::Array) {
       u64 es = t->elem->size();
       return es ? classAt(t->elem, off % es, n) : (u8)TC_ANY;
@@ -1688,7 +1683,7 @@ struct Lower {
   }
 
   // zero dst (aligned to al) and invoke constructor e->fn on it
-  void constructAt(Inst* dst, Expr* e, u32 al) {
+  RIVR_NOINLINE void constructAt(Inst* dst, Expr* e, u32 al) {
     Func* cf = e->fn;
     Type* ft = cf->ty;
     AbiSig& s = sigOf(cf);
@@ -2170,7 +2165,7 @@ struct Lower {
     if (s->k == SK::Block)
       scoped.resize(mark);
   }
-  void stmtOf(Stmt* s) {
+  RIVR_NOINLINE void stmtOf(Stmt* s) {
     switch (s->k) {
     case SK::Let: {
       // a declarator list sema made of T a, b = f() (f one result)

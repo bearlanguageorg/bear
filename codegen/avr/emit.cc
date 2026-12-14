@@ -189,22 +189,16 @@ void AVR::finalize(MFunc& f) {
   computeFrameNeedRegs(f, ~0u, saved, nullptr, need);
   Vec<MInst> pro, epi;
   for (u32 p : saved) {
-    MInst &a = pushP(pro, PUSH), b = mP(PUSH);
-    a.imm = lo(p);
-    b.imm = hi(p);
-    pro.push(b);
+    pushP(pro, PUSH).imm = lo(p);
+    pushP(pro, PUSH).imm = hi(p);
   }
   if (fp) {
-    MInst& e = pushP(pro, ENTER);
-    e.imm = F;
-    MInst& l = pushP(epi, LEAVE);
-    l.imm = F;
+    pushP(pro, ENTER).imm = F;
+    pushP(epi, LEAVE).imm = F;
   }
   for (u32 k = saved.n; k-- > 0;) {
-    MInst &a = pushP(epi, POP), b = mP(POP);
-    a.imm = hi(saved[k]);
-    b.imm = lo(saved[k]);
-    epi.push(b);
+    pushP(epi, POP).imm = hi(saved[k]);
+    pushP(epi, POP).imm = lo(saved[k]);
   }
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
@@ -244,14 +238,14 @@ struct AVREmitter : Emitter {
   void andr(u32 d, u32 r) { rr(0x2000, d, r); }
   void orr(u32 d, u32 r) { rr(0x2800, d, r); }
   void eor(u32 d, u32 r) { rr(0x2400, d, r); }
-  void mov(u32 d, u32 r) {
+  RIVR_NOINLINE void mov(u32 d, u32 r) {
     if (d != r)
       rr(0x2C00, d, r);
   }
   void cp(u32 d, u32 r) { rr(0x1400, d, r); }
   void cpc(u32 d, u32 r) { rr(0x0400, d, r); }
   void mul(u32 d, u32 r) { rr(0x9C00, d, r); }
-  void movw(u32 dp, u32 sp) {
+  RIVR_NOINLINE void movw(u32 dp, u32 sp) {
     if (dp != sp)
       b16(0x0100 | dp << 4 | sp);
   }
@@ -277,7 +271,7 @@ struct AVREmitter : Emitter {
   bool upper(u32 p) { return p >= 8; }
 
   // ldi into r30 (r31) with a relocation of the immediate
-  void ldiRel(u32 d, u16 kind, u8 skind, u32 sym, i64 addend) {
+  RIVR_NOINLINE void ldiRel(u32 d, u16 kind, u8 skind, u32 sym, i64 addend) {
     reloc(kind, skind, sym, addend);
     ldi(d, 0);
   }

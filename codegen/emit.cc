@@ -222,10 +222,8 @@ void placeBlocks(MFunc& f, Target& T) {
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
   // chains as linked blocks: next, prev, the chain's head and tail
   Vec<i32> next, prev, head, tail;
-  next.resize(nb);
-  next.fill(-1);
-  prev.resize(nb);
-  prev.fill(-1);
+  next.assign(nb, -1);
+  prev.assign(nb, -1);
   head.resize(nb);
   tail.resize(nb);
   for (u32 k = 0; k < nb; k++)
@@ -504,8 +502,7 @@ void duplicateTails(MFunc& f, Target& T) {
   Vec<Vec<u32>> to;
   Vec<double> in;
   to.resize(nb);
-  in.resize(nb);
-  in.fill(0);
+  in.assign(nb, 0);
   for (u32 b = 0; b < nb; b++) {
     const MBlock& B = f.blocks[b];
     for (u32 k = 0; k < B.succs.n; k++) {
@@ -531,11 +528,9 @@ void duplicateTails(MFunc& f, Target& T) {
   if (entry <= 0)
     return;
   Vec<i32> copyOf;
-  copyOf.resize(nb);
-  copyOf.fill(-1);
+  copyOf.assign(nb, -1);
   Vec<u8> src;
-  src.resize(nb);
-  src.fill(0);
+  src.assign(nb, 0);
   Vec<MBlock> copies;
   Vec<u32> copyFrom;
   for (u32 p = 0; p < nb; p++) {
@@ -581,8 +576,7 @@ void duplicateTails(MFunc& f, Target& T) {
     return;
   // blocks still reached: from the entry, by references and successors
   Vec<u32> refs;
-  refs.resize(nb);
-  refs.fill(0);
+  refs.assign(nb, 0);
   refs[0] = 1;
   auto count = [&](const MBlock& B) {
     for (u32 s : B.succs)
@@ -672,11 +666,9 @@ void Emitter::run() {
   prepare();
   u32 nb = f.blocks.n;
   boff.resize(nb + 1);
-  pad.resize(nb);
-  pad.fill(0);
+  pad.assign(nb, 0);
   Vec<u8> head;
-  head.resize(nb);
-  head.fill(0);
+  head.assign(nb, 0);
   // -Os: no padding, functions at the instruction alignment
   u32 la = f.size ? 0 : f.loopAlign ? f.loopAlign
                                     : loopAlign(),
@@ -688,8 +680,7 @@ void Emitter::run() {
   // iterations restart; not a cold block laid out later jumping back. A
   // loop's last block: the latest of its blocks branching back to its head
   Vec<u32> last, back;
-  last.resize(nb);
-  last.fill(0);
+  last.assign(nb, 0);
   back.resize(nb);
   if ((la || ll || fw) && hasBackEdge(f)) {
     Vec<i32> idom;
@@ -717,8 +708,7 @@ void Emitter::run() {
   // innermost loops (no other head within) of at most a line that would
   // cross one start at the next (the loop's size from the previous layout)
   Vec<u8> inner;
-  inner.resize(nb);
-  inner.fill(0);
+  inner.assign(nb, 0);
   if (ll || fw)
     for (u32 h = 1; h < nb; h++) {
       if (!head[h])
@@ -737,16 +727,13 @@ void Emitter::run() {
   // its head (970FX User's Manual 6.2: branch targets at fetch block
   // boundaries)
   Vec<u32> host, carry;
-  host.resize(nb);
-  host.fill(~0u);
-  carry.resize(nb + 1);
-  carry.fill(0);
+  host.assign(nb, ~0u);
+  carry.assign(nb + 1, 0);
   if (fw || la || ll) {
     u32 gap = nb;
     bool falls = false, seen = false;
     Vec<u8> used;
-    used.resize(nb + 1);
-    used.fill(0);
+    used.assign(nb + 1, 0);
     for (u32 b = 0; b < nb; b++) {
       const MInst* lastM = nullptr;
       for (const MInst& m : f.blocks[b].insts)
@@ -772,10 +759,8 @@ void Emitter::run() {
   // iteration, from the back edge's destination (from bytes past the head)
   // through its delay slot
   Vec<u32> span, from;
-  span.resize(nb);
-  span.fill(0);
-  from.resize(nb);
-  from.fill(0);
+  span.assign(nb, 0);
+  from.assign(nb, 0);
   for (u32 b = 0; b < nb; b++) {
     from[b] = list.n;
     for (MInst& m : f.blocks[b].insts)
@@ -915,8 +900,7 @@ void Emitter::run() {
   Vec<u8> blockStart;
   Vec<u32> padAt;
   blockStart.resize(list.n + 1);
-  padAt.resize(list.n + 1);
-  padAt.fill(0);
+  padAt.assign(list.n + 1, 0);
   Vec<u32> blockAt;
   blockAt.resize(list.n + 1);
   for (u32 b = 0, s = 0; b < f.blocks.n; s += f.blocks[b++].insts.n) {
@@ -1258,8 +1242,7 @@ void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf) {
   SchedInfo si;
   for (MBlock& mb : f.blocks) {
     Vec<u8> kill;
-    kill.resize(mb.insts.n);
-    kill.fill(0);
+    kill.assign(mb.insts.n, 0);
     bool any = false;
     for (u32 k = 0; k < mb.insts.n; k++) {
       if (mb.insts[k].flags & MF_DBG)

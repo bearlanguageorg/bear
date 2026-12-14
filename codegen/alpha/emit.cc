@@ -626,7 +626,7 @@ struct AlphaEmitter : Emitter {
   u8 relax(const MInst& m, i64 d) override { return fits21((d - 4) >> 2) ? 0 : 1; }
 
   // d from the start of the sequence: br $at, ldah and lda of the rest, jmp
-  void longJump(i64 d) {
+  RIVR_NOINLINE void longJump(i64 d) {
     i64 hi, lo;
     if (!hiLo(d - 4, hi, lo))
       fatal("branch out of range");
@@ -636,7 +636,7 @@ struct AlphaEmitter : Emitter {
     b32(jmp(0, ZERO, AT, 0));
   }
   // d = PC-relative address of block sym: br, ldah, lda
-  void blockAddr(u32 d, i64 dist) {
+  RIVR_NOINLINE void blockAddr(u32 d, i64 dist) {
     i64 hi, lo;
     if (!hiLo(dist - 4, hi, lo))
       fatal("branch out of range");

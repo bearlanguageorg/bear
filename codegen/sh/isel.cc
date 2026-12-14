@@ -18,7 +18,7 @@ struct Sel : ISel {
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)(single || isFO(d) || isFO(s)) : 0);
   }
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
     m.nu = 0;
   }
@@ -191,7 +191,7 @@ struct Sel : ISel {
     return sense;
   }
   // the condition value c into T: c when folded, else c != 0 as !T
-  u32 test(Inst* c) {
+  RIVR_NOINLINE u32 test(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return cc;
@@ -233,7 +233,7 @@ struct Sel : ISel {
     m.index = (u8)k;
   }
   // mov.l @rm+, rn and mov.l rm, @-rn (fmov.s alike, doubles in two)
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u)
       return false;
@@ -269,13 +269,13 @@ struct Sel : ISel {
   }
 
   // --- calls: ArgLoc.reg is the register number (r2, r4-r7, fr0-fr11) ---
-  static u32 argReg(const ArgLoc& l, bool single) {
+  RIVR_NOINLINE static u32 argReg(const ArgLoc& l, bool single) {
     if (!l.fp)
       return l.reg;
     return single || l.single ? regOfFR(l.reg) : D0 + l.reg / 2;
   }
   static u32 argBit(const ArgLoc& l) { return l.fp ? frBit(l.reg) : 1u << l.reg; }
-  static u16 stackOp(u8 ty, bool load) {
+  RIVR_NOINLINE static u16 stackOp(u8 ty, bool load) {
     return ty == IT_F32 ? (load ? FLDS : FSTS) : ty == IT_F64 ? (load ? FLDD : FSTD)
                                              : load           ? LDL
                                                               : STL;
@@ -501,7 +501,7 @@ struct Sel : ISel {
     }
   }
 
-  void shift(Inst* i) {
+  RIVR_NOINLINE void shift(Inst* i) {
     static const u16 ri[] = {SHLI, SHRLI, SHRAI}, rr[] = {SHL, SHRL, SHRA};
     u32 k = (u32)i->op - (u32)::Op::Shl;
     Inst *a = i->args[0], *b = i->args[1];
@@ -757,8 +757,7 @@ struct Sel : ISel {
   void entry() override {
     stdEntry(P_ENTRY);
     argDone.resize(f.nextId);
-    dotQ.resize(f.nextId);
-    dotQ.fill(0);
+    dotQ.assign(f.nextId, 0);
     argDone.fill(0);
     for (Inst* i : f.blocks[0]->insts) {
       if (i->op != ::Op::Arg || i->dead)

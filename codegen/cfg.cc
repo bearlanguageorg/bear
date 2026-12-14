@@ -261,8 +261,7 @@ void naturalLoops(const Vec<i32>& idom, const Vec<Vec<u32>>& preds, Vec<Vec<u32>
   u32 nb = preds.n;
   static Vec<u32> domIn, domOut, mark, work;
   blockDomTour(idom, domIn, domOut);
-  mark.resize(nb);
-  mark.fill(nb);
+  mark.assign(nb, nb);
   work.clear();
   for (u32 h = 0; h < nb; h++) {
     for (u32 p : preds[h])
@@ -354,8 +353,7 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
     trimVec(domOutBuf);
     return;
   }
-  predOff.resize(nb + 1);
-  predOff.fill(0);
+  predOff.assign(nb + 1, 0);
   for (u32 b = 0; b < nb; b++)
     for (u32 s : f.blocks[b].succs)
       predOff[s + 1]++;
@@ -368,8 +366,7 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
   for (u32 b = 0; b < nb; b++)
     for (u32 s : f.blocks[b].succs)
       predData[fill[s]++] = b;
-  mark.resize(nb);
-  mark.fill(nb);
+  mark.assign(nb, nb);
   work.clear();
   for (u32 h = 0; h < nb; h++) {
     for (u32 k = predOff[h]; k < predOff[h + 1]; k++) {
@@ -407,8 +404,7 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
 
 void loopDepth(const MFunc& f, Vec<u32>& depth) {
   u32 nb = f.blocks.n;
-  depth.resize(nb);
-  depth.fill(0);
+  depth.assign(nb, 0);
   if (!nb)
     return;
   // iterative DFS; an edge to a block on the stack enters a loop header
@@ -416,10 +412,8 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
   static Vec<u8> state;  // 0 new, 1 on stack, 2 done
   static Vec<std::pair<u32, u32>> st;
   static Vec<u32> head, next, tail;
-  state.resize(nb);
-  state.fill(0);
-  head.resize(nb);
-  head.fill(NONE);
+  state.assign(nb, 0);
+  head.assign(nb, NONE);
   next.clear();
   tail.clear();
   st.clear();
@@ -452,8 +446,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     return;
   }
   static Vec<u32> predOff, predData, fill, mark, work;
-  predOff.resize(nb + 1);
-  predOff.fill(0);
+  predOff.assign(nb + 1, 0);
   for (u32 b = 0; b < nb; b++)
     for (u32 s : f.blocks[b].succs)
       predOff[s + 1]++;
@@ -467,8 +460,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     for (u32 s : f.blocks[b].succs)
       predData[fill[s]++] = b;
   // the loop of header h: blocks reaching a tail backwards without passing h
-  mark.resize(nb);
-  mark.fill(NONE);
+  mark.assign(nb, NONE);
   for (u32 h = 0; h < nb; h++) {
     if (head[h] == NONE)
       continue;
@@ -505,8 +497,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
 
 void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& kill, Vec<u64>& liveIn, Vec<u64>* liveOut) {
   u32 nb = f.blocks.n;
-  liveIn.resize(nb * W);
-  liveIn.fill(0);
+  liveIn.assign(nb * W, 0);
   if (liveOut) {
     liveOut->resize(nb * W);
     liveOut->fill(0);
@@ -514,8 +505,7 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
   if (!W || !nb)
     return;
   static Vec<u32> predOff, predData, fill;
-  predOff.resize(nb + 1);
-  predOff.fill(0);
+  predOff.assign(nb + 1, 0);
   for (u32 b = 0; b < nb; b++)
     for (u32 s : f.blocks[b].succs)
       predOff[s + 1]++;
@@ -529,8 +519,7 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
       predData[fill[s]++] = b;
   u32 dw = (nb + 63) / 64;
   static Vec<u64> dirty;
-  dirty.resize(dw);
-  dirty.fill(~0ull);
+  dirty.assign(dw, ~0ull);
   if (nb & 63)
     dirty[dw - 1] = (1ull << (nb & 63)) - 1;
   u64* inBase = liveIn.p;
@@ -646,10 +635,8 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
 void vregLiveness(MFunc& f, Target& T, Vec<u64>& liveIn, Vec<u64>* liveOut) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u64> gen, kill;
-  gen.resize(nb * W);
-  gen.fill(0);
-  kill.resize(nb * W);
-  kill.fill(0);
+  gen.assign(nb * W, 0);
+  kill.assign(nb * W, 0);
   Vec<u32> uses, defs;
   bool clob = false;
   for (u32 b = 0; b < nb; b++) {
@@ -704,8 +691,7 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
     std::swap(chain[i], chain[j]);
   // deepest chain node dominating each reachable block
   Vec<i32> anc;
-  anc.resize(n);
-  anc.fill(-1);
+  anc.assign(n, -1);
   for (u32 j = 0; j < chain.n; j++)
     anc[chain[j]] = (i32)j;
   Vec<u32> path;
@@ -749,8 +735,7 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
 }
 
 void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stopOnEntry) {
-  need.resize(f.blocks.n);
-  need.fill(0);
+  need.assign(f.blocks.n, 0);
   static Vec<u32> uses, defs;
   auto has = [&](u32 r) {
     if (regs.has(r))
@@ -900,28 +885,12 @@ void markCfiRestore(MInst& m, u32 dwarfReg) {
   m.creg = (u16)dwarfReg;
 }
 
-MInst cfiDef(const MInst& in, i64 cfaOffset) {
-  MInst m = in;
-  markCfiDef(m, cfaOffset);
-  return m;
-}
-
-MInst cfiSave(const MInst& in, u32 dwarfReg, i64 cfaOffset) {
-  MInst m = in;
-  markCfiSave(m, dwarfReg, cfaOffset);
-  return m;
-}
-
-MInst cfiReg(const MInst& in, u32 dwarfReg, u32 reg) {
-  MInst m = in;
-  markCfiReg(m, dwarfReg, reg);
-  return m;
-}
-
-MInst cfiRestore(const MInst& in, u32 dwarfReg) {
-  MInst m = in;
-  markCfiRestore(m, dwarfReg);
-  return m;
+void pushCfi(Vec<MInst>& out, u16 op, u32 dwarfReg, i64 cfaOffset, bool save) {
+  MInst& c = pushP(out, op);
+  if (save)
+    markCfiSave(c, dwarfReg, cfaOffset);
+  else
+    markCfiRestore(c, dwarfReg);
 }
 
 void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need) {

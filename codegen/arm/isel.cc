@@ -138,7 +138,7 @@ struct Sel : ISel {
   Vec<XtlEntry> xtlCache;
 
   static bool narrowFit(Inst* x, u32 L, bool sgn) { return neonNarrowFit(x, L, sgn); }
-  static bool isNarrowSrc(Inst* x) {
+  RIVR_NOINLINE static bool isNarrowSrc(Inst* x) {
     return (x->op == ::Op::VLoad && x->imm < 2 && x->size < laneBytes(x->ty)) ||
            (x->op == ::Op::VField && x->size < laneBytes(x->ty)) ||
            (x->op == ::Op::VUnpack && x->size < laneBytes(x->ty));
@@ -859,7 +859,7 @@ struct Sel : ISel {
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
   // a logical op with a single-use Not operand -> bic / orn / eon
-  Inst* fusedNot(Inst* i) {
+  RIVR_NOINLINE Inst* fusedNot(Inst* i) {
     if (i->ty != IT_W || (i->op != ::Op::And && i->op != ::Op::Or && i->op != ::Op::Xor) ||
         (i->id < folded.n && folded[i->id]) || (i->id < insAt.n && insAt[i->id]))
       return nullptr;
@@ -877,7 +877,7 @@ struct Sel : ISel {
     return n->op == ::Op::Not && u && fusedNot(u) == n;
   }
   // shift count b without extensions/masks that keep bits 0..lg-1
-  Inst* shiftCount(Inst* b, u32 bits = 64) {
+  RIVR_NOINLINE Inst* shiftCount(Inst* b, u32 bits = 64) {
     Inst* n = bits == 64 ? bitNum(b) : b;
     if (bits == 32) {
       for (;;)
@@ -1003,7 +1003,7 @@ struct Sel : ISel {
             m->op == ::Op::RotL || m->op == ::Op::RotR) &&
            u && (fusedShift(u) == m || fusedCmpShift(u) == m);
   }
-  bool fusedShrZExt(Inst* z) {
+  RIVR_NOINLINE bool fusedShrZExt(Inst* z) {
     if (z->op != ::Op::ZExt || z->imm != 32 || realUsers(z) != 1 || (z->id < folded.n && folded[z->id]))
       return false;
     Inst* s = realUser(z);
@@ -1058,7 +1058,7 @@ struct Sel : ISel {
       }
     return 0;
   }
-  bool fusedSelOp(Inst* x) const {
+  RIVR_NOINLINE bool fusedSelOp(Inst* x) const {
     if (x->ty != IT_W || (x->op != ::Op::Add && x->op != ::Op::Neg && x->op != ::Op::Not))
       return false;
     if (realUsers(x) != 1 || (x->id < folded.n && folded[x->id]))
@@ -1186,7 +1186,7 @@ struct Sel : ISel {
   }
   // == or != 0 of a value (cbz, cbnz), one bit of a mask tested, or sign bit
   // of a < 0 / >= 0 compare (tbz, tbnz)
-  bool zeroTest(Inst* c) {
+  RIVR_NOINLINE bool zeroTest(Inst* c) {
     if ((c->op == ::Op::LtS && isK0(c->args[1]) && !isC(c->args[0])) ||
         (c->op == ::Op::LeS && isK0(c->args[0]) && !isC(c->args[1])))
       return true;
@@ -1205,7 +1205,7 @@ struct Sel : ISel {
     u64 m = k ? (u64)k->imm : 0;
     return m && !(m & (m - 1)) && (c->imm != 32 || m < 1ull << 32);
   }
-  static u8 swapped(u8 cc) {
+  RIVR_NOINLINE static u8 swapped(u8 cc) {
     switch (cc) {
     case LT: return GT;
     case GT: return LT;
@@ -1279,7 +1279,7 @@ struct Sel : ISel {
   }
 
   // post-index [xn], #c (aux 1) and pre-index [xn, #c]! (aux 2)
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u || (store && (i->args[1] == up.p || i->args[1] == up.u)))
       return false;
@@ -1399,13 +1399,13 @@ struct Sel : ISel {
   }
   // SVE: an integer lane compare that only VAll and VFirst take (also
   // through a not): each compares into p1 again, no vector mask
-  static bool tests(Inst* x) {
+  RIVR_NOINLINE static bool tests(Inst* x) {
     for (Inst* u : x->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst)
         return false;
     return true;
   }
-  static bool invPhi(Inst* p) {
+  RIVR_NOINLINE static bool invPhi(Inst* p) {
     if (p->op != ::Op::Phi || !p->args.n || !tests(p))
       return false;
     for (Inst* x : p->args)
@@ -1419,13 +1419,13 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  static bool neonSignLts(Inst* x) {
+  RIVR_NOINLINE static bool neonSignLts(Inst* x) {
     if (x->op != ::Op::LtS || !isVecTy(x->ty) || isVecFloat(x->ty))
       return false;
     u32 sz = lg(laneBytes(x->ty));
     return sz < 3 && isSplatConst(x->args[0], 8 * laneBytes(x->ty), ~0ull);
   }
-  static bool signPhi(Inst* p) {
+  RIVR_NOINLINE static bool signPhi(Inst* p) {
     if (p->op != ::Op::Phi || !p->args.n || !tests(p))
       return false;
     for (Inst* x : p->args) {
@@ -1443,7 +1443,7 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  bool fusedEq(Inst* e) {
+  RIVR_NOINLINE bool fusedEq(Inst* e) {
     if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
@@ -1728,7 +1728,7 @@ struct Sel : ISel {
   // structure by structure; SVE fields narrower than the lanes governed by
   // p1 of the same count. Each field is extended (ushll, uunpklo) into the
   // lanes of the VField that takes it, or narrowed (xtn, uzp1) from them.
-  u32 segPred(Inst* vl, u32 s, u32 L) {
+  RIVR_NOINLINE u32 segPred(Inst* vl, u32 s, u32 L) {
     if (s == L)
       return 0;
     auto _h0 = reg(vl);
@@ -2323,7 +2323,7 @@ struct Sel : ISel {
     }
   }
 
-  void emitShifted(u16 op, u32 d, u32 rn, Inst* s, bool z32 = false) {
+  RIVR_NOINLINE void emitShifted(u16 op, u32 d, u32 rn, Inst* s, bool z32 = false) {
     bool rot = s->op == ::Op::RotL || s->op == ::Op::RotR;
     u32 bits = rot ? (u32)s->imm : 64u;
     u32 amt = (u32)s->args[1]->imm & (bits - 1);

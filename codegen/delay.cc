@@ -55,7 +55,7 @@ struct Filler {
 
   explicit Filler(Emitter& em) : e(em), f(em.f), nb(em.f.blocks.n), W(em.hazardWindow()) {}
 
-  void info(const MInst& m, DsInfo& d) {
+  RIVR_NOINLINE void info(const MInst& m, DsInfo& d) {
     d.uses.clear();
     d.defs.clear();
     d.barrier = d.load = d.store = d.slot = d.spec = false;
@@ -73,7 +73,7 @@ struct Filler {
     }
     e.dsInfo(m, d);
   }
-  u32 bytes(const MInst& m) {
+  RIVR_NOINLINE u32 bytes(const MInst& m) {
     if (m.flags & MF_DBG)
       return 0;
     if (m.op == OP_ASM)
@@ -93,7 +93,7 @@ struct Filler {
     return code.n;
   }
   bool counts(const MInst& m) { return !(m.flags & MF_DBG) && m.op != OP_TABLE && bytes(m); }
-  bool transfer(const MInst& m) {
+  RIVR_NOINLINE bool transfer(const MInst& m) {
     if (m.op == OP_ASM)
       return true;
     if (e.isJump(m) || e.isCondBr(m) || e.delaySlot(m))
@@ -101,7 +101,7 @@ struct Filler {
     info(m, di);
     return di.barrier;
   }
-  bool real(u32 b) {
+  RIVR_NOINLINE bool real(u32 b) {
     for (const MInst& m : f.blocks[b].insts)
       if (!(m.flags & MF_DBG))
         return true;
@@ -116,7 +116,7 @@ struct Filler {
     return false;
   }
 
-  bool overlaps(u32 a, u32 b) const {
+  RIVR_NOINLINE bool overlaps(u32 a, u32 b) const {
     if (a == b)
       return true;
     const RegInfo* ri = e.regInfo();
@@ -126,7 +126,7 @@ struct Filler {
           return true;
     return false;
   }
-  bool isLive(const RegSet& s, u32 r) const {
+  RIVR_NOINLINE bool isLive(const RegSet& s, u32 r) const {
     if (s.has(r))
       return true;
     const RegInfo* ri = e.regInfo();
@@ -137,7 +137,7 @@ struct Filler {
     return false;
   }
 
-  void liveness() {
+  RIVR_NOINLINE void liveness() {
     const u32 W64 = NPHYS / 64;
     Vec<RegSet> gen, kill;
     gen.resize(nb);
@@ -181,7 +181,7 @@ struct Filler {
   // the instructions before (b, k), at position pos, back over the window:
   // the layout's fall-through and, into a block others transfer to, any
   // instruction before their transfer and its slot
-  void before(u32 b, u32 k, i32 pos) {
+  RIVR_NOINLINE void before(u32 b, u32 k, i32 pos) {
     for (i32 p = pos;;) {
       Vec<MInst>& in = f.blocks[b].insts;
       while (k > 0) {
@@ -203,7 +203,7 @@ struct Filler {
   }
   // the instructions from (b, k) on in layout order over the window, up to
   // a transfer, past which any instruction may follow
-  void after(u32 b, u32 k, i32 pos) {
+  RIVR_NOINLINE void after(u32 b, u32 k, i32 pos) {
     for (i32 p = pos; b < nb; b++, k = 0) {
       Vec<MInst>& in = f.blocks[b].insts;
       for (; k < in.n; k++) {
@@ -224,7 +224,7 @@ struct Filler {
   }
   // the pairs with the slot's instruction and, for a move from before
   // (mid), those it no longer separates
-  bool safe(bool mid) {
+  RIVR_NOINLINE bool safe(bool mid) {
     for (const Ent& a : seq)
       for (const Ent& b : seq) {
         if (a.pos >= b.pos || b.pos - a.pos - 1 >= (i32)W || (!a.m && !b.m))
@@ -237,7 +237,7 @@ struct Filler {
     return true;
   }
 
-  void loops() {
+  RIVR_NOINLINE void loops() {
     Vec<i32> idom;
     Vec<Vec<u32>> preds, body;
     blockDominators(f, idom);
@@ -249,8 +249,7 @@ struct Filler {
     for (u32 l = 0; l < body.n; l++)
       order.push(l);
     msort(order, [&](u32 a, u32 b) { return body[a].n > body[b].n; });
-    loopOf.resize(nb);
-    loopOf.fill(-1);
+    loopOf.assign(nb, -1);
     outer.resize(body.n);
     hdr.resize(body.n);
     for (u32 l : order) {
@@ -297,7 +296,7 @@ struct Filler {
   }
 
   // (1) from before the transfer at k
-  bool fromBefore(u32 b, u32 k) {
+  RIVR_NOINLINE bool fromBefore(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     Vec<u32> eu, ed;
     e.dsEarly(in[k], eu, ed);
@@ -393,7 +392,7 @@ struct Filler {
     u8 a = br.cfi & CFI_AFTER;
     return !a || (a == CFI_RESTATE ? !(x.cfi & (CFI_RESTATE | CFI_WINDOW)) : !x.cfi);
   }
-  bool hazardFree(u32 b, u32 i, u32 k) {
+  RIVR_NOINLINE bool hazardFree(u32 b, u32 i, u32 k) {
     if (!W)
       return true;
     Vec<MInst>& in = f.blocks[b].insts;
@@ -420,14 +419,14 @@ struct Filler {
   }
 
   // the first instruction of block b, -1 none
-  i32 first(u32 b) {
+  RIVR_NOINLINE i32 first(u32 b) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 t = 0; t < in.n; t++)
       if (!(in[t].flags & MF_DBG))
         return in[t].op == OP_TABLE || in[t].op == OP_ASM ? -1 : (i32)t;
     return -1;
   }
-  bool slotOK(const MInst& x, bool spec) {
+  RIVR_NOINLINE bool slotOK(const MInst& x, bool spec) {
     if (x.cfi || transfer(x))
       return false;
     info(x, xi);
@@ -436,7 +435,7 @@ struct Filler {
 
   // the registers live on the fall-through of the branch at k (null:
   // unknown): of the next block, or of where a jump after it goes
-  const RegSet* fallLive(u32 b, u32 k) {
+  RIVR_NOINLINE const RegSet* fallLive(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 j = k + 1; j < in.n; j++) {
       if (in[j].flags & MF_DBG)
@@ -458,7 +457,7 @@ struct Filler {
   // slot filled is followed: the copy of that slot's, to where it goes. A
   // slot that always runs (FILL_ALWAYS) takes it where it is harmless on
   // the fall-through.
-  bool fromTarget(u32 b, u32 k, u8 w) {
+  RIVR_NOINLINE bool fromTarget(u32 b, u32 k, u8 w) {
     Vec<MInst>& in = f.blocks[b].insts;
     bool always = (w & FILL_ALWAYS) && e.isCondBr(in[k]);
     u32 s = in[k].sym, to = s;
@@ -516,7 +515,7 @@ struct Filler {
   // a slot that always runs, filled otherwise, for a copy that passes a
   // filled jump at the target: the slot's instruction goes before the
   // branch, unless it writes what the branch reads or reads what it writes
-  bool refill(u32 b, u32 k, u8 w) {
+  RIVR_NOINLINE bool refill(u32 b, u32 k, u8 w) {
     Vec<MInst>& in = f.blocks[b].insts;
     if (W || in[k].ds != DS_SLOT)
       return false;
@@ -562,7 +561,7 @@ struct Filler {
 
   // (3) the fall-through's first instruction, when only the branch at k,
   // the block's last, reaches it
-  bool fromFall(u32 b, u32 k) {
+  RIVR_NOINLINE bool fromFall(u32 b, u32 k) {
     Vec<MInst>& in = f.blocks[b].insts;
     for (u32 j = k + 1; j < in.n; j++)
       if (!(in[j].flags & MF_DBG))
@@ -604,8 +603,7 @@ struct Filler {
   }
 
   void run() {
-    refs.resize(nb);
-    refs.fill(0);
+    refs.assign(nb, 0);
     for (MBlock& b : f.blocks)
       for (const MInst& m : b.insts)
         if (!(m.flags & MF_DBG) && (m.op == OP_TABLE || e.isJump(m) || e.isCondBr(m)))
@@ -660,7 +658,6 @@ void Emitter::delaySlots() {
   if (!any)
     return;
   // sizes come from encoding, the transfers' at no distance
-  boff.resize(f.blocks.n + 1);
-  boff.fill(0);
+  boff.assign(f.blocks.n + 1, 0);
   Filler(*this).run();
 }

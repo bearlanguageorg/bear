@@ -1500,8 +1500,7 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
     for (u32 s : mb.succs)
       lo |= in[s];
     Vec<u8> drop;
-    drop.resize(mb.insts.n);
-    drop.fill(0);
+    drop.assign(mb.insts.n, 0);
     bool any = false;
     for (u32 k = 0; k < mb.insts.n; k++) {
       const MInst& m = mb.insts[k];
@@ -2005,7 +2004,7 @@ void X86::finalize(MFunc& f) {
       return;
     }
     for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
-      pro.push(mSt(m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n)));
+      pushSt(pro, m32 ? ST32 : ST64, RSP, RSP, -(d < n ? d : n));
   };
   if (m32) {
     i64 local = F - (i64)saved.n * W;
@@ -2021,8 +2020,8 @@ void X86::finalize(MFunc& f) {
     }
     probe(local);
     if (local) {
-      pro.push(cfiDef(m2i(SUBI, RSP, local), F + W));
-      epi.push(cfiDef(m2i(ADDI, RSP, local), W + (i64)saved.n * W));
+      markCfiDef(push2i(pro, SUBI, RSP, local), F + W);
+      markCfiDef(push2i(epi, ADDI, RSP, local), W + (i64)saved.n * W);
     }
     for (u32 k = saved.n; k-- > 0;) {
       MInst& p = pushP(epi, POP);
@@ -2036,23 +2035,23 @@ void X86::finalize(MFunc& f) {
     return;
   }
   probe(F);
-  pro.push(cfiDef(m2i(SUBI, RSP, F), F + W));
+  markCfiDef(push2i(pro, SUBI, RSP, F), F + W);
   for (auto& s : saved)
-    pro.push(cfiSave(mSt(ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W));
+    markCfiSave(pushSt(pro, ST64, RSP, s.first, s.second), dwarfReg(s.first), s.second - F - W);
   u32 xaux = vexAll ? X_VEX | X_V128 : 0u;
   for (auto& s : savedX) {
-    MInst m = mSt(MOVDQU_ST, RSP, s.first, s.second);
+    MInst& m = pushSt(pro, MOVDQU_ST, RSP, s.first, s.second);
     m.aux = xaux;
-    pro.push(cfiSave(m, dwarfReg(s.first), s.second - F - W));
+    markCfiSave(m, dwarfReg(s.first), s.second - F - W);
   }
   for (auto& s : savedX) {
-    MInst m = mLd(MOVDQU_LD, s.first, RSP, s.second);
+    MInst& m = pushLd(epi, MOVDQU_LD, s.first, RSP, s.second);
     m.aux = xaux;
-    epi.push(cfiRestore(m, dwarfReg(s.first)));
+    markCfiRestore(m, dwarfReg(s.first));
   }
   for (auto& s : saved)
-    epi.push(cfiRestore(mLd(LD64, s.first, RSP, s.second), dwarfReg(s.first)));
-  epi.push(cfiDef(m2i(ADDI, RSP, F), W));
+    markCfiRestore(pushLd(epi, LD64, s.first, RSP, s.second), dwarfReg(s.first));
+  markCfiDef(push2i(epi, ADDI, RSP, F), W);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
@@ -2346,7 +2345,7 @@ struct X64Emitter : Emitter {
 
   // i386: esp as before the call m. imm: the argument bytes its callee popped,
   // reserved again; -1 and Windows imports: esp from ebx, its copy
-  void callEnd(const MInst& m) {
+  RIVR_NOINLINE void callEnd(const MInst& m) {
     if (m.op == WINCALL || m.imm < 0) {
       b8(0x89);
       b8(0xDC);  // mov esp, ebx
@@ -2600,83 +2599,288 @@ struct X64Emitter : Emitter {
         mv = m.r[data ? 0 : 1];
     if (m32 && enc32(m, r0, r1, mb, mv, st, here))
       return;
-    // fmt high 3 bits: 1=rr(0, !aux, op, r0, r2), 2=rr(0, w, op, ext, r0),
-    // 3=rr(0, w, op, r0, r1, byte), 4=rm(0, w, op, r0, r1, imm),
-    // 5=rm(pfx, w, op, r1, r0, imm, byte); low 5 bits: flags/ext
+    // fmt high 4 bits: 1=rr2(op,r0/r2), 2=rrext(op,ext,r0), 3=rrext+i8,
+    // 4=rr1(pfx,w,op,r0,r1,byte), 5=rm(0,w,op,r0,r1/mb,imm), 6=st, 7=aluImm,
+    // 8=sx, 9=vx, 10=3DNow!, 11=vshift, 12=fixed 1-2B; low 4 bits: flags/ext
+    constexpr auto vxB = [](u8 pp, u8 map, u8 opc) -> u16 {
+      u32 p = pp == 0x66 ? 1u : pp == 0xF3 ? 2u
+                            : pp == 0xF2   ? 3u
+                                           : 0u;
+      return (u16)(opc | p << 8 | (u32)map << 10);
+    };
     static constexpr EncTable16<OP_COUNT> encTab = {
-        {SUB, 0x2B, 1 << 5},
-        {AND, 0x23, 1 << 5},
-        {XOR, 0x33, 1 << 5},
-        {IMUL, 0x0FAF, 1 << 5},
-        {SBB, 0x1B, 1 << 5},
-        {ADC, 0x13, 1 << 5},
-        {NEG, 0xF7, (2 << 5) | 3},
-        {NOT, 0xF7, (2 << 5) | 2},
-        {IDIV, 0xF7, (2 << 5) | 7},
-        {DIV, 0xF7, (2 << 5) | 6},
-        {MULW, 0xF7, (2 << 5) | 0x10 | 4},
-        {IMULW, 0xF7, (2 << 5) | 0x10 | 5},
-        {CMP, 0x3B, (3 << 5) | 2},
-        {MOVZX8R, 0x0FB6, (3 << 5) | 4},
-        {MOVSX8R, 0x0FBE, (3 << 5) | 1},
-        {MOVSX16R, 0x0FBF, (3 << 5) | 1},
-        {MOVSXDR, 0x63, (3 << 5) | 1},
-        {MOVZX16R, 0x0FB7, 3 << 5},
-        {MOV32R, 0x8B, 3 << 5},
-        {LD8U, 0x0FB6, 4 << 5},
-        {LD8S, 0x0FBE, (4 << 5) | 1},
-        {LD16U, 0x0FB7, 4 << 5},
-        {LD16S, 0x0FBF, (4 << 5) | 1},
-        {LD32U, 0x8B, 4 << 5},
-        {LD32S, 0x63, (4 << 5) | 1},
-        {LD64, 0x8B, (4 << 5) | 1},
-        {LEA, 0x8D, (4 << 5) | 2},
-        {ST8, 0x88, (5 << 5) | 4},
-        {ST16, 0x89, (5 << 5) | 8},
-        {ST32, 0x89, 5 << 5},
-        {ST64, 0x89, (5 << 5) | 1},
+        // 1: rr(0, !aux, op, r0, r2) [fl: 1=swap r2/r0, 2=+i8, 4=r0/r0]
+        {SUB, 0x2B, 1 << 4},
+        {AND, 0x23, 1 << 4},
+        {XOR, 0x33, 1 << 4},
+        {IMUL, 0x0FAF, 1 << 4},
+        {SBB, 0x1B, 1 << 4},
+        {ADC, 0x13, 1 << 4},
+        {BTS, 0x0FAB, (1 << 4) | 1},
+        {BTR, 0x0FB3, (1 << 4) | 1},
+        {BTC, 0x0FBB, (1 << 4) | 1},
+        {SHRDI, 0x0FAC, (1 << 4) | 3},
+        {SBBR, 0x1B, (1 << 4) | 4},
+        // 2: rr(0, fl&8 ? true : !aux, op, fl&7, r0)
+        {NEG, 0xF7, (2 << 4) | 3},
+        {NOT, 0xF7, (2 << 4) | 2},
+        {IDIV, 0xF7, (2 << 4) | 7},
+        {DIV, 0xF7, (2 << 4) | 6},
+        {MULW, 0xF7, (2 << 4) | 8 | 4},
+        {IMULW, 0xF7, (2 << 4) | 8 | 5},
+        {SHL, 0xD3, (2 << 4) | 4},
+        {SHR, 0xD3, (2 << 4) | 5},
+        {SAR, 0xD3, (2 << 4) | 7},
+        {ROL, 0xD3, (2 << 4) | 0},
+        {ROR, 0xD3, (2 << 4) | 1},
+        // 3: rr(0, !aux, op, fl&7, r0); b8(imm)
+        {SHLI, 0xC1, (3 << 4) | 4},
+        {SHRI, 0xC1, (3 << 4) | 5},
+        {SARI, 0xC1, (3 << 4) | 7},
+        {ROLI, 0xC1, (3 << 4) | 0},
+        {RORI, 0xC1, (3 << 4) | 1},
+        {BTI, 0x0FBA, (3 << 4) | 4},
+        {BTSI, 0x0FBA, (3 << 4) | 5},
+        {BTRI, 0x0FBA, (3 << 4) | 6},
+        {BTCI, 0x0FBA, (3 << 4) | 7},
+        // 4: rr(fl&8?0xF3:0, w, op, r0, r1, fl&4)
+        {CMP, 0x3B, (4 << 4) | 2},
+        {MOVZX8R, 0x0FB6, (4 << 4) | 4},
+        {MOVSX8R, 0x0FBE, (4 << 4) | 1},
+        {MOVSX16R, 0x0FBF, (4 << 4) | 1},
+        {MOVSXDR, 0x63, (4 << 4) | 1},
+        {MOVZX16R, 0x0FB7, 4 << 4},
+        {MOV32R, 0x8B, 4 << 4},
+        {BSF, 0x0FBC, (4 << 4) | 2},
+        {BSR, 0x0FBD, (4 << 4) | 2},
+        {P_MV, 0x8B, (4 << 4) | 2},
+        {LZCNT, 0x0FBD, (4 << 4) | 8 | 2},
+        {TZCNT, 0x0FBC, (4 << 4) | 8 | 2},
+        {POPCNT, 0x0FB8, (4 << 4) | 8 | 2},
+        // 5: rm(0, w, op, r0, fl&4 ? mb : r1, imm)
+        {LD8U, 0x0FB6, 5 << 4},
+        {LD8S, 0x0FBE, (5 << 4) | 1},
+        {LD16U, 0x0FB7, 5 << 4},
+        {LD16S, 0x0FBF, (5 << 4) | 1},
+        {LD32U, 0x8B, 5 << 4},
+        {LD32S, 0x63, (5 << 4) | 1},
+        {LD64, 0x8B, (5 << 4) | 1},
+        {LEA, 0x8D, (5 << 4) | 2},
+        {ADDM, 0x03, (5 << 4) | 4 | 2},
+        {SUBM, 0x2B, (5 << 4) | 4 | 2},
+        {ANDM, 0x23, (5 << 4) | 4 | 2},
+        {ORM, 0x0B, (5 << 4) | 4 | 2},
+        {XORM, 0x33, (5 << 4) | 4 | 2},
+        {IMULM, 0x0FAF, (5 << 4) | 4 | 2},
+        {CMPM, 0x3B, (5 << 4) | 4 | 2},
+        // 6: rm(fl&8?0x66:0, fl&1, op, r1, r0, imm, fl&4)
+        {ST8, 0x88, (6 << 4) | 4},
+        {ST16, 0x89, (6 << 4) | 8},
+        {ST32, 0x89, 6 << 4},
+        {ST64, 0x89, (6 << 4) | 1},
+        // 7: aluImm(fl&7, r0, imm, !aux) [fl&8: fits32 check]
+        {SUBI, 0, (7 << 4) | 8 | 5},
+        {ANDI, 0, (7 << 4) | 8 | 4},
+        {ORI, 0, (7 << 4) | 8 | 1},
+        {XORI, 0, (7 << 4) | 8 | 6},
+        {ADCI, 0, (7 << 4) | 2},
+        {SBBI, 0, (7 << 4) | 3},
+        {CMPI, 0, (7 << 4) | 7},
+        // 8: sx scalar ops [fl: 0=rr2, 1=rm_mb, 2=logic, 3=un, 4=un_mb]
+        {FADD, 0x58, 8 << 4},
+        {FSUB, 0x5C, 8 << 4},
+        {FMUL, 0x59, 8 << 4},
+        {FDIV, 0x5E, 8 << 4},
+        {FMIN, 0x5D, 8 << 4},
+        {FMAX, 0x5F, 8 << 4},
+        {FADDM, 0x58, (8 << 4) | 1},
+        {FSUBM, 0x5C, (8 << 4) | 1},
+        {FMULM, 0x59, (8 << 4) | 1},
+        {FDIVM, 0x5E, (8 << 4) | 1},
+        {FMINM, 0x5D, (8 << 4) | 1},
+        {FMAXM, 0x5F, (8 << 4) | 1},
+        {FAND, 0x54, (8 << 4) | 2},
+        {FANDN, 0x55, (8 << 4) | 2},
+        {FOR, 0x56, (8 << 4) | 2},
+        {FXOR, 0x57, (8 << 4) | 2},
+        {FSQRT, 0x51, (8 << 4) | 3},
+        {CVTF2F, 0x5A, (8 << 4) | 3},
+        {FSQRTM, 0x51, (8 << 4) | 4},
+        {CVTF2FM, 0x5A, (8 << 4) | 4},
+        // 9: vx(m, pp, map, opc, r0, un?0:r1, un?r1:r2, mem, imm) [fl: 1=un, 2=mayMem, 4=i8, 8=forceMem]
+        {PADDB, vxB(0x66, 1, 0xFC), (9 << 4) | 2},
+        {PADDW, vxB(0x66, 1, 0xFD), (9 << 4) | 2},
+        {PADDD, vxB(0x66, 1, 0xFE), (9 << 4) | 2},
+        {PADDQ, vxB(0x66, 1, 0xD4), (9 << 4) | 2},
+        {PADDUSB, vxB(0x66, 1, 0xDC), (9 << 4) | 2},
+        {PADDUSW, vxB(0x66, 1, 0xDD), (9 << 4) | 2},
+        {PMINUB, vxB(0x66, 1, 0xDA), (9 << 4) | 2},
+        {PMAXUB, vxB(0x66, 1, 0xDE), (9 << 4) | 2},
+        {PMINSW, vxB(0x66, 1, 0xEA), (9 << 4) | 2},
+        {PMAXSW, vxB(0x66, 1, 0xEE), (9 << 4) | 2},
+        {PSUBB, vxB(0x66, 1, 0xF8), (9 << 4) | 2},
+        {PSUBW, vxB(0x66, 1, 0xF9), (9 << 4) | 2},
+        {PSUBD, vxB(0x66, 1, 0xFA), (9 << 4) | 2},
+        {PSUBQ, vxB(0x66, 1, 0xFB), (9 << 4) | 2},
+        {PMULLW, vxB(0x66, 1, 0xD5), (9 << 4) | 2},
+        {PCMPEQD, vxB(0x66, 1, 0x76), (9 << 4) | 2},
+        {ADDPS, vxB(0, 1, 0x58), (9 << 4) | 2},
+        {SUBPS, vxB(0, 1, 0x5C), (9 << 4) | 2},
+        {MULPS, vxB(0, 1, 0x59), (9 << 4) | 2},
+        {DIVPS, vxB(0, 1, 0x5E), (9 << 4) | 2},
+        {MINPS, vxB(0, 1, 0x5D), (9 << 4) | 2},
+        {MAXPS, vxB(0, 1, 0x5F), (9 << 4) | 2},
+        {ADDPD, vxB(0x66, 1, 0x58), (9 << 4) | 2},
+        {SUBPD, vxB(0x66, 1, 0x5C), (9 << 4) | 2},
+        {MULPD, vxB(0x66, 1, 0x59), (9 << 4) | 2},
+        {DIVPD, vxB(0x66, 1, 0x5E), (9 << 4) | 2},
+        {MINPD, vxB(0x66, 1, 0x5D), (9 << 4) | 2},
+        {MAXPD, vxB(0x66, 1, 0x5F), (9 << 4) | 2},
+        {PUNPCKLBW, vxB(0x66, 1, 0x60), (9 << 4) | 2},
+        {PUNPCKLWD, vxB(0x66, 1, 0x61), (9 << 4) | 2},
+        {PUNPCKLQDQ, vxB(0x66, 1, 0x6C), (9 << 4) | 2},
+        {PUNPCKLDQ, vxB(0x66, 1, 0x62), (9 << 4) | 2},
+        {PUNPCKHBW, vxB(0x66, 1, 0x68), (9 << 4) | 2},
+        {PABSB, vxB(0x66, 2, 0x1C), (9 << 4) | 1},
+        {PABSW, vxB(0x66, 2, 0x1D), (9 << 4) | 1},
+        {PABSD, vxB(0x66, 2, 0x1E), (9 << 4) | 1},
+        {PABSQ, vxB(0x66, 2, 0x1F), (9 << 4) | 1},
+        {PMINSB, vxB(0x66, 2, 0x38), (9 << 4) | 2},
+        {PMINSD, vxB(0x66, 2, 0x39), (9 << 4) | 2},
+        {PMINUW, vxB(0x66, 2, 0x3A), (9 << 4) | 2},
+        {PMINUD, vxB(0x66, 2, 0x3B), (9 << 4) | 2},
+        {PMAXSB, vxB(0x66, 2, 0x3C), (9 << 4) | 2},
+        {PMAXSD, vxB(0x66, 2, 0x3D), (9 << 4) | 2},
+        {PMAXUW, vxB(0x66, 2, 0x3E), (9 << 4) | 2},
+        {PMAXUD, vxB(0x66, 2, 0x3F), (9 << 4) | 2},
+        {PSHUFBM, vxB(0x66, 2, 0x00), (9 << 4) | 8},
+        {MOVDQA, vxB(0x66, 1, 0x6F), (9 << 4) | 1},
+        {PSHUFD, vxB(0x66, 1, 0x70), (9 << 4) | 5},
+        {MOVQ_XG, vxB(0x66, 1, 0x6E), (9 << 4) | 1},
+        {PMULLD, vxB(0x66, 2, 0x40), 9 << 4},
+        {PCMPEQB, vxB(0x66, 1, 0x74), 9 << 4},
+        {PCMPEQW, vxB(0x66, 1, 0x75), 9 << 4},
+        {PSHUFB, vxB(0x66, 2, 0x00), 9 << 4},
+        {PCMPEQQ, vxB(0x66, 2, 0x29), 9 << 4},
+        {PTEST, vxB(0x66, 2, 0x17), (9 << 4) | 1},
+        {PACKSSDW, vxB(0x66, 1, 0x6B), 9 << 4},
+        {PACKSSWB, vxB(0x66, 1, 0x63), 9 << 4},
+        {PACKUSWB, vxB(0x66, 1, 0x67), 9 << 4},
+        {PCMPGTD, vxB(0x66, 1, 0x66), 9 << 4},
+        {PCMPGTB, vxB(0x66, 1, 0x64), 9 << 4},
+        {PCMPGTW, vxB(0x66, 1, 0x65), 9 << 4},
+        {PACKUSDW, vxB(0x66, 2, 0x2B), 9 << 4},
+        {PCMPGTQ, vxB(0x66, 2, 0x37), 9 << 4},
+        {PMULUDQ, vxB(0x66, 1, 0xF4), 9 << 4},
+        {PMADDWD, vxB(0x66, 1, 0xF5), (9 << 4) | 2},
+        {PMADDUBSW, vxB(0x66, 2, 0x04), (9 << 4) | 2},
+        {PHADDW, vxB(0x66, 2, 0x01), 9 << 4},
+        {PSADBW, vxB(0x66, 1, 0xF6), 9 << 4},
+        {CVTTPS2DQ, vxB(0xF3, 1, 0x5B), (9 << 4) | 1},
+        {SQRTPS, vxB(0, 1, 0x51), (9 << 4) | 1},
+        {SQRTPD, vxB(0x66, 1, 0x51), (9 << 4) | 1},
+        {SHUFPS, vxB(0, 1, 0xC6), (9 << 4) | 4},
+        {VSHUFF32X4, vxB(0x66, 3, 0x23), (9 << 4) | 4},
+        {VSHUFI32X4, vxB(0x66, 3, 0x43), (9 << 4) | 4},
+        {PEXTRW, vxB(0x66, 1, 0xC5), (9 << 4) | 5},
+        {CMPPS, vxB(0, 1, 0xC2), (9 << 4) | 4},
+        {CMPPD, vxB(0x66, 1, 0xC2), (9 << 4) | 4},
+        {PCLMULQDQ, vxB(0x66, 3, 0x44), (9 << 4) | 4},
+        // 10: 3DNow! [fl: 1=r1, 2=mayMem]
+        {PFADD, 0x9E, (10 << 4) | 2},
+        {PFSUB, 0x9A, (10 << 4) | 2},
+        {PFMUL, 0xB4, (10 << 4) | 2},
+        {PFMIN, 0x94, (10 << 4) | 2},
+        {PFMAX, 0xA4, (10 << 4) | 2},
+        {PFCMPEQ, 0xB0, (10 << 4) | 2},
+        {PFCMPGE, 0x90, (10 << 4) | 2},
+        {PFCMPGT, 0xA0, (10 << 4) | 2},
+        {PFACC, 0xAE, (10 << 4) | 2},
+        {PI2FD, 0x0D, (10 << 4) | 1},
+        {PF2ID, 0x1D, (10 << 4) | 1},
+        {PFRCP, 0x96, (10 << 4) | 1},
+        {PFRSQRT, 0x97, (10 << 4) | 1},
+        {PSWAPD, 0xBB, (10 << 4) | 1},
+        {PFRCPIT1, 0xA6, 10 << 4},
+        {PFRSQIT1, 0xA7, 10 << 4},
+        {PFRCPIT2, 0xB6, 10 << 4},
+        // 11: packed shift imm [fl: ext]
+        {PSLLW, 0x71, (11 << 4) | 6},
+        {PSRLW, 0x71, (11 << 4) | 2},
+        {PSRAW, 0x71, (11 << 4) | 4},
+        {PSLLD, 0x72, (11 << 4) | 6},
+        {PSRLD, 0x72, (11 << 4) | 2},
+        {PSRAD, 0x72, (11 << 4) | 4},
+        {PSLLQ, 0x73, (11 << 4) | 6},
+        {PSRLQ, 0x73, (11 << 4) | 2},
+        // 12: fixed 1- or 2-byte opcodes
+        {EMMS, 0x0F77, 12 << 4},
+        {FEMMS, 0x0F0E, 12 << 4},
+        {REPMOVSB, 0xF3A4, 12 << 4},
+        {REPSTOSB, 0xF3AA, 12 << 4},
+        {P_RET, 0xC3, 12 << 4},
     };
     if (m.op < OP_COUNT) {
       if (u8 ef = encTab.fmt[m.op]) {
-        u32 op = encTab.base[m.op], fl = ef & 31;
+        u32 op = encTab.base[m.op], fl = ef & 15;
         bool w = (fl & 2) ? !m.aux : (fl & 1) != 0;
-        switch (ef >> 5) {
-        case 1: rr(0, !m.aux, op, r0, r2); break;
-        case 2: rr(0, (fl & 0x10) ? true : !m.aux, op, fl & 7, r0); break;
-        case 3: rr(0, w, op, r0, r1, (fl & 4) != 0); break;
-        case 4: rm(0, w, op, r0, r1, m.imm); break;
-        case 5: rm((fl & 8) ? 0x66 : 0, (fl & 1) != 0, op, r1, r0, m.imm, (fl & 4) != 0); break;
+        switch (ef >> 4) {
+        case 1:
+          rr(0, !m.aux, op, (fl & 1) ? r2 : r0, (fl & 4) ? r0 : (fl & 1) ? r0
+                                                                         : r2);
+          if (fl & 2)
+            b8((u32)m.imm);
+          break;
+        case 2: rr(0, (fl & 8) ? true : !m.aux, op, fl & 7, r0); break;
+        case 3:
+          rr(0, !m.aux, op, fl & 7, r0);
+          b8((u32)m.imm);
+          break;
+        case 4: rr((fl & 8) ? 0xF3 : 0, w, op, r0, r1, (fl & 4) != 0); break;
+        case 5: rm(0, w, op, r0, (fl & 4) ? mb : r1, m.imm); break;
+        case 6: rm((fl & 8) ? 0x66 : 0, (fl & 1) != 0, op, r1, r0, m.imm, (fl & 4) != 0); break;
+        case 7:
+          if ((fl & 8) && !fits32(m.imm))
+            fatal("internal: immediate out of range");
+          aluImm(fl & 7, r0, m.imm, !m.aux);
+          break;
+        case 8: {
+          u32 pfx = fl == 2 ? (ps ? 0u : 0x66u) : sse(m);
+          bool mem = fl == 1 || fl == 4;
+          u32 v = fl == 4 ? r0 : r1, rmr = mem ? mb : fl == 3 ? r1
+                                                              : r2;
+          sx(m, pfx, (u8)op, r0, v, rmr, false, mem, mem ? m.imm : 0);
+          break;
+        }
+        case 9: {
+          static const u8 ppTab[] = {0, 0x66, 0xF3, 0xF2};
+          bool un = fl & 1, mem = (fl & 8) || ((fl & 2) && (m.aux & X_MEM));
+          vx(m, ppTab[(op >> 8) & 3], (op >> 10) & 3, (u8)op, r0, un ? 0 : r1, un ? r1 : r2, mem, m.imm);
+          if (fl & 4)
+            b8((u8)m.imm);
+          break;
+        }
+        case 10:
+          vx(m, 0, 1, 0x0F, r0, 0, (fl & 1) ? r1 : r2, (fl & 2) && (m.aux & X_MEM), m.imm);
+          b8((u8)op);
+          break;
+        case 11:
+          vx(m, 0x66, 1, (u8)op, fl & 7, r0, m.aux & (X_VEX | X_EVEX) ? r1 : r0, false);
+          b8((u32)m.imm);
+          break;
+        case 12:
+          if (op >> 8)
+            b8(op >> 8);
+          b8(op & 0xff);
+          break;
         }
         return;
       }
     }
     switch (m.op) {
-    case ADDM:
-    case SUBM:
-    case ANDM:
-    case ORM:
-    case XORM: {
-      static const u8 op[] = {0x03, 0x2B, 0x23, 0x0B, 0x33};
-      rm(0, !m.aux, op[m.op - ADDM], r0, mb, m.imm);
-      break;
-    }
-    case IMULM: rm(0, !m.aux, 0x0FAF, r0, mb, m.imm); break;
-    case FADDM:
-    case FSUBM:
-    case FMULM:
-    case FDIVM:
-    case FMINM:
-    case FMAXM: {
-      static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F};
-      sx(m, sse(m), op[m.op - FADDM], r0, r1, mb, false, true, m.imm);
-      break;
-    }
     case CMOVCCM: rm(0, !(m.aux & 1), ((u32)(0x0F) << 8 | (u8)((u8)(0x40 + (m.aux >> 1)))), r0, mb, m.imm); break;
-    case CMPM: rm(0, !m.aux, 0x3B, r0, mb, m.imm); break;
     case UCOMIM: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, mb, false, true, m.imm); break;
-    case FSQRTM: sx(m, sse(m), 0x51, r0, r0, mb, false, true, m.imm); break;
     case CVTSI2FM: sx(m, sse(m), 0x2A, r0, r0, mb, !(m.aux & 2), true, m.imm); break;
-    case CVTF2FM: sx(m, sse(m), 0x5A, r0, r0, mb, false, true, m.imm); break;
     case CVTTF2SIM: sx(m, sse(m), 0x2C, r0, 0, mb, true, true, m.imm); break;
     // 8-bit forms one below, 16-bit ones after 66
     case CMPMR:
@@ -2734,18 +2938,6 @@ struct X64Emitter : Emitter {
         fatal("internal: immediate out of range");
       aluImm(0, r0, m.imm, !m.aux);
       break;
-    case SUBI:
-    case ANDI:
-    case ORI:
-    case XORI: {
-      static const u32 ext[] = {0, 5, 4, 1, 6};
-      if (!fits32(m.imm))
-        fatal("internal: immediate out of range");
-      aluImm(ext[m.op - ADDI], r0, m.imm, !m.aux);
-      break;
-    }
-    case ADCI:
-    case SBBI: aluImm(m.op == ADCI ? 2 : 3, r0, m.imm, !m.aux); break;
     case INC:
     case DEC:
       if (m32)
@@ -2753,22 +2945,8 @@ struct X64Emitter : Emitter {
       else
         rr(0, !m.aux, 0xFF, m.op == DEC, r0);
       break;
-    case SBBR: rr(0, !m.aux, 0x1B, r0, r0); break;
-    // 0F A3 /r, 0F BA /4 ib; bts, btr, btc AB, B3, BB and /5, /6, /7
+    // 0F A3 /r
     case BT: rr(0, !m.aux, 0x0FA3, r1, r0); break;
-    case BTI:
-      rr(0, !m.aux, 0x0FBA, 4, r0);
-      b8((u32)m.imm);
-      break;
-    case BTS:
-    case BTR:
-    case BTC: rr(0, !m.aux, ((u32)(0x0F) << 8 | (u8)((u8)(0xAB + 8 * (m.op - BTS)))), r2, r0); break;
-    case BTSI:
-    case BTRI:
-    case BTCI:
-      rr(0, !m.aux, 0x0FBA, 5 + m.op - BTSI, r0);
-      b8((u32)m.imm);
-      break;
     case IMUL3:
       rex(!m.aux, r0, r1);
       if (fits8(m.imm)) {
@@ -2786,30 +2964,6 @@ struct X64Emitter : Emitter {
       b8(0x0F);
       b8(0xC8 + (r0 & 7));
       break;
-    case SHL:
-    case SHR:
-    case SAR:
-    case ROL:
-    case ROR: {
-      static const u32 ext[] = {4, 5, 7, 0, 1};
-      rr(0, !m.aux, 0xD3, ext[m.op - SHL], r0);
-      break;
-    }
-    case SHLI:
-    case SHRI:
-    case SARI:
-    case ROLI:
-    case RORI: {
-      static const u32 ext[] = {4, 5, 7, 0, 1};
-      rr(0, !m.aux, 0xC1, ext[m.op - SHLI], r0);
-      b8((u32)m.imm);
-      break;
-    }
-    case SHRDI:
-      rr(0, !m.aux, 0x0FAC, r2, r0);
-      b8((u32)m.imm);
-      break;
-    case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
     case TEST: rr(0, !m.aux, 0x85, m.nu > 1 ? r1 : r0, r0); break;
     // test r, imm: a byte immediate on byte registers, imm32 zero extended
     case TESTI:
@@ -2851,19 +3005,11 @@ struct X64Emitter : Emitter {
     case PREFETCH: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & 8 ? 0x0D : 0x18))), m.aux & 7, r0, m.imm); break;
     case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F0, r0, r1, m.imm); break;
     case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F1, r1, r0, m.imm); break;
-    case REPMOVSB:
-      b8(0xF3);
-      b8(0xA4);
-      break;
     case REPMOVSW:
       b8(0xF3);
       if (!m32)
         b8(0x48);
       b8(0xA5);
-      break;
-    case REPSTOSB:
-      b8(0xF3);
-      b8(0xAA);
       break;
     case REPSTOSW:
       b8(0xF3);
@@ -2912,17 +3058,6 @@ struct X64Emitter : Emitter {
       }
       break;
     }
-    case FADD:
-    case FSUB:
-    case FMUL:
-    case FDIV: {
-      static const u8 op[] = {0x58, 0x5C, 0x59, 0x5E};
-      sx(m, sse(m), op[m.op - FADD], r0, r1, r2, false);
-      break;
-    }
-    case FMIN:
-    case FMAX: sx(m, sse(m), m.op == FMIN ? 0x5D : 0x5F, r0, r1, r2, false); break;
-    case FSQRT: sx(m, sse(m), 0x51, r0, r1, r1, false); break;
     // 66 0F 3A 0B (sd) / 0A (ss) ib, VEX.LIG with the source in vvvv
     case ROUNDS: {
       MInst e = m;
@@ -2947,19 +3082,10 @@ struct X64Emitter : Emitter {
       vx(e, 0x66, 2, (u8)(base + form[m.aux >> X_FMA & 3]), r0, r2, m.r[3], mem, m.imm);
       break;
     }
-    case FAND:
-    case FANDN:
-    case FOR:
-    case FXOR: {
-      static const u8 op[] = {0x54, 0x55, 0x56, 0x57};
-      sx(m, ps ? 0 : 0x66, op[m.op - FAND], r0, r1, r2, false);
-      break;
-    }
     case FZERO: sx(m, 0, 0x57, r0, r0, r0, false); break;
     case UCOMI: sx(m, m.aux & 1 ? 0x66 : 0, 0x2E, r0, 0, r1, false); break;
     case CVTSI2F: sx(m, sse(m), 0x2A, r0, r0, r1, !(m.aux & 2)); break;
     case CVTTF2SI: sx(m, sse(m), 0x2C, r0, 0, r1, true); break;
-    case CVTF2F: sx(m, sse(m), 0x5A, r0, r1, r1, false); break;  // prefix of the source
     case MOVQ_FX:
       if (m.aux & X_EVEX)
         vx(m, 0x66, 1, 0x6E, r0, 0, r1, false);
@@ -2983,100 +3109,13 @@ struct X64Emitter : Emitter {
     case STF: sx(m, sse(m), 0x11, r1, 0, r0, false, true, m.imm); break;
     case MOVQ_ST: sx(m, 0x66, 0xD6, r1, 0, r0, false, true, m.imm); break;
     case P_FMV: sx(m, 0, 0x28, r0, 0, r1, false); break;  // movaps
-    case PADDB:
-    case PADDW:
-    case PADDD:
-    case PADDQ:
-    case PADDUSB:
-    case PADDUSW:
-    case PMINUB:
-    case PMAXUB:
-    case PMINSW:
-    case PMAXSW:
-    case PSUBB:
-    case PSUBW:
-    case PSUBD:
-    case PSUBQ:
     case PAND:
     case POR:
-    case PXOR:
-    case PMULLW:
-    case PCMPEQD:
-    case ADDPS:
-    case SUBPS:
-    case MULPS:
-    case DIVPS:
-    case MINPS:
-    case MAXPS:
-    case ADDPD:
-    case SUBPD:
-    case MULPD:
-    case DIVPD:
-    case MINPD:
-    case MAXPD:
-    case PUNPCKLBW:
-    case PUNPCKLWD:
-    case PUNPCKLQDQ:
-    case PUNPCKLDQ:
-    case PUNPCKHBW: {
-      static const u8 op[] = {0xFC, 0xFD, 0xFE, 0xD4, 0xDC, 0xDD, 0xDA, 0xDE, 0xEA, 0xEE, 0xF8, 0xF9, 0xFA, 0xFB, 0xDB, 0xEB, 0xEF, 0xD5, 0x76,
-                              0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x58, 0x5C, 0x59, 0x5E, 0x5D, 0x5F, 0x60, 0x61, 0x6C, 0x62, 0x68};
-      u32 k = m.op - PADDB;
-      if ((m.aux & X_FLT) && (m.aux & X_VEX) && (m.op == PAND || m.op == POR || m.op == PXOR)) {
-        u8 fop = m.op == PAND ? 0x54 : m.op == POR ? 0x56
-                                                   : 0x57;
-        vx(m, 0, 1, fop, r0, r1, r2, m.aux & X_MEM, m.imm);
-        break;
-      }
-      vx(m, m.op >= ADDPS && m.op <= MAXPS ? 0 : 0x66, 1, op[k], r0, r1, r2, m.aux & X_MEM, m.imm);
-      break;
-    }
-    // 3DNow!: 0F 0F modrm, then the operation (AMD 21928, table 2)
-    case PFADD:
-    case PFSUB:
-    case PFMUL:
-    case PFMIN:
-    case PFMAX:
-    case PFCMPEQ:
-    case PFCMPGE:
-    case PFCMPGT:
-    case PFACC: {
-      static const u8 op[] = {0x9E, 0x9A, 0xB4, 0x94, 0xA4, 0xB0, 0x90, 0xA0, 0xAE};
-      vx(m, 0, 1, 0x0F, r0, 0, r2, m.aux & X_MEM, m.imm);
-      b8(op[m.op - PFADD]);
-      break;
-    }
-    case PI2FD:
-    case PF2ID:
-    case PFRCP:
-    case PFRSQRT:
-    case PSWAPD: {
-      static const u8 op[] = {0x0D, 0x1D, 0x96, 0x97, 0xBB};
-      vx(m, 0, 1, 0x0F, r0, 0, r1, false);
-      b8(op[m.op - PI2FD]);
-      break;
-    }
-    case PFRCPIT1:
-    case PFRSQIT1:
-    case PFRCPIT2: {
-      static const u8 op[] = {0xA6, 0xA7, 0xB6};
-      vx(m, 0, 1, 0x0F, r0, 0, r2, false);
-      b8(op[m.op - PFRCPIT1]);
-      break;
-    }
-    case PSLLW:
-    case PSRLW:
-    case PSRAW:
-    case PSLLD:
-    case PSRLD:
-    case PSRAD:
-    case PSLLQ:
-    case PSRLQ: {
-      static const u8 op[] = {0x71, 0x71, 0x71, 0x72, 0x72, 0x72, 0x73, 0x73}, ext[] = {6, 2, 4, 6, 2, 4, 6, 2};
-      u32 k = m.op - PSLLW;
-      // VEX: the destination in vvvv
-      vx(m, 0x66, 1, op[k], ext[k], r0, m.aux & (X_VEX | X_EVEX) ? r1 : r0, false);
-      b8((u32)m.imm);
+    case PXOR: {
+      bool fp = (m.aux & X_FLT) && (m.aux & X_VEX);
+      u8 op = m.op == PAND ? (fp ? 0x54 : 0xDB) : m.op == POR ? (fp ? 0x56 : 0xEB)
+                                                              : (fp ? 0x57 : 0xEF);
+      vx(m, fp ? 0 : 0x66, 1, op, r0, r1, r2, m.aux & X_MEM, m.imm);
       break;
     }
     // EVEX vmovdqu8/16 (F2), 32/64 (F3), W for 16 and 64; float vectors in FP domain
@@ -3178,18 +3217,6 @@ struct X64Emitter : Emitter {
       vx(e, 0xF3, 2, opc, r1, 0, r0, false);
       break;
     }
-    case PABSB:
-    case PABSW:
-    case PABSD:
-    case PABSQ: vx(m, 0x66, 2, (u8)(0x1C + (m.op - PABSB)), r0, 0, r1, false); break;
-    case PMINSB:
-    case PMINSD:
-    case PMINUW:
-    case PMINUD:
-    case PMAXSB:
-    case PMAXSD:
-    case PMAXUW:
-    case PMAXUD: vx(m, 0x66, 2, (u8)(0x38 + (m.op - PMINSB)), r0, r1, r2, m.aux & X_MEM, m.imm); break;
     case VPERM2I128:
       vx(m, 0x66, 3, (m.aux & X_FLT) ? 0x06 : 0x46, r0, r1, r2, false);
       b8((u32)m.imm);
@@ -3229,7 +3256,6 @@ struct X64Emitter : Emitter {
         b8(blk);
       break;
     }
-    case PSHUFBM: vx(m, 0x66, 2, 0x00, r0, r1, r2, true, m.imm); break;
     // F16C (SDM vol. 2: VEX.66.0F38.W0 13 /r, VEX.66.0F3A.W0 1D /r ib), the
     // halves in a memory operand of half the vector; imm8 4: MXCSR.RC
     case VCVTPH2PS:
@@ -3341,8 +3367,6 @@ struct X64Emitter : Emitter {
       }
       break;
     }
-    case BSF: rr(0, !m.aux, 0x0FBC, r0, r1); break;
-    case BSR: rr(0, !m.aux, 0x0FBD, r0, r1); break;
     case VPBROADCASTG: {
       u32 lg = m.aux >> X_LANE & 3;
       vx(m, 0x66, 2, lg == 0 ? 0x7A : lg == 1 ? 0x7B
@@ -3371,10 +3395,6 @@ struct X64Emitter : Emitter {
       vexg(3, 3, !m.aux, 0xF0, r0, 0, r1);
       b8((u32)m.imm);
       break;
-    // F3 0F BD /r (lzcnt), F3 0F BC /r (tzcnt), F3 0F B8 /r (popcnt)
-    case LZCNT: rr(0xF3, !m.aux, 0x0FBD, r0, r1); break;
-    case TZCNT: rr(0xF3, !m.aux, 0x0FBC, r0, r1); break;
-    case POPCNT: rr(0xF3, !m.aux, 0x0FB8, r0, r1); break;
     // SSE4.2 CRC32 (Intel SDM vol. 2A): F2 [REX] 0F 38 F0/F1 /r
     case CRC32:
       if (m.aux == 1)
@@ -3392,14 +3412,6 @@ struct X64Emitter : Emitter {
       b8(1u << 7 | 15u << 3 | 3);
       b8(0x92);
       modrr(1, r0);
-      break;
-    case EMMS:
-      b8(0x0F);
-      b8(0x77);
-      break;
-    case FEMMS:
-      b8(0x0F);
-      b8(0x0E);
       break;
     case WINCALL:  // call [rip + its address word]
       b8(0xFF);
@@ -3453,7 +3465,6 @@ struct X64Emitter : Emitter {
         b8(0x05);
       }
       break;
-    case P_MV: rr(0, !m.aux, 0x8B, r0, r1); break;
     case P_LA:
     case P_LAF:
       rex(true, r0, 0);
@@ -3481,59 +3492,9 @@ struct X64Emitter : Emitter {
       if (m32 && m.op == P_CALL)
         callEnd(m);
       break;
-    case P_RET: b8(0xC3); break;
     case P_ENTRY: break;
     case PUSH: b8((u32)(0x50 + (r0 & 7))); break;
     case POP: b8((u32)(0x58 + (r0 & 7))); break;
-    default: {
-      // bit 0: unary (r0, 0, r1), bit 1: mayMem, bit 2: imm8
-      static constexpr struct {
-        u16 op;
-        u8 pp, map, opc, fl;
-      } tab[] = {
-          {MOVDQA, 0x66, 1, 0x6F, 1},
-          {PSHUFD, 0x66, 1, 0x70, 5},
-          {MOVQ_XG, 0x66, 1, 0x6E, 1},
-          {PMULLD, 0x66, 2, 0x40, 0},
-          {PCMPEQB, 0x66, 1, 0x74, 0},
-          {PCMPEQW, 0x66, 1, 0x75, 0},
-          {PSHUFB, 0x66, 2, 0x00, 0},
-          {PCMPEQQ, 0x66, 2, 0x29, 0},
-          {PTEST, 0x66, 2, 0x17, 1},
-          {PACKSSDW, 0x66, 1, 0x6B, 0},
-          {PACKSSWB, 0x66, 1, 0x63, 0},
-          {PACKUSWB, 0x66, 1, 0x67, 0},
-          {PCMPGTD, 0x66, 1, 0x66, 0},
-          {PCMPGTB, 0x66, 1, 0x64, 0},
-          {PCMPGTW, 0x66, 1, 0x65, 0},
-          {PACKUSDW, 0x66, 2, 0x2B, 0},
-          {PCMPGTQ, 0x66, 2, 0x37, 0},
-          {PMULUDQ, 0x66, 1, 0xF4, 0},
-          {PMADDWD, 0x66, 1, 0xF5, 2},
-          {PMADDUBSW, 0x66, 2, 0x04, 2},
-          {PHADDW, 0x66, 2, 0x01, 0},
-          {PSADBW, 0x66, 1, 0xF6, 0},
-          {CVTTPS2DQ, 0xF3, 1, 0x5B, 1},
-          {SQRTPS, 0, 1, 0x51, 1},
-          {SQRTPD, 0x66, 1, 0x51, 1},
-          {SHUFPS, 0, 1, 0xC6, 4},
-          {VSHUFF32X4, 0x66, 3, 0x23, 4},
-          {VSHUFI32X4, 0x66, 3, 0x43, 4},
-          {PEXTRW, 0x66, 1, 0xC5, 5},
-          {CMPPS, 0, 1, 0xC2, 4},
-          {CMPPD, 0x66, 1, 0xC2, 4},
-          {PCLMULQDQ, 0x66, 3, 0x44, 4},
-      };
-      for (auto& e : tab)
-        if (e.op == m.op) {
-          bool un = e.fl & 1, mem = (e.fl & 2) && (m.aux & X_MEM);
-          vx(m, e.pp, e.map, e.opc, r0, un ? 0 : r1, un ? r1 : r2, mem, m.imm);
-          if (e.fl & 4)
-            b8((u8)m.imm);
-          break;
-        }
-      break;
-    }
     }
   }
 };

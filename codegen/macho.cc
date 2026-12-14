@@ -447,8 +447,7 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
   Vec<u16> pageStarts;
   if (fixes.n) {
     u32 maxPage = (u32)(fixes.back().segOff / page);
-    pageStarts.resize(maxPage + 1);
-    pageStarts.fill((u16)0xffff);
+    pageStarts.assign(maxPage + 1, (u16)0xffff);
     for (u32 i = 0; i < fixes.n; i++) {
       u32 pg = (u32)(fixes[i].segOff / page);
       u32 inPg = (u32)(fixes[i].segOff % page);

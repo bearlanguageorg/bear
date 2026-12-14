@@ -42,12 +42,12 @@ struct Lower {
   }
   Inst* k(Block* b, i64 x) { return f->emitConstEnd(b, canonW(x, M.wordBits), IT_W, loc); }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
-  Block* block() {
+  RIVR_NOINLINE Block* block() {
     Block* b = f->newBlock(true, false);
     made.push(b);
     return b;
   }
-  void edge(Block* from, Block* to) {
+  RIVR_NOINLINE void edge(Block* from, Block* to) {
     from->succs.push(to);
     to->preds.push(from);
     for (auto& pv : phiVals)
@@ -59,7 +59,7 @@ struct Lower {
     j->tgt[0] = to;
     edge(b, to);
   }
-  void condbr(Block* b, Inst* c, Block* t, Block* e) {
+  RIVR_NOINLINE void condbr(Block* b, Inst* c, Block* t, Block* e) {
     Inst* j = make(b, Op::CondBr, IT_VOID, c);
     j->tgt[0] = t;
     j->tgt[1] = e;
@@ -68,7 +68,7 @@ struct Lower {
   }
 
   // 3+ cases all targeting one non-default block within wordBits -> bit test
-  bool bitTest(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
+  RIVR_NOINLINE bool bitTest(const Vec<Cluster>& r, u32 i, u32 j, u64 n) const {
     if (n < 3 || j <= i || (u64)r[j].hi - (u64)r[i].lo >= M.wordBits)
       return false;
     Block* t = r[i].to;
@@ -87,7 +87,7 @@ struct Lower {
     return n >= minT && span < (u64)1 << 31 && (span + 1) * dens <= n * 100;
   }
   // the fewest clusters for the ranges: minimal partitions of each suffix
-  void cluster() {
+  RIVR_NOINLINE void cluster() {
     u32 m = ranges.n;
     Vec<u32> best, end;
     best.resize(m + 1);
@@ -114,7 +114,7 @@ struct Lower {
   }
 
   // pure block: only dead insts, Const, DbgValue, Phi, and its terminator
-  static bool pureBlock(Block* b) {
+  RIVR_NOINLINE static bool pureBlock(Block* b) {
     Inst* t = b->term();
     if (!t)
       return false;
@@ -123,7 +123,7 @@ struct Lower {
         return false;
     return true;
   }
-  static bool retConst(Block* b, i64& val) {
+  RIVR_NOINLINE static bool retConst(Block* b, i64& val) {
     if (!pureBlock(b))
       return false;
     Inst* t = b->term();
@@ -133,7 +133,7 @@ struct Lower {
     return true;
   }
   // constant values block T supplies to each live phi of join block J
-  bool joinConsts(Block* T, Block* J, const Vec<Inst*>& phis, Vec<i64>& out) {
+  RIVR_NOINLINE bool joinConsts(Block* T, Block* J, const Vec<Inst*>& phis, Vec<i64>& out) {
     out.clear();
     if (T == J) {
       for (Inst* p : phis) {
@@ -171,7 +171,7 @@ struct Lower {
     return true;
   }
   // emit a compact .rodata table for vals[0..span-1] and load table[idx] in to
-  Inst* emitValueLoad(Block* to, Inst* idx, const Vec<i64>& vals) {
+  RIVR_NOINLINE Inst* emitValueLoad(Block* to, Inst* idx, const Vec<i64>& vals) {
     u32 W = M.wordBits;
     bool u8ok = true, s8ok = true, u16ok = true, s16ok = true, u32ok = true, s32ok = true;
     for (i64 raw : vals) {
@@ -237,7 +237,7 @@ struct Lower {
     return ld;
   }
   // lower dense constant-result switch cluster to .rodata value table(s)
-  bool valueTable(Block* to, const Cluster& c, Inst* idx) {
+  RIVR_NOINLINE bool valueTable(Block* to, const Cluster& c, Inst* idx) {
     if (!M.level)
       return false;
     u64 span64 = (u64)c.hi - (u64)c.lo + 1;
@@ -333,7 +333,7 @@ struct Lower {
   }
 
   // b branches to cluster c's targets, v known within [lo, hi]
-  void leaf(Block* b, const Cluster& c, i64 lo, i64 hi) {
+  RIVR_NOINLINE void leaf(Block* b, const Cluster& c, i64 lo, i64 hi) {
     bool below = lo<c.lo, above = hi> c.hi;
     Block* to = c.to;
     if (!to)
@@ -389,7 +389,7 @@ struct Lower {
     }
   }
   // clusters i..j, v within [lo, hi]: split at the middle one
-  void tree(Block* b, u32 i, u32 j, i64 lo, i64 hi) {
+  RIVR_NOINLINE void tree(Block* b, u32 i, u32 j, i64 lo, i64 hi) {
     if (i == j) {
       leaf(b, cls[i], lo, hi);
       return;
@@ -402,7 +402,7 @@ struct Lower {
     tree(r, mid, j, pivot, hi);
   }
 
-  void run(Block* b, Inst* t) {
+  RIVR_NOINLINE void run(Block* b, Inst* t) {
     v = t->args[0];
     def = b->succs[0];
     loc = t->loc;

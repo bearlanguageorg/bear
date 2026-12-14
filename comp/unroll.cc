@@ -133,7 +133,7 @@ struct Unroller {
   }
 
   // x depends on the counter within the loop
-  bool varies(Inst* x, u32 depth = 0) {
+  RIVR_NOINLINE bool varies(Inst* x, u32 depth = 0) {
     if (x == iv)
       return true;
     if (!inLoop(x) || x->op == Op::Phi || x->op == Op::Load || depth > 8)
@@ -213,7 +213,7 @@ struct Unroller {
     return n->imm <= maxS - (step - 1);
   }
   // exact trip count when both bounds are constants and i0 < n, else 0
-  u64 constTrips() {
+  RIVR_NOINLINE u64 constTrips() {
     Inst* i0 = iv->args[pk];
     i64 ok = 0;
     if (down || i0->op != Op::Const || n->op != Op::Const || !foldBinary(lt, IT_W, i0->imm, n->imm, M.wordBits, ok) || !ok || !noWrap())
@@ -263,7 +263,7 @@ struct Unroller {
     return f->emitEnd(b, op, ty, loc, a, c, d);
   }
   // x, made last in b, moved before b's terminator
-  static Inst* before(Block* b, Inst* x) {
+  RIVR_NOINLINE static Inst* before(Block* b, Inst* x) {
     b->insts.pop();
     b->insts.insert(b->insts.n - 1, x);
     return x;
@@ -292,7 +292,7 @@ struct Unroller {
     f->cfgEpoch++;
     return b;
   }
-  void edge(Block* a, Block* b) {
+  RIVR_NOINLINE void edge(Block* a, Block* b) {
     a->succs.push(b);
     b->preds.push(a);
   }
@@ -308,7 +308,7 @@ struct Unroller {
     edge(a, t);
     edge(a, e);
   }
-  static void replace(SmallVec<Block*, 2>& v, Block* from, Block* to) {
+  RIVR_NOINLINE static void replace(SmallVec<Block*, 2>& v, Block* from, Block* to) {
     for (Block*& b : v)
       if (b == from) {
         b = to;
@@ -405,8 +405,7 @@ struct Unroller {
   }
 
   RIVR_NOINLINE void findReductions(const Vec<Inst*>& hphis, u32 K, i32 room, Vec<Op>& redOp) {
-    redOp.resize(hphis.n);
-    redOp.fill(Op::Const);
+    redOp.assign(hphis.n, Op::Const);
     u32 nSplit = 0, nInt = 0;
     for (u32 q = 0; q < hphis.n && nSplit < 2; q++) {
       Op comb = Op::Const;
@@ -615,8 +614,7 @@ struct Unroller {
       none.push(z);
     }
     Vec<Inst*> redComb;
-    redComb.resize(f->nextId);
-    redComb.fill(nullptr);
+    redComb.assign(f->nextId, nullptr);
     for (u32 q = 0; q < hphis.n; q++) {
       Inst *x = hphis[q], *init = x->args[pk], *fin = nullptr;
       if (redOp[q] != Op::Const) {
@@ -729,16 +727,13 @@ struct Unroller {
     Vec<Op> redOp;
     if (X->preds.n == 1)
       findReductions(hphis, K, room, redOp);
-    else {
-      redOp.resize(hphis.n);
-      redOp.fill(Op::Const);
-    }
+    else
+      redOp.assign(hphis.n, Op::Const);
     Vec<Vec<Inst*>> accPhis, accFin;
     Vec<Inst*> accIds;
     accPhis.resize(hphis.n);
     accFin.resize(hphis.n);
-    accIds.resize(hphis.n);
-    accIds.fill(nullptr);
+    accIds.assign(hphis.n, nullptr);
     for (u32 q = 0; q < hphis.n; q++)
       if (redOp[q] != Op::Const) {
         Inst* x = hphis[q];
@@ -826,8 +821,7 @@ struct Unroller {
     replace(H->preds, L, prevL);
     replace(X->preds, L, prevL);
     Vec<Inst*> redComb;
-    redComb.resize(f->nextId);
-    redComb.fill(nullptr);
+    redComb.assign(f->nextId, nullptr);
     for (u32 q = 0; q < hphis.n; q++) {
       Inst* x = hphis[q];
       if (redOp[q] != Op::Const) {

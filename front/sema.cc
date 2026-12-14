@@ -1213,8 +1213,7 @@ Type* Sema::structLit(Expr* e, Type* ex) {
   }
   Slice<Field> fs = d->fields;
   Vec<Expr*> vals;
-  vals.resize(fs.n);
-  vals.fill(nullptr);
+  vals.assign(fs.n, nullptr);
   u32 given = 0;
   for (u32 k = 0; k < e->args.n; k++) {
     u32 j = k;
@@ -1383,8 +1382,7 @@ void Sema::checkStructOverloads(StructDecl* d) {
   }
   // mangle overloaded member functions and same-arity constructors
   Vec<bool> done;
-  done.resize(d->funcs.n);
-  done.fill(false);
+  done.assign(d->funcs.n, false);
   for (u32 k = 0; k < d->funcs.n; k++) {
     if (done[k] || d->funcs[k]->member == MK_DTOR)
       continue;
@@ -1418,8 +1416,7 @@ void Sema::checkOverloads() {
   }
   // mangle overloaded free functions (those sharing a name in the same file or pub)
   Vec<bool> seen;
-  seen.resize(fnBySym.n);
-  seen.fill(false);
+  seen.assign(fnBySym.n, false);
   for (u32 k = 0; k < m.funcs.n; k++) {
     Func* f = m.funcs[k];
     if (f->owner || f->name >= seen.n || seen[f->name])
@@ -1718,8 +1715,7 @@ Sema::Sema(Module& mod) : m(mod) {
   static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "ctz", "popcount", "bswap", "bitrev", "umulh", "smulh", "clmul", "clmulh", "crc32", "crc32c", "prefetch", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
   for (u32 k = 0; k < BI_COUNT; k++)
     symBuiltin[k] = strtab.intern(names[k]);
-  builtinBySym.resize(strtab.size());
-  builtinBySym.fill(0);
+  builtinBySym.assign(strtab.size(), 0);
   for (u32 k = 1; k < BI_COUNT; k++)
     builtinBySym[symBuiltin[k]] = (u8)k;
 }

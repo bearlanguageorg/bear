@@ -560,8 +560,7 @@ struct Inliner {
     u32 n = f->blocks.n;
     for (u32 k = 0; k < n; k++)
       f->blocks[k]->id = k;
-    in.resize(n);
-    in.fill(0);
+    in.assign(n, 0);
     tarjanSCC(
         n,
         [&](u32 v) { return f->blocks[v]->succs.n; },
@@ -572,7 +571,7 @@ struct Inliner {
               in[w] = 1;
         });
   }
-  bool hasLoop(IRFunc* g) {
+  RIVR_NOINLINE bool hasLoop(IRFunc* g) {
     Vec<u8> in;
     cyclic(g, in);
     for (u8 v : in)
@@ -818,11 +817,9 @@ struct Inliner {
     Vec<Vec<u32>> sccs;
     components(comp, sccs);
     Vec<u8> rec;
-    rec.resize(origN);
-    rec.fill(0);
+    rec.assign(origN, 0);
     Vec<u32> internalCalls;
-    internalCalls.resize(origN);
-    internalCalls.fill(0);
+    internalCalls.assign(origN, 0);
     for (u32 gi = 0; gi < origN; gi++) {
       if (sccs[comp[gi]].n > 1)
         rec[gi] = 1;
@@ -1119,7 +1116,7 @@ struct Inliner {
     }
   }
 
-  void run(bool program, bool release) {
+  RIVR_NOINLINE void run(bool program, bool release) {
     specializeCalls();
     Vec<u8> coldFn;
     splitEarlyReturn(coldFn);
@@ -1129,8 +1126,7 @@ struct Inliner {
     components(comp, sccs);
     sites.resize(M.funcs.n);
     Vec<u8> pinned;
-    pinned.resize(M.funcs.n);
-    pinned.fill(0);
+    pinned.assign(M.funcs.n, 0);
     for (const Global& gl : M.globals)
       for (const GlobalRef& r : gl.refs)
         if (r.func)
@@ -1191,8 +1187,7 @@ struct Inliner {
       slotBytes[fi] = sb;
     }
     Vec<u8> preOpted;
-    preOpted.resize(M.funcs.n);
-    preOpted.fill(0);
+    preOpted.assign(M.funcs.n, 0);
     Vec<Inst*> calls;
     Vec<u8> atEntry;
     Vec<u8> inLoop;

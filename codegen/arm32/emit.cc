@@ -664,8 +664,7 @@ static i32 lastNonDbg(const Vec<MInst>& in, i32 before) {
 
 static void countRefs(const MFunc& f, Vec<u32>& refs) {
   refs.clear();
-  refs.resize(f.blocks.n);
-  refs.fill(0);
+  refs.assign(f.blocks.n, 0);
   for (const MBlock& b : f.blocks)
     for (const MInst& m : b.insts)
       if (!(m.flags & MF_DBG) && (m.op == BCC || m.op == P_J || m.op == OP_TABLE || m.op == P_LAB))
@@ -962,17 +961,13 @@ void ARM32::finalize(MFunc& f) {
         runs.back().second++;
       else
         runs.push(std::make_pair(dregs[k], 1u));
-    auto cfi = [](u8 kind, u32 reg, i64 at) {
-      MInst c = mP(P_CFI);
-      return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
-    };
     Vec<MInst> pro, epi;
     MInst& pu = pushP(pro, PUSH);
     pu.imm = mask;
     markCfiDef(pu, P);
     for (u32 r = 0, k = 0; r < 16; r++)
       if (mask >> r & 1)
-        pro.push(cfi(CFI_SAVE, dwarfReg(r), 4 * (i64)k++ - P));
+        pushCfi(pro, P_CFI, dwarfReg(r), 4 * (i64)k++ - P, true);
     i64 at = P;
     for (auto& run : runs) {
       MInst& v = pushP(pro, VPUSH);
@@ -980,7 +975,7 @@ void ARM32::finalize(MFunc& f) {
       at += 8 * run.second;
       markCfiDef(v, at);
       for (u32 k = 0; k < run.second; k++)
-        pro.push(cfi(CFI_SAVE, dwarfReg(run.first + k), 8 * (i64)k - at));
+        pushCfi(pro, P_CFI, dwarfReg(run.first + k), 8 * (i64)k - at, true);
     }
     if (L)
       markCfiDef(pushI(pro, SUBI, SP, SP, L), F);
@@ -993,14 +988,14 @@ void ARM32::finalize(MFunc& f) {
       at -= 8 * runs[k].second;
       markCfiDef(v, at);
       for (u32 j = 0; j < runs[k].second; j++)
-        epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
+        pushCfi(epi, P_CFI, dwarfReg(runs[k].first + j), 0, false);
     }
     MInst& po = pushP(epi, POP);
     po.imm = mask;
     markCfiDef(po, 0);
     for (u32 r = 0; r < 16; r++)
       if (mask >> r & 1)
-        epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
+        pushCfi(epi, P_CFI, dwarfReg(r), 0, false);
     insertFrame(f, pro, epi, P_RET, P_TAIL, need);
     // pop {..., lr}; bx lr is pop {..., pc}
     for (MBlock& b : f.blocks)

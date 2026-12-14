@@ -36,11 +36,11 @@ struct Sel : ISel {
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s, bool single) {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) ? (i64)single : 0);
   }
-  void li(u32 d, i64 v) {
+  RIVR_NOINLINE void li(u32 d, i64 v) {
     MInst& m = putI(LI, d, 0, (i32)v);
     m.nu = 0;
   }
-  u32 word(u32 v) {
+  RIVR_NOINLINE u32 word(u32 v) {
     if (!v)
       return R0;
     u32 t = newV();
@@ -49,7 +49,7 @@ struct Sel : ISel {
   }
 
   // the words through integer registers, zero ones from f0
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u64 bits = c->ty == IT_F32 ? (u32)c->imm : (u64)c->imm;
     if (!bits) {
       putMov(d, F0, c->ty == IT_F32);
@@ -106,7 +106,7 @@ struct Sel : ISel {
   // --- compares: the CC of a compare instruction, branches on its state ---
 
   // kind and branch sense of compare c, operands in r[0], r[1] or imm
-  void cmp(Inst* c, MInst& m) {
+  RIVR_NOINLINE void cmp(Inst* c, MInst& m) {
     Inst *a = c->args[0], *b = c->args[1];
     u8 k = CK_XOR;
     bool set = true;
@@ -169,7 +169,7 @@ struct Sel : ISel {
   }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst m = mP(CMPBR);
     if (folded[c->id])
@@ -183,7 +183,7 @@ struct Sel : ISel {
     put(m);
     putBr(P_J, t->tgt[1]->id);
   }
-  void setcc(Inst* i) {
+  RIVR_NOINLINE void setcc(Inst* i) {
     MInst m = mP(SETCC);
     cmp(i, m);
     // the destination first: the operands move up
@@ -195,7 +195,7 @@ struct Sel : ISel {
   }
 
   // a 32-bit shift count, unless it is known to be below 32
-  u32 count(Inst* b) {
+  RIVR_NOINLINE u32 count(Inst* b) {
     u32 rb = reg(b);
     if ((b->zeroAbove && b->zeroAbove <= 5) || (b->op == ::Op::And && isC(b->args[1]) && (u64)b->args[1]->imm < 32))
       return rb;
@@ -251,7 +251,7 @@ struct Sel : ISel {
       return false;
     return ISel::updateOk(m, u, c, pre);
   }
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u)
       return false;
@@ -260,7 +260,7 @@ struct Sel : ISel {
     m.aux |= AUX_UPD | (up.s ? AUX_UREG : 0);
     return true;
   }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     u16 op = i->size == 1 ? (i->sign ? LDB : LDBU) : i->size == 2 ? (i->sign ? LDS : LDSU)
                                                                   : LDL;
     if (isFloatTy(i->ty))
@@ -270,7 +270,7 @@ struct Sel : ISel {
       addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* x = i->args[1];
     bool f = isFloatTy(x->ty);
     u16 op = i->size == 1 ? STB : i->size == 2 ? STS
@@ -310,7 +310,7 @@ struct Sel : ISel {
 
   // trap with the number in r28, arguments in r16-r21, the result in r16;
   // the number goes in last (r28 is a spill scratch register)
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -323,7 +323,7 @@ struct Sel : ISel {
       putMov(v(i), R16, false);
   }
 
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     auto _h0 = table(i->bb);
     MInst& l = putP(P_LAB);
@@ -340,7 +340,7 @@ struct Sel : ISel {
 
   // --- integer multiplication in the FP multiplier: fmlow.dd gives the low
   // word of the product of the low words ---
-  u32 mul(u32 a, u32 b, u32 d = 0) {
+  RIVR_NOINLINE u32 mul(u32 a, u32 b, u32 d = 0) {
     u32 fa = newV(RC_FP), fb = fa, fd = newV(RC_FP);
     if (!d)
       d = newV();
@@ -353,19 +353,19 @@ struct Sel : ISel {
     putI(FXFR, d, fd, 0);
     return d;
   }
-  u32 bin(u16 op, u32 a, u32 b) {
+  RIVR_NOINLINE u32 bin(u16 op, u32 a, u32 b) {
     u32 d = newV();
     putR(op, d, a, b);
     return d;
   }
-  u32 imm(u16 op, u32 a, i64 c) {
+  RIVR_NOINLINE u32 imm(u16 op, u32 a, i64 c) {
     u32 d = newV();
     putI(op, d, a, c);
     return d;
   }
   // the high word of the unsigned product from the four products of the
   // 16-bit halves (schoolbook multiplication), each exact in 32 bits
-  void mulhu(Inst* i) {
+  RIVR_NOINLINE void mulhu(Inst* i) {
     u32 a = reg(i->args[0]), b = reg(i->args[1]);
     u32 al = imm(ANDI, a, 0xffff), ah = imm(SHRI, a, 16), bl = imm(ANDI, b, 0xffff), bh = imm(SHRI, b, 16);
     u32 p0 = mul(al, bl), p1 = mul(al, bh), p2 = mul(ah, bl), p3 = mul(ah, bh);
@@ -378,7 +378,7 @@ struct Sel : ISel {
 
   // a word to a double: 2^52 + x (x biased by 2^31 when signed) built from
   // its words, minus the same without x, exact
-  void itof(Inst* i) {
+  RIVR_NOINLINE void itof(Inst* i) {
     u32 x = reg(i->args[0]), hi = word(0x43300000), lo = x, clo = R0;
     if (i->sign) {
       lo = imm(XORI, x, (i32)0x80000000);
@@ -394,7 +394,7 @@ struct Sel : ISel {
       putI(FCVTDS, v(i), r, 0);
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -436,7 +436,7 @@ struct Sel : ISel {
   // vectors of 8 bytes in FP pairs: two words or two singles, one a half
   u8 cls(Inst* i) override { return isVecTy(i->ty) || isFloatTy(i->ty) ? RC_FP : RC_INT; }
   // a lane operation as its low half and its high half, which keeps the low
-  void halves(u16 op, u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void halves(u16 op, u32 d, u32 a, u32 b) {
     MInst& lo = putR(op, d, a, b);
     MInst hi = lo;
     hi.imm = 1;
@@ -451,7 +451,7 @@ struct Sel : ISel {
     else
       halves(m.op, m.r[0], m.r[1], m.r[2]);
   }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (vecForm(i))
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;

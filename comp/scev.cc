@@ -94,7 +94,7 @@ struct AffineSpec {
   u32 maxSh = 0;
   u8 flags = AF_NONE;
 
-  bool isInvariant(Inst* e) const {
+  RIVR_NOINLINE bool isInvariant(Inst* e) const {
     if (pred)
       return (flags & AF_INLOOP_ONLY) ? !pred(e, ctx) : pred(e, ctx);
     return inLoop && !(*inLoop)[e->bb->id];

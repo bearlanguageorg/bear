@@ -393,7 +393,7 @@ struct Sel : ISel {
   // the product of a float sum or difference that vmla, vmls or vnmls takes
   // (VFPv3 rounds their product: the bits of vmul and vadd, ARM DDI 0406C
   // A8.8.337): a multiplication of its type only it uses, in its block
-  static Inst* floatProduct(Inst* s) {
+  RIVR_NOINLINE static Inst* floatProduct(Inst* s) {
     if ((s->ty != IT_F32 && s->ty != IT_F64) || (s->op != ::Op::FAdd && s->op != ::Op::FSub))
       return nullptr;
     for (u32 k = 2; k-- > 0;) {
@@ -409,14 +409,14 @@ struct Sel : ISel {
   }
   // NEON's vmla and vmls (integer lanes, f32 with the product rounded): a
   // vector product only the sum or difference (its subtrahend) uses
-  bool vecFused(Inst* s, Inst* m) {
+  RIVR_NOINLINE bool vecFused(Inst* s, Inst* m) {
     bool f = s->ty == IT_VF32;
     return !(vskip.n && vskip[s->id]) && (f || s->ty == IT_V8 || s->ty == IT_V16 || s->ty == IT_V32) &&
            (f ? s->op == ::Op::FAdd || s->op == ::Op::FSub : s->op == ::Op::Add || s->op == ::Op::Sub) &&
            m->op == (f ? ::Op::FMul : ::Op::Mul) && m->ty == s->ty && m->bb == s->bb && realUsers(m) == 1 &&
            (m == s->args[1] || (m == s->args[0] && (s->op == ::Op::Add || s->op == ::Op::FAdd)));
   }
-  bool vecMulAcc(Inst* i) {
+  RIVR_NOINLINE bool vecMulAcc(Inst* i) {
     Inst* u = realUser(i);
     if ((i->op == ::Op::Mul || i->op == ::Op::FMul) && u && (vecFused(u, u->args[1]) ? u->args[1] : vecFused(u, u->args[0]) ? u->args[0]
                                                                                                                             : nullptr) == i)
@@ -441,7 +441,7 @@ struct Sel : ISel {
   }
   bool absorbed(Inst* x) override { return fusedMul(x) || floatMul(x); }
   // d = x + a * b, x - a * b, a * b - x accumulating into d
-  bool mulAcc(Inst* d) {
+  RIVR_NOINLINE bool mulAcc(Inst* d) {
     Inst* m = floatProduct(d);
     if (!m)
       return false;
@@ -458,7 +458,7 @@ struct Sel : ISel {
     put(a);
     return true;
   }
-  bool mulAdd(Inst* d) {
+  RIVR_NOINLINE bool mulAdd(Inst* d) {
     Inst* m = fusedProduct(d);
     if (!m)
       return false;
@@ -472,7 +472,7 @@ struct Sel : ISel {
 
   // a shift or rotate by a constant only x uses: x takes it as its shifted
   // register operand (the shift's own instruction is then dead)
-  bool shifted(Inst* b, Inst* x) {
+  RIVR_NOINLINE bool shifted(Inst* b, Inst* x) {
     if (b->op != ::Op::Shl && b->op != ::Op::ShrL && b->op != ::Op::ShrA &&
         b->op != ::Op::RotL && b->op != ::Op::RotR)
       return false;
@@ -598,7 +598,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
 
   // a 32-bit count, unless the shift amount is known to be below 32
-  u32 count(Inst* b) {
+  RIVR_NOINLINE u32 count(Inst* b) {
     u32 rb = reg(b);
     if ((b->zeroAbove && b->zeroAbove <= 5) || (b->op == ::Op::And && isC(b->args[1]) && (u64)b->args[1]->imm < 32))
       return rb;
@@ -662,7 +662,7 @@ struct Sel : ISel {
     m.shift = (u8)sh;
   }
 
-  bool updateForm(MInst& m, Inst* i, bool store) {
+  RIVR_NOINLINE bool updateForm(MInst& m, Inst* i, bool store) {
     Update up = update(i);
     if (!up.u || (store && (i->args[1] == up.p || i->args[1] == up.u)))
       return false;
@@ -718,7 +718,7 @@ struct Sel : ISel {
 
   // P_ENTRY, P_CALL and P_RET aux: bits 0-3 r0-r3, 4-19 s0-s15
   static u32 argBit(const ArgLoc& l) { return l.fp ? 1u << (4 + l.reg) : 1u << l.reg; }
-  static u32 argReg(const ArgLoc& l) {
+  RIVR_NOINLINE static u32 argReg(const ArgLoc& l) {
     if (!l.fp)
       return R0 + l.reg;
     return l.single && (l.reg & 1) ? S0 + l.reg : D0 + l.reg / 2;
@@ -758,7 +758,7 @@ struct Sel : ISel {
   bool isIntCmp(Inst* c, Block* b) {
     return isCmp(c->op) && c->bb == b && !isVecTy(c->args[0]->ty) && realUsers(c) == 1 && !folded[c->id];
   }
-  bool canFoldBool(Inst* c, Block* b, u32 depth = 0) {
+  RIVR_NOINLINE bool canFoldBool(Inst* c, Block* b, u32 depth = 0) {
     if (isIntCmp(c, b))
       return true;
     if (depth >= 2 || (c->op != ::Op::And && c->op != ::Op::Or) || c->bb != b || isVecTy(c->ty) || realUsers(c) != 1 || folded[c->id])
@@ -769,7 +769,7 @@ struct Sel : ISel {
     return (isIntCmp(c1, b) && canFoldBool(c2, b, depth + 1)) ||
            (isIntCmp(c2, b) && canFoldBool(c1, b, depth + 1));
   }
-  void markFoldBool(Inst* c) {
+  RIVR_NOINLINE void markFoldBool(Inst* c) {
     folded[c->id] = F_COND;
     if (c->op == ::Op::And || c->op == ::Op::Or) {
       markFoldBool(c->args[0]);
@@ -785,7 +785,7 @@ struct Sel : ISel {
     }
   }
 
-  static bool sameCmp(Inst* x, Inst* y) {
+  RIVR_NOINLINE static bool sameCmp(Inst* x, Inst* y) {
     if (!x || isFCmp(x->op) || isFCmp(y->op))
       return false;
     Inst *xa = x->args[0], *xb = x->args[1], *ya = y->args[0], *yb = y->args[1];
@@ -925,7 +925,7 @@ struct Sel : ISel {
   }
 
   // --- NEON ---
-  static u32 lanes(u8 ty) {
+  RIVR_NOINLINE static u32 lanes(u8 ty) {
     u32 lb = laneBytes(ty);
     return lb == 1 ? 0 : lb == 2 ? 1
                                  : 2;
@@ -942,7 +942,7 @@ struct Sel : ISel {
     put(m);
   }
   // the core register pair of q register x's low half
-  void movrrd(u32 lo, u32 hi, u32 x) {
+  RIVR_NOINLINE void movrrd(u32 lo, u32 hi, u32 x) {
     MInst& m = putP(VMOVRRD);
     m.nd = 2;
     m.nu = 1;
@@ -985,7 +985,7 @@ struct Sel : ISel {
     m.r[0] = o;
     return EQ;
   }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (vskip.n && vskip[i->id])
       return;
     if (vecMulAcc(i) || notMask(i))
@@ -1124,7 +1124,7 @@ struct Sel : ISel {
   // constant one only where orr takes no immediate of it
   bool hasInsert() override { return !(T.ext & EXT_V6); }
   bool insertOk(const Insert& r) override { return !(T.ext & EXT_V6) && (r.y || armImm((u32)r.k << r.lsb) < 0); }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : newV();
     if (!r.y)
       li(s, r.k);

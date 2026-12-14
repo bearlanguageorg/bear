@@ -312,7 +312,7 @@ struct Fmt {
     pend = false;
     atStart = false;
   }
-  void nl() {
+  RIVR_NOINLINE void nl() {
     if (!cur.empty())
       pend = true;
   }
@@ -332,7 +332,7 @@ struct Fmt {
     cur += x;
     lineHead |= head;
   }
-  static bool space(Tok p, u8 pf, Tok c, u8 cf) {
+  RIVR_NOINLINE static bool space(Tok p, u8 pf, Tok c, u8 cf) {
     if (c == T_DOTDOT || p == T_DOTDOT)
       return false;
     if (c == T_DOT)
@@ -493,7 +493,7 @@ struct Fmt {
     run(e + 1, m);
     return m;
   }
-  bool hasSemi(u32 a, u32 b) {
+  RIVR_NOINLINE bool hasSemi(u32 a, u32 b) {
     for (u32 k = a; k < b; k++)
       if (t[k].k == T_SEMI)
         return true;
@@ -587,7 +587,7 @@ struct Fmt {
       return b;
     return b->kids.n == 1 && !hasCmt(b->a, b->b) ? b->kids[0] : nullptr;
   }
-  static bool valued(Node* x) {
+  RIVR_NOINLINE static bool valued(Node* x) {
     if (x->k == Node::Block)
       return x->kids.n && valued(x->kids[x->kids.n - 1]);
     if (x->k == Node::Switch)
@@ -606,12 +606,12 @@ struct Fmt {
       return !x->tail;
     return (x->k == Node::Loop || (x->k == Node::If && !x->els)) && !needsBlock(x->body, false);
   }
-  bool needsBlock(Node* b, bool beforeElse) {
+  RIVR_NOINLINE bool needsBlock(Node* b, bool beforeElse) {
     Node* x = single(b);
     return !x || !plain(x) || (beforeElse && endsOpen(x));
   }
   // any branch of the if chain at x needs braces
-  bool chainBraced(Node* x) {
+  RIVR_NOINLINE bool chainBraced(Node* x) {
     for (; x; x = elseIf(x->els)) {
       if (needsBlock(x->body, x->els))
         return true;
@@ -621,7 +621,7 @@ struct Fmt {
     return false;
   }
   // printed without braces, x ends in an if without else (dangling)
-  bool endsOpen(Node* x) {
+  RIVR_NOINLINE bool endsOpen(Node* x) {
     if (x->k == Node::Loop)
       return !needsBlock(x->body, false) && endsOpen(single(x->body));
     if (x->k != Node::If || chainBraced(x))
@@ -750,7 +750,7 @@ struct Fmt {
     }
   }
   // the end of a header at k: a function's body, ';' (or a '{' when brace)
-  u32 headerEnd(u32 k, bool brace) {
+  RIVR_NOINLINE u32 headerEnd(u32 k, bool brace) {
     for (; t[k].k != T_EOF && !(t[k].fmt & FM_BODY) && t[k].k != T_SEMI; k++)
       if (brace && t[k].k == T_LBRACE)
         break;
@@ -791,7 +791,7 @@ struct Fmt {
     close(e);
     return e + 1;
   }
-  void file() {
+  RIVR_NOINLINE void file() {
     bool prevMulti = false;
     for (u32 k = 0; t[k].k != T_EOF;) {
       u32 h = k + (t[k].k == T_PUB);

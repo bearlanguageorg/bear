@@ -93,8 +93,7 @@ struct Promoter {
     u32 nf = M.funcs.n;
     // functions whose address is taken: as values in code or data
     Vec<u8> taken;
-    taken.resize(nf);
-    taken.fill(0);
+    taken.assign(nf, 0);
     for (IRFunc* f : M.funcs)
       for (Block* b : f->blocks)
         for (Inst* i : b->insts)
@@ -113,8 +112,7 @@ struct Promoter {
           if (!i->dead && i->op == Op::Call)
             calls[(u32)i->imm].push(Site{i, f});
     Vec<u8> dirty;
-    dirty.resize(nf);
-    dirty.fill(0);
+    dirty.assign(nf, 0);
     bool any = false;
     for (IRFunc* g : M.funcs) {
       if (g->exported || taken[g->index] || g->sret || !calls[g->index].n)
@@ -140,8 +138,7 @@ struct Promoter {
   bool promote(IRFunc* g, const Vec<Site>& cs) {
     // the parameters and their accesses, the returns
     Vec<Inst*> args, rets;
-    args.resize(g->nparams);
-    args.fill(nullptr);
+    args.assign(g->nparams, nullptr);
     for (Block* b : g->blocks)
       for (Inst* i : b->insts) {
         if (i->dead)

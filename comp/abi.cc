@@ -93,7 +93,7 @@ struct Abi {
     return b > M.wordBits ? b / M.wordBits : 1;
   }
 
-  void loc(Vec<ArgLoc>& out, bool stack, bool fp, u32 reg, i32 off) {
+  RIVR_NOINLINE void loc(Vec<ArgLoc>& out, bool stack, bool fp, u32 reg, i32 off) {
     ArgLoc l;
     l.stack = stack;
     l.fp = fp;
@@ -102,7 +102,7 @@ struct Abi {
     out.push(l);
     anyStack |= stack;
   }
-  void stackSlot(u32 bytes, bool fp) {
+  RIVR_NOINLINE void stackSlot(u32 bytes, bool fp) {
     loc(sig.locs, true, fp, 0, (i32)st);
     st += bytes;
   }
@@ -128,7 +128,7 @@ struct Abi {
     }
     return covered == (1ull << n) - 1 ? n : 0;
   }
-  void floatPieces(u32 n, u32 s, AbiPart& p) {
+  RIVR_NOINLINE void floatPieces(u32 n, u32 s, AbiPart& p) {
     for (u32 k = 0; k < n; k++)
       p.pieces.push(piece(floatTy(s), (u8)s, false, k * s));
   }
@@ -147,7 +147,7 @@ struct Abi {
   }
   // x86-64 eightbyte classes: SSE when only floats are in it, a float when
   // nothing follows one at its start
-  void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
+  RIVR_NOINLINE void x64Classes(const AbiArg& a, AbiPart& p, u32& ni, u32& nf) {
     ni = nf = 0;
     for (u32 e = 0; e < words(a.size); e++) {
       bool any = false, intg = false;
@@ -173,7 +173,7 @@ struct Abi {
   }
   // RISC-V: one float field, two floats, or a float and an integer; never
   // with a union
-  bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
+  RIVR_NOINLINE bool lp64dFlat(const AbiArg& a, AbiPart& p, u32 gfree, u32 ffree) {
     u32 n = a.leaves.n, nf = 0;
     if (!n || n > 2 || a.unions)
       return false;
@@ -195,7 +195,7 @@ struct Abi {
 
   // --- parameters ---
 
-  void param(const AbiArg& a, AbiPart& p) {
+  RIVR_NOINLINE void param(const AbiArg& a, AbiPart& p) {
     if (a.ty != IT_VOID) {
       csize = a.size;
       scalar(a.ty, p);
@@ -460,7 +460,7 @@ struct Abi {
   }
   // PA-RISC 64-bit: slot dw in r26-dw or fr4+dw, then the stack; off is the
   // byte offset in the argument block (its first 64 bytes the slots' home)
-  void pa64Slot(bool fp) {
+  RIVR_NOINLINE void pa64Slot(bool fp) {
     if (dw < 8)
       loc(sig.locs, false, fp, dw, 0);
     else
@@ -468,7 +468,7 @@ struct Abi {
     dw++;
   }
   // Blackfin: first 3 words in R0-R2, rest on stack past the 12-byte home area
-  void bfinWord(u32 k) {
+  RIVR_NOINLINE void bfinWord(u32 k) {
     if (k < 3)
       loc(sig.locs, false, false, k, 0);
     else
@@ -478,7 +478,7 @@ struct Abi {
   // (d0-d7 their pairs), back-filled; a candidate that finds no room takes
   // all of them and goes on the stack (rules C.1, C.2)
   u32 vfp = 0;
-  i32 vfpAlloc(u32 n, u32 s) {
+  RIVR_NOINLINE i32 vfpAlloc(u32 n, u32 s) {
     u32 w = (s + 3) / 4, mask = (1u << (n * w)) - 1;
     for (u32 r = 0; r + n * w <= 16; r += w)
       if (!(vfp & mask << r)) {
@@ -489,13 +489,13 @@ struct Abi {
     return -1;
   }
   // a float location: reg is the s register (of a double the even one)
-  void vfpLoc(Vec<ArgLoc>& out, u32 r, u32 s) {
+  RIVR_NOINLINE void vfpLoc(Vec<ArgLoc>& out, u32 r, u32 s) {
     loc(out, false, true, r, 0);
     out.back().single = s <= 4;
   }
   // n words in r0-r3 from the NCRN (an even one for 8-byte alignment),
   // split with the stack while nothing is on it, else on the stack (C.3-C.8)
-  void aapcsCore(u32 n, bool align8) {
+  RIVR_NOINLINE void aapcsCore(u32 n, bool align8) {
     if (align8)
       g += g & 1;
     if (g + n <= 4) {
@@ -515,7 +515,7 @@ struct Abi {
       st += 4;
     }
   }
-  void aapcs32(u8 t) {
+  RIVR_NOINLINE void aapcs32(u8 t) {
     if (!isFloatTy(t)) {
       aapcsCore(t == IT_I64 ? 2 : 1, t == IT_I64);
       return;
@@ -532,7 +532,7 @@ struct Abi {
     st += s;
   }
   // the next of the six argument slots, then the stack words
-  void alphaSlot(bool fp) {
+  RIVR_NOINLINE void alphaSlot(bool fp) {
     if (dw < 6)
       loc(sig.locs, false, fp, dw, 0);
     else
@@ -540,7 +540,7 @@ struct Abi {
     dw++;
   }
   // o32: argument word dw, a0-a3 or the stack above their 16-byte home area
-  void o32Word(bool fp) {
+  RIVR_NOINLINE void o32Word(bool fp) {
     if (dw < 4)
       loc(sig.locs, false, fp, dw, 0);
     else
@@ -548,7 +548,7 @@ struct Abi {
     dw++;
   }
   // n64: slot dw, a0-a7 or f12-f19 by position, then the stack
-  void n64Slot(bool fp) {
+  RIVR_NOINLINE void n64Slot(bool fp) {
     if (dw < 8)
       loc(sig.locs, false, fp, dw, 0);
     else
@@ -557,7 +557,7 @@ struct Abi {
   }
   // o32 scalars: up to two leading floats in f12 and f14 (reg 0 and 2), the
   // others in their words; 64-bit values in an aligned pair, in memory order
-  void o32(u8 t, AbiPiece& x) {
+  RIVR_NOINLINE void o32(u8 t, AbiPiece& x) {
     bool fp = isFloatTy(t), wide = t == IT_I64 || t == IT_F64;
     if (wide)
       dw = (u32)alignUp(dw, 2);
@@ -590,7 +590,7 @@ struct Abi {
   // (results from 0, none on the stack); integer words first, the float
   // fields stored over them
   static bool sparcFloat(const AbiLeaf& l) { return l.kind == AK_FLOAT && l.size >= 4 && !l.in && !(l.off % l.size); }
-  void sparc64Agg(const AbiArg& a, AbiPart& p, u32 s0, u32 fpSlots, bool arg) {
+  RIVR_NOINLINE void sparc64Agg(const AbiArg& a, AbiPart& p, u32 s0, u32 fpSlots, bool arg) {
     u32 n = words(a.size);
     for (u32 k = 0; k < n; k++) {
       bool any = false;
@@ -618,7 +618,7 @@ struct Abi {
       loc(sig.locs, true, false, 0, (i32)(128 + 8 * s));
   }
   // SPARC V8 argument words: %o0-%o5, then 68(%sp) + 4 * word
-  void sparc32Word(u32 w) {
+  RIVR_NOINLINE void sparc32Word(u32 w) {
     if (w < 6)
       loc(sig.locs, false, false, w, 0);
     else
@@ -626,7 +626,7 @@ struct Abi {
   }
   // m68k: an aggregate's memory image in words, one below a word
   // right-justified (gcc's padding downward on big-endian targets)
-  void m68kImage(const AbiArg& a, AbiPart& p) {
+  RIVR_NOINLINE void m68kImage(const AbiArg& a, AbiPart& p) {
     for (u32 k = 0; k < (a.size + 3) / 4; k++) {
       AbiPiece x = piece(IT_W, 4, false, 4 * k);
       if (a.size < 4)
@@ -636,7 +636,7 @@ struct Abi {
   }
   // m68k: words, singles and doubles on the stack in 4-byte steps, a
   // 64-bit pair high word first (two locations, low word first)
-  void m68k(u8 t) {
+  RIVR_NOINLINE void m68k(u8 t) {
     if (t == IT_I64) {
       loc(sig.locs, true, false, 0, (i32)st + 4);
       loc(sig.locs, true, false, 0, (i32)st);
@@ -648,7 +648,7 @@ struct Abi {
   }
   // SH-4: n words in r4 + g on, all of them, else on the stack (a later
   // argument may still take the registers left); reg is the register
-  void sh4Words(u32 n) {
+  RIVR_NOINLINE void sh4Words(u32 n) {
     if (g + n <= 4) {
       for (u32 k = 0; k < n; k++)
         loc(sig.locs, false, false, 4 + g++, 0);
@@ -661,7 +661,7 @@ struct Abi {
   }
   // SH-4 floats, fr counts singles: a single in fr4 + (fr ^ 1), a double in
   // the next even pair (sh_round_reg while below fr12), else on the stack
-  void sh4Float(bool single) {
+  RIVR_NOINLINE void sh4Float(bool single) {
     if (single && fr < 8) {
       loc(sig.locs, false, true, 4 + (fr++ ^ 1), 0);
       sig.locs.back().single = true;
@@ -679,7 +679,7 @@ struct Abi {
   }
   // i860: n words in the class's next registers (f8-f15 by words, doubles
   // even), else on the stack aligned to the size; a pair low word first
-  void i860(u8 t) {
+  RIVR_NOINLINE void i860(u8 t) {
     bool fp = isFloatTy(t);
     u32 n = t == IT_I64 || t == IT_F64 ? 2 : 1, &c = fp ? fr : g;
     u32 at = fp ? (u32)alignUp(c, n) : c;
@@ -695,13 +695,13 @@ struct Abi {
     st += 4 * n;
   }
   // AVR: the memory image in words of two bytes, the last one partial
-  void avrImage(u32 size, AbiPart& p) {
+  RIVR_NOINLINE void avrImage(u32 size, AbiPart& p) {
     for (u32 k = 0; k < size; k += 2)
       p.pieces.push(piece(IT_W, size - k >= 2 ? 2 : 1, false, k));
   }
   // AVR: size bytes in a word per register pair, low first, from r(26 - g
   // - size rounded up) of the 18 argument bytes r8-r25; else on the stack
-  void avr(u32 size) {
+  RIVR_NOINLINE void avr(u32 size) {
     u32 n = (size + 1) & ~1u;
     if (!full && g + n <= 18) {
       for (u32 k = 0; k < n / 2; k++)
@@ -719,7 +719,7 @@ struct Abi {
   }
   // the next argument slot: out0-7 (floats in the next of f8-f15), then
   // the stack words after the 16-byte scratch area
-  void ia64Slot(bool fp) {
+  RIVR_NOINLINE void ia64Slot(bool fp) {
     if (dw < 8)
       loc(sig.locs, false, fp, fp ? fr++ : dw, 0);
     else
@@ -727,7 +727,7 @@ struct Abi {
     dw++;
   }
   // a pointer to a copy
-  void indirect(AbiPart& p) {
+  RIVR_NOINLINE void indirect(AbiPart& p) {
     p.indirect = true;
     scalar(IT_W, p);
   }
@@ -890,7 +890,7 @@ struct Abi {
   // words in r3-r10, 64-bit pairs in an aligned register pair with the
   // high word first, floats in f1-f8; the rest at 8(r1), pairs and doubles
   // 8-byte aligned; a pair gives two locations, low word first
-  void ppc32(u8 t) {
+  RIVR_NOINLINE void ppc32(u8 t) {
     if (t == IT_I64) {
       g += g & 1;
       if (g + 1 < 8) {
@@ -925,7 +925,7 @@ struct Abi {
   // the caller's frame from k = 4 on (the stack grows upward); 64-bit
   // values in an even word pair (k, k+1), the low word in r26-k, doubles
   // in fr5 or fr7, singles in fr4+k; no back-filling
-  void pa32(u8 t) {
+  RIVR_NOINLINE void pa32(u8 t) {
     bool fp = isFloatTy(t);
     if (t == IT_I64 || t == IT_F64) {
       g += g & 1;
@@ -953,7 +953,7 @@ struct Abi {
   // --- results ---
 
   // registers of a returned aggregate, false for memory (sret)
-  bool retAggregate(const AbiArg& a, AbiPart& p) {
+  RIVR_NOINLINE bool retAggregate(const AbiArg& a, AbiPart& p) {
     switch (M.cc) {
     case CC_SYSV_X64: {
       if (a.size > 16)
@@ -1108,7 +1108,7 @@ struct Abi {
   // i860 r16-r27), floats in the float argument registers (IA-64 f8-f15,
   // Alpha $f0, $f1, $f16-$f21, m68k fp0, fp1, SH-4 dr0, dr2, i860 f8, f10,
   // f12, f14); more, or 64-bit integers of 32-bit targets, through memory
-  bool retMulti(const AbiArg& a, AbiPart& p) {
+  RIVR_NOINLINE bool retMulti(const AbiArg& a, AbiPart& p) {
     bool sparc = M.cc == CC_SPARC32 || M.cc == CC_SPARC64, m68k = M.cc == CC_M68K || M.cc == CC_SH4;
     bool i860 = M.cc == CC_I860, avr = M.cc == CC_AVR, i386 = M.cc == CC_I386, bfin = M.cc == CC_BFIN;
     u32 ni = 0, nf = 0, maxi = M.cc == CC_SYSV_X64 || M.cc == CC_ALPHA ? 7 : M.cc == CC_IA64 || M.cc == CC_AAPCS32 || avr ? 4

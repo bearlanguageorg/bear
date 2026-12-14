@@ -377,7 +377,7 @@ struct Sel : ISel {
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
 
   // Zfa's fli constants (RISC-V Zfa 1.0, table 25): the entry of bits v, or -1
-  static i32 fliIndex(u8 ty, i64 v) {
+  RIVR_NOINLINE static i32 fliIndex(u8 ty, i64 v) {
     static const double tab[32] = {-1.0, 0, 0x1p-16, 0x1p-15, 0x1p-8, 0x1p-7, 0.0625, 0.125, 0.25, 0.3125, 0.375,
                                    0.4375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 8.0,
                                    16.0, 128.0, 256.0, 0x1p15, 0x1p16};
@@ -601,7 +601,7 @@ struct Sel : ISel {
   }
 
   // n for a constant of n low ones (2^n - 1), else 0
-  static u32 lowOnes(Inst* c) {
+  RIVR_NOINLINE static u32 lowOnes(Inst* c) {
     if (!isC(c) || c->ty != IT_W || !c->imm)
       return 0;
     u64 v = (u64)c->imm;
@@ -614,14 +614,14 @@ struct Sel : ISel {
     }
     return n;
   }
-  static Inst* zext32Of(Inst* x) {
+  RIVR_NOINLINE static Inst* zext32Of(Inst* x) {
     if (x->op == ::Op::ZExt && x->imm == 32)
       return x->args[0];
     if (x->op == ::Op::And && lowOnes(x->args[1]) == 32)
       return x->args[0];
     return nullptr;
   }
-  void zext32(u32 rd, u32 ra) {
+  RIVR_NOINLINE void zext32(u32 rd, u32 ra) {
     if (zba()) {
       putR(ADDUW, rd, ra, ZERO);
       return;
@@ -671,7 +671,7 @@ struct Sel : ISel {
 
   // Zbb and-not, or-not, xnor: the operand of a Not
   Inst* notOf(Inst* x) { return zbb() && x->op == ::Op::Not ? x->args[0] : nullptr; }
-  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
     Inst* y = notOf(b);
     if (!y && (y = notOf(a)))
       std::swap(a, b);
@@ -693,7 +693,7 @@ struct Sel : ISel {
     return isPow2(v) ? (i32)log2u(v) : -1;
   }
   // the register of a count; extensions and masks that keep bits 0..lg-1 are left out
-  u32 count(Inst* n, u32 bits = 64) {
+  RIVR_NOINLINE u32 count(Inst* n, u32 bits = 64) {
     Inst* orig = n;
     u32 mask = bits - 1, lg = bits == 32 ? 5 : 6;
     for (;;)
@@ -924,7 +924,7 @@ struct Sel : ISel {
   MBlock* slpBlk = nullptr;
   i32 slpSew = -1;
   u32 slpVl = 0;
-  void resetSlp() {
+  RIVR_NOINLINE void resetSlp() {
     slpSew = -1;
     slpVl = 0;
   }
@@ -932,7 +932,7 @@ struct Sel : ISel {
     resetSlp();
     ISel::selectAsm(i);
   }
-  void setSlpVl(u32 L, u32 n) {
+  RIVR_NOINLINE void setSlpVl(u32 L, u32 n) {
     if (cb != slpBlk) {
       slpBlk = cb;
       resetSlp();
@@ -1034,7 +1034,7 @@ struct Sel : ISel {
              (u->args[1] == e && u->args[0] != e && !fusedMaskAcc(u->args[0]));
     return false;
   }
-  void emitCmpMask(Inst* e) {
+  RIVR_NOINLINE void emitCmpMask(Inst* e) {
     Inst *a = e->args[0], *b = e->args[1];
     if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
       bool uns = e->op == ::Op::LtU;
@@ -1065,7 +1065,7 @@ struct Sel : ISel {
       putR(VMSEQ_VV, V0, ra, rb);
     }
   }
-  static bool fusedEq(Inst* e) {
+  RIVR_NOINLINE static bool fusedEq(Inst* e) {
     if ((e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
@@ -1129,7 +1129,7 @@ struct Sel : ISel {
     return n;
   }
   // a vector not only VAll tests, which tests its operand instead
-  static bool notTested(Inst* x) {
+  RIVR_NOINLINE static bool notTested(Inst* x) {
     if (x->op != ::Op::Not || !isVecTy(x->ty) || realUsers(x) != 1)
       return false;
     for (Inst* u : x->users)
@@ -1142,7 +1142,7 @@ struct Sel : ISel {
   bool isF16Load(Inst* x) {
     return x->op == ::Op::VLoad && x->ty == IT_VF32 && x->size == 2 && x->imm < 2;
   }
-  bool widenFma(Inst* fma) {
+  RIVR_NOINLINE bool widenFma(Inst* fma) {
     if (!(exts & EXT_ZVFH) || fma->op != ::Op::FMA || fma->ty != IT_VF32)
       return false;
     u32 neg = 0;
@@ -1151,7 +1151,7 @@ struct Sel : ISel {
            (fa == fb ? fa->users.n == 2 && fa->users[0] == fma && fa->users[1] == fma
                      : fa->users.n == 1 && fb->users.n == 1);
   }
-  bool widenFmul(Inst* m) {
+  RIVR_NOINLINE bool widenFmul(Inst* m) {
     if (!(exts & EXT_ZVFH) || m->op != ::Op::FMul || m->ty != IT_VF32)
       return false;
     Inst *fa = m->args[0], *fb = m->args[1];
@@ -1160,7 +1160,7 @@ struct Sel : ISel {
                      : fa->users.n == 1 && fb->users.n == 1);
   }
   // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/mu and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
-  i64 vtype(u32 sew, i32 l, bool ta = true) const {
+  RIVR_NOINLINE i64 vtype(u32 sew, i32 l, bool ta = true) const {
     if (xthead())
       return (i64)(sew << 2 | (u32)l);
     return (i64)((ta ? 0x40u : 0x00u) | sew << 3 | (u32)(l >= 0 ? l : 8 + l));
@@ -1174,7 +1174,7 @@ struct Sel : ISel {
   // interleaved structures of imm fields (VLoad, VStore): a strided access
   // per field (vlse, vsse) of the fields VField takes, extended into the
   // lanes (an EMUL fraction, then vzext/vsext) or narrowed as VStore does
-  u32 segField(Inst* i, u32 k, u32& stride) {
+  RIVR_NOINLINE u32 segField(Inst* i, u32 k, u32& stride) {
     if (!stride) {
       stride = newV();
       putI(ADDI, stride, ZERO, (i64)i->imm * i->size);
@@ -1257,7 +1257,7 @@ struct Sel : ISel {
   }
   // single-user vector ShrL (or ShrA whose low stored bits are below sign bits)
   // by 1..31 feeding a narrowing VStore -> vnsrl.wi shift
-  bool fusedNarrowShr(Inst* x) const {
+  RIVR_NOINLINE bool fusedNarrowShr(Inst* x) const {
     if (xthead() || (x->op != ::Op::ShrL && x->op != ::Op::ShrA) || !isVecTy(x->ty) || isVecFloat(x->ty) ||
         !isC(x->args[1]) || x->args[1]->imm < 1 || x->args[1]->imm > 31 ||
         x->args[1]->imm >= (i64)(8 * laneBytes(x->ty)) || realUsers(x) != 1)
@@ -1268,7 +1268,7 @@ struct Sel : ISel {
     return x->op == ::Op::ShrL || x->args[1]->imm + (i64)(8 * u->size) <= (i64)(8 * laneBytes(x->ty));
   }
   // single-user vector UMin(x, splat(max)) feeding a narrowing VStore -> vnclipu.wi
-  bool fusedNarrowClip(Inst* x, Inst*& src) const {
+  RIVR_NOINLINE bool fusedNarrowClip(Inst* x, Inst*& src) const {
     if (xthead() || x->op != ::Op::UMin || !isVecTy(x->ty) || isVecFloat(x->ty) || realUsers(x) != 1)
       return false;
     Inst* u = realUser(x);
@@ -2338,8 +2338,7 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
     return true;
   };
   Vec<i32> vid;
-  vid.resize(f.nextId);
-  vid.fill(-1);
+  vid.assign(f.nextId, -1);
   u32 nv = 0;
   for (Block* b : f.blocks)
     for (Inst* i : b->insts)

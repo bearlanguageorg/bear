@@ -31,16 +31,14 @@ void Opt::sroa() {
     i64 off;
   };
   Vec<u8>& bad = scrByte;
-  bad.resize(ns);
-  bad.fill(0);
+  bad.assign(ns, 0);
   static Vec<Vec<Acc>> acc;
   if (acc.n < ns)
     acc.resize(ns);
   for (u32 s = 0; s < ns; s++)
     acc[s].n = 0;
   Vec<u8>& offset = scrByte2;  // an access through slot + constant
-  offset.resize(ns);
-  offset.fill(0);
+  offset.assign(ns, 0);
   auto access = [&](Inst* u, Inst* a) {
     return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
   };
@@ -217,12 +215,9 @@ void Opt::promote() {
   Vec<u8>& bad = scrByte;
   Vec<u8>& kind = scrByte2;
   Vec<u8>& sizes = scrDem;
-  bad.resize(ns);
-  bad.fill(0);
-  kind.resize(ns);
-  kind.fill(0);
-  sizes.resize(ns);
-  sizes.fill(0);
+  bad.assign(ns, 0);
+  kind.assign(ns, 0);
+  sizes.assign(ns, 0);
   static Vec<Vec<Inst*>> acc;
   if (acc.n < ns)
     acc.resize(ns);
@@ -354,8 +349,7 @@ void Opt::deadSlots() {
     return;
   }
   Vec<u8>& bad = scrByte;
-  bad.resize(ns);
-  bad.fill(0);
+  bad.assign(ns, 0);
   static Vec<Vec<Inst*>> stores;
   if (stores.n < ns)
     stores.resize(ns);
@@ -1029,7 +1023,7 @@ RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
   return sameAddr(sb, lb) && soff <= loff && loff + (i64)l->size <= soff + (i64)s->size;
 }
 
-bool Opt::forwardStore(Inst* l, Inst* s) {
+RIVR_NOINLINE bool Opt::forwardStore(Inst* l, Inst* s) {
   Inst* v = s->args[1];
   if (!forwards(l, s))
     return false;
@@ -1856,7 +1850,7 @@ bool Opt::loads(bool keepOut) {
 }
 
 // the accesses available at each block's entry and end
-bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
+RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   bool haveSum = blkMemEpoch == irEpoch && blkMemCfgEpoch == f->cfgEpoch;
   if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f))
     return false;
@@ -1870,16 +1864,13 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
   in.resize(nb);
   out.resize(nb);
   Vec<u8>&done = scrByte, &dirty = scrByte2;
-  done.resize(nb);
-  done.fill(0);
-  dirty.resize(nb);
-  dirty.fill(1);
+  done.assign(nb, 0);
+  dirty.assign(nb, 1);
   Vec<MemOp>& memOps = scrMemOps;
   Vec<u32>&memOff = scrU32, &memCnt = scrU32b;
   memOps.clear();
   memOff.resize(nb);
-  memCnt.resize(nb);
-  memCnt.fill(0);
+  memCnt.assign(nb, 0);
   if (memOpIdx.n < f->nextId)
     memOpIdx.resize(f->nextId);
   memOpsEpoch = irEpoch;
@@ -2217,7 +2208,7 @@ bool Opt::loadPRE(bool haveAvail) {
   return any;
 }
 
-void Opt::bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
+RIVR_NOINLINE void Opt::bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
   t.clear();
   u32 j = 0;
   while (j < v.n && (v[j].key < r.key || (v[j].key == r.key && v[j].hi < r.lo)))
@@ -2232,7 +2223,7 @@ void Opt::bytesAdd(Vec<Bytes>& v, Bytes r, Vec<Bytes>& t) {
   std::swap(v, t);
 }
 
-void Opt::bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t) {
+RIVR_NOINLINE void Opt::bytesMeet(Vec<Bytes>& v, const Vec<Bytes>& w, Vec<Bytes>& t) {
   t.clear();
   for (u32 i = 0, j = 0; i < v.n && j < w.n;) {
     if (v[i].key != w[j].key) {
@@ -2257,7 +2248,7 @@ bool Opt::sameBytes(const Vec<Bytes>& v, const Vec<Bytes>& w) {
 }
 
 // the object of access i (null if unknown), exact when at a constant offset
-Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes) {
+RIVR_NOINLINE Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes) {
   Inst* o = addrObj(i->args[0]);
   if (!o)
     return nullptr;
@@ -2279,7 +2270,7 @@ Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact, u32* bytes) {
 
 // backward through block b from its exit set v; with apply, stores whose
 // bytes v holds go
-void Opt::dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
+RIVR_NOINLINE void Opt::dseBlock(Block* b, const DseOp* ops, u32 nops, Vec<Bytes>& v, Vec<Bytes>& t, bool apply) {
   auto reach = [&](u32 k) { return k & 1 ? !globalPrivate(k / 2) : !slotPrivateAt(k / 2, b); };
   auto called = [&](u32 k) { return (k & 1) || !slotPrivateAt(k / 2, b); };
   for (u32 j = 0; j < nops; j++) {
@@ -2315,7 +2306,7 @@ bool Opt::bytesCover(const Vec<Bytes>& v, u32 key, i64 lo, i64 hi) {
 // them (a load that may alias by address and type class, a call, a
 // volatile access, the return) is dead. A path into the address's block
 // ends the search (the value changes there), as does a budget of steps.
-bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
+RIVR_NOINLINE bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work) {
   Inst* X = s->args[0];
   Inst* sObj = addrObj(X);
   u32 sKey = sObj ? (u32)sObj->imm * 2 + (sObj->op == Op::Global) : ~0u;
@@ -2397,10 +2388,9 @@ bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& 
   return nVis == 0;
 }
 
-void Opt::deadStoresTo() {
+RIVR_NOINLINE void Opt::deadStoresTo() {
   Vec<u32>& mark = scrU32;
-  mark.resize(f->blocks.n);
-  mark.fill(0);
+  mark.assign(f->blocks.n, 0);
   Vec<Block*>& work = scrBlocks;
   work.clear();
   u32 stamp = 1;
@@ -2491,10 +2481,8 @@ void Opt::deadStores() {
   if (dseIn.n < nb)
     dseIn.resize(nb);
   Vec<u8>&done = scrByte, &dirty = scrByte2;
-  done.resize(nb);
-  done.fill(0);
-  dirty.resize(nb);
-  dirty.fill(1);
+  done.assign(nb, 0);
+  dirty.assign(nb, 1);
   Vec<Bytes>&v = scrBytes, &t = scrBytes2;
   // the meet of the successors' sets, those not visited yet all bytes; at
   // a return the slots' bytes
@@ -2584,7 +2572,7 @@ RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc, Inst*
 // an or-tree of shifted 1/2/4-byte loads from consecutive addresses is one wide
 // load, byte swapped when byte order is not the target's (multi-byte elements
 // require native order); it may be misaligned (aux 1), which expansion handles
-void Opt::combineLoads(Block* b) {
+RIVR_NOINLINE void Opt::combineLoads(Block* b) {
   auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
     u32 seen = 0, le = 1, be = 2;
     for (u32 k = 0; k < n; k++) {
@@ -2690,7 +2678,7 @@ void Opt::combineLoads(Block* b) {
 
 // consecutive 1/2/4-byte stores of one value shifted by multiples of element
 // width are one wide store (byte swapped when es == 1 and order differs)
-void Opt::combineStores(Block* b) {
+RIVR_NOINLINE void Opt::combineStores(Block* b) {
   auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
     u32 seen = 0, le = 1, be = 2;
     for (u32 k = 0; k < n; k++) {
@@ -2788,7 +2776,7 @@ void Opt::combineStores(Block* b) {
 // no other memory access between, writes known bytes: they are stored
 // again with the fewest wide stores (later stores override earlier ones),
 // at the run's last store. Without misaligned accesses only aligned ones.
-void Opt::combineConstStores(Block* b) {
+RIVR_NOINLINE void Opt::combineConstStores(Block* b) {
   u32 wb = M.wordBits / 8;
   Vec<Inst*>& run = scrInsts2;
   run.clear();
@@ -2820,7 +2808,7 @@ void Opt::combineConstStores(Block* b) {
 }
 
 // the stores of run as wide ones; returns the scan position after them
-u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
+RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
   u32 wb = M.wordBits / 8;
   i64 lo = INT64_MAX, hi = INT64_MIN, o;
   Inst* base = addrBase(run[0]->args[0], o);
@@ -2833,8 +2821,7 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
   }
   if ((u64)hi - (u64)lo > 4096)
     return j;
-  bytes.resize((u32)((u64)hi - (u64)lo));
-  bytes.fill(-1);
+  bytes.assign((u32)((u64)hi - (u64)lo), -1);
   for (Inst* s : run) {
     addrBase(s->args[0], o);
     for (u32 k = 0; k < s->size; k++) {
@@ -2958,7 +2945,7 @@ Inst* Opt::product(Inst* x, Block* b, bool& neg) {
 }
 
 // -x before instruction k of b
-Inst* Opt::negate(Inst* x, Block* b, u32& k) {
+RIVR_NOINLINE Inst* Opt::negate(Inst* x, Block* b, u32& k) {
   if (x->op == Op::FNeg)
     return x->args[0];
   if (isC(x))
@@ -2972,7 +2959,7 @@ Inst* Opt::negate(Inst* x, Block* b, u32& k) {
 // loop phi) stays unfused where the CPU model's multiply-add is slower than
 // its add: the loop waits on the add, the product runs ahead (GCC's
 // avoid-fma-max-bits)
-bool Opt::carried(Inst* i, Inst* c) {
+RIVR_NOINLINE bool Opt::carried(Inst* i, Inst* c) {
   if (M.latFMA <= M.latFAdd || isVecTy(i->ty))
     return false;
   auto chainOp = [](Op op) { return op == Op::FAdd || op == Op::FSub || op == Op::FMA; };

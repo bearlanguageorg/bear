@@ -30,7 +30,7 @@ struct Sel : ISel {
   // and what they are computed from: phi webs and the sums and differences
   // feeding them. A pointer register read after a move from a data register
   // stalls four cycles (EE-197, register move latencies).
-  static bool canP(Inst* x) {
+  RIVR_NOINLINE static bool canP(Inst* x) {
     if (x->ty != IT_W)
       return false;
     switch (x->op) {
@@ -51,11 +51,9 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void classify() {
     u32 n = f.nextId;
-    inP.resize(n);
-    inP.fill(0);
+    inP.assign(n, 0);
     Vec<u8> want;
-    want.resize(n);
-    want.fill(0);
+    want.assign(n, 0);
     for (Block* b : f.blocks)
       for (Inst* i : b->insts) {
         if (i->op == ::Op::Load || i->op == ::Op::Store) {
@@ -266,7 +264,7 @@ struct Sel : ISel {
   }
 
   // x is the extension of its low 16 bits (zero, or sign with sgn)
-  static bool half(Inst* x, bool sgn) {
+  RIVR_NOINLINE static bool half(Inst* x, bool sgn) {
     if (isC(x))
       return sgn ? fits16((i32)x->imm) : (u32)x->imm <= 0xFFFF;
     if (x->zeroAbove && x->zeroAbove <= (sgn ? 15u : 16u))
@@ -438,7 +436,7 @@ struct Sel : ISel {
     putR(ADD, v(i), lo, z);
   }
 
-  void addP(u32 d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void addP(u32 d, Inst* a, Inst* b) {
     if (isC(b) && fits7((i32)b->imm)) {
       putI(P_MV, d, toP(a));
       if ((i32)b->imm != 0)

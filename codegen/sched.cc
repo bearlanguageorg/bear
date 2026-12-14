@@ -163,15 +163,14 @@ struct Sched {
 
   u32 res(u32 r) const { return r >= RES0 ? maxReg + (r - RES0) : r; }
 
-  void collect() {
+  RIVR_NOINLINE void collect() {
     SchedInfo si;
     Vec<u32>& uses = cUses;
     Vec<u32>& defs = cDefs;
     Vec<u32>& addr = cAddr;
     bool clob;
     u32 maxImpl = 0;
-    taken.resize(f.slots.n);
-    taken.fill(0);
+    taken.assign(f.slots.n, 0);
     for (MBlock& b : f.blocks) {
       first.push(nodes.n);
       for (u32 p = 0; p < b.insts.n; p++) {
@@ -378,14 +377,14 @@ struct Sched {
   }
 
   // the latency of node j's result in r
-  u32 defLat(u32 j, u32 r) const {
+  RIVR_NOINLINE u32 defLat(u32 j, u32 r) const {
     const Node& n = nodes[j];
     for (u32 k = n.r0 + n.nu; k < n.r0 + n.nu + n.nd; k++)
       if (regs[k] == r)
         return rlat[k];
     return n.lat;
   }
-  void touch(u32 r, u32 region) {
+  RIVR_NOINLINE void touch(u32 r, u32 region) {
     if (stamp[r] == region)
       return;
     stamp[r] = region;
@@ -399,7 +398,7 @@ struct Sched {
   }
 
   // two accesses of one object: disjoint byte ranges at the same index
-  static bool overlap(const Node& a, const Node& b) {
+  RIVR_NOINLINE static bool overlap(const Node& a, const Node& b) {
     if (a.idx != b.idx || a.iver != b.iver || (a.idx != NONE && a.shift != b.shift))
       return true;
     return !a.bytes || !b.bytes || (a.off < b.off + b.bytes && b.off < a.off + a.bytes);
@@ -426,7 +425,7 @@ struct Sched {
   // access j reads its base (regs[k]) from an in-place add of a constant:
   // it may go before the add with the constant in its displacement
   // (dependence breaking)
-  bool breakable(u32 j, u32 k) {
+  RIVR_NOINLINE bool breakable(u32 j, u32 k) {
     Node& n = nodes[j];
     u32 r = regs[k];
     Node& a = nodes[lastLive[r]];
@@ -515,13 +514,11 @@ struct Sched {
   }
 
   // the model's cycles to run nodes in order (in-order issue)
-  u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es, const Vec<Edge>& bk) {
+  RIVR_NOINLINE u32 simulate(const Vec<u32>& order, u32 s, const Vec<u32>& succ0, const Vec<Edge>& es, const Vec<Edge>& bk) {
     Vec<u32>& ready = simReady;
     Vec<u8>& done = simDone;
-    ready.resize(order.n);
-    ready.fill(0);
-    done.resize(order.n);
-    done.fill(0);
+    ready.assign(order.n, 0);
+    done.assign(order.n, 0);
     u32 unitFree[UNITS] = {}, t = 0, slots = 0, issueFree = 0, end = 0;
     for (u32 k : order) {
       Node& n = nodes[s + k];
@@ -563,18 +560,18 @@ struct Sched {
   // dispatch groups: non-branch slots, whether x may start at slot (its
   // cracked pair within one group), the next group
   u32 slotsPer() const { return C.group - 1; }
-  bool fits(const Node& x, u32 slot) const {
+  RIVR_NOINLINE bool fits(const Node& x, u32 slot) const {
     if ((x.grp & (GF_FIRST | GF_ALONE)) && slot)
       return false;
     return !(x.grp & GF_CRACK) || (slot + x.slots - 2) % slotsPer() != slotsPer() - 1;
   }
-  static void next(Grp& G) {
+  RIVR_NOINLINE static void next(Grp& G) {
     G.t++;
     G.id++;
     G.slot = 0;
   }
   // the slot after a barrier x at slot
-  u32 advance(const Node& x, u32 slot) const {
+  RIVR_NOINLINE u32 advance(const Node& x, u32 slot) const {
     if (x.grp & GF_END)
       return 0;
     if (!fits(x, slot))
@@ -583,7 +580,7 @@ struct Sched {
     return x.grp & GF_ALONE ? 0 : slot;
   }
   // the unit of x in slot: of a class with two units the one the slot feeds
-  u32 unitAt(const Node& x, u32 slot, const u32* unitFree) const {
+  RIVR_NOINLINE u32 unitAt(const Node& x, u32 slot, const u32* unitFree) const {
     if (!x.units)
       return UNITS;
     if (C.groupSide && __builtin_popcount(x.units) == 2)
@@ -596,7 +593,7 @@ struct Sched {
   }
   // load k dispatched next would read an older store too close (its group,
   // fewer than lhsDist instructions after it)
-  bool hazard(u32 k, const Grp& G) const {
+  RIVR_NOINLINE bool hazard(u32 k, const Grp& G) const {
     for (u32 x = lhs0[k]; x < lhs0[k + 1]; x++) {
       u32 st = lhsFrom[x];
       if (gid[st] != NONE && (gid[st] == G.id || G.iop + 1 - gpos[st] < C.lhsDist))
@@ -644,10 +641,8 @@ struct Sched {
                               const Vec<Edge>& bk) {
     Vec<u32>& ready = simReady;
     Vec<u8>& done = simDone;
-    ready.resize(order.n);
-    ready.fill(0);
-    done.resize(order.n);
-    done.fill(0);
+    ready.assign(order.n, 0);
+    done.assign(order.n, 0);
     gid.fill(NONE);
     u32 unitFree[UNITS] = {}, end = 0;
     for (u32 k : order) {
@@ -663,8 +658,7 @@ struct Sched {
                                    const Vec<Edge>& bk, const Vec<u32>& height, Vec<u32>& order, u32& before, u32& after) {
     gid.resize(n);
     gpos.resize(n);
-    lhs0.resize(n + 1);
-    lhs0.fill(0);
+    lhs0.assign(n + 1, 0);
     lhsFrom.resize(lhs.n);
     for (const Edge& x : lhs)
       lhs0[x.to - s + 1]++;
@@ -683,11 +677,9 @@ struct Sched {
     Vec<u32>& ready = scReady;
     Vec<u32>& cand = scCand;
     Vec<u8>& done = scDone;
-    ready.resize(n);
-    ready.fill(0);
+    ready.assign(n, 0);
     cand.clear();
-    done.resize(n);
-    done.fill(0);
+    done.assign(n, 0);
     gid.fill(NONE);
     for (u32 k = 0; k < n; k++)
       if (!npred[k])
@@ -747,10 +739,8 @@ struct Sched {
     Vec<u32>& ready = scReady;
     Vec<u32>& cand = scCand;
     Vec<Edge>& es = scEs;
-    succ0.resize(n + 1);
-    succ0.fill(0);
-    npred.resize(n);
-    npred.fill(0);
+    succ0.assign(n + 1, 0);
+    npred.assign(n, 0);
     es.clear();
     for (Edge& x : edges) {
       succ0[x.from - s + 1]++;
@@ -762,8 +752,7 @@ struct Sched {
     bk.clear();
     for (Edge& x : brks)
       bk.push(Edge{x.from - s, x.to - s, x.lat});
-    done.resize(n);
-    done.fill(0);
+    done.assign(n, 0);
     for (u32 k = 0; k < n; k++)
       succ0[k + 1] += succ0[k];
     // the critical path from each node to the end
@@ -799,8 +788,7 @@ struct Sched {
       order.push(k);
     before = simulate(order, s, succ0, es, bk);
     order.clear();
-    ready.resize(n);
-    ready.fill(0);
+    ready.assign(n, 0);
     cand.clear();
     for (u32 k = 0; k < n; k++)
       if (!npred[k])
@@ -864,7 +852,7 @@ struct Sched {
   }
 
   // a barrier's condition code writer right before it stays there (fusion)
-  void glue() {
+  RIVR_NOINLINE void glue() {
     for (u32 b = 0; b < f.blocks.n; b++)
       for (u32 i = first[b] + 1; i < first[b + 1]; i++) {
         Node& br = nodes[i];
@@ -879,7 +867,7 @@ struct Sched {
   }
 
   // a region with in-order vector or scalar FP operations
-  bool vector(u32 s, u32 e) {
+  RIVR_NOINLINE bool vector(u32 s, u32 e) {
     for (u32 k = s; k < e; k++) {
       u8 c = nodes[k].cls;
       if ((C.vecInOrder & 1) && (c == OC_VALU || c == OC_VMUL || c == OC_VFP))
@@ -911,15 +899,14 @@ struct Sched {
         carried.push(Edge{lastLive[x.from], x.to, defLat(lastLive[x.from], x.from)});
   }
 
-  void run(u64* est) {
+  RIVR_NOINLINE void run(u64* est) {
     collect();
     if (C.ooo && !C.group && !est && !vector(0, nodes.n))
       return;
     if (C.fuse)
       glue();
     liveness();
-    stamp.resize(nres);
-    stamp.fill(NONE);
+    stamp.assign(nres, NONE);
     lastLive.resize(nres);
     useHead.resize(nres);
     deadHead.resize(nres);
@@ -1030,8 +1017,7 @@ void shareTempSlots(MFunc& f) {
     return;
   Vec<i32> blk;
   Vec<u32> last, map, busy;
-  blk.resize(ns);
-  blk.fill(-1);
+  blk.assign(ns, -1);
   last.resize(ns);
   map.resize(ns);
   busy.resize(ns);

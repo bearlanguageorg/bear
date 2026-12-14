@@ -80,7 +80,7 @@ struct Sel : ISel {
   };
   Vec<Cached> cache;
   MBlock* cacheOf = nullptr;
-  u32 cached(u8 kind, u32 id, i64 disp) {
+  RIVR_NOINLINE u32 cached(u8 kind, u32 id, i64 disp) {
     if (cacheOf != cb) {
       cache.clear();
       cacheOf = cb;
@@ -193,7 +193,7 @@ struct Sel : ISel {
     m.aux = 1;
   }
   // signed narrow load (< 4 bytes) tested only for its sign bit: tbit skips extr
-  static bool signBitCmp(Inst* c, Inst*& s, bool& lt0) {
+  RIVR_NOINLINE static bool signBitCmp(Inst* c, Inst*& s, bool& lt0) {
     if (c->op != ::Op::LtS && c->op != ::Op::LeS)
       return false;
     Inst *a = c->args[0], *b = c->args[1];
@@ -209,7 +209,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  static bool skipLoadSext(Inst* i) {
+  RIVR_NOINLINE static bool skipLoadSext(Inst* i) {
     if (i->lowBits && i->lowBits <= 8 * i->size)
       return true;
     if (i->size >= 4)
@@ -291,7 +291,7 @@ struct Sel : ISel {
     putS(stackOp(ty, false), SP, val, 16 + l.off);
   }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
-  void call(Inst* i) {
+  RIVR_NOINLINE void call(Inst* i) {
     // the callee's descriptor sets gp in pic/object code; static images share one gp
     u32 gp = i->op == ::Op::CallInd && saveGp ? newV() : 0;
     if (gp)
@@ -405,7 +405,7 @@ struct Sel : ISel {
   }
   // parallel .or.andcm compare leaf: eq/ne (any operands) or signed compare
   // against 0 (A7 format), excluding tbit-folded masks/sign bits
-  bool parCmpLeaf(Inst* c) {
+  RIVR_NOINLINE bool parCmpLeaf(Inst* c) {
     if (c->op == ::Op::Eq || c->op == ::Op::Ne) {
       Inst* a = tested(c);
       return !(a && folded[a->id] == F_AND);
@@ -419,7 +419,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  bool parTree(Inst* c, ::Op op, Block* b) {
+  RIVR_NOINLINE bool parTree(Inst* c, ::Op op, Block* b) {
     if (c->op != op || c->bb != b || (op != ::Op::Or && op != ::Op::And))
       return false;
     for (u32 k = 0; k < 2; k++) {
@@ -431,7 +431,7 @@ struct Sel : ISel {
     }
     return true;
   }
-  void markParTree(Inst* c, ::Op op) {
+  RIVR_NOINLINE void markParTree(Inst* c, ::Op op) {
     for (u32 k = 0; k < 2; k++) {
       Inst* a = c->args[k];
       folded[a->id] = F_PART;
@@ -439,7 +439,7 @@ struct Sel : ISel {
         markParTree(a, op);
     }
   }
-  void emitParLeaf(Inst* c, u32 par, bool inv) {
+  RIVR_NOINLINE void emitParLeaf(Inst* c, u32 par, bool inv) {
     Inst *x = c->args[0], *y = c->args[1];
     u32 aux = (c->imm == 32 ? (u32)CMP_W32 : 0) | par;
     bool neg = inv;
@@ -480,7 +480,7 @@ struct Sel : ISel {
     m.r[1] = _h1;
     m.aux = _h2;
   }
-  void emitParTree(Inst* c, ::Op op, u32 par, bool inv) {
+  RIVR_NOINLINE void emitParTree(Inst* c, ::Op op, u32 par, bool inv) {
     for (u32 k = 0; k < 2; k++) {
       Inst* a = c->args[k];
       if (a->op == op)
@@ -490,7 +490,7 @@ struct Sel : ISel {
     }
   }
   // p6 for the condition c (a value: not equal to 0)
-  void cond(Inst* c) {
+  RIVR_NOINLINE void cond(Inst* c) {
     if (folded[c->id] && isCmp(c->op)) {
       cmp(c);
       return;
@@ -527,7 +527,7 @@ struct Sel : ISel {
     m.imm = 0;
     m.aux = CMP_EQ | CMP_IMM | CMP_NOT;
   }
-  static bool bitMask(Inst* c) {
+  RIVR_NOINLINE static bool bitMask(Inst* c) {
     if (c->op != ::Op::And || c->ty != IT_W)
       return false;
     Inst* k = isC(c->args[1]) ? c->args[1] : isC(c->args[0]) ? c->args[0]
@@ -556,7 +556,7 @@ struct Sel : ISel {
     return u->ty == IT_W && u->op == ::Op::Add && u->args[0] != u->args[1] && (isCmp(c->op) || isFCmp(c->op) || bitMask(c));
   }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     cond(t->args[0]);
     MInst& b = putP(BRC);
     b.imm = 6;
@@ -566,7 +566,7 @@ struct Sel : ISel {
   }
 
   // the table holds the targets' offsets from its start
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), e = newV(), x = newV(), q = newV();
     auto _h0 = table(i->bb);
     MInst& l = putP(P_LAB);
@@ -582,7 +582,7 @@ struct Sel : ISel {
     j.r[0] = q;
   }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -604,7 +604,7 @@ struct Sel : ISel {
     putI(GETFSIG, v(i), fd, 0);
   }
 
-  static bool fitsS16(Inst* x) {
+  RIVR_NOINLINE static bool fitsS16(Inst* x) {
     switch (x->op) {
     case ::Op::Const: return x->imm >= -32768 && x->imm <= 32767;
     case ::Op::SExt: return x->imm <= 16;
@@ -618,7 +618,7 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  static bool fitsU16(Inst* x) {
+  RIVR_NOINLINE static bool fitsU16(Inst* x) {
     switch (x->op) {
     case ::Op::Const: return (u64)x->imm <= 0xffff;
     case ::Op::ZExt: return x->imm <= 16;
@@ -635,7 +635,7 @@ struct Sel : ISel {
   // signed 16-bit operands, else pmpyshr2 as IA-32 EL translates imul), not
   // 15 cycles through setf/xma/getf:
   // lo16(al bl) + (hi16(al bl) + lo16(al bh) + lo16(ah bl) << 16)
-  void mul32(Inst* i) {
+  RIVR_NOINLINE void mul32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     if (fitsS16(a) && fitsS16(b)) {
       if (a->op == ::Op::SExt && a->imm == 16)
@@ -684,7 +684,7 @@ struct Sel : ISel {
     putMov(v(i), F8);
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 p = pc(i->ty);
@@ -787,7 +787,7 @@ struct Sel : ISel {
     }
   }
 
-  void shift(Inst* i, u16 imm, u16 var) {
+  RIVR_NOINLINE void shift(Inst* i, u16 imm, u16 var) {
     Inst *a = i->args[0], *b = i->args[1];
     if (isC(b)) {
       u32 s = (u32)(b->imm & 63);
@@ -804,7 +804,7 @@ struct Sel : ISel {
     putR(var, v(i), ra, t);
   }
 
-  void rotate(Inst* i) {
+  RIVR_NOINLINE void rotate(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool right = i->op == ::Op::RotR;
     if (isC(b)) {
@@ -828,7 +828,7 @@ struct Sel : ISel {
     putR(OR, v(i), l, r);
   }
 
-  static bool fitsU32(Inst* x) {
+  RIVR_NOINLINE static bool fitsU32(Inst* x) {
     switch (x->op) {
     case ::Op::Const: return (u64)x->imm <= 0xffffffffull;
     case ::Op::ZExt: return x->imm <= 32;
@@ -842,7 +842,7 @@ struct Sel : ISel {
   }
 
   // the low word doubled (dep.z + or/shrp), its window at the count
-  void rotate32(Inst* i) {
+  RIVR_NOINLINE void rotate32(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool right = i->op == ::Op::RotR;
     u32 ra = reg(a);
@@ -902,7 +902,7 @@ struct Sel : ISel {
   }
 
   // imm8 forms, operands commuted
-  void logic(Inst* i, u16 rr, u16 ri) {
+  RIVR_NOINLINE void logic(Inst* i, u16 rr, u16 ri) {
     Inst *a = i->args[0], *b = i->args[1];
     if (isC(a))
       std::swap(a, b);
@@ -932,7 +932,7 @@ struct Sel : ISel {
   Vec<u8> vpSkip;
   Vec<Inst*> vpPair;
 
-  static Inst* splitAddr(Inst* a, i64& off) {
+  RIVR_NOINLINE static Inst* splitAddr(Inst* a, i64& off) {
     off = 0;
     while (a->op == ::Op::Add && isC(a->args[1])) {
       off += a->args[1]->imm;
@@ -963,10 +963,8 @@ struct Sel : ISel {
         any = true;
     if (!any)
       return;
-    vpSkip.resize(f.nextId);
-    vpSkip.fill(0);
-    vpPair.resize(f.nextId);
-    vpPair.fill(nullptr);
+    vpSkip.assign(f.nextId, 0);
+    vpPair.assign(f.nextId, nullptr);
     auto aligned2 = [&](Inst* base, i64 off, u32 al) {
       if (off & (al - 1))
         return false;
@@ -1031,7 +1029,7 @@ struct Sel : ISel {
 
   void vmem(MInst& m, Inst* a, u32 baseIdx) { addrMode(a, m, baseIdx, 8); }
   u32 vecZero() override { return R0; }
-  u32 packU8Src(Inst* x) {
+  RIVR_NOINLINE u32 packU8Src(Inst* x) {
     u32 val = reg(x);
     if (x->op == ::Op::ShrL && isC(x->args[1]) && (x->args[1]->imm & 15) >= 8)
       return val;
@@ -1040,7 +1038,7 @@ struct Sel : ISel {
     putR(AND, src, val, mask);
     return src;
   }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (vecForm(i))
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;

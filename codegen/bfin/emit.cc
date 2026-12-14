@@ -361,16 +361,18 @@ void BFIN::finalize(MFunc& f) {
   }
   for (i32 k = (i32)saved.n - 1; k >= 0; k--) {
     u32 r = saved[k];
-    MInst p = mP(POP);
+    MInst& p = pushP(epi, POP);
     p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
     cfa -= 4;
-    epi.push(cfiRestore(cfiDef(p, cfa), r));
+    markCfiDef(p, cfa);
+    markCfiRestore(p, r);
   }
   if (f.hasCalls) {
-    MInst p = mP(POP);
+    MInst& p = pushP(epi, POP);
     p.aux = 0x27;  // RETS
     cfa -= 4;
-    epi.push(cfiRestore(cfiDef(p, cfa), DWARF_RETS));
+    markCfiDef(p, cfa);
+    markCfiRestore(p, DWARF_RETS);
   }
 
   insertFrame(f, pro, epi, P_RET, (u16)~0u, need);
@@ -387,7 +389,7 @@ struct BfinEmit : Emitter {
 
   // the instructions m is at least: none for markers, a copy to itself and a
   // hardware loop's end
-  static u32 slots(const MInst& m) {
+  RIVR_NOINLINE static u32 slots(const MInst& m) {
     return !((m.flags & MF_DBG) || m.op == OP_DBG || m.op == OP_TABLE || m.op == P_CFI || m.op == P_ENTRY ||
              (m.op == P_MV && m.r[0] == m.r[1]) || (m.op == LC0_BR && m.aux == 1));
   }
@@ -400,7 +402,7 @@ struct BfinEmit : Emitter {
   // pays on the far form's branch around the jump
   static constexpr i64 BP = 2, UNLIKELY = 4;
   static bool condBr(const MInst& m) { return m.op == BRCC || (m.op == LC0_BR && m.aux != 1); }
-  static MInst nop(const MInst& at) {
+  RIVR_NOINLINE static MInst nop(const MInst& at) {
     MInst n = mP(P_NOP);
     n.line = at.line;
     n.file = at.file;
@@ -424,7 +426,7 @@ struct BfinEmit : Emitter {
           return &x;
     return nullptr;
   }
-  u32 shadow(u32 b, u32 i, u32 k, u32 depth = 0) {
+  RIVR_NOINLINE u32 shadow(u32 b, u32 i, u32 k, u32 depth = 0) {
     u32 need = 0;
     auto atLeast = [&](u32 n) { need = n > need ? n : need; };
     for (; b < f.blocks.n; b++, i = 0)
@@ -448,13 +450,12 @@ struct BfinEmit : Emitter {
     return need;
   }
 
-  void anomalies() {
+  RIVR_NOINLINE void anomalies() {
     u32 nb = f.blocks.n;
     // predicted taken, a branch's target's first instruction is the one that
     // runs speculatively
     Vec<u8> top;
-    top.resize(nb);
-    top.fill(0);
+    top.assign(nb, 0);
     for (u32 b = 0; b < nb; b++)
       for (const MInst& m : f.blocks[b].insts)
         if (condBr(m) && (m.imm & BP) && shadow(m.sym, 0, LOAD_SHADOW - 1))
@@ -490,7 +491,7 @@ struct BfinEmit : Emitter {
   // return to a wrong address. Every path to an RTS runs the entry block up to
   // its first branch and the RTS's block before it.
   static constexpr u32 RTS_MIN = 4;
-  void quickReturns() {
+  RIVR_NOINLINE void quickReturns() {
     u32 entry = 0;
     for (const MInst& x : f.blocks[0].insts) {
       if (x.op == P_RET || x.op == P_J || x.op == JMPX || x.op == BRCC || x.op == LC0_BR)
@@ -521,11 +522,11 @@ struct BfinEmit : Emitter {
   }
 
   u32 lastInstOff = 0;
-  void e16(u16 w) {
+  RIVR_NOINLINE void e16(u16 w) {
     lastInstOff = buf->n;
     b16(w);
   }
-  void e32(u16 hw1, u16 hw0) {
+  RIVR_NOINLINE void e32(u16 hw1, u16 hw0) {
     lastInstOff = buf->n;
     b16(hw1);
     b16(hw0);
@@ -630,7 +631,7 @@ struct BfinEmit : Emitter {
   // kept in the area's second word where the code uses it
   u32 countBytes = 0;
   bool keepR7 = false;
-  void countDown() {
+  RIVR_NOINLINE void countDown() {
     if (keepR7)
       loadStore(true, 0, 0, SP, R7, f.frameSize + 4);
     loadStore(false, 0, 0, SP, R7, f.frameSize);
@@ -661,8 +662,7 @@ struct BfinEmit : Emitter {
         }
       }
     countBytes = aside([&] { countDown(); });
-    loopEndBlock.resize(f.blocks.n);
-    loopEndBlock.fill(~0u);
+    loopEndBlock.assign(f.blocks.n, ~0u);
     Vec<u32> apart;  // the latch blocks of loops with a conditional jump to their last instruction
     for (u32 b = 0; b + 1 < f.blocks.n; b++) {
       MBlock& mb = f.blocks[b];

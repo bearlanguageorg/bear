@@ -57,7 +57,7 @@ struct LicmScratch {
     if ((size_t)vec.cap * sizeof(T) > maxBytes)
       vec.reset();
   }
-  void trimScratch() {
+  RIVR_NOINLINE void trimScratch() {
     trimBuf(idom);
     trimBuf(place);
     trimBuf(domIn);
@@ -136,14 +136,14 @@ struct Licm {
     liveIn.clear();
   }
 
-  void ops(const MInst& m) {
+  RIVR_NOINLINE void ops(const MInst& m) {
     us.clear();
     ds.clear();
     instOperands(T, f, m, us, ds, clob);
   }
   MInst& at(u32 c) { return f.blocks[cand[c].first].insts[cand[c].second]; }
   // one-instruction chains of the same operation, operands and class
-  bool sameOne(const MInst& a, const MInst& b) {
+  RIVR_NOINLINE bool sameOne(const MInst& a, const MInst& b) {
     bool eq = a.op == b.op && a.nd == 1 && b.nd == 1 && a.nu == b.nu && a.imm == b.imm && a.sym == b.sym && a.aux == b.aux &&
               a.flags == b.flags && a.base == b.base && a.index == b.index && a.shift == b.shift && a.msize == b.msize &&
               f.vclass[a.r[0] - VREG0] == f.vclass[b.r[0] - VREG0];
@@ -151,7 +151,7 @@ struct Licm {
       eq = a.r[1 + j] == b.r[1 + j] && a.r[1 + j] != a.r[0] && b.r[1 + j] != b.r[0];
     return eq;
   }
-  bool self(u32 r) {
+  RIVR_NOINLINE bool self(u32 r) {
     for (u32 d : ds)
       if (d == r)
         return true;
@@ -167,7 +167,7 @@ struct Licm {
 
   // walks block b back from the vregs live at its end to its start (live);
   // most: the most live at once, per class, of the vregs in count if given
-  void walk(u32 b, u32* most, const Vec<u64>* count = nullptr) {
+  RIVR_NOINLINE void walk(u32 b, u32* most, const Vec<u64>* count = nullptr) {
     live.fill(0);
     u32 cnt[RC_COUNT] = {};
     auto set = [&](u32 x, bool on) {
@@ -199,7 +199,7 @@ struct Licm {
 
   // in dominance order: a candidate whose operands are not invariant, or
   // one of whose vregs stays, keeps its vregs in the loop
-  void prune() {
+  RIVR_NOINLINE void prune() {
     for (u32 c = 0; c < cand.n; c++) {
       ops(at(c));
       bool good = true;
@@ -217,7 +217,7 @@ struct Licm {
 
   // loop body (its blocks marked in in, the header first) to the preheader:
   // the only predecessor outside, ending in a jump to the header
-  void hoist(Vec<u32>& body) {
+  RIVR_NOINLINE void hoist(Vec<u32>& body) {
     u32 h = body[0];
     i32 P = -1, jt;
     for (u32 p : preds[h])
@@ -297,8 +297,7 @@ struct Licm {
     // loop reads or writes: those live through it unused spill around it
     // cheaply (LLVM MachineLICM's InitRegPressure)
     u32 most[RC_COUNT] = {}, room[RC_COUNT] = {};
-    inLoop.resize(W);
-    inLoop.fill(0);
+    inLoop.assign(W, 0);
     for (u32 r : touched)
       inLoop[r >> 6] |= 1ull << (r & 63);
     for (u32 b : body)
@@ -411,7 +410,7 @@ struct Licm {
   // an instruction of a chain as numbers: its operands' representatives,
   // the chain's own vreg as ~0
   static constexpr u32 KEY_FIELDS = 4, KEY_WORDS = KEY_FIELDS + MI_OPS - 1;
-  void key(const MInst& m, u64* k) {
+  RIVR_NOINLINE void key(const MInst& m, u64* k) {
     u32 x = m.r[0] - VREG0;
     k[0] = m.op | (u64)m.nd << 16 | (u64)m.nu << 20 | (u64)m.flags << 24 | (u64)m.base << 32 | (u64)m.index << 40 |
            (u64)m.shift << 48;
@@ -425,7 +424,7 @@ struct Licm {
 
   // value numbering: a moved chain (the definitions of a vreg, besides
   // scratch vregs nothing reads) equal to an earlier one gives way to it
-  bool number(Vec<MInst>& moved) {
+  RIVR_NOINLINE bool number(Vec<MInst>& moved) {
     Vec<u32> prev;  // a chain's previous definition
     Vec<u64> keys;
     Vec<u8> drop;
@@ -442,8 +441,7 @@ struct Licm {
       nbuk *= 2;
     u32 mask = nbuk - 1;
     Vec<i32> heads;
-    heads.resize(nbuk);
-    heads.fill(-1);
+    heads.assign(nbuk, -1);
     Vec<Ent> ents;
     bool any = false;
     for (u32 i = 0; i < moved.n; i++) {
@@ -492,7 +490,7 @@ struct Licm {
   // dominator-based value numbering of chains (Briggs, Cooper and Simpson,
   // "Value Numbering", SPE 1997): a chain equal to one of a dominating block
   // (or earlier in its own) goes, its readers take that one's vreg
-  void cse() {
+  RIVR_NOINLINE void cse() {
     if (!nv)
       return;
     bool single = nb == 1 && !f.blocks[0].succs.n;
@@ -520,16 +518,12 @@ struct Licm {
       a->resize(nv);
       a->fill(0);
     }
-    if (single) {
-      preUse.resize(nv);
-      preUse.fill(0);
-    }
+    if (single)
+      preUse.assign(nv, 0);
     bool needLive = !single && (!liveIn.n || hoisted);
     if (needLive) {
-      gen.resize(nb * W);
-      gen.fill(0);
-      kill.resize(nb * W);
-      kill.fill(0);
+      gen.assign(nb * W, 0);
+      kill.assign(nb * W, 0);
     }
     for (u32 b = 0; b < nb; b++) {
       u64 *g = needLive ? gen.p + b * W : nullptr, *ki = needLive ? kill.p + b * W : nullptr;
@@ -589,10 +583,8 @@ struct Licm {
     Vec<i32>& firstKid = sc.firstKid;
     Vec<i32>& nextSib = sc.nextSib;
     if (!single) {
-      firstKid.resize(nb);
-      firstKid.fill(-1);
-      nextSib.resize(nb);
-      nextSib.fill(-1);
+      firstKid.assign(nb, -1);
+      nextSib.assign(nb, -1);
       for (u32 b = nb; b-- > 1;)
         if (idom[b] >= 0) {
           u32 p = (u32)idom[b];
@@ -606,8 +598,7 @@ struct Licm {
       nbuk *= 2;
     u32 mask = nbuk - 1;
     Vec<i32>& heads = sc.heads;
-    heads.resize(nbuk);
-    heads.fill(-1);
+    heads.assign(nbuk, -1);
     Vec<Ent>& ents = sc.ents;
     Vec<u64>& keys = sc.keys;
     Vec<u64>& kx = sc.kx;
@@ -702,7 +693,7 @@ struct Licm {
     }
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     if (!hasBackEdge(f)) {
       hasLoops = false;
       return;
@@ -715,16 +706,12 @@ struct Licm {
     if (!loops.n)
       return;
     blockPreds(f, preds);
-    in.resize(nb);
-    in.fill(0);
-    v.resize(nv);
-    v.fill(VReg{});
+    in.assign(nb, 0);
+    v.assign(nv, VReg{});
     for (u32 x = 0; x < nv; x++)
       v[x].canon = x + VREG0;
-    gen.resize(nb * W);
-    gen.fill(0);
-    kill.resize(nb * W);
-    kill.fill(0);
+    gen.assign(nb * W, 0);
+    kill.assign(nb * W, 0);
     for (u32 b = 0; b < nb; b++) {
       u64 *g = gen.p + b * W, *ki = kill.p + b * W;
       for (MInst& m : f.blocks[b].insts) {

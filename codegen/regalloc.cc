@@ -44,7 +44,7 @@ static inline void insertionSortRanges(Range* p, u32 m) {
   }
 }
 
-static void heapSortRanges(Range* p, u32 m) {
+static RIVR_NOINLINE void heapSortRanges(Range* p, u32 m) {
   auto sift = [&](u32 root, u32 end) {
     Range v = p[root];
     for (;;) {
@@ -111,7 +111,7 @@ RIVR_NOINLINE static void introSortRanges(Range* p, u32 m, u32 depth) {
   insertionSortRanges(p, m);
 }
 
-static void sortRanges(Range* p, u32 m) {
+static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
   // liveness pushes ranges in reverse block/inst order, so descending is common
   if (p[0].s > p[m - 1].s)
     for (u32 lo = 0, hi = m - 1; lo < hi; lo++, hi--)
@@ -141,11 +141,11 @@ struct Ranges {
   Range* data() { return ext.n ? ext.p : inl; }
   const Range& operator[](u32 i) const { return data()[i]; }
   Range& operator[](u32 i) { return data()[i]; }
-  void clear() {
+  RIVR_NOINLINE void clear() {
     n = 0;
     ext.clear();
   }
-  void trim(u32 maxBytes = 4096) {
+  RIVR_NOINLINE void trim(u32 maxBytes = 4096) {
     n = 0;
     if ((size_t)ext.cap * sizeof(Range) > maxBytes)
       ext.reset();
@@ -339,12 +339,9 @@ static RegallocScratch rsc;
 bool deadDefs(MFunc& f, Target& T, Vec<u64>& gen, Vec<u64>& kill) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0, W = (nv + 63) / 64;
   Vec<u32>& uses = rsc.uses;
-  uses.resize(nv);
-  uses.fill(0);
-  gen.resize(nb * W);
-  gen.fill(0);
-  kill.resize(nb * W);
-  kill.fill(0);
+  uses.assign(nv, 0);
+  gen.assign(nb * W, 0);
+  kill.assign(nb * W, 0);
   Vec<u32>& us = rsc.us;
   Vec<u32>& ds = rsc.ds;
   bool clob;
@@ -441,7 +438,7 @@ struct Loops {
   Vec<i32> pre;         // by loop: its preheader, -1 none
   u32 W = 0;
   bool has(u32 l, u32 b) const { return in[l * W + b / 64] >> (b % 64) & 1; }
-  Loops(MFunc& f, Target& T) {
+  RIVR_NOINLINE Loops(MFunc& f, Target& T) {
     u32 nb = f.blocks.n;
     Vec<i32> idom;
     if (hasBackEdge(f)) {
@@ -451,13 +448,11 @@ struct Loops {
     if (body.n)
       blockPreds(f, preds);
     W = (nb + 63) / 64;
-    in.resize(body.n * W);
-    in.fill(0);
+    in.assign(body.n * W, 0);
     for (u32 l = 0; l < body.n; l++)
       for (u32 b : body[l])
         in[l * W + b / 64] |= 1ull << (b % 64);
-    inner.resize(nb);
-    inner.fill(-1);
+    inner.assign(nb, -1);
     for (u32 l = 0; l < body.n; l++)
       for (u32 b : body[l])
         if (inner[b] < 0 || body[(u32)inner[b]].n > body[l].n)
@@ -481,7 +476,7 @@ struct Loops {
     }
   }
   // the index of block p's jump to h, -1 if it ends otherwise
-  static i32 jumpAt(MFunc& f, Target& T, u32 p, u32 h) {
+  RIVR_NOINLINE static i32 jumpAt(MFunc& f, Target& T, u32 p, u32 h) {
     Vec<MInst>& pi = f.blocks[p].insts;
     i32 j = (i32)pi.n - 1;
     while (j >= 0 && (pi[(u32)j].flags & MF_DBG))
@@ -919,7 +914,7 @@ static inline void trimScratchBuf(Vec<T>& v, u32 maxBytes = 16384) {
     v.reset();
 }
 
-static void trimRegallocScratch() {
+static RIVR_NOINLINE void trimRegallocScratch() {
   trimScratchBuf(rsc.gen);
   trimScratchBuf(rsc.kill);
   trimScratchBuf(rsc.uses);
@@ -1023,7 +1018,7 @@ struct Allocator {
     return withScratch[c] ? sc.ordS[c] : f.order[c].n ? f.order[c]
                                                       : ri.order[c];
   }
-  bool allowed(u32 x, u32 r) const {
+  RIVR_NOINLINE bool allowed(u32 x, u32 r) const {
     u8 k = x < f.vsub.n ? f.vsub[x] : 0;
     return !k || (k < countof(ri.sub) && ri.sub[k].has(r));
   }
@@ -1188,25 +1183,19 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
   Vec<double>& weight = sc.weight;
   Vec<double>& useFreq = sc.useFreq;
   Vec<double>& defFreq = sc.defFreq;
-  weight.resize(nv);
-  weight.fill(0);
-  useFreq.resize(nv);
-  useFreq.fill(0);
-  defFreq.resize(nv);
-  defFreq.fill(0);
+  weight.assign(nv, 0);
+  useFreq.assign(nv, 0);
+  defFreq.assign(nv, 0);
   Vec<CopyHint>& copies = sc.copies;  // vreg, partner (vreg or physical), block frequency
   copies.clear();
   Vec<u32>& ndefs = sc.ndefs;
   Vec<i32>& rdefIdx = sc.rdefIdx;
   Vec<MInst>& rematDefs = sc.rematDefs;  // constant loads defining rematerializable vregs
   Vec<u8>& pinned = sc.pinned;
-  ndefs.resize(nv);
-  ndefs.fill(0);
-  rdefIdx.resize(nv);
-  rdefIdx.fill(-1);
+  ndefs.assign(nv, 0);
+  rdefIdx.assign(nv, -1);
   rematDefs.clear();
-  pinned.resize(nv);
-  pinned.fill(0);
+  pinned.assign(nv, 0);
   Vec<CallSite>& callSites = sc.callSites;
   callSites.clear();
   RegSet allocSet = ri.allocatable;
@@ -1243,8 +1232,7 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
         hasInArgStore = true;
   Vec<u32>& openEnd = sc.openEnd;
   Vec<u32>& opened = sc.opened;
-  openEnd.resize(nv);
-  openEnd.fill(NONE);
+  openEnd.assign(nv, NONE);
   u32 fixEnd[NPHYS];
   for (u32 b = 0; b < nb; b++) {
     u32 bs = 2 * first[b], be = first[b + 1] > first[b] ? 2 * first[b + 1] - 1 : bs;
@@ -1425,8 +1413,7 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
   Vec<u32>& hintAt = sc.hintAt;
   Vec<u32>& hints = sc.hints;
   Vec<double>& hintW = sc.hintW;
-  hintAt.resize(nv + 1);
-  hintAt.fill(0);
+  hintAt.assign(nv + 1, 0);
   for (auto& c : copies)
     hintAt[c.x + 1]++;
   for (u32 x = 0; x < nv; x++)
@@ -2065,16 +2052,13 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   useAt.resize(nv);
   defBlocks.resize(nv);
   Vec<u64> touched;
-  if (L.body.n) {
-    touched.resize(L.body.n * W);
-    touched.fill(0);
-  }
+  if (L.body.n)
+    touched.assign(L.body.n * W, 0);
   Vec<u32> us, ds, cand, chain, accBlocks;
   Vec<Vec<u32>> rebuild;  // by loop: addresses cheaper at their uses
   Vec<u8> input;
   if (addresses.n && L.body.n) {
-    input.resize(nv);
-    input.fill(0);
+    input.assign(nv, 0);
     rebuild.resize(L.body.n);
     u32 n = 0;
     for (const AddrCand& ac : addresses) {
@@ -2156,8 +2140,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   Vec<double> held;
   Vec<u8> known, defd, callIn;
   held.resize(L.body.n * NPHYS);
-  known.resize(L.body.n);
-  known.fill(0);
+  known.assign(L.body.n, 0);
   defd.resize(L.body.n);
   callIn.resize(L.body.n);
   auto add = [&](double* c, u32 r, double w) {
@@ -2363,8 +2346,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   }
   // each spilled vreg its own slot, coalesced after the allocation (coalesceSlots)
   Vec<i32> slot;
-  slot.resize(nv);
-  slot.fill(-1);
+  slot.assign(nv, -1);
   for (u32 x = 0; x < nv; x++)
     if (split[x] && !remat[x] && sp.home[x] >= 0)
       slot[x] = sp.home[x];
@@ -2375,7 +2357,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
   spillEverywhere(f, T, sp, split, remat, rdefIdx, rematDefs, slot, L, at, ltSplits);
 }
 
-static i32 internDbg(Vec<MInst>& dbgPool, const MInst& dm) {
+static RIVR_NOINLINE i32 internDbg(Vec<MInst>& dbgPool, const MInst& dm) {
   for (u32 k = 0; k < dbgPool.n; k++) {
     const MInst& o = dbgPool[k];
     if (o.sym == dm.sym && o.aux == dm.aux && o.r[0] == dm.r[0] && o.r[1] == dm.r[1] &&
@@ -2397,8 +2379,7 @@ void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i
               maxVar = m.sym + 1;
   if (!maxVar)
     return;
-  varMap.resize(maxVar);
-  varMap.fill(-1);
+  varMap.assign(maxVar, -1);
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
       if ((m.flags & MF_DBG) && m.sym < maxVar && varMap[m.sym] < 0)
@@ -2415,10 +2396,8 @@ void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i
   Vec<u8> done;
   done.resize(nb);
   for (u32 b = 0; b < nb; b++) {
-    dbgIn[b].resize(nsv);
-    dbgIn[b].fill(-1);
-    dbgOut[b].resize(nsv);
-    dbgOut[b].fill(-1);
+    dbgIn[b].assign(nsv, -1);
+    dbgOut[b].assign(nsv, -1);
   }
   Vec<i32> st;
   st.resize(nsv);
@@ -2863,8 +2842,7 @@ void Allocator::rewriteOperands() {
   A.buildLiveRanges(gen, kill);
   A.linearScan();
   Vec<u8> split;
-  split.resize(A.nv);
-  split.fill(0);
+  split.assign(A.nv, 0);
   bool rewrite = false;
   for (u32 x : sc.order)
     if (sc.assign[x] < 0 && A.withScratch[f.vclass[x]])
@@ -2963,7 +2941,7 @@ struct Holds {
 // they do not interfere, innermost copies first and along each chain of
 // copies from its start (a rotation's values pair up); slots not copied stay
 // apart, so a variable's debug location in one holds past its live range
-static void coalesceSlots(MFunc& f, Target& T, u32 first) {
+static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
   u32 ns = f.slots.n - first, W = (ns + 63) / 64, nb = f.blocks.n;
   if (ns < 2)
     return;
@@ -3007,8 +2985,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   auto clr = [](u64* s, u32 x) { s[x / 64] &= ~(1ull << (x % 64)); };
   // slots with spill stores: the others (written otherwise) keep their own
   Vec<u8> known;
-  known.resize(ns);
-  known.fill(0);
+  known.assign(ns, 0);
   for (u32 b = 0; b < nb; b++) {
     u64 *g = gen.p + b * W, *k = kill.p + b * W;
     for (u32 j = f.blocks[b].insts.n; j-- > 0;) {
@@ -3028,10 +3005,8 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   solveLiveness(f, W, gen, kill, lin, &lout);
   // interference at each store; rows and members of each group's slots
   Vec<u64> row, mem, live;
-  row.resize(ns * W);
-  row.fill(0);
-  mem.resize(ns * W);
-  mem.fill(0);
+  row.assign(ns * W, 0);
+  mem.assign(ns * W, 0);
   live.resize(W);
   for (u32 b = 0; b < nb; b++) {
     for (u32 w = 0; w < W; w++)
@@ -3076,10 +3051,8 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   // the copies' order: innermost first, then by the distance of their source
   // from a slot no copy stores (breadth first; cycles from any member)
   Vec<u32> first2, to, rank, queue, rep;
-  first2.resize(ns + 1);
-  first2.fill(0);
-  rank.resize(ns);
-  rank.fill(NONE);
+  first2.assign(ns + 1, 0);
+  rank.assign(ns, NONE);
   for (auto& c : cp)
     first2[c.second + 1]++;
   for (u32 x = 0; x < ns; x++)
@@ -3108,8 +3081,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
   };
   {
     Vec<u8> stored;
-    stored.resize(ns);
-    stored.fill(0);
+    stored.assign(ns, 0);
     for (auto& c : cp)
       stored[c.first] = 1;
     for (auto& c : cp)
@@ -3170,7 +3142,7 @@ static void coalesceSlots(MFunc& f, Target& T, u32 first) {
 // store of a register holding the slot's value goes, a spill store the block
 // overwrites before any reload too, and a reload whose register the block
 // writes before reading it; redundant register-to-register copies go too
-static void redundantReloads(MFunc& f, Target& T, u32 first) {
+static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
   bool hasSpills = f.slots.n > first;
   if (!hasSpills && !f.level)
     return;
@@ -3315,15 +3287,13 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
   order.reserve(nb);
   if (nb > 1) {
     blockPreds(f, preds);
-    needExit.resize(nb);
-    needExit.fill(0);
+    needExit.assign(nb, 0);
     for (u32 b = 1; b < nb; b++)
       if (preds[b].n == 1 && preds[b][0] != b)
         needExit[preds[b][0]] = 1;
     exitAt.resize(nb);
     Vec<u8> vis;
-    vis.resize(nb);
-    vis.fill(0);
+    vis.assign(nb, 0);
     struct Frame {
       u32 b, next;
     };
@@ -3610,13 +3580,12 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
 }
 
 // Erase spill stores to spill slots (>= first) that no instruction in the function reads.
-static void deadSpillStores(MFunc& f, Target& T, u32 first) {
+static RIVR_NOINLINE void deadSpillStores(MFunc& f, Target& T, u32 first) {
   if (first >= f.slots.n)
     return;
   u32 ns = f.slots.n - first;
   Vec<u8> read;
-  read.resize(ns);
-  read.fill(0);
+  read.assign(ns, 0);
   for (const MBlock& mb : f.blocks)
     for (MInst m : mb.insts) {
       i32 s = slotOf(f, m, first);
@@ -3646,7 +3615,7 @@ static void deadSpillStores(MFunc& f, Target& T, u32 first) {
 
 // Sink v_res <- RET_REG past immediately following ARG_REG <- v_arg copies so
 // dead arguments do not interfere with the call result across a subsequent call.
-static void sinkPostCallCopies(MFunc& f, Target& T) {
+static RIVR_NOINLINE void sinkPostCallCopies(MFunc& f, Target& T) {
   auto aliases = [&](u32 a, u32 b) {
     if (a == b)
       return true;
@@ -3707,7 +3676,7 @@ static void sinkPostCallCopies(MFunc& f, Target& T) {
 
 // Split vregs live into a single-predecessor shrink-wrap save point s so
 // entry/fast-path uses stay in caller-saved registers.
-static void shrinkWrapSplit(MFunc& f, Target& T) {
+static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
   u32 nb = f.blocks.n, nv = f.nvregs - VREG0;
   if (nb < 2 || !nv)
     return;
@@ -3862,10 +3831,8 @@ void regalloc(MFunc& f, Target& T) {
   Vec<u64>& kill = rsc.kill;
   bool haveGK = !deadDefs(f, T, gen, kill);
   Split& sp = rsc.sp;
-  sp.home.resize(f.nvregs - VREG0);
-  sp.home.fill(-1);
-  sp.temp.resize(f.nvregs - VREG0);
-  sp.temp.fill(0);
+  sp.home.assign(f.nvregs - VREG0, -1);
+  sp.temp.assign(f.nvregs - VREG0, 0);
   sp.isHome.clear();
   sp.within.clear();
   sp.retry.clear();

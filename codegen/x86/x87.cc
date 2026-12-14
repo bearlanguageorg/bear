@@ -54,12 +54,12 @@ struct Stackifier {
 
   Stackifier(X86& t, MFunc& fn) : T(t), f(fn), nb(fn.blocks.n) {}
 
-  u32 find(u32 x) {
+  RIVR_NOINLINE u32 find(u32 x) {
     while (parent[x] != x)
       x = parent[x] = parent[parent[x]];
     return x;
   }
-  void fpOperands(const MInst& m, u8& u, u8& d) {
+  RIVR_NOINLINE void fpOperands(const MInst& m, u8& u, u8& d) {
     uses.clear();
     defs.clear();
     bool clob;
@@ -73,7 +73,7 @@ struct Stackifier {
         d |= bit(r);
   }
 
-  void liveness() {
+  RIVR_NOINLINE void liveness() {
     liveIn.resize(nb);
     liveOut.resize(nb);
     liveIn.fill(0);
@@ -120,7 +120,7 @@ struct Stackifier {
   }
 
   // --- stack operations, emitted before the instruction being translated ---
-  i32 pos(u32 r) {
+  RIVR_NOINLINE i32 pos(u32 r) {
     for (u32 k = 0; k < stk.n; k++)
       if (stk[k] == r)
         return (i32)(stk.n - 1 - k);
@@ -137,7 +137,7 @@ struct Stackifier {
     out->push(m);
   }
   void raw(u32 bytes, u32 i = 0) { op(XSTK, bytes, i); }
-  void push(u32 r) {
+  RIVR_NOINLINE void push(u32 r) {
     if (stk.n >= X87_DEPTH || (r != ~0u && pos(r) >= 0))
       fatal("internal: x87 stack overflow or fp%u twice in '%s'", r - FP0, S(f.name));
     stk.push(r);
@@ -171,7 +171,7 @@ struct Stackifier {
   }
   // exactly the registers of mask live: dead ones renamed to missing ones
   // (no code), popped, or missing ones loaded as 0 (LLVM's adjustLiveRegs)
-  void adjust(u8 mask) {
+  RIVR_NOINLINE void adjust(u8 mask) {
     u8 kill = onStack() & ~mask, def = mask & ~onStack();
     while (kill && def) {
       u32 k = FP0 + __builtin_ctz(kill), d = FP0 + __builtin_ctz(def);
@@ -192,7 +192,7 @@ struct Stackifier {
   }
   // the stack in the fixed order (LLVM's shuffleStackTop): from the bottom
   // up each position gets its register by two exchanges through st(0)
-  void shuffle(const Vec<u32>& order) {
+  RIVR_NOINLINE void shuffle(const Vec<u32>& order) {
     for (u32 k = 0; k < order.n; k++) {
       u32 want = order[k], old = stk[k];
       if (want == old)
@@ -203,7 +203,7 @@ struct Stackifier {
     }
   }
 
-  void finishBlock(u32 b) {
+  RIVR_NOINLINE void finishBlock(u32 b) {
     if (!f.blocks[b].succs.n)
       return;
     Bundle& B = bundles[find(2 * b + 1)];
@@ -220,7 +220,7 @@ struct Stackifier {
   }
 
   // the memory operand of x87 load or store m as an XMEM instruction
-  MInst memOp(const MInst& m, u32 opc, u32 digit) {
+  RIVR_NOINLINE MInst memOp(const MInst& m, u32 opc, u32 digit) {
     MInst x = m;
     x.op = XMEM;
     x.aux = opc | digit << 8;
@@ -258,12 +258,12 @@ struct Stackifier {
     dg = d[k] + (pop ? 1 : 0);
   }
   // st(0) = st(0) op st(i) (rev: st(i) op st(0)), D8 /r
-  static u32 opTop(u32 a, bool rev) {
+  RIVR_NOINLINE static u32 opTop(u32 a, bool rev) {
     static const u16 f[] = {0xD8C0, 0xD8C8, 0xD8E0, 0xD8F0}, r[] = {0xD8C0, 0xD8C8, 0xD8E8, 0xD8F8};
     return rev ? r[a] : f[a];
   }
   // st(i) = st(i) op st(0) and pop (rev: st(0) op st(i)), DE /r
-  static u32 opPop(u32 a, bool rev) {
+  RIVR_NOINLINE static u32 opPop(u32 a, bool rev) {
     static const u16 f[] = {0xDEC0, 0xDEC8, 0xDEE8, 0xDEF8}, r[] = {0xDEC0, 0xDEC8, 0xDEE0, 0xDEF0};
     return rev ? r[a] : f[a];
   }
@@ -449,7 +449,7 @@ struct Stackifier {
         k++;
   }
 
-  void block(u32 b, Vec<u8>& done) {
+  RIVR_NOINLINE void block(u32 b, Vec<u8>& done) {
     done[b] = 1;
     MBlock& mb = f.blocks[b];
     Bundle& B = bundles[find(2 * b)];
@@ -521,11 +521,10 @@ struct Stackifier {
     mb.insts = std::move(res);
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     liveness();
     Vec<u8> done;
-    done.resize(nb);
-    done.fill(0);
+    done.assign(nb, 0);
     // depth first, so a block's bundle is mostly fixed by a predecessor
     Vec<std::pair<u32, u32>> st;
     if (nb)
@@ -588,7 +587,7 @@ struct EmmsPlacer {
       needOut[b] = f.blocks[b].succs.n && s.bundles[s.find(2 * b + 1)].mask;
     }
   }
-  u8 event(const MInst& m) {
+  RIVR_NOINLINE u8 event(const MInst& m) {
     if (m.flags & MF_DBG)
       return E_NONE;
     if (mmxInst(m))
@@ -637,7 +636,7 @@ struct EmmsPlacer {
     }
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     // per block its first event (E_NONE: it passes the state on) and the
     // last MMX instruction no need follows (-1 none); emms between MMX
     // code and a need after it in one block
@@ -681,19 +680,16 @@ struct EmmsPlacer {
   Vec<Vec<u32>> preds, loops;
   Vec<double> freq;
   Vec<Vec<double>> efreq, back;
-  void frequencies() {
+  RIVR_NOINLINE void frequencies() {
     blockDominators(f, idom, &place);
     blockPreds(f, preds);
     naturalLoops(idom, preds, loops);
-    freq.resize(nb);
-    freq.fill(0);
+    freq.assign(nb, 0);
     efreq.resize(nb);
     back.resize(nb);
     for (u32 b = 0; b < nb; b++) {
-      efreq[b].resize(f.blocks[b].succs.n);
-      efreq[b].fill(0);
-      back[b].resize(f.blocks[b].succs.n);
-      back[b].fill(0);
+      efreq[b].assign(f.blocks[b].succs.n, 0);
+      back[b].assign(f.blocks[b].succs.n, 0);
     }
     auto prob = [&](u32 b, u32 k) {
       const MBlock& B = f.blocks[b];
@@ -703,8 +699,7 @@ struct EmmsPlacer {
       return B.weight.n == B.succs.n && t > 0 ? B.weight[k] / t : 1.0 / B.succs.n;
     };
     Vec<u32> mark, region;
-    mark.resize(nb);
-    mark.fill(~0u);
+    mark.assign(nb, ~0u);
     auto propagate = [&](u32 h, u32 id) {
       msort(region, [&](u32 x, u32 y) { return place[x] < place[y]; });
       for (u32 b : region) {
@@ -769,24 +764,19 @@ struct EmmsPlacer {
     u32 b, k;
     bool split;  // the edge from block b to block k
   };
-  void cut(const Vec<u8>& head, const Vec<i32>& gen) {
+  RIVR_NOINLINE void cut(const Vec<u8>& head, const Vec<i32>& gen) {
     frequencies();
     // a loop's blocks and inner edges cost at least its entry edges
     Vec<double> least;
-    least.resize(nb);
-    least.fill(0);
+    least.assign(nb, 0);
     Vec<Vec<double>> eleast;
     eleast.resize(nb);
-    for (u32 p = 0; p < nb; p++) {
-      eleast[p].resize(f.blocks[p].succs.n);
-      eleast[p].fill(0);
-    }
+    for (u32 p = 0; p < nb; p++)
+      eleast[p].assign(f.blocks[p].succs.n, 0);
     Vec<u32> mark;
-    mark.resize(nb);
-    mark.fill(~0u);
+    mark.assign(nb, ~0u);
     Vec<u8> in;
-    in.resize(nb);
-    in.fill(0);
+    in.assign(nb, 0);
     for (u32 l = 0; l < loops.n; l++) {
       const Vec<u32>& L = loops[l];
       for (u32 b : L)
@@ -809,8 +799,7 @@ struct EmmsPlacer {
         in[b] = 0;
     }
     Vec<u32> npred;
-    npred.resize(nb);
-    npred.fill(0);
+    npred.assign(nb, 0);
     mark.fill(~0u);
     for (u32 s = 0; s < nb; s++)
       for (u32 p : preds[s])
@@ -911,8 +900,7 @@ struct EmmsPlacer {
         }
       }
     Vec<u8> sink;
-    sink.resize(Z + 1);
-    sink.fill(0);
+    sink.assign(Z + 1, 0);
     sink[Z] = 1;
     q.clear();
     q.push(Z);
@@ -937,7 +925,7 @@ struct EmmsPlacer {
       split(e.first, e.second);
   }
 
-  MInst emmsAt(const MBlock& B, u32 k) {
+  RIVR_NOINLINE MInst emmsAt(const MBlock& B, u32 k) {
     MInst m = mP(T.ext & EXT_3DNOW ? FEMMS : EMMS);
     if (B.insts.n) {
       const MInst& x = B.insts[k < B.insts.n ? k : B.insts.n - 1];
@@ -948,7 +936,7 @@ struct EmmsPlacer {
     return m;
   }
   // the edge from p to s through a new block of emms and a jump
-  void split(u32 p, u32 s) {
+  RIVR_NOINLINE void split(u32 p, u32 s) {
     u32 n = f.blocks.n;
     MBlock N;
     N.insts.push(emmsAt(f.blocks[p], tail[p]));
@@ -972,7 +960,7 @@ struct EmmsPlacer {
         m.sym = n;
     f.blocks.push(std::move(N));
   }
-  void apply() {
+  RIVR_NOINLINE void apply() {
     // by block, from its end, each point once
     msort(at, [](const std::pair<u32, u32>& x, const std::pair<u32, u32>& y) { return x.first < y.first || (x.first == y.first && x.second > y.second); });
     for (u32 i = 0; i < at.n; i++) {
@@ -983,11 +971,10 @@ struct EmmsPlacer {
     }
   }
   // no path from MMX code reaches a need without emms
-  void verify() {
+  RIVR_NOINLINE void verify() {
     u32 n = f.blocks.n;
     Vec<u8> din;
-    din.resize(n);
-    din.fill(0);
+    din.assign(n, 0);
     bool bad = false;
     for (bool changed = true; changed;) {
       changed = false;

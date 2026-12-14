@@ -855,10 +855,8 @@ RIVR_NOINLINE bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& b
 Type* Sema::inferredCall(Expr* e, Generic* g) {
   Func* d = g->decl;
   Vec<Type*> bind, typed;
-  bind.resize(g->params.n);
-  bind.fill(nullptr);
-  typed.resize(e->args.n);
-  typed.fill(nullptr);
+  bind.assign(g->params.n, nullptr);
+  typed.assign(e->args.n, nullptr);
   bool ok = true;
   for (u32 k = 0; k < e->args.n; k++)
     if (!contextual(e->args[k])) {

@@ -38,7 +38,7 @@ struct Reroller {
     return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global || x->op == Op::Func;
   }
   bool inB(Inst* x) { return x->bb == B; }
-  i32 redOf(Inst* x) {
+  RIVR_NOINLINE i32 redOf(Inst* x) {
     for (u32 k = 0; k < reds.n; k++)
       if (reds[k] == x)
         return (i32)k;
@@ -48,7 +48,7 @@ struct Reroller {
 
   // the chain r op x0 op x1 ... of reduction phi r ending in its latch value,
   // through operand p of each operation
-  bool reduction(Inst* r) {
+  RIVR_NOINLINE bool reduction(Inst* r) {
     Inst* last = r->args[pb];
     for (u32 p = 0; p < 2; p++) {
       u32 at = chain.n;
@@ -72,7 +72,7 @@ struct Reroller {
   }
 
   // a operand of copy 0's value, b the same operand of copy j's
-  bool same(Inst* a, Inst* b, u32 j) {
+  RIVR_NOINLINE bool same(Inst* a, Inst* b, u32 j) {
     if (a == iv)
       return b == roots[j];
     i32 k = redOf(a);
@@ -85,7 +85,7 @@ struct Reroller {
     return a == b;
   }
 
-  bool analyze(Block* h) {
+  RIVR_NOINLINE bool analyze(Block* h) {
     CountedLoop cl;
     if (!irMatchHeaderTest(h, cl, false))
       return false;
@@ -115,18 +115,15 @@ struct Reroller {
       if (x->op != Op::Phi || !reduction(x))
         return false;
     }
-    cp.resize(f->nextId);
-    cp.fill(-2);
+    cp.assign(f->nextId, -2);
     pos.resize(f->nextId);
-    roots.resize(K);
-    roots.fill(nullptr);
+    roots.assign(K, nullptr);
     for (u32 k = 0; k < reds.n; k++)
       for (u32 j = 0; j < K; j++)
         cp[chain[k * K + j]->id] = (i32)j;
     // the copies: a value belongs to the copy of its operands (iv + j: copy j)
     Vec<u32> cnt;
-    cnt.resize(K);
-    cnt.fill(0);
+    cnt.assign(K, 0);
     Vec<Inst*> order;
     i32 mem = 0;
     for (Inst* x : B->insts) {
@@ -243,7 +240,7 @@ struct Reroller {
   Inst* mapped(Inst* x) { return x->id < map.n && map[x->id] ? map[x->id] : x; }
 
   // the rolled loop, entered from the guard G before the header; returns its header
-  Block* transform() {
+  RIVR_NOINLINE Block* transform() {
     Vec<u32> ks;
     for (u32 q = 0; q < H->preds.n; q++)
       if (q != pb)
@@ -288,8 +285,7 @@ struct Reroller {
     G->succs.push(RH);
     G->succs.push(H);
     RH->preds.push(G);
-    map.resize(f->nextId);
-    map.fill(nullptr);
+    map.assign(f->nextId, nullptr);
     Inst* niv = make(RH, Op::Phi, IT_W);
     addArg(niv, i0);
     Vec<Inst*> nred;

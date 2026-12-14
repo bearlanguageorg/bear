@@ -250,12 +250,12 @@ struct Unwind {
     else if (s.reg >= 17 && s.reg < 33)
       code(off, UWOP_SAVE_XMM128, (u8)(s.reg - 17), frame + s.val, 16);
   }
-  void add(const Saved& s, u32 off) {
+  RIVR_NOINLINE void add(const Saved& s, u32 off) {
     save(s, off, cfa);
     all.push(s);
     parts.back().ns++;
   }
-  void start(u32 at) {
+  RIVR_NOINLINE void start(u32 at) {
     if (cfa == 8 && !saves.n)
       return;
     open = true;
@@ -264,7 +264,7 @@ struct Unwind {
     for (const Saved& s : saves)
       add(s, 0);
   }
-  void close(u32 end) {
+  RIVR_NOINLINE void close(u32 end) {
     if (!open)
       return;
     open = false;
@@ -277,12 +277,12 @@ struct Unwind {
     all.resize(p.s);
     parts.pop();
   }
-  void turn(u32 at) {
+  RIVR_NOINLINE void turn(u32 at) {
     close(at);
     start(at);
   }
   // an unwind info of the codes from c on, last first; chained to range to
-  u32 info(u32 c, const Range* to) {
+  RIVR_NOINLINE u32 info(u32 c, const Range* to) {
     u32 at = infos.n;
     put8(infos, to ? 1 | 4 << 3 : 1);  // version 1, UNW_FLAG_CHAININFO
     put8(infos, codes.n > c ? (u8)codes.back().off : 0);
@@ -325,7 +325,7 @@ struct Unwind {
   }
   // the function's ranges: the first with its codes, a later one of that
   // frame and more chained to it, of another frame by itself
-  void emit() {
+  RIVR_NOINLINE void emit() {
     own.clear();
     for (u32 j = 0; j < parts.n; j++) {
       const Part p = parts[j], &first = parts[0];

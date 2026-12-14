@@ -52,3 +52,8 @@ bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
   }
   return ok;
 }
+
+void putWords(Vec<u8>& buf, const u32* w, u32 n, bool be) {
+  for (u32 i = 0; i < n; i++)
+    putN(buf, w[i], 4, be);
+}

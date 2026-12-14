@@ -1134,8 +1134,7 @@ void RISCV::afterAlloc(MFunc& f) {
     Vec<MInst>& is = f.blocks[bi].insts;
     u8 live = out[bi];
     Vec<u8> drop;
-    drop.resize(is.n);
-    drop.fill(0);
+    drop.assign(is.n, 0);
     for (u32 j = is.n; j-- > 0;) {
       MInst& m = is[j];
       if (m.flags & MF_DBG)
@@ -1170,8 +1169,7 @@ void RISCV::afterAlloc(MFunc& f) {
       u32 last = ~0u;
       bool hasLoad = false;
       Vec<u8> drop;
-      drop.resize(is.n);
-      drop.fill(0);
+      drop.assign(is.n, 0);
       for (u32 j = 0; j < is.n; j++) {
         MInst& m = is[j];
         if (m.flags & MF_DBG)
@@ -1321,18 +1319,18 @@ static u32 encR(const OpInfo& o, u32 rd, u32 rs1, u32 rs2) {
   rs2 &= 31;
   return (u32)o.f7 << 25 | rs2 << 20 | rs1 << 15 | (u32)o.f3 << 12 | rd << 7 | o.opc;
 }
-static u32 encI(u32 opc, u32 f3, u32 rd, u32 rs1, i64 imm) {
+static constexpr u32 encI(u32 opc, u32 f3, u32 rd, u32 rs1, i64 imm) {
   rd &= 31;
   rs1 &= 31;
   return ((u32)imm & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | opc;
 }
-static u32 encS(u32 opc, u32 f3, u32 rs1, u32 rs2, i64 imm) {
+static constexpr u32 encS(u32 opc, u32 f3, u32 rs1, u32 rs2, i64 imm) {
   u32 i = (u32)imm;
   rs1 &= 31;
   rs2 &= 31;
   return ((i >> 5) & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (i & 0x1f) << 7 | opc;
 }
-static u32 encB(u32 f3, u32 rs1, u32 rs2, i64 imm) {
+static constexpr u32 encB(u32 f3, u32 rs1, u32 rs2, i64 imm) {
   u32 i = (u32)imm;
   return ((i >> 12) & 1) << 31 | ((i >> 5) & 0x3f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 |
          ((i >> 1) & 0xf) << 8 | ((i >> 11) & 1) << 7 | 0x63;
@@ -1496,7 +1494,7 @@ struct RvEmitter : Emitter {
   bool pic;        // -fPIC / shared library: exported calls go through PLT
   bool obj;        // -c relocatable object: exported calls may exceed +-1 MiB or be interposed
   bool smallText;  // module text guaranteed within +-1 MiB for 4-byte jal
-  bool jalCall(u32 sym, i64 here) const {
+  RIVR_NOINLINE bool jalCall(u32 sym, i64 here) const {
     if (!o.ir || sym >= o.ir->funcs.n)
       return false;
     if ((pic || obj) && o.ir->funcs[sym]->exported)
@@ -1517,7 +1515,7 @@ struct RvEmitter : Emitter {
       b16(0x0001);
   }
   // a branch on a register x8..x15 against zero: c.beqz, c.bnez
-  bool cbz(const MInst& m, u32& r) {
+  RIVR_NOINLINE bool cbz(const MInst& m, u32& r) {
     if (!c || (m.op != BEQ && m.op != BNE))
       return false;
     u32 a = m.r[0] & 31, b = m.r[1] & 31;
@@ -1559,7 +1557,7 @@ struct RvEmitter : Emitter {
   }
 
   // offsets beyond 12 bits go through t2
-  void bigImm(const MInst& m) {
+  RIVR_NOINLINE void bigImm(const MInst& m) {
     i64 hi, lo;
     hiLo(m.imm, hi, lo);
     const OpInfo& in = info[m.op];
@@ -1578,7 +1576,7 @@ struct RvEmitter : Emitter {
     }
   }
 
-  void encode32(const MInst& m, u8 st, i64 here) {
+  RIVR_NOINLINE void encode32(const MInst& m, u8 st, i64 here) {
     const OpInfo& in = info[m.op];
     switch (in.fmt) {
     case F_R: b32(encR(in, m.r[0], m.r[1], m.r[2])); break;
@@ -1810,27 +1808,30 @@ void RISCV::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, encI(0x67, 0, RA, RA, 0));
     put32(o.text, encI(0x13, 0, S0, mainRet ? A0 : ZERO, 0));  // s0 = exit code
     // Allocate & zero 64-byte aligned 1344-byte abi::IoRing on sp, submit kExit (opcode=5)
-    put32(o.text, encI(0x13, 7, SP, SP, -64));    // andi sp, sp, -64
-    put32(o.text, encI(0x13, 0, SP, SP, -1344));  // addi sp, sp, -1344
-    put32(o.text, encI(0x13, 0, T0, SP, 0));      // mv t0, sp
-    put32(o.text, encI(0x13, 0, T1, SP, 1344));   // addi t1, sp, 1344
-    put32(o.text, encS(0x23, 3, T0, ZERO, 0));    // sd zero, 0(t0)
-    put32(o.text, encI(0x13, 0, T0, T0, 8));      // addi t0, t0, 8
-    put32(o.text, encB(1, T0, T1, -8));           // bne t0, t1, -8
-    put32(o.text, encI(0x13, 0, T0, ZERO, 1));
-    put32(o.text, encS(0x23, 2, SP, T0, 4));  // sq_tail = 1
-    put32(o.text, encI(0x13, 0, T0, ZERO, 16));
-    put32(o.text, encS(0x23, 2, SP, T0, 16));  // capacity = 16
-    put32(o.text, encI(0x13, 0, T0, ZERO, 15));
-    put32(o.text, encS(0x23, 2, SP, T0, 20));  // mask = 15
-    put32(o.text, encI(0x13, 0, T0, ZERO, 5));
-    put32(o.text, encS(0x23, 0, SP, T0, 64));       // sq[0].opcode = kExit (5)
-    put32(o.text, encS(0x23, 2, SP, S0, 92));       // sq[0].op_flags = exit_code
-    put32(o.text, encI(0x13, 0, A0, SP, 0));        // a0 = ring
-    put32(o.text, encI(0x13, 0, A0 + 1, ZERO, 0));  // a1 = 0
-    put32(o.text, encI(0x13, 0, A7, ZERO, 1));      // a7 = kRingEnter (1)
-    put32(o.text, 0x00000073u);                     // ecall
-    put32(o.text, 0x0000006Fu);                     // j .
+    static constexpr u32 krnlExit[] = {
+        encI(0x13, 7, SP, SP, -64),
+        encI(0x13, 0, SP, SP, -1344),
+        encI(0x13, 0, T0, SP, 0),
+        encI(0x13, 0, T1, SP, 1344),
+        encS(0x23, 3, T0, ZERO, 0),
+        encI(0x13, 0, T0, T0, 8),
+        encB(1, T0, T1, -8),
+        encI(0x13, 0, T0, ZERO, 1),
+        encS(0x23, 2, SP, T0, 4),
+        encI(0x13, 0, T0, ZERO, 16),
+        encS(0x23, 2, SP, T0, 16),
+        encI(0x13, 0, T0, ZERO, 15),
+        encS(0x23, 2, SP, T0, 20),
+        encI(0x13, 0, T0, ZERO, 5),
+        encS(0x23, 0, SP, T0, 64),
+        encS(0x23, 2, SP, S0, 92),
+        encI(0x13, 0, A0, SP, 0),
+        encI(0x13, 0, A0 + 1, ZERO, 0),
+        encI(0x13, 0, A7, ZERO, 1),
+        0x00000073u,
+        0x0000006Fu,
+    };
+    putWords(o.text, krnlExit);
     o.startSize = o.text.n - o.startOff;
     return;
   }

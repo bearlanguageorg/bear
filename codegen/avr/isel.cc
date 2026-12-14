@@ -54,7 +54,7 @@ struct Sel : ISel {
   // --- memory: a register base plus a displacement (Z, Y), a frame slot
   // (Y), or an absolute global ---
   bool dispOk(i64 d) override { return d > -32768 && d < 32768; }
-  void addBase(MInst& m, Inst* a, u32 size) {
+  RIVR_NOINLINE void addBase(MInst& m, Inst* a, u32 size) {
     Addr r = address(a, size);
     m.imm = r.disp;
     if (r.slot >= 0) {
@@ -68,7 +68,7 @@ struct Sel : ISel {
     m.base = (u8)(m.nd + m.nu);
     m.r[m.nd + m.nu++] = r.slot >= 0 ? Y : reg(r.base);
   }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     MInst m;
     m.op = i->size == 1 ? (i->sign ? LD8S : LD8U) : LD16;
     if (i->size > 2)
@@ -78,7 +78,7 @@ struct Sel : ISel {
     addBase(m, i->args[0], i->size);
     put(m);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* val = i->args[1];
     if (i->size > 2)
       fatal("internal: %u-byte store on avr", i->size);
@@ -94,7 +94,7 @@ struct Sel : ISel {
   }
 
   // d = a op b in two-address form
-  void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
     if (commut && isC(a) && !isC(b))
       std::swap(a, b);
     u32 rd = v(d);
@@ -107,7 +107,7 @@ struct Sel : ISel {
     copyTo(rd, a);
     put2(rr, rd, rb);
   }
-  void shift(Inst* i) {
+  RIVR_NOINLINE void shift(Inst* i) {
     static const u16 rr[] = {LSL, LSR, ASR}, ri[] = {LSLI, LSRI, ASRI};
     u32 k = (u32)i->op - (u32)::Op::Shl;
     Inst *a = i->args[0], *b = i->args[1];
@@ -123,7 +123,7 @@ struct Sel : ISel {
     put2(rr[k], v(i), rb);
   }
   // a narrow integer of b bits extended (SExt, ZExt)
-  void extend(Inst* i) {
+  RIVR_NOINLINE void extend(Inst* i) {
     u32 b = (u32)i->imm, d = v(i);
     copyTo(d, i->args[0]);
     if (b >= 16)
@@ -142,7 +142,7 @@ struct Sel : ISel {
 
   // --- compares: the flags of a - b and the condition that holds; a
   // constant goes right, as k + 1 where the order asks for it ---
-  u8 cmp(Inst* c) {
+  RIVR_NOINLINE u8 cmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     ::Op op = c->op;
     auto inc = [&](Inst* k, bool sign) { return sign ? k->imm != 32767 : (k->imm & 0xffff) != 0xffff; };
@@ -190,7 +190,7 @@ struct Sel : ISel {
     put(m);
     return cc;
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst j = mP(BCC);
     j.sym = t->tgt[0]->id;

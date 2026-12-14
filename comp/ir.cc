@@ -1669,8 +1669,7 @@ void dominatorTree(IRFunc* f, Vec<Block*>& rpo, Vec<i32>& order, Vec<i32>& idom)
 }
 
 void irLoopBody(IRFunc* f, Block* header, Block* latch, Vec<u8>& in, Vec<Block*>* body, const Vec<Block*>* rpo) {
-  in.resize(f->blocks.n);
-  in.fill(0);
+  in.assign(f->blocks.n, 0);
   in[header->id] = in[latch->id] = 1;
   Vec<Block*> work;
   if (latch != header)
@@ -1894,8 +1893,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
   static Vec<u8> seen;
   static Vec<i32> from, to, delta;
   static Vec<Inst*> vals;
-  seen.resize(f->nextId);
-  seen.fill(0);
+  seen.assign(f->nextId, 0);
   from.resize(f->nextId);
   to.resize(f->nextId);
   auto foldedAddr = [&](Inst* x, Block* b) {
@@ -1954,8 +1952,7 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
         out |= !u->dead && u->op != Op::DbgValue && (u->bb != b || u->op == Op::Phi);
       touch(i, k, out ? n : k);
     }
-    delta.resize((u32)n + 2);
-    delta.fill(0);
+    delta.assign((u32)n + 2, 0);
     for (Inst* v : vals) {
       seen[v->id] = 0;
       delta[(u32)from[v->id]]++;
@@ -1992,17 +1989,14 @@ i32 loopValues(IRFunc* f, const Vec<u8>& in, bool indexed, bool liveThrough) {
     ensureDominators(f);
     const Vec<i32>& idom = f->domIdom;
     static Vec<u32> dom;
-    dom.resize(f->blocks.n);
-    dom.fill(0);
+    dom.assign(f->blocks.n, 0);
     for (i32 x = (i32)hdr->id; idom[(u32)x] >= 0 && idom[(u32)x] != x; x = idom[(u32)x])
       doms.push(f->blocks[(u32)idom[(u32)x]]);
     for (u32 k = 0; k < doms.n; k++)
       dom[doms[doms.n - 1 - k]->id] = k + 1;
     static Vec<u8> reach, hdrHit;
-    reach.resize(f->blocks.n);
-    reach.fill(0);
-    hdrHit.resize(doms.n + 2);
-    hdrHit.fill(0);
+    reach.assign(f->blocks.n, 0);
+    hdrHit.assign(doms.n + 2, 0);
     auto visit = [&](Block* s) {
       if (in[s->id])
         return;
@@ -2087,10 +2081,8 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
   const Vec<i32>&order = f->domOrder, &idom = f->domIdom;
   Vec<u32> pos;
   Vec<u8> inFunc;
-  pos.resize(f->nextId);
-  pos.fill(~0u);
-  inFunc.resize(f->nextId);
-  inFunc.fill(0);
+  pos.assign(f->nextId, ~0u);
+  inFunc.assign(f->nextId, 0);
   for (Block* b : rpo) {
     if (!b->insts.n || !isTerm(b->insts.back()->op))
       fail("block missing terminator", b);

@@ -253,8 +253,7 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
     e.local("$d", STT_NOTYPE, textIdx, textVA + off, 0);
     e.local(e.T.codeMap, STT_NOTYPE, textIdx, textVA + off + 4, 0);
   }
-  dataSym.resize(o.dataOff.n);
-  dataSym.fill(0);
+  dataSym.assign(o.dataOff.n, 0);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (!o.dataExport[g] && o.dataSec[g] != Global::NONE)
       dataSym[g] = e.localC(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
@@ -645,10 +644,8 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
 
   Out sy{Vec<u8>(), e.be, e.is64}, h{Vec<u8>(), e.be, e.is64};
   Vec<u32> bucket, chain;
-  bucket.resize(nbucket);
-  bucket.fill(0);
-  chain.resize(nsym);
-  chain.fill(0);
+  bucket.assign(nbucket, 0);
+  chain.assign(nsym, 0);
   e.symbol(sy, ElfSym{0, 0, 0, 0, 0});
   if (T.relSegSym)
     e.symbol(sy, ElfSym{segName, STB_LOCAL << 4 | STT_SECTION, textIdx, L.textVA, 0});

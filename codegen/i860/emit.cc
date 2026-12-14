@@ -361,8 +361,7 @@ void I860::finalize(MFunc& f) {
   if (!F)
     return;
   auto cfiReg = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
-    MInst c = mP(P_CFI);
-    out.push(save ? cfiSave(c, dwarfReg(r), at - F) : cfiRestore(c, dwarfReg(r)));
+    pushCfi(out, P_CFI, dwarfReg(r), at - F, save);
   };
   Vec<MInst> pro, epi;
   markCfiDef(pushI(pro, ADDI, SP, SP, -F), F);
@@ -535,7 +534,7 @@ struct I860Emitter : Emitter {
     if (m.op == P_CALL || m.op == P_CALLR)
       defs.push(R1);
   }
-  void slotNop(const MInst& m) {
+  RIVR_NOINLINE void slotNop(const MInst& m) {
     if (!(m.ds & DS_SLOT))
       nop();
   }
@@ -855,8 +854,7 @@ struct I860Emitter : Emitter {
     if (f.size || !f.level)
       return;
     u32 nb = f.blocks.n;
-    dual.resize(nb);
-    dual.fill(0);
+    dual.assign(nb, 0);
     for (u32 b = 0; b + 1 < nb; b++)
       pairLoop(b);
   }

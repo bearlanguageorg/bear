@@ -246,6 +246,35 @@ void vecFill8(VecRaw* v, u64 val) {
     p[i] = val;
 }
 
+void vecAssign1(VecRaw* v, u32 m, u8 val) {
+  if (m > v->cap)
+    vecGrowRaw(v, m, 1);
+  v->n = m;
+  if (m)
+    memset(v->p, val, m);
+}
+
+void vecAssign2(VecRaw* v, u32 m, u16 val) {
+  if (m > v->cap)
+    vecGrowRaw(v, m, 2);
+  v->n = m;
+  vecFill2(v, val);
+}
+
+void vecAssign4(VecRaw* v, u32 m, u32 val) {
+  if (m > v->cap)
+    vecGrowRaw(v, m, 4);
+  v->n = m;
+  vecFill4(v, val);
+}
+
+void vecAssign8(VecRaw* v, u32 m, u64 val) {
+  if (m > v->cap)
+    vecGrowRaw(v, m, 8);
+  v->n = m;
+  vecFill8(v, val);
+}
+
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz) {
   const u8* e = (const u8*)elem;
   const u8* base = (const u8*)v->p;

@@ -153,6 +153,13 @@ MInst& pushP(Vec<MInst>& out, u16 op);
 MInst& pushI(Vec<MInst>& out, u16 op, u32 d, u32 a, i64 imm = 0);
 MInst& pushR(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b);
 MInst& pushS(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 imm = 0);
+MInst& pushR3(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b, u32 c);
+MInst& pushU(Vec<MInst>& out, u16 op, u32 d, i64 imm = 0);
+inline MInst& push2(Vec<MInst>& out, u16 op, u32 d, u32 b) { return pushR(out, op, d, d, b); }
+inline MInst& push2i(Vec<MInst>& out, u16 op, u32 d, i64 imm) { return pushI(out, op, d, d, imm); }
+inline MInst& pushLd(Vec<MInst>& out, u16 op, u32 d, u32 base, i64 disp = 0) { return pushI(out, op, d, base, disp); }
+inline MInst& pushSt(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 disp = 0) { return pushS(out, op, base, val, disp); }
+inline MInst& pushRR(Vec<MInst>& out, u16 op, u32 d, u32 s) { return pushI(out, op, d, s, 0); }
 
 inline u32 dbgKind(u32 aux, u32 k) { return (aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(u32 aux) { return (aux >> 8) & 3; }

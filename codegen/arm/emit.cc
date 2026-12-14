@@ -252,26 +252,6 @@ static constexpr char names[] =
     "tail\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-// R-form base opcodes, rd || rm << 16
-static const u32 rOps[] = {
-    0x8B000000,
-    0xCB000000,
-    0x8A000000,
-    0xAA000000,
-    0xCA000000,
-    0xAA200000,
-    0x8A200000,
-    0xCA200000,
-    0x9B007C00,
-    0x9AC00C00,
-    0x9AC00800,
-    0x9AC02000,
-    0x9AC02400,
-    0x9AC02800,
-    0x9AC02C00,
-    0x1AC02C00,
-};
-
 // load/store: unsigned scaled immediate opcode and access size
 static const struct {
   u32 op, size;
@@ -986,8 +966,7 @@ RIVR_NOINLINE static void pairLoadsStores(ARM& T, MFunc& f, MBlock& b, Vec<MInst
     }
   };
   out.reserve(b.insts.n);
-  consumed.resize(b.insts.n);
-  consumed.fill(0);
+  consumed.assign(b.insts.n, 0);
   for (u32 j = 0; j < b.insts.n; j++) {
     if (consumed[j])
       continue;
@@ -1137,8 +1116,7 @@ void ARM::finalize(MFunc& f) {
     // fold ldp/stp and single ldr/str [xN] + add/sub xN, xN, #imm into post-index
     out.clear();
     out.reserve(b.insts.n);
-    consumed.resize(b.insts.n);
-    consumed.fill(0);
+    consumed.assign(b.insts.n, 0);
     for (u32 j = 0; j < b.insts.n; j++) {
       if (consumed[j])
         continue;
@@ -1353,10 +1331,36 @@ struct A64Emitter : Emitter {
     EF_RD_RN_SF,
     EF_CSEL,
     EF_RD_SZ,
+    EF_ALU,
+    EF_MADD,
+    EF_MOVW,
+    EF_VFP2,
+    EF_VFP1,
+    EF_VSHR,
+    EF_RAW,
+    EF_IMM22,
+    EF_FMOV,
+    EF_VXTN,
+    EF_ZCMP,
+    EF_ZSH,
   };
 
   void encode(const MInst& m, u8 st, i64 here) override {
     static constexpr EncTable<OP_COUNT> encTab = {
+        {ADD, 0x8B000000, EF_ALU},
+        {SUB, 0xCB000000, EF_ALU},
+        {AND, 0x8A000000, EF_ALU},
+        {ORR, 0xAA000000, EF_ALU},
+        {EOR, 0xCA000000, EF_ALU},
+        {ORN, 0xAA200000, EF_ALU},
+        {BIC, 0x8A200000, EF_ALU},
+        {EON, 0xCA200000, EF_ALU},
+        {ADDLSL, 0x8B000000, EF_ALU},
+        {MADD, 0x9B000000, EF_MADD},
+        {MSUB, 0x9B008000, EF_MADD},
+        {MOVZ, 0xD2800000, EF_MOVW},
+        {MOVN, 0x92800000, EF_MOVW},
+        {MOVK, 0xF2800000, EF_MOVW},
         {MUL, 0x9B007C00, EF_RD_RN_RM_SF},
         {SDIV, 0x9AC00C00, EF_RD_RN_RM_SF},
         {UDIV, 0x9AC00800, EF_RD_RN_RM_SF},
@@ -1403,8 +1407,36 @@ struct A64Emitter : Emitter {
         {VCMHI, 0x6E203400, EF_RD_RN_RM_SZ},
         {VUMINV, 0x6E31A800, EF_RD_RN},
         {VUMAXV, 0x6E30A800, EF_RD_RN_SZ},
+        {VFADD, 0x4E20D400, EF_VFP2},
+        {VFSUB, 0x4EA0D400, EF_VFP2},
+        {VFMUL, 0x6E20DC00, EF_VFP2},
+        {VFDIV, 0x6E20FC00, EF_VFP2},
+        {VFMAX, 0x4E20F400, EF_VFP2},
+        {VFMIN, 0x4EA0F400, EF_VFP2},
+        {VFADDP, 0x6E20D400, EF_VFP2},
+        {VFCMEQ, 0x4E20E400, EF_VFP2},
+        {VFCMGT, 0x6EA0E400, EF_VFP2},
+        {VFCMGE, 0x6E20E400, EF_VFP2},
+        {VFNEG, 0x6EA0F800, EF_VFP1},
+        {VFABS, 0x4EA0F800, EF_VFP1},
+        {VFSQRT, 0x6EA1F800, EF_VFP1},
+        {VUSHR, 0x6F000400, EF_VSHR},
+        {VSSHR, 0x4F000400, EF_VSHR},
+        {VSRI, 0x6F004400, EF_VSHR},
+        {VXTN, 0x0E212800, EF_VXTN},
+        {VUQXTN, 0x2E214800, EF_VXTN},
         {CNTV, 0x0420E3E0, EF_RD_SZ},
         {CNTP, 0x25208000, EF_RD_SZ},
+        {PTRUE, 0x2518E3E0, EF_IMM22},
+        {ZRDFFR, 0x2518F000, EF_RAW},
+        {SETFFR, 0x252C9000, EF_RAW},
+        {ZCMPGT, 0x24008011, EF_ZCMP},
+        {ZCMPEQ, 0x2400A001, EF_ZCMP},
+        {ZLSL, 0x04209C00, EF_ZSH},
+        {ZLSR, 0x04209400, EF_ZSH},
+        {ZASR, 0x04209000, EF_ZSH},
+        {ZSRI, 0x4500F000, EF_ZSH},
+        {ZXAR, 0x04203400, EF_ZSH},
         {ZINDEX, 0x04214400, EF_RD_RN_SZ},
         {ZFADDV, 0x65002000, EF_RD_RN_SZ},
         {ZADD, 0x04200000, EF_RD_RN_RM_SZ},
@@ -1440,6 +1472,8 @@ struct A64Emitter : Emitter {
         {UCVTF, 0x9E230000, EF_RD_RN_SZ},
         {FCVTZS, 0x9E380000, EF_RD_RN_SZ},
         {FCVTZU, 0x9E390000, EF_RD_RN_SZ},
+        {FMOV_FX, 0x1E270000, EF_FMOV},
+        {FMOV_XF, 0x1E260000, EF_FMOV},
         {P_FMV, 0x1E604000, EF_RD_RN},
     };
     if (m.op < OP_COUNT && encTab.fmt[m.op]) {
@@ -1454,24 +1488,41 @@ struct A64Emitter : Emitter {
       case EF_RD_RN_SF: w = (w & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_CSEL: w = (w | E(m.r[2]) << 16 | (u32)m.imm << 12 | E(m.r[1]) << 5 | E(m.r[0])) & (m.aux ? 0x7fffffffu : ~0u); break;
       case EF_RD_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[0]); break;
+      case EF_ALU: {
+        u32 sf = m.aux & 2 ? (m.op == AND || m.op == BIC ? 0x60000000u : 0x20000000u) : 0u;
+        w = ((w | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
+            (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]);
+        break;
+      }
+      case EF_MADD:
+        w = (w & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 | E(m.r[1]) << 5 | E(m.r[0]);
+        break;
+      case EF_MOVW: w |= (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]); break;
+      case EF_VFP2: w = (m.imm == 3 ? w ^ 0x0060C000u : w | (u32)m.imm << 22) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]); break;
+      case EF_VFP1: w |= (m.imm == 3 ? 0x00580000u : (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0]); break;
+      case EF_VSHR: w |= (2 * m.aux - (u32)m.imm) << 16 | E(m.r[m.op == VSRI ? 2 : 1]) << 5 | E(m.r[0]); break;
+      case EF_RAW: break;
+      case EF_IMM22: w |= (u32)m.imm << 22; break;
+      case EF_FMOV: w |= ((m.imm & 3) == 1 ? 0x80400000u : 0u) | E(m.r[1]) << 5 | E(m.r[0]); break;
+      case EF_VXTN: {
+        u32 q = m.nu == 2;
+        w |= q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]);
+        break;
+      }
+      case EF_ZCMP:
+        b32(w | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
+        w = 0x05111FE0u | (u32)m.imm << 22 | E(m.r[0]);
+        break;
+      case EF_ZSH: {
+        u32 v = m.op == ZLSL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm;
+        w |= (v >> 5) << 22 | (v & 31) << 16 | E(m.r[m.op == ZSRI || m.op == ZXAR ? 2 : 1]) << 5 | E(m.r[0]);
+        break;
+      }
       }
       b32(w);
       return;
     }
     switch (m.op) {
-    case ADD:
-    case SUB:
-    case AND:
-    case ORR:
-    case EOR:
-    case ORN:
-    case BIC:
-    case EON: {
-      u32 sf = m.aux & 2 ? (m.op == AND || m.op == BIC ? 0x60000000u : 0x20000000u) : 0u;
-      b32(((rOps[m.op] | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)(m.imm >> 8 & 3) << 22 | E(m.r[2]) << 16 |
-          (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    }
     case CRC32: {
       u32 sz = m.aux & 3, c = m.aux >> 2 & 1;
       b32((sz == 3 ? 1u << 31 : 0u) | 0x1AC04000u | E(m.r[2]) << 16 | c << 12 | sz << 10 | E(m.r[1]) << 5 | E(m.r[0]));
@@ -1494,12 +1545,6 @@ struct A64Emitter : Emitter {
           (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     case BFM: b32((m.aux ? 0x33000000 : 0xB3400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[2]) << 5 | E(m.r[0])); break;
-    case MADD:
-    case MSUB:
-      b32(((m.op == MSUB ? 0x9B008000u : 0x9B000000u) & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | E(m.r[3]) << 10 |
-          E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    case ADDLSL: b32((0x8B000000 & (m.aux ? 0x7fffffffu : ~0u)) | E(m.r[2]) << 16 | (u32)(m.imm & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VADDV:
       b32(0x0E31B800u | (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -1508,14 +1553,6 @@ struct A64Emitter : Emitter {
     case EXTR: {
       u32 n = E(m.r[1]), rm = m.nu > 1 ? E(m.r[2]) : n;
       b32((m.imm >> 8 ? 0x13800000 : 0x93C00000) | rm << 16 | (u32)(m.imm & 63) << 10 | n << 5 | E(m.r[0]));
-      break;
-    }
-    case MOVZ:
-    case MOVN:
-    case MOVK: {
-      u32 base = m.op == MOVZ ? 0xD2800000 : m.op == MOVN ? 0x92800000
-                                                          : 0xF2800000;
-      b32(base | (u32)((m.imm >> 16) & 3) << 21 | (u32)(m.imm & 0xffff) << 5 | E(m.r[0]));
       break;
     }
     // aux: the 32-bit form (sf clear), imm: optional shift (amt | sh << 8)
@@ -1579,34 +1616,8 @@ struct A64Emitter : Emitter {
       b32(b | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
       break;
     }
-    // NEON, Q = 1 (FP ops with FP16 forms)
-    case VFADD:
-    case VFSUB:
-    case VFMUL:
-    case VFDIV:
-    case VFMAX:
-    case VFMIN:
-    case VFADDP:
-    case VFCMEQ:
-    case VFCMGT:
-    case VFCMGE: {
-      static const u32 base[] = {0x4E20D400, 0x4EA0D400, 0x6E20DC00, 0x6E20FC00, 0x4E20F400,
-                                 0x4EA0F400, 0x6E20D400, 0x4E20E400, 0x6EA0E400, 0x6E20E400};
-      // imm 3: the FP16 forms (FEAT_FP16, "three same (FP16)")
-      static const u32 half[] = {0x4E401400, 0x4EC01400, 0x6E401C00, 0x6E403C00, 0x4E403400,
-                                 0x4EC03400, 0x6E401400, 0x4E402400, 0x6EC02400, 0x6E402400};
-      u32 k = m.op - VFADD;
-      b32((m.imm == 3 ? half[k] : base[k] | (u32)m.imm << 22) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    }
-    case VFNEG: b32((m.imm == 3 ? 0x6EF8F800 : 0x6EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VFABS: b32((m.imm == 3 ? 0x4EF8F800 : 0x4EA0F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VFSQRT: b32((m.imm == 3 ? 0x6EF9F800 : 0x6EA1F800 | (u32)m.imm << 22) | E(m.r[1]) << 5 | E(m.r[0])); break;
     // immh:immb is lane bits + count left, 2 * lane bits - count right
     case VSHL: b32(0x4F005400 | (m.aux + (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VUSHR: b32(0x6F000400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VSSHR: b32(0x4F000400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VSRI: b32(0x6F004400 | (2 * m.aux - (u32)m.imm) << 16 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case VDUPR: b32(0x4E000C00 | (1u << m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VDUPE:
       b32(0x4E000400 | (m.imm == 3 ? 2u : m.imm ? 8u
@@ -1636,14 +1647,10 @@ struct A64Emitter : Emitter {
       b32((m.op == VADDW ? 0x0E201000u : 0x0E200000u) | (u32)(m.imm >> 4 & 1) << 30 | (u32)(m.imm >> 2 & 1) << 29 |
           (u32)(m.imm & 3) << 22 | (u32)(m.imm >> 3 & 1) << 13 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
-    case VUQXTN: {
-      u32 q = m.nu == 2;
-      b32(0x2E214800u | q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]));
-      break;
-    }
     // SVE, p0 governing
-    case WHILELT: b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5 | m.aux); break;  // aux 1: p1
-    case PTRUE: b32(0x2518E3E0 | (u32)m.imm << 22); break;
+    case WHILELT:
+      b32(0x25201400 | (u32)m.imm << 22 | E(m.r[0]) << 16 | 31u << 5 | m.aux);
+      break;  // aux 1: p1
     // imm: log2 memory bytes, log2 lane bytes << 2, signed << 4; loads by
     // dtype (ld1b to ld1d, ld1sb to ld1sw), stores by both sizes
     case ZLD1:
@@ -1722,11 +1729,6 @@ struct A64Emitter : Emitter {
       b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | q << 30 | ((1u << (3 + s)) + sh) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    case VXTN: {
-      u32 q = m.nu == 2;
-      b32(0x0E212800u | q << 30 | (u32)m.imm << 22 | E(m.r[1 + q]) << 5 | E(m.r[0]));
-      break;
-    }
     // Arm ARM C7.2: FCVTL/FCVTL2 Vd.4S, Vn.4H/8H; FCVTN/FCVTN2 Vd.4H/8H, Vn.4S
     case VFCVTL: b32(0x0E217800u | (u32)(m.imm & 1) << 30 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VFCVTN: {
@@ -1739,27 +1741,10 @@ struct A64Emitter : Emitter {
       b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    case ZCMPGT:
-      b32(0x24008011 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
-      b32(0x05111FE0 | (u32)m.imm << 22 | E(m.r[0]));
-      break;
-    case ZLSL:
-    case ZLSR:
-    case ZASR: {
-      static const u32 base[] = {0x04209C00, 0x04209400, 0x04209000};
-      u32 v = m.op == ZLSL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm;
-      b32(base[m.op - ZLSL] | (v >> 5) << 22 | (v & 31) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    }
     case ZDUPE:
       b32((m.imm == 3 ? 0x05282000 : m.imm == 1 ? 0x05222000
                                                 : 0x05242000) |
           E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    // cmpeq p1.T, p0/z, zn, zm; mov zd.T, p1/z, #-1
-    case ZCMPEQ:
-      b32(0x2400A001 | (u32)m.imm << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5);
-      b32(0x05111FE0 | (u32)m.imm << 22 | E(m.r[0]));
       break;
     // cmpeq p1.T, p0/z, zn, #0 sets Z when no lane is zero; [cset d, eq]
     case ZALL:
@@ -1778,7 +1763,6 @@ struct A64Emitter : Emitter {
       b32(0x2518F001);
       b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
       break;
-    case ZRDFFR: b32(0x2518F000); break;
     // cmpeq/cmpne/cmpge/cmpgt p1.T, p0/z, zn, zm [; brkb; cntp]
     case ZTEST:
     case ZFIRSTC: {
@@ -1791,17 +1775,9 @@ struct A64Emitter : Emitter {
       }
       break;
     }
-    case SETFFR: b32(0x252C9000); break;
     case ZLDFF1: {
       static const u32 base[] = {0xA4006000, 0xA4A06000, 0xA5406000, 0xA5E06000};
       b32(base[m.imm] | (m.index ? E(m.r[m.index]) : 31u) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    }
-    // immediates as for right shifts: 2 * lane bits - count
-    case ZSRI:
-    case ZXAR: {
-      u32 v = 2 * m.aux - (u32)m.imm;
-      b32((m.op == ZSRI ? 0x4500F000 : 0x04203400) | (v >> 5) << 22 | (v & 31) << 16 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     }
     case FRINT: b32(0x1E204000u | (u32)(m.imm >> 4) << 15 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -1832,10 +1808,6 @@ struct A64Emitter : Emitter {
     }
     case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | (m.nu == 1 ? 8u : E(m.r[1]) << 16) | E(m.r[0]) << 5); break;
     case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    // single and half precision moves use W/S (writes of S and H clear the
-    // register above them), double X/D
-    case FMOV_FX: b32(((m.imm & 3) != 1 ? 0x1E270000 : 0x9E670000) | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case FMOV_XF: b32(((m.imm & 3) != 1 ? 0x1E260000 : 0x9E660000) | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FMOVI: b32(0x1E201000 | (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 0xff) << 13 | E(m.r[0])); break;
     case BCC:
     case CBNZ:
@@ -1945,29 +1917,32 @@ void ARM::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     put32(o.text, 0x94000000u);
     put32(o.text, mainRet ? 0x2A0003F3u : 0x52800013u);  // mov w19, w0 / mov w19, #0
     // Allocate & zero 64-byte aligned 1344-byte (0x540) abi::IoRing on sp, submit kExit
-    put32(o.text, 0x910003E9u);  // mov x9, sp
-    put32(o.text, 0x927AE529u);  // and x9, x9, #-64
-    put32(o.text, 0xD1150129u);  // sub x9, x9, #0x540
-    put32(o.text, 0x9100013Fu);  // mov sp, x9
-    put32(o.text, 0x9115012Au);  // add x10, x9, #0x540
-    put32(o.text, 0xF800853Fu);  // str xzr, [x9], #8
-    put32(o.text, 0xEB0A013Fu);  // cmp x9, x10
-    put32(o.text, 0x54FFFFC1u);  // b.ne -8
-    put32(o.text, 0x910003E9u);  // mov x9, sp
-    put32(o.text, 0x5280002Au);  // mov w10, #1
-    put32(o.text, 0xB900052Au);  // str w10, [x9, #4]  (sq_tail)
-    put32(o.text, 0x5280020Au);  // mov w10, #16
-    put32(o.text, 0xB900112Au);  // str w10, [x9, #16] (capacity)
-    put32(o.text, 0x528001EAu);  // mov w10, #15
-    put32(o.text, 0xB900152Au);  // str w10, [x9, #20] (mask)
-    put32(o.text, 0x528000AAu);  // mov w10, #5
-    put32(o.text, 0x3901012Au);  // strb w10, [x9, #64] (sq[0].opcode = kExit)
-    put32(o.text, 0xB9005D33u);  // str w19, [x9, #92]  (sq[0].op_flags = exit_code)
-    put32(o.text, 0xAA0903E0u);  // mov x0, x9 (ring)
-    put32(o.text, 0xD2800001u);  // mov x1, #0 (flags)
-    put32(o.text, 0xD2800028u);  // mov x8, #1 (kRingEnter)
-    put32(o.text, 0xD4000001u);  // svc #0
-    put32(o.text, 0x14000000u);  // b .
+    static const u32 krnlExit[] = {
+        0x910003E9u,
+        0x927AE529u,
+        0xD1150129u,
+        0x9100013Fu,
+        0x9115012Au,
+        0xF800853Fu,
+        0xEB0A013Fu,
+        0x54FFFFC1u,
+        0x910003E9u,
+        0x5280002Au,
+        0xB900052Au,
+        0x5280020Au,
+        0xB900112Au,
+        0x528001EAu,
+        0xB900152Au,
+        0x528000AAu,
+        0x3901012Au,
+        0xB9005D33u,
+        0xAA0903E0u,
+        0xD2800001u,
+        0xD2800028u,
+        0xD4000001u,
+        0x14000000u,
+    };
+    putWords(o.text, krnlExit);
     o.startSize = o.text.n - o.startOff;
     return;
   }

@@ -167,7 +167,7 @@ struct Pipeliner {
   }
 
   // the virtual registers live into each block
-  void liveness() {
+  RIVR_NOINLINE void liveness() {
     u32 nb = f.blocks.n;
     nv = f.nvregs - VREG0;
     W = (nv + 63) / 64;
@@ -176,8 +176,7 @@ struct Pipeliner {
     def.resize(nb * W);
     use.fill(0);
     def.fill(0);
-    liveIn.resize(nb * W);
-    liveIn.fill(0);
+    liveIn.assign(nb * W, 0);
     Vec<u32> us, ds;
     for (u32 b = 0; b < nb; b++)
       for (const MInst& m : f.blocks[b].insts) {
@@ -239,7 +238,7 @@ struct Pipeliner {
 
   Vec<u32>& defs(u32 r) { return defsOf[r - VREG0]; }
 
-  bool analyze() {
+  RIVR_NOINLINE bool analyze() {
     n = body.n;
     uses.clear();
     uses.resize(n);
@@ -295,8 +294,7 @@ struct Pipeliner {
     Vec<Val> cur;
     Vec<u8> set;
     cur.resize(nv);
-    set.resize(nv);
-    set.fill(0);
+    set.assign(nv, 0);
     auto val = [&](u32 r) { return set[r - VREG0] ? cur[r - VREG0] : Val{r, 0, true}; };
     Vec<Val> baseVal;
     baseVal.resize(n);
@@ -427,7 +425,7 @@ struct Pipeliner {
   bool multiDef(u32 r) { return isVreg(r) && defs(r).n > 1; }
 
   // the node popping the result of pipelined node j, and how many runs later
-  u32 popper(u32 j, u32& k) {
+  RIVR_NOINLINE u32 popper(u32 j, u32& k) {
     Unit u = unitOf(body[j]);
     Vec<u32>& ops = unitOps[u];
     u32 i = 0;
@@ -437,18 +435,18 @@ struct Pipeliner {
     k = q / ops.n;
     return ops[q % ops.n];
   }
-  u32 dualIdx(u32 a) {
+  RIVR_NOINLINE u32 dualIdx(u32 a) {
     u32 i = 0;
     while (dualOps[i] != a)
       i++;
     return i;
   }
-  u32 dualAddConsumer(u32 a, u32& kM) {
+  RIVR_NOINLINE u32 dualAddConsumer(u32 a, u32& kM) {
     u32 q = dualIdx(a) + depth[U_MUL];
     kM = q / dualOps.n;
     return dualOps[q % dualOps.n];
   }
-  u32 dualPopper(u32 a, u32& kPop) {
+  RIVR_NOINLINE u32 dualPopper(u32 a, u32& kPop) {
     u32 q = dualIdx(a) + depth[U_MUL] + depth[U_ADD];
     kPop = q / dualOps.n;
     return dualOps[q % dualOps.n];
@@ -461,7 +459,7 @@ struct Pipeliner {
     u32 K = dualOps.n, d = depth[U_MUL] + depth[U_ADD];
     return dualOps[(i + K * d - d) % K];
   }
-  bool findDual(bool single) {
+  RIVR_NOINLINE bool findDual(bool single) {
     dualMul.resize(n);
     dualAdd.resize(n);
     dualX.resize(n);
@@ -525,7 +523,7 @@ struct Pipeliner {
 
   // stages for kernel positions pos: equalities of the lifetimes, the
   // memory order; Bellman-Ford longest paths, false for a positive cycle
-  bool stages() {
+  RIVR_NOINLINE bool stages() {
     if (dualMode) {
       dualOps.clear();
       for (u32 j = 0; j < n; j++)
@@ -634,8 +632,7 @@ struct Pipeliner {
     for (const MDep& d : mdeps)
       es.push(Edge{d.from, d.to, (pos[d.to] > pos[d.from] ? 0 : 1) - (i32)d.dist});
     Vec<i64> s;
-    s.resize(n);
-    s.fill(0);
+    s.assign(n, 0);
     for (u32 it = 0;; it++) {
       bool ch = false;
       for (const Edge& e : es)
@@ -671,7 +668,7 @@ struct Pipeliner {
 
   // the iteration whose start the root register of access j holds in run
   // r (of N), the root defined in the loop
-  i64 rootIter(u32 j, i64 r, i64 N, bool clampHi) {
+  RIVR_NOINLINE i64 rootIter(u32 j, i64 r, i64 N, bool clampHi) {
     u32 d = (u32)rootDef[acc[j].root - VREG0];
     i64 it = r - (i64)stage[d] + (pos[d] < pos[j] ? 1 : 0);
     if (it < 0)
@@ -684,15 +681,12 @@ struct Pipeliner {
   // the runs simulated with N iterations: each use reads the definition it
   // reads in the loop, roots the iteration the displacement assumes, the
   // values live after it end as the loop's
-  bool simulate(i64 N) {
+  RIVR_NOINLINE bool simulate(i64 N) {
     Vec<i64> writer;
-    writer.resize(nv);
-    writer.fill(INIT);
+    writer.assign(nv, INIT);
     Vec<i64> pipe[U_COUNT];
-    for (u32 u = U_ADD; u < U_COUNT; u++) {
-      pipe[u].resize(depth[u] ? depth[u] : 1);
-      pipe[u].fill(GARBAGE);
-    }
+    for (u32 u = U_ADD; u < U_COUNT; u++)
+      pipe[u].assign(depth[u] ? depth[u] : 1, GARBAGE);
     u32 head[U_COUNT] = {};
     auto expect = [&](const Use& u, i64 i) -> i64 {
       if (u.def < 0)
@@ -779,7 +773,7 @@ struct Pipeliner {
   }
 
   // the destination of pipelined node j: the register of the result it pops
-  u32 popDest(u32 j) {
+  RIVR_NOINLINE u32 popDest(u32 j) {
     Unit u = unitOf(body[j]);
     Vec<u32>& ops = unitOps[u];
     u32 i = 0;
@@ -791,7 +785,7 @@ struct Pipeliner {
 
   // the kernel order: modulo scheduled at one node a cycle, loads two and
   // scalar FP operations three cycles before their users
-  bool order(bool ims) {
+  RIVR_NOINLINE bool order(bool ims) {
     pos.resize(n);
     if (!ims) {
       for (u32 j = 0; j < n; j++)
@@ -821,8 +815,7 @@ struct Pipeliner {
         ds.push(SDep{dd[k - 1], dd[k], 1, 0});
     }
     Vec<u8> row;
-    row.resize(n);
-    row.fill(0);
+    row.assign(n, 0);
     Vec<i64> t;
     if (!moduloSchedule(n, ds, n, [&](u32 r, u32) { return !row[r]; }, [&](u32 r, u32) { row[r] = 1; }, t))
       return false;
@@ -832,14 +825,14 @@ struct Pipeliner {
   }
 
   // --- code ---
-  u32 newBlock() {
+  RIVR_NOINLINE u32 newBlock() {
     f.blocks.add();
     return f.blocks.n - 1;
   }
 
   // node j for iteration i of run r in the copy kind (0 prologue, 1
   // kernel, 2 drain with r the drain run): pipelined ones without data push f0
-  void put(Vec<MInst>& out, u32 j, i64 r, u8 kind, bool valid) {
+  RIVR_NOINLINE void put(Vec<MInst>& out, u32 j, i64 r, u8 kind, bool valid) {
     MInst m = body[j];
     if (piped[j]) {
       m.op = (u16)(PFADD + (m.op - FADD));
@@ -871,7 +864,7 @@ struct Pipeliner {
     out.push(m);
   }
   // run r of the prologue, the kernel or drain run r
-  void run(Vec<MInst>& out, i64 r, u8 kind) {
+  RIVR_NOINLINE void run(Vec<MInst>& out, i64 r, u8 kind) {
     Vec<u32> ord;
     for (u32 j = 0; j < n; j++)
       ord.push(j);
@@ -896,7 +889,7 @@ struct Pipeliner {
     }
   }
 
-  void generate() {
+  RIVR_NOINLINE void generate() {
     MInst bla = f.blocks[h].insts[(u32)lastReal(f.blocks[h].insts, (u32)lastReal(f.blocks[h].insts, f.blocks[h].insts.n))];
     MInst prime;
     u32 o = newBlock(), pro = newBlock(), kb = newBlock(), dr = newBlock();
@@ -980,7 +973,7 @@ struct Pipeliner {
   }
 
   // the bytes root r accesses: [lo, hi) relative to its start in iteration 0, before the extension by the count
-  void range(u32 r, i64& lo, i64& hi) {
+  RIVR_NOINLINE void range(u32 r, i64& lo, i64& hi) {
     lo = INT64_MAX;
     hi = INT64_MIN;
     for (u32 j = 0; j < n; j++) {
@@ -994,7 +987,7 @@ struct Pipeliner {
   }
   // blocks going on to pass when the ranges of roots a and b over all N
   // iterations do not overlap, else to the original loop o: the first
-  u32 check(u32 a, u32 b, u32 o, u32 pass) {
+  RIVR_NOINLINE u32 check(u32 a, u32 b, u32 o, u32 pass) {
     u32 g1 = newBlock(), g2 = newBlock();
     u32 rs[] = {a, b}, lo[sizeof rs / sizeof *rs], hi[sizeof rs / sizeof *rs];
     Vec<MInst> out;
@@ -1050,7 +1043,7 @@ struct Pipeliner {
     return g1;
   }
 
-  bool loop(u32 hb) {
+  RIVR_NOINLINE bool loop(u32 hb) {
     h = hb;
     {
       Vec<MInst>& hi = f.blocks[h].insts;
@@ -1127,8 +1120,7 @@ struct Pipeliner {
     if (mixed)
       hasM = false;
     depth[U_MUL] = single ? 3 : 2;
-    piped.resize(n);
-    piped.fill(0);
+    piped.assign(n, 0);
     // try dual-operation r2p1/r2s1 fusion first (half the FP instructions)
     if (hasA && hasM && findDual(single)) {
       dualMode = true;
@@ -1172,7 +1164,7 @@ struct Pipeliner {
     return false;
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     u32 nb = f.blocks.n;
     bool any = false;
     for (u32 b = 0; b < nb; b++)
@@ -1183,8 +1175,7 @@ struct Pipeliner {
     liveness();
     defsOf.resize(nv);
     rootStep.resize(nv);
-    rootDef.resize(nv);
-    rootDef.fill(-1);
+    rootDef.assign(nv, -1);
     for (u32 b = 0; b < nb; b++)
       loop(b);
   }

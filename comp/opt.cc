@@ -143,7 +143,7 @@ RIVR_NOINLINE bool Opt::rodata(u32 g, i64 off, u32 n, u64& v) {
 
 // a load of read-only data at a constant address is its value; of a
 // function's address in relocated read-only data (a vtable) the function
-bool Opt::foldLoad(Inst* i) {
+RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   if (i->vol)
     return false;
   i64 off;
@@ -566,7 +566,7 @@ Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
 // values form one interval at an unsigned or signed domain boundary
-bool Opt::foldMaskedCmp(Inst* i) {
+RIVR_NOINLINE bool Opt::foldMaskedCmp(Inst* i) {
   if ((i->op != Op::Eq && i->op != Op::Ne) || i->ty != IT_W || i->imm)
     return false;
   Inst *a = i->args[0], *b = i->args[1];
@@ -709,7 +709,7 @@ bool Opt::foldMaskedCmp(Inst* i) {
 
 // Exact divisibility test x % c == 0 / != 0 via modular inverse
 // (Granlund and Montgomery, PLDI 1994, sec. 9)
-bool Opt::foldRemZero(Inst* i) {
+RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
   if (expanded || !M.level)
     return false;
   Inst* rem = nullptr;
@@ -803,7 +803,7 @@ bool Opt::foldRemZero(Inst* i) {
 
 // operations the known bits make redundant: masks keeping every possible
 // bit, extensions of values that fit, x == 1 and x != 0 of a 0 or 1
-bool Opt::knownBits(Inst* i) {
+RIVR_NOINLINE bool Opt::knownBits(Inst* i) {
   if (i->op == Op::IToF) {
     if (!i->sign && i->args[0]->ty == IT_W && bounds(i->args[0]).nonNeg(M.wordBits)) {
       i->sign = true;
@@ -952,7 +952,7 @@ bool Opt::knownBits(Inst* i) {
 
 // unsigned saturating add: select(a + b > M, M, a + b) for a, b fitting in
 // w bits (w < W), or select(a + b <u a, M, a + b) / select(M - a <u b, M, a + b)
-bool Opt::foldUAddSat(Inst* i) {
+RIVR_NOINLINE bool Opt::foldUAddSat(Inst* i) {
   if (expanded)
     return false;
   u32 W = M.wordBits;
@@ -1038,7 +1038,7 @@ bool Opt::foldUAddSat(Inst* i) {
 }
 
 // integer abs, smin, smax, umin, umax from select idioms
-bool Opt::foldAbsMinMax(Inst* i) {
+RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
   if (expanded || i->ty != IT_W)
     return false;
   Inst *c = i->args[0], *t = i->args[1], *e = i->args[2];
@@ -1902,10 +1902,9 @@ Inst* Opt::emit(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc) {
   return a;
 }
 
-void Opt::ranks() {
+RIVR_NOINLINE void Opt::ranks() {
   const Vec<Block*>& po = irRPO(f);
-  rank.resize(f->nextId);
-  rank.fill(0);
+  rank.assign(f->nextId, 0);
   for (u32 n = 0; n < po.n; n++)
     for (Inst* i : po[n]->insts) {
       u64 r = (u64)(n + 1) << 32;
@@ -1922,9 +1921,8 @@ void Opt::ranks() {
 // by block id: the header of the outermost natural loop around it, -1 none.
 // Loops of different headers are disjoint or nested, so the first header in
 // reverse postorder whose loop reaches a block is its outermost one's.
-void Opt::outerLoops() {
-  outerLoop.resize(f->blocks.n);
-  outerLoop.fill(-1);
+RIVR_NOINLINE void Opt::outerLoops() {
+  outerLoop.assign(f->blocks.n, -1);
   Vec<Block*> work;
   for (Block* h : rpo) {
     if (outerLoop[h->id] >= 0)
@@ -1953,7 +1951,7 @@ void Opt::outerLoops() {
 // adds them last. Those asked for are read in r's tree or head its block:
 // they dominate r, so what leads from r to them stays in the loops around
 // r (each operation's block dominates the next one's, up to a latch).
-void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
+RIVR_NOINLINE void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
   stamp++;
   fedAt.resize(f->nextId);
   seenAt.resize(f->nextId);
@@ -1978,7 +1976,7 @@ void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
 }
 
 // x in y out x in z as x in (y out z) among the leaves of an out tree
-bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc) {
+RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc) {
   bool any = false;
   for (u32 p = 0; p < ls.n; p++)
     for (u32 q = p + 1; q < ls.n; q++) {
@@ -2001,7 +1999,7 @@ bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc) {
 }
 
 // the new operations [from, to) each right after its operands, not before the tree's first
-void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
+RIVR_NOINLINE void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
   for (u32 j = from; j < to; j++) {
     Inst* x = b->insts[j];
     u32 at = lo;
@@ -2018,7 +2016,7 @@ void Opt::place(Block* b, u32 lo, u32 from, u32 to) {
 
 // the most leaves of b[lo..k] live at once, from definition to use: the
 // tree's operations (old) or a chain placed as early as its leaves allow
-u32 Opt::liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
+RIVR_NOINLINE u32 Opt::liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain) {
   Vec<i32>& def = scrI32;
   Vec<i32>& use = scrI32b;
   def.clear();
@@ -2304,7 +2302,7 @@ void Opt::foldBranches() {
 }
 
 // a switch on a constant, or with one target, is a jump
-void Opt::foldSwitch(Block* b, Inst* t) {
+RIVR_NOINLINE void Opt::foldSwitch(Block* b, Inst* t) {
   Block* keep = nullptr;
   if (isC(t->args[0]))
     keep = decided(t, t->args[0]->imm);
@@ -2337,7 +2335,7 @@ void Opt::foldSwitch(Block* b, Inst* t) {
 }
 
 // s's operations if it is a side from B to J that may run unconditionally
-bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
+RIVR_NOINLINE bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
   Inst* t = s->term();
   if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
     return false;
@@ -2351,7 +2349,7 @@ bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
   return true;
 }
 
-void Opt::hoist(Block* s, Block* B) {
+RIVR_NOINLINE void Opt::hoist(Block* s, Block* B) {
   for (Inst* i : s->insts) {
     if (i->dead || i == s->term())
       continue;
@@ -2660,7 +2658,7 @@ void Opt::ifConvert() {
 
 // the values of x where compare c holds, x a value plus a constant; false
 // for an empty set or another condition
-bool Opt::condSet(Inst* c, Inst*& x, Ival& s) {
+RIVR_NOINLINE bool Opt::condSet(Inst* c, Inst*& x, Ival& s) {
   if (!isCmp(c->op) || c->imm || c->args[0]->ty != IT_W)
     return false;
   u64 m = wmask(), smin = (m >> 1) + 1, smax = m >> 1;
@@ -2716,7 +2714,7 @@ bool Opt::unite(Ival a, Ival b, Ival& u) {
 }
 
 // x in s as a compare before the terminator of A
-Inst* Opt::inSet(Block* A, Inst* x, Ival s) {
+RIVR_NOINLINE Inst* Opt::inSet(Block* A, Inst* x, Ival s) {
   u64 m = wmask();
   Inst* t = A->term();
   auto k = [&](u64 v) { return constBefore(t, canonW((i64)(v & m), M.wordBits), IT_W); };
@@ -2733,7 +2731,7 @@ Inst* Opt::inSet(Block* A, Inst* x, Ival s) {
   return op(Op::LeU, op(Op::Add, x, k(0 - s.lo)), k(s.len));
 }
 
-void Opt::toRanges(Ival s, Vec<Range>& r) {
+RIVR_NOINLINE void Opt::toRanges(Ival s, Vec<Range>& r) {
   u64 m = wmask();
   r.clear();
   if (s.len == m) {
@@ -2749,7 +2747,7 @@ void Opt::toRanges(Ival s, Vec<Range>& r) {
   }
 }
 
-void Opt::uniteRanges(Vec<Range>& a, const Vec<Range>& b) {
+RIVR_NOINLINE void Opt::uniteRanges(Vec<Range>& a, const Vec<Range>& b) {
   for (const Range& x : b)
     a.push(x);
   msort(a, [](const Range& x, const Range& y) { return x.lo < y.lo; });
@@ -2764,7 +2762,7 @@ void Opt::uniteRanges(Vec<Range>& a, const Vec<Range>& b) {
   a.resize(k);
 }
 
-void Opt::complementRanges(const Vec<Range>& a, Vec<Range>& c) {
+RIVR_NOINLINE void Opt::complementRanges(const Vec<Range>& a, Vec<Range>& c) {
   u64 m = wmask(), next = 0;
   c.clear();
   for (const Range& x : a) {
@@ -2798,7 +2796,7 @@ Inst* Opt::opBeforeTerm(Block* A, Op o, Inst* a, Inst* b) {
 }
 
 // the set as such tests: intervals (one wrapping around the end), pairs
-void Opt::testsOf(const Vec<Range>& r, Vec<Test>& t) {
+RIVR_NOINLINE void Opt::testsOf(const Vec<Range>& r, Vec<Test>& t) {
   u64 m = wmask();
   t.clear();
   u32 from = 0, to = r.n;
@@ -3271,10 +3269,8 @@ RIVR_NOINLINE void Opt::dominators() {
     domEpoch = f->cfgEpoch;
     return;
   }
-  firstKid.resize(nb);
-  firstKid.fill(-1);
-  nextSib.resize(nb);
-  nextSib.fill(-1);
+  firstKid.assign(nb, -1);
+  nextSib.assign(nb, -1);
   for (u32 k = rpo.n; k-- > 0;) {
     Block* b = rpo[k];
     if (b->id && idom[b->id] >= 0) {
@@ -3478,8 +3474,7 @@ void Opt::hoistCommon() {
     u32 n = 16;
     while (n < 2 * s1->insts.n)
       n *= 2;
-    heads.resize(n);
-    heads.fill(-1);
+    heads.assign(n, -1);
     ents.clear();
     // s1's candidates, more as their operands are hoisted
     auto offer = [&](Inst* j) {
@@ -4898,8 +4893,7 @@ bool Opt::dfaThread() {
     return false;
   u32 grown = 0, ops = 0;
   bool any = false;
-  dfaMade.resize(f->blocks.n);
-  dfaMade.fill(0);
+  dfaMade.assign(f->blocks.n, 0);
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
       ops += !i->dead && i->op != Op::Phi && i->op != Op::DbgValue && !isC(i);
@@ -5566,8 +5560,7 @@ Block* Opt::through(Block* b) {
 
 void Opt::postDominators() {
   u32 nb = f->blocks.n;
-  ipdom.resize(nb + 1);
-  ipdom.fill(-1);
+  ipdom.assign(nb + 1, -1);
   Vec<u32> exits;
   for (Block* b : f->blocks)
     if (order[b->id] >= 0 && !b->succs.n)
@@ -5687,10 +5680,8 @@ void Opt::postDominators() {
     }
     static Vec<i32> pFirstKid, pNextSib;
     static Vec<std::pair<u32, i32>> pStk;
-    pFirstKid.resize(nb + 1);
-    pFirstKid.fill(-1);
-    pNextSib.resize(nb + 1);
-    pNextSib.fill(-1);
+    pFirstKid.assign(nb + 1, -1);
+    pNextSib.assign(nb + 1, -1);
     for (u32 w = N; w >= 2; w--) {
       u32 v = vertexP[w];
       i32 p = ipdomP[v];
@@ -5901,13 +5892,11 @@ void Opt::sinkFromLoops() {
 // by block id: the number of natural loops the block is in (after dominators())
 void Opt::loopDepth(Vec<u32>& depth) {
   u32 nb = f->blocks.n;
-  depth.resize(nb);
-  depth.fill(0);
+  depth.assign(nb, 0);
   if (!hasLoops())
     return;
   Vec<u32> in;
-  in.resize(nb);
-  in.fill(0);
+  in.assign(nb, 0);
   u32 gen = 0;
   Vec<Block*> work;
   for (Block* h : loopHeaders) {
@@ -6056,16 +6045,13 @@ void Opt::layout() {
     return;
   dominators();
   // natural loops of the back edges, by header
-  innermost.resize(nb);
-  innermost.fill(-1);
+  innermost.assign(nb, -1);
   u32 nLoops = 0;
   for (Vec<u32>& v : loopBlocks)
     v.clear();
-  loopOfHead.resize(nb);
-  loopOfHead.fill(-1);
+  loopOfHead.assign(nb, -1);
   Vec<u32>& lmark = scrU32;
-  lmark.resize(nb);
-  lmark.fill(0);
+  lmark.assign(nb, 0);
   u32 lgen = 0;
   Vec<Block*> loopHeads, latches, work;
   Vec<i32> latchHead, latchNext;
@@ -6134,8 +6120,7 @@ void Opt::layout() {
   branchProbs();
   // frequencies in reverse postorder over the forward edges
   Vec<double> freq;
-  freq.resize(nb);
-  freq.fill(0);
+  freq.assign(nb, 0);
   freq[0] = 1;
   for (Block* b : rpo) {
     if (b->id) {
@@ -6187,8 +6172,7 @@ void Opt::layout() {
   msort(es, [](const Edge& x, const Edge& y) { return x.w > y.w || (x.w == y.w && x.seq < y.seq); });
   // chains as linked blocks: next, the chain's head and tail
   Vec<i32> next, head, tail;
-  next.resize(nb);
-  next.fill(-1);
+  next.assign(nb, -1);
   head.resize(nb);
   tail.resize(nb);
   for (u32 k = 0; k < nb; k++)
@@ -6211,8 +6195,7 @@ void Opt::layout() {
   // of it; the block before enters by a jump
   bool rotated = false;
   Vec<i32> prev;
-  prev.resize(nb);
-  prev.fill(-1);
+  prev.assign(nb, -1);
   for (u32 k = 0; k < nb; k++)
     if (next[k] >= 0)
       prev[(u32)next[k]] = (i32)k;
@@ -7442,14 +7425,11 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   // and by instruction the chain of the candidates whose address it uses,
   // (candidate, next) in link
   Vec<i32> cand;
-  cand.resize(ns);
-  cand.fill(-1);
+  cand.assign(ns, -1);
   Vec<u32> slot, stamp, head;
   Vec<u8> esc;
-  stamp.resize(f->nextId);
-  stamp.fill(0);
-  head.resize(f->nextId);
-  head.fill(0);
+  stamp.assign(f->nextId, 0);
+  head.assign(f->nextId, 0);
   Vec<std::pair<u32, u32>> link;
   link.add();
   for (u32 k = 0; k < addrs.n; k++) {
@@ -7628,8 +7608,7 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
       v.slot = cand[v.slot] < 0 ? -1 : (i32)to[v.slot];
   // the blocks that lose ends, by id
   bool any = false;
-  emptied.resize(nb);
-  emptied.fill(0);
+  emptied.assign(nb, 0);
   for (u32 j = 0; j < nb; j++) {
     Block* b = f->blocks[j];
     b->id = j;

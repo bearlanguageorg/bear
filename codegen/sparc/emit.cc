@@ -595,8 +595,8 @@ u32 SPARC::dwarfReg(u32 r) {
   return r >= F0 ? 32 + 2 * (r - F0) : r;
 }
 
-static u32 f3(u32 op, u32 rd, u32 op3, u32 rs1, u32 rs2) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | rs2; }
-static u32 f3i(u32 op, u32 rd, u32 op3, u32 rs1, i64 imm) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | 1u << 13 | ((u32)imm & 0x1fff); }
+static constexpr u32 f3(u32 op, u32 rd, u32 op3, u32 rs1, u32 rs2) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | rs2; }
+static constexpr u32 f3i(u32 op, u32 rd, u32 op3, u32 rs1, i64 imm) { return op << 30 | rd << 25 | op3 << 19 | rs1 << 14 | 1u << 13 | ((u32)imm & 0x1fff); }
 static u32 fpop(u32 op3, u32 opf, u32 rd, u32 rs1, u32 rs2) { return 2u << 30 | rd << 25 | op3 << 19 | rs1 << 14 | opf << 5 | rs2; }
 // the 5-bit FP register field: %f0-%f30 even (or odd half), V9 %d32-%d62 with bit 0 set
 static u32 fr(u32 r, bool odd = false) {
@@ -681,7 +681,7 @@ struct SparcEmitter : Emitter {
     for (u32 i = 0; i < bytes; i += 4)
       b32(NOP);
   }
-  void slotNop(const MInst& m) {
+  RIVR_NOINLINE void slotNop(const MInst& m) {
     if (!(m.ds & DS_SLOT))
       b32(NOP);
   }
@@ -706,7 +706,7 @@ struct SparcEmitter : Emitter {
   // by nops (Oracle SPARC Architecture 2011, CBcond programming note); a
   // transfer right after one costs the T4 a severe penalty (OpenJDK's
   // JDK-8038297): a nop after a CBcond before a transfer, also at the end
-  bool cti(const MInst& m) {
+  RIVR_NOINLINE bool cti(const MInst& m) {
     switch (m.op) {
     case BICC:
     case BPR:
@@ -721,7 +721,7 @@ struct SparcEmitter : Emitter {
   }
   // instructions that encode to nothing (copies to themselves); block
   // addresses are not known yet, those referring to one take code
-  bool empty(const MInst& m) {
+  RIVR_NOINLINE bool empty(const MInst& m) {
     if (T.symKind(m.op) == SYM_BLOCK)
       return false;
     Vec<u8> code, *ob = buf;
@@ -750,7 +750,7 @@ struct SparcEmitter : Emitter {
   }
 
   // Bicc (V8 and icc), BPcc on xcc (V9), FBfcc; d in bytes
-  void br(u32 c, i64 d, bool annul = false) {
+  RIVR_NOINLINE void br(u32 c, i64 d, bool annul = false) {
     u32 a = annul ? 1u << 29 : 0, cond = (c & 15) << 25;
     if (c & CC_F)
       b32(a | cond | 6u << 22 | ((u32)(d >> 2) & 0x3fffff));
@@ -852,7 +852,7 @@ struct SparcEmitter : Emitter {
   void fmovcc(u32 d, u32 c, u32 rs2, bool single) {
     b32(f3(2, d, 0x35, 0, rs2) | (c & 15) << 14 | ccSel(c) << 11 | (single ? 1u : 2u) << 5);
   }
-  void fmov(u32 d, u32 s, bool single) {
+  RIVR_NOINLINE void fmov(u32 d, u32 s, bool single) {
     if (d == s)
       return;
     if (single || isa9) {
@@ -863,7 +863,7 @@ struct SparcEmitter : Emitter {
     b32(fpop(0x34, 0x01, d + 1, 0, s + 1));
   }
   // single operations, doubles on V8 by their high half and a move of the low one
-  void funary(u32 opfs, const MInst& m) {
+  RIVR_NOINLINE void funary(u32 opfs, const MInst& m) {
     u32 d = fr(m.r[0]), a = fr(m.r[1]);
     if (m.imm || isa9) {
       b32(fpop(0x34, opfs + !m.imm, d, 0, a));
@@ -1317,31 +1317,32 @@ void SPARC::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     else
       put(f3(2, G2, 0x02, G0, O0));  // mov %o0, %g2
     // Compute 64-byte-aligned 1344-byte abi::IoRing on stack (unbiased %o0 = ((%sp + 2047) - 1344) & ~63)
-    put(f3i(2, O0, 0x00, SP, 2047 - 1344));  // add %sp, 703, %o0
-    put(f3i(2, O0, 0x01, O0, -64));          // and %o0, -64, %o0
-    // Zero 1344 bytes (4 bytes at a time): %g3 = 0, %g4 = 1344
-    put(f3i(2, G3, 0x02, G0, 0));
-    put(f3i(2, G4, 0x02, G0, 1344));
-    // loop: st %g0, [%o0 + %g3]; add %g3, 4, %g3; subcc %g3, %g4, %g0; bne %xcc, -12; nop
-    put(f3(3, G0, 0x04, O0, G3));                 // st %g0, [%o0 + %g3]
-    put(f3i(2, G3, 0x00, G3, 4));                 // add %g3, 4, %g3
-    put(f3(2, G0, 0x14, G3, G4));                 // subcc %g3, %g4, %g0
-    put(0x12600000u | (((u32)(-3)) & 0x7FFFFu));  // bne %xcc, -12 (3 words back)
-    put(NOP);
-    put(f3i(2, G3, 0x02, G0, 1));
-    put(f3i(3, G3, 0x04, O0, 4));  // st %g3, [%o0 + 4]   (sq_tail = 1)
-    put(f3i(2, G3, 0x02, G0, 16));
-    put(f3i(3, G3, 0x04, O0, 16));  // st %g3, [%o0 + 16]  (capacity = 16)
-    put(f3i(2, G3, 0x02, G0, 15));
-    put(f3i(3, G3, 0x04, O0, 20));  // st %g3, [%o0 + 20]  (mask = 15)
-    put(f3i(2, G3, 0x02, G0, 5));
-    put(f3i(3, G3, 0x05, O0, 64));     // stb %g3, [%o0 + 64] (sq[0].opcode = kExit)
-    put(f3i(3, G2, 0x04, O0, 92));     // st %g2, [%o0 + 92]  (sq[0].op_flags = exit_code)
-    put(f3i(2, O0 + 1, 0x02, G0, 0));  // mov 0, %o1 (flags)
-    put(f3i(2, G1, 0x02, G0, 1));      // mov 1, %g1 (kRingEnter)
-    put(0x91d0206du);                  // ta 0x6d
-    put(0x10800000u);                  // ba .
-    put(NOP);
+    static constexpr u32 krnlExit[] = {
+        f3i(2, O0, 0x00, SP, 2047 - 1344),
+        f3i(2, O0, 0x01, O0, -64),
+        f3i(2, G3, 0x02, G0, 0),
+        f3i(2, G4, 0x02, G0, 1344),
+        f3(3, G0, 0x04, O0, G3),
+        f3i(2, G3, 0x00, G3, 4),
+        f3(2, G0, 0x14, G3, G4),
+        0x12600000u | (((u32)(-3)) & 0x7FFFFu),
+        NOP,
+        f3i(2, G3, 0x02, G0, 1),
+        f3i(3, G3, 0x04, O0, 4),
+        f3i(2, G3, 0x02, G0, 16),
+        f3i(3, G3, 0x04, O0, 16),
+        f3i(2, G3, 0x02, G0, 15),
+        f3i(3, G3, 0x04, O0, 20),
+        f3i(2, G3, 0x02, G0, 5),
+        f3i(3, G3, 0x05, O0, 64),
+        f3i(3, G2, 0x04, O0, 92),
+        f3i(2, O0 + 1, 0x02, G0, 0),
+        f3i(2, G1, 0x02, G0, 1),
+        0x91d0206du,
+        0x10800000u,
+        NOP,
+    };
+    putWords(o.text, krnlExit, true);
     o.startSize = o.text.n - o.startOff;
     return;
   }

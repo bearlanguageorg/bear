@@ -42,7 +42,7 @@ struct Sel : ISel {
   u32 W;    // word bits
 
   u32 count = 0;  // the register of the counted loops (CountSet, CountBr)
-  u32 counter() {
+  RIVR_NOINLINE u32 counter() {
     if (!count)
       count = newV();
     return count;
@@ -84,7 +84,7 @@ struct Sel : ISel {
   }
   // hppa64: a function value is its descriptor's address, read from a
   // doubleword the linker fills (R_PARISC_FPTR64), one per function
-  u32 descWord(u32 fn) {
+  RIVR_NOINLINE u32 descWord(u32 fn) {
     char nm[32];
     snprintf(nm, sizeof nm, ".Lfd%u", fn);
     Sym s = strtab.intern(nm);
@@ -364,7 +364,7 @@ struct Sel : ISel {
 
   // the other word of the same product later in the block (legalized
   // 64-bit products), which the same xmpyu gives
-  Inst* otherWord(Inst* i) {
+  RIVR_NOINLINE Inst* otherWord(Inst* i) {
     ::Op o = i->op == ::Op::Mul ? ::Op::MulHU : ::Op::Mul;
     bool after = false;
     for (Inst* x : i->bb->insts) {
@@ -379,14 +379,14 @@ struct Sel : ISel {
     }
     return nullptr;
   }
-  MInst xmpyu(u32 d, u32 a, u32 b, u32 halves) {
+  RIVR_NOINLINE MInst xmpyu(u32 d, u32 a, u32 b, u32 halves) {
     MInst m = mR(XMPYU, d, a, b);
     m.imm = halves;
     return m;
   }
   // the 64-bit product of two words by xmpyu in the float unit, through
   // memory: the low word (Mul), the high one (MulHU), or both
-  void mul(Inst* i) {
+  RIVR_NOINLINE void mul(Inst* i) {
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]), t = newV(RC_FP), p = newV(RC_FP);
     Inst* o = otherWord(i);
     atSlot(putS(STW, SP, ra, 0), 0);
@@ -408,7 +408,7 @@ struct Sel : ISel {
   // hi(al*bl) + lo(ah*bl) + lo(al*bh) (Knuth, TAOCP 4.3.1, schoolbook
   // multiplication). Products of words of 32 bits, or whose low 32 bits
   // alone are read, take al*bl only.
-  void mul64(Inst* i) {
+  RIVR_NOINLINE void mul64(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     Inst* o = otherWord(i);
     Inst *lo = i->op == ::Op::Mul ? i : o, *hi = i->op == ::Op::MulHU ? i : o;
@@ -461,7 +461,7 @@ struct Sel : ISel {
       folded[o->id] = 2;
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;
@@ -547,7 +547,7 @@ struct Sel : ISel {
   }
 
   // number in r20, arguments in r26..r21, the result in r28
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -580,7 +580,7 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  void select(Inst* i) {
+  RIVR_NOINLINE void select(Inst* i) {
     Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
     Inst *a = nullptr, *b = nullptr;
     Cond k = C_NE;
@@ -639,7 +639,7 @@ struct Sel : ISel {
   }
   // a cond b with a register a: by r0, a 5-bit immediate or a register;
   // the doubleword cmpib has no <<= and >> (of the commuted condition)
-  void cmpBranch(Inst* a, Inst* b, Cond c, u32 width, u32 blk) {
+  RIVR_NOINLINE void cmpBranch(Inst* a, Inst* b, Cond c, u32 width, u32 blk) {
     if (isC(a) && !isC(b)) {
       std::swap(a, b);
       c = commute(c);
@@ -663,7 +663,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id;
     if (folded[c->id] && isFCmp(c->op)) {
@@ -694,7 +694,7 @@ struct Sel : ISel {
 
   // the table's address PC-relative, its entries the targets' offsets from
   // it (negative ones sign extended on hppa64)
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), a = newV(), e = newV(), q = newV();
     auto _h0 = table(i->bb);
     MInst& l = putP(P_LAB);
@@ -720,7 +720,7 @@ struct Sel : ISel {
   }
 
   // the field of ones in the word mask m: lsb position and length, false if none
-  bool field(u64 m, u32& lsb, u32& len) {
+  RIVR_NOINLINE bool field(u64 m, u32& lsb, u32& len) {
     if (W == 32)
       m &= 0xffffffffull;
     if (!m)
@@ -741,7 +741,7 @@ struct Sel : ISel {
   // vectors of halfword lanes: words (hppa64 doublewords) in integer registers
   u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 vecZero() override { return R0; }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (vecForm(i))
       return;
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
@@ -791,7 +791,7 @@ struct Sel : ISel {
     u32 lsb, len;
     return r.bits == W && (r.y || depImm(r) || !field((u64)r.k << r.lsb, lsb, len));
   }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : 0;
     if (r.y && r.off) {
       u32 t = newV();

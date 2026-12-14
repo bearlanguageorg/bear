@@ -225,3 +225,9 @@ struct ObjTarget {
   virtual u64 addrWord(u64 S, u8 skind) { return S; }
   virtual u32 dwarfReg(u32 r) = 0;
 };
+
+void putWords(Vec<u8>& buf, const u32* w, u32 n, bool be = false);
+template <u32 N>
+inline void putWords(Vec<u8>& buf, const u32 (&w)[N], bool be = false) {
+  putWords(buf, w, N, be);
+}

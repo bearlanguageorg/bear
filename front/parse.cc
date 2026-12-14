@@ -199,7 +199,7 @@ struct Parser {
   Token& cur() { return t[i]; }
   Token& at(u32 k) { return t[k < t.n ? k : t.n - 1]; }
   bool is(Tok k) { return t[i].k == k; }
-  bool accept(Tok k) {
+  RIVR_NOINLINE bool accept(Tok k) {
     if (is(k)) {
       i++;
       return true;
@@ -250,7 +250,7 @@ struct Parser {
   }
 
   // skip to the end of the current statement: past ';' or before '}'
-  void sync() {
+  RIVR_NOINLINE void sync() {
     if (i && (at(i - 1).k == T_SEMI || at(i - 1).k == T_RBRACE))
       return;
     u32 depth = 0;
@@ -365,7 +365,7 @@ struct Parser {
       err(cur().loc, "expected '>' after the type arguments, found %s", desc(cur()));
     return A.slice(as);
   }
-  bool closeArgs() {
+  RIVR_NOINLINE bool closeArgs() {
     u32 closes = is(T_GT) ? 1 : is(T_SHR) ? 2
                             : is(T_ROTR)  ? 3
                                           : 0;
@@ -693,7 +693,7 @@ struct Parser {
       return mk(EK::Int, l);
     }
   }
-  void buildMatchEnd() {
+  RIVR_NOINLINE void buildMatchEnd() {
     matchEnd.resize(t.n);
     Vec<u32> st;
     for (u32 j = 0; j < t.n; j++) {
@@ -811,7 +811,7 @@ struct Parser {
   }
 
   // the statement can give the value of its block
-  static bool valued(Stmt* s) {
+  RIVR_NOINLINE static bool valued(Stmt* s) {
     switch (s->k) {
     case SK::Expr:
     case SK::Block:
@@ -822,7 +822,7 @@ struct Parser {
   }
 
   // binary operators that cannot start a statement
-  static bool continuesExpr(Tok k) {
+  RIVR_NOINLINE static bool continuesExpr(Tok k) {
     switch (k) {
     case T_PLUS:
     case T_SLASH:
@@ -940,7 +940,7 @@ struct Parser {
   }
 
   // at '(' of fn (R, S)(A): the parentheses are followed by another '('
-  bool resultList() {
+  RIVR_NOINLINE bool resultList() {
     u32 j = i, depth = 0;
     for (;; j++) {
       Tok k = at(j).k;
@@ -1038,7 +1038,7 @@ struct Parser {
   // a declarator list T a, b; parses as a Let of the Lets without e,
   // which its block or the module takes as separate declarations
   static bool declList(Stmt* s) { return s->k == SK::Let && !s->ctor && s->body.n && !s->e; }
-  void addStmt(Vec<Stmt*>& v, Stmt* s) {
+  RIVR_NOINLINE void addStmt(Vec<Stmt*>& v, Stmt* s) {
     if (!declList(s))
       v.push(s);
     else
@@ -1655,7 +1655,7 @@ struct Parser {
     return d;
   }
 
-  void member(StructDecl* d, Func* f, u8 kind, bool pub) {
+  RIVR_NOINLINE void member(StructDecl* d, Func* f, u8 kind, bool pub) {
     f->owner = d;
     f->member = kind;
     f->mpub = pub;
@@ -1701,7 +1701,7 @@ struct Parser {
   }
 
   // 'pub', 'fn', 'struct', 'union' and 'enum' only appear at the top level, so they are resync points
-  void skipToFn() {
+  RIVR_NOINLINE void skipToFn() {
     while (!is(T_EOF) && !is(T_FN) && !(is(T_INLINE) && at(i + 1).k == T_FN) && !is(T_STRUCT) && !is(T_UNION) && !is(T_ENUM) && !is(T_PUB) && !is(T_IMPORT) && !flagsEnum())
       i++;
     panic = false;
@@ -1752,7 +1752,7 @@ struct Parser {
     return true;
   }
 
-  void run() {
+  RIVR_NOINLINE void run() {
     while (!is(T_EOF)) {
       stmtStart = i;
       // import a.b;: the driver loaded a/b.rv (importedFiles)
