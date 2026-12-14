@@ -223,7 +223,8 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug) {
     uintptr_t a = (uintptr_t)symfile.p;
     memcpy(&o.relro[(u32)o.ehSyms], &a, sizeof a);
   }
-  memcpy(base, o.text.p, o.text.n);
+  if (o.text.n)
+    memcpy(base, o.text.p, o.text.n);
   if (o.rodata.n)
     memcpy(base + (L.roVA - L.textVA), o.rodata.p, o.rodata.n);
   if (o.relro.n)

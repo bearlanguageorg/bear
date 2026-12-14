@@ -115,13 +115,7 @@ struct ElfFile {
     secs.push(Sec{putZStr(shstr, name), type, flags, addr, 0, size, 0, 0, align, 0, data, false});
     return (u16)(secs.n - 1);
   }
-  RIVR_NOINLINE u32 addCName(Vec<u8>& tab, const char* s) const {
-    u32 o = tab.n;
-    if (*s != '.' && *T.symPrefix)
-      putStr(tab, T.symPrefix);
-    putZStr(tab, s);
-    return o;
-  }
+  u32 addCName(Vec<u8>& tab, const char* s) const { return putSymName(tab, T, s); }
   RIVR_NOINLINE u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size, u8 other = 0) {
     locals.push(Sym{*name ? putZStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size, other});
     return locals.n;
@@ -675,10 +669,12 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
   if (mips) {
     rt.word(0);
     rt.word(0);
+    if (!rel)
+      rt.word(0);
   }
   for (int sym = 0; sym < 2; sym++)
     for (const DataReloc& r : o.dataRelocs) {
-      bool preempt = r.skind == RS_DATA && o.dataExport[r.sym];
+      bool preempt = r.skind == RS_DATA && o.dataExport[r.sym] && o.dataSec[r.sym] != Global::NONE;
       if (preempt != (bool)sym || inGot(r))
         continue;
       u8* p = &(r.sect == Global::RELRO ? o.relro : o.data)[(u32)r.off];

@@ -179,16 +179,7 @@ struct Sched {
           continue;
         uses.clear();
         defs.clear();
-        si.uses.clear();
-        si.defs.clear();
-        si.defCls.clear();
-        si.cls = OC_NONE;
-        si.load = si.store = false;
-        si.bytes = 0;
-        si.base = -1;
-        si.addr = 0;
-        si.slots = 1;
-        si.group = 0;
+        si.reset();
         clob = false;
         if (m.op == OP_ASM) {
           instOperands(T, f, m, uses, defs, clob);
@@ -200,7 +191,7 @@ struct Sched {
         Node& n = nodes.add();
         n.pos = p;
         n.cls = si.cls;
-        n.barrier = si.cls == OC_NONE || clob || m.cfi || m.pred || (m.flags & MF_HERE);
+        n.barrier = si.cls == OC_NONE || si.cls == OC_BRANCH || clob || m.cfi || m.pred || (m.flags & MF_HERE);
         n.load = si.load;
         n.store = si.store;
         n.vol = m.flags & MF_VOL;

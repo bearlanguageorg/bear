@@ -32,83 +32,94 @@ struct Range {
   u32 s, e;
 };
 
-static inline void insertionSortRanges(Range* p, u32 m) {
-  for (u32 i = 1; i < m; i++) {
-    Range key = p[i];
-    u32 j = i;
-    while (j && key.s < p[j - 1].s) {
-      p[j] = p[j - 1];
-      j--;
-    }
-    p[j] = key;
-  }
-}
-
-static RIVR_NOINLINE void heapSortRanges(Range* p, u32 m) {
-  auto sift = [&](u32 root, u32 end) {
-    Range v = p[root];
+// in-place introsort (Musser 1997) by key(elem)
+template <typename T, typename Key>
+static RIVR_NOINLINE void introSort(T* p, u32 n, Key key) {
+  if (n <= 1)
+    return;
+  auto siftDown = [&](u32 base, u32 m, u32 root) {
+    T v = p[base + root];
+    auto kv = key(v);
     for (;;) {
-      u32 c = root * 2 + 1;
-      if (c >= end)
+      u32 c = 2 * root + 1;
+      if (c >= m)
         break;
-      if (c + 1 < end && p[c].s < p[c + 1].s)
-        c++;
-      if (!(v.s < p[c].s))
+      auto kc = key(p[base + c]);
+      if (c + 1 < m) {
+        auto kr = key(p[base + c + 1]);
+        if (kc < kr) {
+          c++;
+          kc = kr;
+        }
+      }
+      if (!(kv < kc))
         break;
-      p[root] = p[c];
+      p[base + root] = p[base + c];
       root = c;
     }
-    p[root] = v;
+    p[base + root] = v;
   };
-  for (u32 i = m / 2; i--;)
-    sift(i, m);
-  for (u32 end = m; end > 1;) {
-    end--;
-    Range tmp = p[0];
-    p[0] = p[end];
-    p[end] = tmp;
-    sift(0, end);
-  }
-}
-
-RIVR_NOINLINE static void introSortRanges(Range* p, u32 m, u32 depth) {
-  while (m > 24) {
-    if (!depth) {
-      heapSortRanges(p, m);
-      return;
-    }
-    depth--;
-    u32 mid = m >> 1;
-    if (p[mid].s < p[0].s)
-      std::swap(p[0], p[mid]);
-    if (p[m - 1].s < p[0].s)
-      std::swap(p[0], p[m - 1]);
-    if (p[m - 1].s < p[mid].s)
-      std::swap(p[mid], p[m - 1]);
-    u32 pivot = p[mid].s;
-    u32 i = 0, j = m;
-    for (;;) {
-      do
-        i++;
-      while (p[i].s < pivot);
-      do
-        j--;
-      while (pivot < p[j].s);
-      if (i >= j)
+  struct Seg {
+    u32 lo, hi, depth;
+  };
+  Seg stk[64];
+  u32 top = 0;
+  stk[top++] = {0, n, 2u * (32u - (u32)__builtin_clz(n))};
+  while (top) {
+    Seg seg = stk[--top];
+    u32 lo = seg.lo, hi = seg.hi, depth = seg.depth;
+    while (hi - lo > 16) {
+      if (!depth) {
+        u32 m = hi - lo;
+        for (u32 r = m / 2; r-- > 0;)
+          siftDown(lo, m, r);
+        for (u32 e = m; e-- > 1;) {
+          std::swap(p[lo], p[lo + e]);
+          siftDown(lo, e, 0);
+        }
+        lo = hi;
         break;
-      std::swap(p[i], p[j]);
+      }
+      depth--;
+      u32 mid = lo + (hi - lo) / 2;
+      auto ka = key(p[lo]), kb = key(p[mid]), kc = key(p[hi - 1]);
+      u32 pivIdx = ka < kb ? (kb < kc ? mid : (ka < kc ? hi - 1 : lo))
+                           : (ka < kc ? lo : (kb < kc ? hi - 1 : mid));
+      auto piv = key(p[pivIdx]);
+      u32 i = lo, j = hi - 1;
+      for (;;) {
+        while (key(p[i]) < piv)
+          i++;
+        while (piv < key(p[j]))
+          j--;
+        if (i >= j)
+          break;
+        std::swap(p[i], p[j]);
+        i++;
+        j--;
+      }
+      u32 leftN = j + 1 - lo, rightN = hi - (j + 1);
+      if (leftN < rightN) {
+        if (leftN > 1)
+          stk[top++] = {lo, j + 1, depth};
+        lo = j + 1;
+      } else {
+        if (rightN > 1)
+          stk[top++] = {j + 1, hi, depth};
+        hi = j + 1;
+      }
     }
-    u32 left = j + 1, right = m - left;
-    if (left < right) {
-      introSortRanges(p, left, depth);
-      p += left;
-      m = right;
-    } else {
-      introSortRanges(p + left, right, depth);
-      m = left;
+    for (u32 i = lo + 1; i < hi; i++) {
+      T v = p[i];
+      auto kv = key(v);
+      u32 j = i;
+      while (j > lo && kv < key(p[j - 1])) {
+        p[j] = p[j - 1];
+        j--;
+      }
+      p[j] = v;
     }
   }
-  insertionSortRanges(p, m);
 }
 
 static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
@@ -122,13 +133,8 @@ static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
       sorted = false;
       break;
     }
-  if (sorted)
-    return;
-  if (m <= 24) {
-    insertionSortRanges(p, m);
-    return;
-  }
-  introSortRanges(p, m, 2u * (31u - (u32)__builtin_clz(m)));
+  if (!sorted)
+    introSort(p, m, [](const Range& r) { return r.s; });
 }
 
 // sorted, disjoint ranges
@@ -914,7 +920,7 @@ struct AllocScratch {
 };
 
 static AllocScratch asc;
-static Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges;
+static Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges, nonSplitCallRanges;
 static RegSet prevAllocSet;
 
 static RIVR_NOINLINE void trimRegallocScratch() {
@@ -987,6 +993,7 @@ static RIVR_NOINLINE void trimRegallocScratch() {
       fixedNoCallReg[r].trim();
     }
   callRanges.trim();
+  nonSplitCallRanges.trim();
 }
 
 struct AddrCand {
@@ -1003,6 +1010,7 @@ struct Allocator {
   Ranges (&fixed)[NPHYS];
   Ranges (&fixedNoCall)[NPHYS];
   Ranges& calls;
+  Ranges& nonSplitCalls;
   RegSet& prevAlloc;
   RegSet allocCallerSaved, callClobSet;
   u32 nb, nv, W, slots0;
@@ -1011,17 +1019,11 @@ struct Allocator {
   static constexpr double bias = 25;
 
   Allocator(MFunc& fn, Target& t, Split& s, AllocScratch& scr, Ranges (&fx)[NPHYS], Ranges (&fxNC)[NPHYS],
-            Ranges& cl, RegSet& pa)
-      : f(fn), T(t), ri(t.ri), sp(s), sc(scr), fixed(fx), fixedNoCall(fxNC), calls(cl), prevAlloc(pa),
-        nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), slots0(fn.slots.n) {}
+            Ranges& cl, Ranges& nscl, RegSet& pa)
+      : f(fn), T(t), ri(t.ri), sp(s), sc(scr), fixed(fx), fixedNoCall(fxNC), calls(cl), nonSplitCalls(nscl),
+        prevAlloc(pa), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), slots0(fn.slots.n) {}
 
-  bool shares(u32 a, u32 b) const {
-    for (u32 r : ri.alias[a])
-      if (r == b)
-        return true;
-    return false;
-  }
-  bool overlaps(u32 a, u32 b) const { return a == b || shares(a, b); }
+  bool overlaps(u32 a, u32 b) const { return ri.overlaps(a, b); }
   bool vecCall(u8 c, u32 r) const { return c == RC_VEC && calls.n && ri.vecClobbered.has(r); }
   const Vec<u32>& ord(u8 c) const {
     return withScratch[c] ? sc.ordS[c] : f.order[c].n ? f.order[c]
@@ -1221,20 +1223,14 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
     }
   prevAlloc = allocSet;
   calls.clear();
+  nonSplitCalls.clear();
   allocCallerSaved = {};
   callClobSet = {};
   for (u32 w = 0; w < countof(allocSet.w); w++)
     allocCallerSaved.w[w] = allocSet.w[w] & ri.callerSaved.w[w];
-  for (u32 r = 0; r < NPHYS; r++) {
-    if (allocCallerSaved.has(r))
+  for (u32 r = 0; r < NPHYS; r++)
+    if (ri.hasAny(allocCallerSaved, r))
       callClobSet.set(r);
-    else
-      for (u32 a : ri.alias[r])
-        if (allocCallerSaved.has(a)) {
-          callClobSet.set(r);
-          break;
-        }
-  }
   bool hasInArgStore = false;
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
@@ -1308,10 +1304,12 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
       }
       if (clob) {
         calls.push(Range{pd, pd});
-        if (!splitCall)
+        if (!splitCall) {
+          nonSplitCalls.push(Range{pd, pd});
           for (u32 w = 0; w < countof(allocCallerSaved.w); w++)
             for (u64 m = allocCallerSaved.w[w]; m; m &= m - 1)
               fixedNoCall[w * 64 + (u32)__builtin_ctzll(m)].push(Range{pd, pd});
+        }
       }
       for (u32 u : uses) {
         if (isVreg(u)) {
@@ -1418,6 +1416,7 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
       fixedNoCall[r].finish();
     }
   calls.finish();
+  nonSplitCalls.finish();
 
   // copy partners by vreg (CSR) with their block frequencies
   Vec<u32>& hintAt = sc.hintAt;
@@ -1531,8 +1530,10 @@ i32 Allocator::pickSpillOrCallSplit(u32 x, u8 c, u32 pos, u32 end, bool avoid, c
         i32 csPick = -1, csBest = -1;
         double limit = budget - saveCost;
         RegSet freeNoCall;
+        bool nonSplitHit = c == RC_VEC && nonSplitCalls.n && ix.intersect(nonSplitCalls) != NONE;
         for (u32 r : ord(c)) {
-          if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur))
+          if (cost[r] < 0 || cost[r] >= limit || conflict(r, fixedNoCall, fixedNoCallCur) ||
+              (nonSplitHit && ri.vecClobbered.has(r)))
             continue;
           if (cost[r] == 0)
             freeNoCall.set(r);
@@ -1625,93 +1626,8 @@ void Allocator::linearScan() {
       order.push(x);
     }
   // in-place introsort (Musser 1997), tie-broken by vreg id to match stable sort
-  if (!sorted && order.n > 1) {
-    u32* p = order.p;
-    auto key = [&](u32 a) -> u64 { return ((u64)liveP[a].start() << 32) | a; };
-    auto siftDown = [&](u32 base, u32 n, u32 root) {
-      u32 v = p[base + root];
-      u64 kv = key(v);
-      for (;;) {
-        u32 c = 2 * root + 1;
-        if (c >= n)
-          break;
-        u64 kc = key(p[base + c]);
-        if (c + 1 < n) {
-          u64 kr = key(p[base + c + 1]);
-          if (kr > kc) {
-            c++;
-            kc = kr;
-          }
-        }
-        if (kv >= kc)
-          break;
-        p[base + root] = p[base + c];
-        root = c;
-      }
-      p[base + root] = v;
-    };
-    struct Seg {
-      u32 lo, hi, depth;
-    };
-    Seg stk[64];
-    u32 top = 0;
-    stk[top++] = {0, order.n, 2 * (32 - (u32)__builtin_clz(order.n))};
-    while (top) {
-      Seg seg = stk[--top];
-      u32 lo = seg.lo, hi = seg.hi, depth = seg.depth;
-      while (hi - lo > 16) {
-        if (!depth) {
-          u32 n = hi - lo;
-          for (u32 r = n / 2; r-- > 0;)
-            siftDown(lo, n, r);
-          for (u32 e = n; e-- > 1;) {
-            std::swap(p[lo], p[lo + e]);
-            siftDown(lo, e, 0);
-          }
-          lo = hi;
-          break;
-        }
-        depth--;
-        u32 mid = lo + (hi - lo) / 2;
-        u64 ka = key(p[lo]), kb = key(p[mid]), kc = key(p[hi - 1]);
-        u32 pivIdx = ka < kb ? (kb < kc ? mid : (ka < kc ? hi - 1 : lo))
-                             : (ka < kc ? lo : (kb < kc ? hi - 1 : mid));
-        u64 piv = key(p[pivIdx]);
-        u32 i = lo, j = hi - 1;
-        for (;;) {
-          while (key(p[i]) < piv)
-            i++;
-          while (key(p[j]) > piv)
-            j--;
-          if (i >= j)
-            break;
-          std::swap(p[i], p[j]);
-          i++;
-          j--;
-        }
-        u32 leftN = j + 1 - lo, rightN = hi - (j + 1);
-        if (leftN < rightN) {
-          if (leftN > 1)
-            stk[top++] = {lo, j + 1, depth};
-          lo = j + 1;
-        } else {
-          if (rightN > 1)
-            stk[top++] = {j + 1, hi, depth};
-          hi = j + 1;
-        }
-      }
-      for (u32 i = lo + 1; i < hi; i++) {
-        u32 v = p[i];
-        u64 kv = key(v);
-        u32 j = i;
-        while (j > lo && key(p[j - 1]) > kv) {
-          p[j] = p[j - 1];
-          j--;
-        }
-        p[j] = v;
-      }
-    }
-  }
+  if (!sorted && order.n > 1)
+    introSort(order.p, order.n, [&](u32 a) -> u64 { return ((u64)liveP[a].start() << 32) | a; });
   Vec<i32>& assign = sc.assign;
   Vec<i32>& spill = sc.spill;
   Vec<u8>& callSplit = sc.callSplit;
@@ -2862,7 +2778,7 @@ void Allocator::rewriteOperands() {
 // one linear scan; false after rewriting spilled vregs, to run again
 [[gnu::noinline]] bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
   AllocScratch& sc = asc;
-  Allocator A(f, T, sp, sc, fixedReg, fixedNoCallReg, callRanges, prevAllocSet);
+  Allocator A(f, T, sp, sc, fixedReg, fixedNoCallReg, callRanges, nonSplitCallRanges, prevAllocSet);
   A.buildLiveRanges(gen, kill);
   A.linearScan();
   Vec<u8> split;
@@ -3234,14 +3150,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
     for (u32 a : T.ri.alias[r])
       killOne(a);
   };
-  auto aliases = [&](u32 a, u32 b) {
-    if (a == b)
-      return true;
-    for (u32 x : T.ri.alias[a])
-      if (x == b)
-        return true;
-    return false;
-  };
+  auto aliases = [&](u32 a, u32 b) { return T.ri.overlaps(a, b); };
   auto chainCopy = [&](MInst& m, u32 cd, u32& cs) {
     if (copy[cs] < 0 || copyOp[cs] != m.op || copyAux[cs] != m.aux || copyImm[cs] != m.imm)
       return;
@@ -3394,7 +3303,7 @@ static RIVR_NOINLINE void redundantReloads(MFunc& f, Target& T, u32 first) {
           drop = true;
       }
       u32 cd, cs;
-      if (!drop && !(m.flags & MF_DBG) && !m.pred && !m.cfi && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
+      if (!drop && !(m.flags & (MF_DBG | MF_VOL | MF_SIDE)) && !m.pred && !m.cfi && T.isCopy(m, cd, cs) && cd < NPHYS && cs < NPHYS &&
           T.ri.allocatable.has(cd) && isFullCopy(cd, m) && dead.has(cd))
         drop = true;
       if (!drop && !(m.flags & MF_DBG)) {
@@ -3640,14 +3549,7 @@ static RIVR_NOINLINE void deadSpillStores(MFunc& f, Target& T, u32 first) {
 // Sink v_res <- RET_REG past immediately following ARG_REG <- v_arg copies so
 // dead arguments do not interfere with the call result across a subsequent call.
 static RIVR_NOINLINE void sinkPostCallCopies(MFunc& f, Target& T) {
-  auto aliases = [&](u32 a, u32 b) {
-    if (a == b)
-      return true;
-    for (u32 x : T.ri.alias[a])
-      if (x == b)
-        return true;
-    return false;
-  };
+  auto aliases = [&](u32 a, u32 b) { return T.ri.overlaps(a, b); };
   Vec<u32>& uses = rsc.us;
   Vec<u32>& defs = rsc.ds;
   for (MBlock& mb : f.blocks) {

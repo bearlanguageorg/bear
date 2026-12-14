@@ -74,3 +74,11 @@ void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff) {
     padTo(ro, relroOff);
   appendBytes(ro, o.relro);
 }
+
+u32 putSymName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
+  u32 o = tab.n;
+  if (*s != '.' && *T.symPrefix)
+    putStr(tab, T.symPrefix);
+  putZStr(tab, s);
+  return o;
+}

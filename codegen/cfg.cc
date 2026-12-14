@@ -325,6 +325,56 @@ bool hasBackEdge(const MFunc& f) {
   return false;
 }
 
+bool RegInfo::overlaps(u32 a, u32 b) const {
+  if (a == b)
+    return true;
+  if (a < NPHYS)
+    for (u32 x : alias[a])
+      if (x == b)
+        return true;
+  return false;
+}
+
+bool RegInfo::hasAny(const RegSet& s, u32 r) const {
+  if (s.has(r))
+    return true;
+  if (r < NPHYS)
+    for (u32 a : alias[r])
+      if (s.has(a))
+        return true;
+  return false;
+}
+
+void SchedInfo::reset() {
+  cls = OC_NONE;
+  load = store = false;
+  bytes = 0;
+  base = -1;
+  addr = 0;
+  slots = 1;
+  group = 0;
+  uses.clear();
+  defs.clear();
+  defCls.clear();
+}
+
+static RIVR_NOINLINE void buildPredCSR(const MFunc& f, Vec<u32>& predOff, Vec<u32>& predData, Vec<u32>& fill) {
+  u32 nb = f.blocks.n;
+  predOff.assign(nb + 1, 0);
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predOff[s + 1]++;
+  for (u32 b = 0; b < nb; b++)
+    predOff[b + 1] += predOff[b];
+  predData.resize(predOff[nb]);
+  fill.resize(nb);
+  if (nb)
+    memcpy(fill.p, predOff.p, (size_t)nb * sizeof(u32));
+  for (u32 b = 0; b < nb; b++)
+    for (u32 s : f.blocks[b].succs)
+      predData[fill[s]++] = b;
+}
+
 void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
                   const Vec<u32>* domInIn, const Vec<u32>* domOutIn) {
   u32 nb = f.blocks.n;
@@ -353,19 +403,7 @@ void naturalLoops(const MFunc& f, const Vec<i32>& idom, Vec<Vec<u32>>& loops,
     trimVec(domOutBuf);
     return;
   }
-  predOff.assign(nb + 1, 0);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predOff[s + 1]++;
-  for (u32 b = 0; b < nb; b++)
-    predOff[b + 1] += predOff[b];
-  predData.resize(predOff[nb]);
-  fill.resize(nb);
-  for (u32 b = 0; b < nb; b++)
-    fill[b] = predOff[b];
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predData[fill[s]++] = b;
+  buildPredCSR(f, predOff, predData, fill);
   mark.assign(nb, nb);
   work.clear();
   for (u32 h = 0; h < nb; h++) {
@@ -446,19 +484,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
     return;
   }
   static Vec<u32> predOff, predData, fill, mark, work;
-  predOff.assign(nb + 1, 0);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predOff[s + 1]++;
-  for (u32 b = 0; b < nb; b++)
-    predOff[b + 1] += predOff[b];
-  predData.resize(predOff[nb]);
-  fill.resize(nb);
-  for (u32 b = 0; b < nb; b++)
-    fill[b] = predOff[b];
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predData[fill[s]++] = b;
+  buildPredCSR(f, predOff, predData, fill);
   // the loop of header h: blocks reaching a tail backwards without passing h
   mark.assign(nb, NONE);
   for (u32 h = 0; h < nb; h++) {
@@ -505,18 +531,7 @@ void solveLiveness(const MFunc& f, u32 W, const Vec<u64>& gen, const Vec<u64>& k
   if (!W || !nb)
     return;
   static Vec<u32> predOff, predData, fill;
-  predOff.assign(nb + 1, 0);
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predOff[s + 1]++;
-  for (u32 b = 0; b < nb; b++)
-    predOff[b + 1] += predOff[b];
-  predData.resize(predOff[nb]);
-  fill.resize(nb);
-  memcpy(fill.p, predOff.p, (size_t)nb * sizeof(u32));
-  for (u32 b = 0; b < nb; b++)
-    for (u32 s : f.blocks[b].succs)
-      predData[fill[s]++] = b;
+  buildPredCSR(f, predOff, predData, fill);
   u32 dw = (nb + 63) / 64;
   static Vec<u64> dirty;
   dirty.assign(dw, ~0ull);
@@ -737,15 +752,7 @@ u32 savePoint(const MFunc& f, const Vec<i32>& idom, const Vec<u8>& need, const V
 void frameNeed(MFunc& f, Target& T, const RegSet& regs, Vec<u8>& need, bool stopOnEntry) {
   need.assign(f.blocks.n, 0);
   static Vec<u32> uses, defs;
-  auto has = [&](u32 r) {
-    if (regs.has(r))
-      return true;
-    if (r < NPHYS)
-      for (u32 a : T.ri.alias[r])
-        if (regs.has(a))
-          return true;
-    return false;
-  };
+  auto has = [&](u32 r) { return T.ri.hasAny(regs, r); };
   for (u32 b = 0; b < f.blocks.n; b++) {
     for (const MInst& m : f.blocks[b].insts) {
       if (m.flags & MF_DBG)
@@ -916,18 +923,24 @@ void Target::computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const
 void Target::markCalleeSavedDefs(MFunc& f, u32 watchReg, bool* watchSeen) {
   Vec<u32> uses, defs;
   bool clob;
+  auto mark = [&](u32 r) {
+    if (ri.calleeSaved.has(r))
+      f.usedRegs.set(r);
+    if (watchSeen && r == watchReg)
+      *watchSeen = true;
+  };
   for (MBlock& b : f.blocks)
     for (MInst& m : b.insts) {
       if (m.flags & MF_DBG)
         continue;
       uses.clear();
       defs.clear();
-      operands(m, uses, defs, clob);
+      instOperands(*this, f, m, uses, defs, clob);
       for (u32 r : defs) {
-        if (ri.calleeSaved.has(r))
-          f.usedRegs.set(r);
-        if (watchSeen && r == watchReg)
-          *watchSeen = true;
+        mark(r);
+        if (r < NPHYS)
+          for (u32 a : ri.alias[r])
+            mark(a);
       }
     }
 }

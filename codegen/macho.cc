@@ -225,14 +225,6 @@ RIVR_NOINLINE void mergeMachoData(const Obj& o, Vec<u8>& dataBuf, u64 dataOff) {
   }
 }
 
-RIVR_NOINLINE u32 addMName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
-  u32 o = tab.n;
-  if (*s != '.' && *T.symPrefix)
-    putStr(tab, T.symPrefix);
-  putZStr(tab, s);
-  return o;
-}
-
 struct NList {
   u32 strx;
   u8 type, sect;
@@ -471,7 +463,9 @@ void buildChainedFixups(Vec<u8>& out, Vec<u8>& dataBuf, const Obj& o, const Layo
           fatal("internal: unaligned Mach-O data relocation");
         nextDelta = (u32)(diff >> 2);
       }
-      u64 encoded = ((u64)nextDelta << 51) | (fixes[i].target & 0xfffffffffull);
+      if (fixes[i].target >= (1ull << 36))
+        fatal("mach-o chained fixup target out of range");
+      u64 encoded = ((u64)nextDelta << 51) | fixes[i].target;
       setN(dataBuf.p + fixes[i].segOff, encoded, 8, false);
     }
   }
@@ -695,12 +689,12 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   if (!isExec) {
     for (u32 i = 0; i < o.funcs.n; i++)
       if (o.funcs[i].emitted && !o.funcs[i].local) {
-        u32 o0 = addMName(expNames, T, S(o.funcs[i].name));
+        u32 o0 = putSymName(expNames, T, S(o.funcs[i].name));
         expSyms.push(ExportSym{o0, expNames.n - 1 - o0, L.textVA + o.funcs[i].off - base});
       }
     for (u32 i = 0; i < o.dataSec.n; i++)
       if (o.dataExport[i] && o.dataName[i] && o.dataSec[i] != Global::NONE) {
-        u32 o0 = addMName(expNames, T, S(o.dataName[i]));
+        u32 o0 = putSymName(expNames, T, S(o.dataName[i]));
         expSyms.push(ExportSym{o0, expNames.n - 1 - o0, sectAddr(L, o.dataSec[i]) + o.dataOff[i] - base});
       }
   }
@@ -722,7 +716,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     const ObjFunc& f = o.funcs[i];
     if (!f.emitted)
       continue;
-    u32 nm = addMName(strtab, T, S(f.name));
+    u32 nm = putSymName(strtab, T, S(f.name));
     if (!f.local)
       extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), textSect, 0, L.textVA + f.off});
     else
@@ -734,7 +728,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     u8 sc = sectOf(o.dataSec[i]);
     if (!sc)
       continue;
-    u32 nm = addMName(strtab, T, S(o.dataName[i]));
+    u32 nm = putSymName(strtab, T, S(o.dataName[i]));
     if (o.dataExport[i])
       extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), sc, 0, sectAddr(L, o.dataSec[i]) + o.dataOff[i]});
     else
@@ -922,7 +916,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     const ObjFunc& f = o.funcs[i];
     if (!f.emitted)
       continue;
-    u32 nm = addMName(strtab, T, S(f.name));
+    u32 nm = putSymName(strtab, T, S(f.name));
     if (!f.local) {
       funcSym[i] = 0x80000000u | extdefs.n;
       extdefs.push(NList{nm, (u8)(N_SECT | N_EXT), textSect, 0, textVA + f.off});
@@ -943,11 +937,11 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
                                       : bssVA + o.dataOff[i];
     if (o.dataExport[i] && o.dataName[i]) {
       dataSym[i] = 0x80000000u | extdefs.n;
-      extdefs.push(NList{addMName(strtab, T, S(o.dataName[i])), (u8)(N_SECT | N_EXT), msect, 0, addr});
+      extdefs.push(NList{putSymName(strtab, T, S(o.dataName[i])), (u8)(N_SECT | N_EXT), msect, 0, addr});
     } else {
       u32 nm;
       if (o.dataName[i]) {
-        nm = addMName(strtab, T, S(o.dataName[i]));
+        nm = putSymName(strtab, T, S(o.dataName[i]));
       } else {
         char buf[32];
         snprintf(buf, sizeof buf, "L_g%u", i);
@@ -985,8 +979,16 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     u32 s = symIdx(r.skind, r.sym);
     if (x64) {
       i64 add = r.addend + 4;
+      if (add < INT32_MIN || add > INT32_MAX)
+        fatal("x86-64 mach-o relocation addend out of range");
       setN(&o.text[r.off], (u64)(u32)add, 4, false);
-      u32 rtype = r.kind == x86::REL_CALL32 ? X86_64_RELOC_BRANCH : X86_64_RELOC_SIGNED;
+      u32 rtype;
+      if (r.kind == x86::REL_CALL32)
+        rtype = X86_64_RELOC_BRANCH;
+      else if (r.kind == x86::REL_PC32)
+        rtype = X86_64_RELOC_SIGNED;
+      else
+        fatal("internal: unsupported x86-64 mach-o relocation kind %u", r.kind);
       textRels.push(mkRel(r.off, s, 1, 2, 1, rtype));
     } else if (r.kind == arm::REL_CALL26 || r.kind == arm::REL_JUMP26) {
       textRels.push(mkRel(r.off, s, 1, 2, 1, ARM64_RELOC_BRANCH26));

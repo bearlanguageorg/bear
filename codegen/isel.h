@@ -299,6 +299,7 @@ struct ISel {
   virtual bool copy32(MInst&) { return false; }  // a copy in its 32-bit form
   // i's instructions from 'from' on in their 32-bit forms when each one
   // defining its vreg has one and no other reads it
+  bool tryW32(u32 r, u32 from, bool fits, bool narrow);
   void narrow32(Inst* i, u32 from, bool fits);
   // the 32-bit extension that is the only user of i, if i has a 32-bit form
   Inst* fuse32(Inst* i);

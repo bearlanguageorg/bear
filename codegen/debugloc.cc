@@ -66,24 +66,13 @@ struct Flow {
   Flow(MFunc& fn, Target& t) : f(fn), T(t) {}
 
   bool defined(u32 r) {
-    for (u32 d : defs) {
-      if (d == r)
+    for (u32 d : defs)
+      if (T.ri.overlaps(d, r))
         return true;
-      if (d < NPHYS)
-        for (u32 a : T.ri.alias[d])
-          if (a == r)
-            return true;
-    }
     return false;
   }
   bool clobbered(u32 r) {
-    if (T.ri.callerSaved.has(r))
-      return true;
-    if (r < NPHYS)
-      for (u32 a : T.ri.alias[r])
-        if (T.ri.callerSaved.has(a))
-          return true;
-    return false;
+    return T.ri.hasAny(T.ri.callerSaved, r) || T.ri.hasAny(T.ri.vecClobbered, r);
   }
 
   // Locations changed by instruction m, the variables are returned in moved.

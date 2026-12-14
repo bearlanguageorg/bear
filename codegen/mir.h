@@ -245,6 +245,8 @@ struct RegInfo {
   u8 cls[NPHYS] = {};             // class of each physical register
   Vec<u32> alias[NPHYS];          // registers of other classes sharing storage (SH-4 quads and their pairs)
   u8 classOf(const MFunc& f, u32 r) const { return isVreg(r) ? f.vregClass(r) : cls[r]; }
+  bool overlaps(u32 a, u32 b) const;
+  bool hasAny(const RegSet& s, u32 r) const;
 };
 
 // operation classes of the list scheduler (codegen/sched.cc), each CPU
@@ -290,6 +292,7 @@ struct SchedInfo {
   u8 slots = 1, group = 0;
   Vec<u32> uses, defs;
   Vec<u8> defCls;
+  void reset();
 };
 // GF_CRACK: its last two slots in one group; GF_FIRST: first in a group;
 // GF_ALONE: a group of its own (microcoded); GF_END: ends its group (a branch)

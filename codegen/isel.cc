@@ -303,16 +303,7 @@ bool ISel::writesFlags(const MInst& m) {
   if (m.op == OP_ASM)
     return true;
   SchedInfo& s = flagsSi;
-  s.cls = OC_NONE;
-  s.load = s.store = false;
-  s.bytes = 0;
-  s.base = -1;
-  s.addr = 0;
-  s.slots = 1;
-  s.group = 0;
-  s.uses.clear();
-  s.defs.clear();
-  s.defCls.clear();
+  s.reset();
   tgt->schedInfo(m, s);
   for (u32 r : s.defs)
     if (r == tgt->flagsRes())
@@ -1220,10 +1211,8 @@ void ISel::dataStretch(Block* b, u32 k) {
   }
 }
 
-void ISel::narrow32(Inst* i, u32 from, bool fits) {
-  if (i->id >= vr.n || !vr[i->id])
-    return;
-  u32 r = vr[i->id], n = cb->insts.n;
+bool ISel::tryW32(u32 r, u32 from, bool fits, bool narrow) {
+  u32 n = cb->insts.n;
   bool any = false;
   for (u32 k = from; k < n; k++) {
     MInst& m = cb->insts[k];
@@ -1234,7 +1223,7 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
       use |= m.r[j] == r;
     if (!def) {
       if (use)
-        return;
+        return false;
       continue;
     }
     bool last = true;
@@ -1243,11 +1232,11 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
         last = false;
     MInst c = m;
     if (!(fits && copy32(c)) && !w32(c, last))
-      return;
+      return false;
     any |= c.aux != m.aux || c.op != m.op;
   }
-  if (!any)
-    return;
+  if (narrow && !any)
+    return false;
   for (u32 k = from; k < n; k++) {
     MInst& m = cb->insts[k];
     if ((m.flags & MF_DBG) || !m.nd || m.r[0] != r)
@@ -1258,10 +1247,17 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
         last = false;
     // a copy before a two-address operation (its low half is enough), or
     // of a value that fits
-    if (!((fits || !last) && copy32(m)))
+    if (!((fits || (narrow && !last)) && copy32(m)))
       w32(m, last);
   }
-  if (fits)
+  return true;
+}
+
+void ISel::narrow32(Inst* i, u32 from, bool fits) {
+  if (i->id >= vr.n || !vr[i->id])
+    return;
+  u32 r = vr[i->id];
+  if (!tryW32(r, from, fits, true) || fits)
     return;
   // Other users may still need the low bits. The narrowed definition
   // also supplies the target's extension without a separate instruction.
@@ -2118,17 +2114,7 @@ void ISel::run() {
         vr[i->id] = v(x);
         u32 from = cb->insts.n;
         inst(i);
-        bool ok = true;
-        for (u32 mi = from; mi < cb->insts.n; mi++) {
-          MInst& m = cb->insts[mi];
-          bool last = true;
-          for (u32 j = mi + 1; j < cb->insts.n; j++)
-            if (cb->insts[j].nd && cb->insts[j].r[0] == vr[i->id])
-              last = false;
-          if (m.nd && m.r[0] == vr[i->id] && !w32(m, last))
-            ok = false;
-        }
-        if (ok)
+        if (tryW32(vr[i->id], from, false, false))
           folded[x->id] = 2;
         continue;
       }

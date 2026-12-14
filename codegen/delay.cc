@@ -116,25 +116,13 @@ struct Filler {
     return false;
   }
 
-  RIVR_NOINLINE bool overlaps(u32 a, u32 b) const {
-    if (a == b)
-      return true;
+  bool overlaps(u32 a, u32 b) const {
     const RegInfo* ri = e.regInfo();
-    if (ri && a < NPHYS)
-      for (u32 x : ri->alias[a])
-        if (x == b)
-          return true;
-    return false;
+    return ri ? ri->overlaps(a, b) : a == b;
   }
-  RIVR_NOINLINE bool isLive(const RegSet& s, u32 r) const {
-    if (s.has(r))
-      return true;
+  bool isLive(const RegSet& s, u32 r) const {
     const RegInfo* ri = e.regInfo();
-    if (ri && r < NPHYS)
-      for (u32 a : ri->alias[r])
-        if (s.has(a))
-          return true;
-    return false;
+    return ri ? ri->hasAny(s, r) : s.has(r);
   }
 
   RIVR_NOINLINE void liveness() {
@@ -345,16 +333,18 @@ struct Filler {
         br.cfi &= ~CFI_AFTER;
         br.ds = DS_SLOT;
         Vec<MInst> dbg;
-        while (i + 1 < k && (in[i + 1].flags & MF_DBG)) {
+        for (u32 d = i + 1; d < k && (in[d].flags & MF_DBG);) {
           bool usesDef = false;
-          for (u32 p = 0; p < dbgPieces(in[i + 1]); p++)
-            if (dbgKind(in[i + 1], p) == DK_REG)
+          for (u32 p = 0; p < dbgPieces(in[d]); p++)
+            if (dbgKind(in[d], p) == DK_REG)
               for (u32 r : xi.defs)
-                usesDef |= overlaps(in[i + 1].r[p], r);
-          if (!usesDef)
-            break;
-          dbg.push(in[i + 1]);
-          in.erase(i + 1);
+                usesDef |= overlaps(in[d].r[p], r);
+          if (!usesDef) {
+            d++;
+            continue;
+          }
+          dbg.push(in[d]);
+          in.erase(d);
           k--;
         }
         in.erase(i);

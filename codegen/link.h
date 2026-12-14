@@ -42,6 +42,7 @@ void link(Obj& o, ObjTarget& T, const Layout& L);
 bool writeFile(const char* path, const Vec<u8>& img, bool exec);
 void putULEB(Vec<u8>& b, u64 v);
 void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff);
+u32 putSymName(Vec<u8>& tab, const ObjTarget& T, const char* s);
 
 // a linked ELF image: executable with its _start stub, or a symbol file of
 // JIT code at its run time addresses
