@@ -31,7 +31,15 @@ rm -rf $D
 mkdir -p $D/tests/bench
 $RIVR --target $T -c $OPT lib/std/crypto/sha.rv -o $D/sha256-rv.o || exit 1
 $RIVR --target $T $OPT lib/sys/$T.rv lib/std.rv tests/dhrystone.rv -o $D/dhry-rivr || exit 1
-case $T in x86-64) EXTS=${EXTS-avx2 avx512} ;; arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;; esac
+case $T in
+x86-64) if [ "${EXTS+set}" != set ]; then
+	f=" $(tests/remote.sh -c) " EXTS=
+	case $f in *" avx2 "*) EXTS="$EXTS avx2" ;; *" avx "*) EXTS="$EXTS sse4.2 avx"; case $f in *" f16c "*) EXTS="$EXTS avx+f16c" ;; esac ;; *" sse4_2 "*) EXTS="$EXTS sse4.2" ;; esac
+	case $f in *" avx512f "*) case $f in *" avx512bw "*) case $f in *" avx512vl "*) EXTS="$EXTS avx512" ;; esac ;; esac ;; esac
+	EXTS=${EXTS# }
+fi ;;
+arm64) EXTS=${EXTS-sve sve2} ;; rv64) EXTS=${EXTS-v} ;; arm) EXTS=${EXTS-neon} ;; mips64*) EXTS=${EXTS-pref} ;; sparc) EXTS=${EXTS-v8$([ "$(tests/remote.sh -m)" = sparc64 ] && echo " v8plus vis2")} ;; sparc64) EXTS=${EXTS-$(tests/remote.sh -c | tr , "\n" | grep -x -E "vis[23]" | tail -1)} ;; *) EXTS=${EXTS-} ;;
+esac
 SUITES=${SUITES:-utf8 adler32 image linpack scimark coremark richards nn16}
 # rivr-vec only where the vector unit of the baseline changes the code; on a
 # CPU without one (none in EXTS either) no unvectorized or reassociated C rows
