@@ -1241,7 +1241,6 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           u32 w = 0;
           for (u32 k = 0; k < av.n; k++) {
             Inst* x = av[k];
-            Inst* xa = x->args[0];
             u32 xsz;
             Inst *ol, *bl;
             bool ro, olPriv;
@@ -1257,6 +1256,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               dl = xm.off;
               xtc = xm.tc;
             } else {
+              Inst* xa = x->args[0];
               xsz = accessBytes(x);
               ol = addrObj(xa);
               ro = readOnlyObject(M, ol);
@@ -1289,6 +1289,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
                 av[w++] = x;
               continue;
             }
+            Inst* xa = x->args[0];
             if (!classesAlias(M, i->tc, xtc)) {
               Inst *b1, *b2, *i1, *i2;
               u32 s1, s2;

@@ -279,22 +279,6 @@ bool reassociate(Op op, Inst* a, Inst* b, u32 wordBits, Inst*& x, i64& k) {
   return foldBinary(op, IT_W, c->imm, b->imm, wordBits, k);
 }
 
-bool numberable(Inst* i) {
-  if (i->dead)
-    return false;
-  Op o = i->op;
-  if (o == Op::Select || o == Op::FMA)
-    return i->args.n == 3;
-  if (i->args.n > 2)
-    return false;
-  if (o == Op::Const || o == Op::Slot || o == Op::Global || o == Op::Func)
-    return true;
-  if (!i->args.n)
-    return false;
-  return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::Bitcast) || o == Op::Ext64 ||
-         o == Op::Trunc64 || o == Op::MulHU || o == Op::MulHS;
-}
-
 bool commutative(Op o) {
   switch (o) {
   case Op::Add:

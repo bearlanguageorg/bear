@@ -500,8 +500,10 @@ void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   }
   clobber = false;
   u32 dn = defs.n, un = uses.n;
-  defs.reserve(dn + m.nd + 16);
-  uses.reserve(un + m.nu + 16);
+  if (dn + m.nd + 16 > defs.cap)
+    defs.reserve(dn + m.nd + 16);
+  if (un + m.nu + 16 > uses.cap)
+    uses.reserve(un + m.nu + 16);
   u32 *dp = defs.p, *up = uses.p;
   for (u32 j = 0; j < m.nd; j++)
     dp[dn++] = m.r[j];

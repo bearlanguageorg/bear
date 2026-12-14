@@ -1600,7 +1600,38 @@ RIVR_NOINLINE bool Opt::loopAt(Block* H, Loop& L) {
         L.blocks.push(p);
       }
   }
-  msort(L.blocks, [](Block* a, Block* b) { return a->id < b->id; });
+  u32 n = L.blocks.n;
+  if (n <= 16) {
+    Block** bp = L.blocks.p;
+    for (u32 i = 1; i < n; i++) {
+      Block* v = bp[i];
+      u32 id = v->id, j = i;
+      while (j > 0 && bp[j - 1]->id > id) {
+        bp[j] = bp[j - 1];
+        j--;
+      }
+      bp[j] = v;
+    }
+  } else {
+    u32 minId = L.blocks[0]->id, maxId = minId;
+    for (u32 i = 1; i < n; i++) {
+      u32 id = L.blocks[i]->id;
+      if (id < minId)
+        minId = id;
+      if (id > maxId)
+        maxId = id;
+    }
+    if (maxId - minId <= n * 8) {
+      u32 k = 0;
+      const u8* inp = L.in.p;
+      Block* const* fp = f->blocks.p;
+      Block** bp = L.blocks.p;
+      for (u32 id = minId; id <= maxId; id++)
+        if (inp[id])
+          bp[k++] = fp[id];
+    } else
+      msort(L.blocks, [](Block* a, Block* b) { return a->id < b->id; });
+  }
   return true;
 }
 

@@ -1842,14 +1842,26 @@ void Allocator::linearScan() {
       for (u32 r : ord(c)) {
         if (!freeUntil[r])
           continue;
-        u32 fx = fixed[r].n ? ix.intersectFrom(fixed[r], fixedCur[r]) : NONE;
-        for (u32 a : ri.alias[r])
-          if (fixed[a].n) {
-            u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
-            fx = p < fx ? p : fx;
+        u32 fx = (callHit != NONE && (callClobSet.has(r) || vecCall(c, r))) ? callHit : NONE;
+        if (fx > pos) {
+          if (fixedCur[r] < fixed[r].n) {
+            Range fr = fixed[r][fixedCur[r]];
+            if (fr.e < pos || (fr.s <= end && fr.s < fx)) {
+              u32 p = ix.intersectFrom(fixed[r], fixedCur[r]);
+              if (p < fx)
+                fx = p;
+            }
           }
-        if (callHit != NONE && (callClobSet.has(r) || vecCall(c, r)))
-          fx = callHit < fx ? callHit : fx;
+          for (u32 a : ri.alias[r])
+            if (fixedCur[a] < fixed[a].n) {
+              Range fr = fixed[a][fixedCur[a]];
+              if (fr.e < pos || (fr.s <= end && fr.s < fx)) {
+                u32 p = ix.intersectFrom(fixed[a], fixedCur[a]);
+                if (p < fx)
+                  fx = p;
+              }
+            }
+        }
         freeUntil[r] = fx;
       }
       for (const AllocScratch::Inact& it : inactive) {

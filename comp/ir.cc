@@ -855,6 +855,19 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     };
     static Vec<Inst*> deadWl;
     deadWl.clear();
+    static Vec<u32> dirtyStamp;
+    static u32 dirtyGen = 0;
+    u32 nb = f->blocks.n;
+    if (!cfgSame)
+      for (u32 bi = 0; bi < nb; bi++)
+        f->blocks[bi]->id = bi;
+    if (dirtyStamp.n < nb)
+      dirtyStamp.resize(nb);
+    if (++dirtyGen == 0) {
+      dirtyStamp.fill(0);
+      dirtyGen = 1;
+    }
+    u32* dSp = dirtyStamp.p;
     bool hasDbg = f->dbgVars.n != 0;
     bool deadAny = false, slotDead = false, hasSlotEnd = false;
     u32 alive = 0;
@@ -878,9 +891,10 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         }
       i->args.reset();
       i->dead = true;
+      dSp[i->bb->id] = dirtyGen;
       deadAny = true;
     };
-    for (u32 bi = f->blocks.n; bi-- > 0;) {
+    for (u32 bi = nb; bi-- > 0;) {
       Block* b = f->blocks[bi];
       Inst** ip = b->insts.p;
       for (u32 idx = b->insts.n; idx-- > 0;) {
@@ -888,6 +902,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         if (i->dead) {
           if (i->op == Op::Slot)
             slotDead = true;
+          dSp[bi] = dirtyGen;
           deadAny = true;
           continue;
         }
@@ -931,6 +946,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
             i->args.reset();
             i->users.reset();
             i->dead = true;
+            dSp[b->id] = dirtyGen;
             deadAny = true;
             alive--;
           }
@@ -938,39 +954,39 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     }
     bool renumber = f->nextId > alive + 64;
     bool renumbered = false;
-    if (deadAny || renumber || !cfgSame) {
-      u32 bid = 0, nid = 0;
-      for (Block* b : f->blocks) {
-        if (!cfgSame)
-          b->id = bid++;
-        if (deadAny || renumber) {
-          Inst** ip = b->insts.p;
-          u32 ni = b->insts.n, k = 0;
-          for (u32 idx = 0; idx < ni; idx++) {
-            Inst* i = ip[idx];
-            if (i->dead) {
-              i->args.reset();
-              if (!i->users.n)
-                i->users.reset();
-              continue;
-            }
-            if (renumber) {
-              if (i->id != nid) {
-                i->id = nid;
-                renumbered = true;
-              }
-              nid++;
-            }
-            ip[k++] = i;
+    if (deadAny || renumber) {
+      u32 nid = 0;
+      for (u32 bi = 0; bi < nb; bi++) {
+        if (!renumber && dSp[bi] != dirtyGen)
+          continue;
+        Block* b = f->blocks[bi];
+        Inst** ip = b->insts.p;
+        u32 ni = b->insts.n, k = 0;
+        for (u32 idx = 0; idx < ni; idx++) {
+          Inst* i = ip[idx];
+          if (i->dead) {
+            i->args.reset();
+            if (!i->users.n)
+              i->users.reset();
+            continue;
           }
-          b->insts.n = k;
+          if (renumber) {
+            if (i->id != nid) {
+              i->id = nid;
+              renumbered = true;
+            }
+            nid++;
+          }
+          ip[k++] = i;
         }
+        b->insts.n = k;
       }
       if (renumber && f->nextId != nid) {
         f->nextId = nid;
         renumbered = true;
       }
     }
+    trimVec(dirtyStamp, 65536);
     if (renumbered)
       irEpoch++;
     f->cleanEpoch = irEpoch;

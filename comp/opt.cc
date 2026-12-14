@@ -534,9 +534,14 @@ Opt::ValBounds Opt::bounds(Inst* x) {
   if (isCmp(op) || isFCmp(op))
     return ValBounds{1, 2};
   if (op == Op::Slot || op == Op::Global || op == Op::Func ||
-      op == Op::Call || op == Op::CallInd || op == Op::Syscall ||
-      ((op == Op::Load || op == Op::Arg) && (!x->size || x->size * 8u >= W)))
+      op == Op::Call || op == Op::CallInd || op == Op::Syscall)
     return ValBounds{W, W};
+  if (op == Op::Load || op == Op::Arg) {
+    if (!x->size || x->size * 8u >= W)
+      return ValBounds{W, W};
+    u8 bits = (u8)(x->size * 8u);
+    return x->sign ? ValBounds{W, bits} : ValBounds{bits, (u8)(bits + 1)};
+  }
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     computeBounds();
   if (x->id < btab.n) {
@@ -1850,6 +1855,7 @@ void Opt::simplify() {
   if (wEpoch != irEpoch)
     wEpoch = 0;
   wKeep = true;
+  u32 next0 = f->nextId;
   simpWl.clear();
   simpIn.resize(f->nextId);
   if (simpIn.n)
@@ -1887,6 +1893,8 @@ void Opt::simplify() {
   }
   simpActive = false;
   wKeep = false;
+  if (wEpoch && f->nextId == next0)
+    wEpoch = irEpoch;
   simpEpoch = irEpoch;
   simpCfgEpoch = f->cfgEpoch;
 }
@@ -3387,6 +3395,7 @@ void Opt::cse() {
   if (cseEpoch == irEpoch && cseCfgEpoch == f->cfgEpoch)
     return;
   u64 e0 = irEpoch, c0 = f->cfgEpoch;
+  bool keepW = wEpoch == irEpoch;
   if (f->blocks.n > 1)
     dominators();
   else {
@@ -3402,6 +3411,8 @@ void Opt::cse() {
   ents.clear();
   ents.reserve(f->nextId);
   cseBlock(f->blocks[0]);
+  if (keepW)
+    wEpoch = irEpoch;
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     cseEpoch = e0;
     cseCfgEpoch = c0;
@@ -4311,7 +4322,7 @@ void Opt::dominatingConditions() {
     u32 nf = fs.n - lo;
     for (u32 j = 0; j < b->insts.n; j++) {
       Inst* i = b->insts[j];
-      if (i->dead)
+      if (i->dead || !i->args.n)
         continue;
       if (eqs.n && i->op != Op::Phi && i->op != Op::DbgValue && i->op != Op::BuildError) {
         for (u32 ai = 0; ai < i->args.n; ai++) {
@@ -4326,16 +4337,55 @@ void Opt::dominatingConditions() {
           }
         }
       }
-      bool div = (i->op == Op::DivS || i->op == Op::RemS) && isC(i->args[1]) &&
-                 (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
-      bool nonNeg = (i->op == Op::ShrA && i->ty == IT_W) || (i->op == Op::Abs && i->ty == IT_W) ||
-                    (i->op == Op::IToF && !i->sign && i->args.n == 1 && i->args[0]->ty == IT_W);
-      bool ucmp = (i->op == Op::LtU || i->op == Op::LeU) && i->args.n == 2 && i->args[0]->ty == IT_W;
-      bool cmp = isCmp(i->op) && i->args.n == 2 && i->args[0]->ty == IT_W;
-      bool cz = (i->op == Op::Clz || i->op == Op::Ctz) && !i->sign && i->ty == IT_W;
-      bool br = (i->op == Op::CondBr && i->tgt[0] != i->tgt[1]) || i->op == Op::Select;
-      if (!div && !nonNeg && !ucmp && !cmp && !cz && (!br || isC(i->args[0])))
-        continue;
+      bool div = false, nonNeg = false, ucmp = false, cmp = false, cz = false;
+      switch (i->op) {
+      case Op::DivS:
+      case Op::RemS:
+        div = isC(i->args[1]) && (i->imm == 32 ? (i32)i->args[1]->imm > 0 : i->args[1]->imm > 0);
+        if (!div)
+          continue;
+        break;
+      case Op::ShrA:
+      case Op::Abs:
+        if (i->ty != IT_W)
+          continue;
+        nonNeg = true;
+        break;
+      case Op::IToF:
+        if (i->sign || i->args.n != 1 || i->args[0]->ty != IT_W)
+          continue;
+        nonNeg = true;
+        break;
+      case Op::LtU:
+      case Op::LeU:
+        if (i->args.n != 2 || i->args[0]->ty != IT_W)
+          continue;
+        ucmp = cmp = true;
+        break;
+      case Op::Eq:
+      case Op::Ne:
+      case Op::LtS:
+      case Op::LeS:
+        if (i->args.n != 2 || i->args[0]->ty != IT_W)
+          continue;
+        cmp = true;
+        break;
+      case Op::Clz:
+      case Op::Ctz:
+        if (i->sign || i->ty != IT_W)
+          continue;
+        cz = true;
+        break;
+      case Op::CondBr:
+        if (i->tgt[0] == i->tgt[1] || isC(i->args[0]))
+          continue;
+        break;
+      case Op::Select:
+        if (isC(i->args[0]))
+          continue;
+        break;
+      default: continue;
+      }
       if (cz) {
         Inst* a = i->args[0];
         u64 mask = i->imm >= 64 ? ~0ull : (1ull << i->imm) - 1;
@@ -6343,10 +6393,9 @@ RIVR_NOINLINE void Opt::tidy() {
     changed = false;
     simplify();
     if (changed)
-      irCleanup(f);
+      irCleanup(f, false);
     return;
   }
-  bool didAny = false;
   for (u32 round = 0; round < 4; round++) {
     bool any = false;
     auto clean = [&]() {
@@ -6357,7 +6406,6 @@ RIVR_NOINLINE void Opt::tidy() {
         if (keepW && f->nextId == prevNext)
           wEpoch = irEpoch;
         any = true;
-        didAny = true;
         changed = false;
       }
     };
@@ -6371,8 +6419,6 @@ RIVR_NOINLINE void Opt::tidy() {
     if (!changed)
       break;
   }
-  if (didAny && !f->cleanCyclic)
-    irCleanup(f, true);
 }
 
 namespace {
@@ -7094,7 +7140,7 @@ void Opt::run() {
   if (!lean()) {
     // Split invariant branches while the vectorizer still sees counted loop headers.
     if ((M.features & FT_VEC) && M.vec.regs && unswitchLoops(unswitchBudget, true)) {
-      irCleanup(f);
+      irCleanup(f, false);
       fixpoint();
     }
     if (factorAddShifts())
@@ -7112,7 +7158,7 @@ void Opt::run() {
     }
   }
   if ((M.features & FT_REP_MEM) && (M.size || (M.level >= 2 && (M.features & (FT_ERMS | FT_FSRM)))) && recognizeMemLoops()) {
-    irCleanup(f);
+    irCleanup(f, false);
     fixpoint();
   }
   if (!lean() && (M.features & FT_VEC) && M.vec.regs)
@@ -7128,7 +7174,7 @@ void Opt::run() {
     }
   }
   if (((M.features & (FT_CRC32 | FT_CRC32C)) || (!lean() && M.level >= 2)) && recognizeCrc32()) {
-    irCleanup(f);
+    irCleanup(f, false);
     fixpoint();
     dirty = true;
   }
@@ -7146,7 +7192,7 @@ void Opt::run() {
   }
   if (!lean()) {
     if (rotateLoops()) {
-      irCleanup(f);
+      irCleanup(f, false);
       fixpoint(true);
     }
     if (promoteLoops()) {
@@ -7158,7 +7204,7 @@ void Opt::run() {
       tidy();
     }
     if (unswitchLoops(unswitchBudget, false)) {
-      irCleanup(f);
+      irCleanup(f, false);
       fixpoint(true);
     }
     if (hoistInvariants()) {
@@ -7166,7 +7212,7 @@ void Opt::run() {
       tidy();
     }
     if (unrollRuntime(M, f)) {
-      irCleanup(f);
+      irCleanup(f, false);
       fixpoint(true);
     }
   }
@@ -7181,7 +7227,7 @@ void Opt::run() {
     }
   }
   if (!lean() && dfaThread()) {
-    irCleanup(f);
+    irCleanup(f, false);
     fixpoint(true);
   }
   // branches decided by ranges known on edges, once range compares and
@@ -7191,7 +7237,7 @@ void Opt::run() {
     changed = false;
     thread();
     if (changed) {
-      irCleanup(f);
+      irCleanup(f, false);
       fixpoint(true);
     }
   }
@@ -7363,44 +7409,46 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
     return;
   Opt& o = getOpt(m, f);
   o.expanded = true;
-  irCleanup(f);
+  irCleanup(f, false);
   o.tidy();
   if (level >= 2) {
     o.preheaders();
     if (o.hoistInvariants())
-      irCleanup(f);
+      irCleanup(f, false);
     if (o.reduceIVs()) {
-      irCleanup(f);
+      irCleanup(f, false);
       o.tidy();
     }
     if (m.features & FT_CLOOP) {
       o.setZeroAbove();
       if (o.countedLoops()) {
-        irCleanup(f);
+        irCleanup(f, false);
         o.tidy();
       }
     }
     if (o.lftr()) {
-      irCleanup(f);
+      irCleanup(f, false);
       o.tidy();
     }
     if (m.balance && !m.size && o.balanceSums())
-      irCleanup(f);
+      irCleanup(f, false);
     if (o.placeSteps())
-      irCleanup(f);
+      irCleanup(f, false);
     o.sinkFromLoops();
     o.preheaders();
     if (o.hoistInvariants())
-      irCleanup(f);
+      irCleanup(f, false);
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;
   if (colorSlots(f, emptied)) {
     o.forward(&emptied);
-    irCleanup(f);
+    irCleanup(f, false);
   }
   if (o.collapsePhiBlocks())
-    irCleanup(f);
+    irCleanup(f, false);
+  if (!f->cleanCyclic)
+    irCleanup(f, true);
   o.layout();
   o.sinkCompares();
   o.setZeroAbove();
