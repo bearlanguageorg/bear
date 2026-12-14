@@ -374,6 +374,14 @@ RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** see
 }
 
 Inst* addrObject(Inst* a) {
+  Op op = a->op;
+  if (op == Op::Slot || op == Op::Global)
+    return a;
+  if (op == Op::Add && a->args[1]->op == Op::Const &&
+      (a->args[0]->op == Op::Slot || a->args[0]->op == Op::Global))
+    return a->args[0];
+  if (op != Op::Add && op != Op::Sub && op != Op::Phi)
+    return nullptr;
   u32 budget = 64, nseen = 0;
   Inst* seen[16];
   Inst* r = addrObjectRec(a, 0, budget, seen, nseen);
@@ -1077,7 +1085,6 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
   slotEnds.clear();
   bool hasSlots = f->slots.n != 0;
   u32 totalAlive = 0, deadSeen = 0, dbgSeen = 0, liveCount = 0;
-  bool idsOk = true;
   for (Block* b : f->blocks) {
     Inst** ip = b->insts.p;
     u32 ni = b->insts.n;
@@ -1087,8 +1094,6 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
         deadSeen++;
         continue;
       }
-      if (i->id != totalAlive)
-        idsOk = false;
       totalAlive++;
       Op op = i->op;
       if (op == Op::DbgValue) {
@@ -1141,8 +1146,8 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     trimVec(used);
   }
 
-  // fast path: nothing dead and ids already contiguous
-  if (!deadSeen && liveCount + dbgSeen == totalAlive && idsOk && f->nextId == totalAlive) {
+  // fast path: nothing dead and ids within slack
+  if (!deadSeen && liveCount + dbgSeen == totalAlive && f->nextId <= totalAlive + 64) {
     if (!cfgSame) {
       u32 bid = 0;
       for (Block* b : f->blocks)

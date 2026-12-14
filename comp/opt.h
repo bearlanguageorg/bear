@@ -481,7 +481,18 @@ struct Opt : OptEpochs {
   Vec<Inst*> aoVal;
   Vec<u32> aoSeen;
   u32 aoGen = 0;
-  Inst* addrObj(Inst* a);
+  Inst* addrObjSlow(Inst* a);
+  Inst* addrObj(Inst* a) {
+    Op op = a->op;
+    if (op == Op::Slot || op == Op::Global)
+      return a;
+    if (op == Op::Add && a->args[1]->op == Op::Const &&
+        (a->args[0]->op == Op::Slot || a->args[0]->op == Op::Global))
+      return a->args[0];
+    if (op != Op::Add && op != Op::Sub && op != Op::Phi)
+      return nullptr;
+    return addrObjSlow(a);
+  }
   void slotEscapeAnalysis();
   bool slotPrivateAt(u32 s, Block* b);
   bool privateObject(Inst* obj);

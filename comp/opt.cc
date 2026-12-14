@@ -177,14 +177,8 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
 }
 
 namespace {
-RIVR_NOINLINE Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValBounds* tab, u32 tabN,
-                                          Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  auto arg = [&](u32 k) -> Opt::ValBounds {
-    Inst* a = x->args[k];
-    if (tab)
-      return a->ty == IT_W && a->id < tabN ? tab[a->id] : Opt::ValBounds{(u8)W, (u8)W};
-    return argFn ? argFn(a, ctx) : Opt::ValBounds{(u8)W, (u8)W};
-  };
+template <typename ArgFn>
+static inline Opt::ValBounds boundsOfCore(u32 W, Inst* x, ArgFn arg) {
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
@@ -385,12 +379,17 @@ RIVR_NOINLINE Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValBounds* 
   return Opt::ValBounds{(u8)u, (u8)s};
 }
 
-static inline Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfCore(W, x, nullptr, 0, argFn, ctx);
+RIVR_NOINLINE static Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  return boundsOfCore(W, x, [&](u32 k) {
+    return argFn ? argFn(x->args[k], ctx) : Opt::ValBounds{(u8)W, (u8)W};
+  });
 }
 
-static inline Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
-  return boundsOfCore(W, x, p, n, nullptr, nullptr);
+static Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
+  return boundsOfCore(W, x, [&](u32 k) {
+    Inst* a = x->args[k];
+    return a->ty == IT_W && a->id < n ? p[a->id] : Opt::ValBounds{(u8)W, (u8)W};
+  });
 }
 }  // namespace
 
@@ -448,31 +447,37 @@ void Opt::computeBounds() {
       }
       ValBounds v = boundsOfTab(W, x, btabP, n);
       if (op == Op::Phi) {
-        u32 iw = inductionWidth(x);
-        if (iw < W) {
-          if (!hasInd) {
-            indW.resize(n);
-            memset(indW.p, 0, n);
-            hasInd = true;
+        bool back = false;
+        for (Inst* a : x->args)
+          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
+            back = true;
+            break;
           }
-          indW.p[x->id] = (u8)(iw + 1);
-          if (iw < v.u) {
-            v.u = (u8)iw;
-            if (v.u < W && v.u + 1 < v.s)
-              v.s = (u8)(v.u + 1);
+        if (back) {
+          if (x->args.n == 2 && b->preds.n == 2) {
+            u32 iw = inductionWidth(x);
+            if (iw < W) {
+              if (!hasInd) {
+                indW.resize(n);
+                memset(indW.p, 0, n);
+                hasInd = true;
+              }
+              indW.p[x->id] = (u8)(iw + 1);
+              if (iw < v.u) {
+                v.u = (u8)iw;
+                if (v.u < W && v.u + 1 < v.s)
+                  v.s = (u8)(v.u + 1);
+              }
+            }
           }
+          byteP[x->id] = 2;
+          btabP[x->id] = v;
+          wl.push(x);
+          continue;
         }
       }
       byteP[x->id] = 1;
       btabP[x->id] = v;
-      if (op == Op::Phi) {
-        for (Inst* a : x->args)
-          if (a != x && a->ty == IT_W && a->id < n && !byteP[a->id]) {
-            byteP[x->id] = 2;
-            wl.push(x);
-            break;
-          }
-      }
     }
   auto widen = [&](u8 v) -> u8 {
     return v <= 8 ? 8 : v <= 16 ? 16
@@ -3524,9 +3529,9 @@ void Opt::cseBlock(Block* b) {
       callGen++;
     // phis of one block with equal operands are one value
     if (i->op == Op::Phi && !i->dead) {
-      u64 h = (u64)(uintptr_t)b * 0x9E3779B97F4A7C15ull;
+      u64 h = ((u64)(uintptr_t)b >> 3) * 0x9E3779B97F4A7C15ull;
       for (Inst* a : i->args)
-        h = h * 31 + (isC(a) ? (u64)a->imm ^ a->ty : (u64)(uintptr_t)a);
+        h = h * 31 + (isC(a) ? (u64)a->imm ^ a->ty : ((u64)(uintptr_t)a >> 3));
       Inst* found = nullptr;
       for (i32 e = heads[h & mask]; e >= 0 && !found; e = ents[e].next)
         if (ents[e].h == h && samePhi(ents[e].i, i))
@@ -3613,7 +3618,7 @@ u64 Opt::hoistKey(Inst* i) {
   u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign;
   u64 sum = 0, seq = 0;
   for (Inst* a : i->args) {
-    u64 k = leaf(a) ? valueHash(a) : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
+    u64 k = leaf(a) ? valueHash(a) : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
     sum += k;
     seq = seq * 31 ^ k;
   }
@@ -5248,7 +5253,7 @@ bool Opt::dfaThread() {
 // --- demanded bits ---
 
 // low bits of operand k that user u needs, given its own demand du
-RIVR_NOINLINE u32 Opt::needs(Inst* u, u32 k, u32 du) {
+u32 Opt::needs(Inst* u, u32 k, u32 du) {
   u32 W = M.wordBits;
   switch (u->op) {
   case Op::Add:
@@ -5364,10 +5369,13 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
   u8* queuedP = queued.p;
   static Vec<Inst*> cands;
   cands.clear();
+  bool hasSExt = false, hasExt = false, hasNarrow = false;
   auto skipLeaf = [](Op op) { return op == Op::Const || op == Op::Slot || op == Op::Global || op == Op::Func; };
   auto pushArg = [&](Inst* a, u32 n) {
     if (n <= demP[a->id] || a->dead || a->ty != IT_W)
       return;
+    if (n < W)
+      hasNarrow = true;
     demP[a->id] = (u8)n;
     if (!skipLeaf(a->op) && !queuedP[a->id]) {
       queuedP[a->id] = 1;
@@ -5377,6 +5385,18 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
   auto pushUser = [&](Inst* u, u32 du) {
     Inst** ap = u->args.p;
     u32 na = u->args.n;
+    Op op = u->op;
+    if (op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::Or || op == Op::Xor || op == Op::Not ||
+        op == Op::Neg || op == Op::Phi) {
+      if (!du)
+        return;
+      for (u32 k = 0; k < na; k++) {
+        Inst* a = ap[k];
+        if (a->ty == IT_W && du > demP[a->id])
+          pushArg(a, du);
+      }
+      return;
+    }
     for (u32 k = 0; k < na; k++) {
       Inst* a = ap[k];
       if (a->ty == IT_W && demP[a->id] < W) {
@@ -5386,7 +5406,6 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       }
     }
   };
-  bool hasSExt = false;
   for (Block* bb : f->blocks)
     for (Inst* i : bb->insts) {
       if (i->dead)
@@ -5401,7 +5420,18 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
         if (op == Op::SExt)
           hasSExt = true;
+        if (op == Op::SExt || op == Op::ZExt)
+          hasExt = true;
+        hasNarrow = true;
         cands.push(i);
+      } else if (!hasNarrow &&
+                 ((op == Op::Shl && isC(i->args[1]) && (u64)i->args[1]->imm > 0 && (u64)i->args[1]->imm < W) ||
+                  op == Op::RotL || op == Op::RotR || op == Op::Crc32 ||
+                  ((op == Op::Bswap || op == Op::Clz || op == Op::Ctz || op == Op::Popcnt || op == Op::BitRev ||
+                    op == Op::Clmul || op == Op::ClmulH || op == Op::UAddSat || op == Op::DivS || op == Op::DivU ||
+                    op == Op::RemS || op == Op::RemU || isCmp(op)) &&
+                   i->imm && (u64)i->imm < W))) {
+        hasNarrow = true;
       }
       if (!isPure(op) || i->vol || op == Op::Load || op == Op::VLoad || op == Op::DivS || op == Op::DivU ||
           op == Op::RemS || op == Op::RemU)
@@ -5414,7 +5444,8 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       pushUser(u, demP[u->id]);
     }
   };
-  propagate();
+  if (hasNarrow)
+    propagate();
   // a user that reads only bits an extension or a mask keeps takes its
   // operand (per use; markers keep the extended value)
   if (cands.n) {
@@ -5504,7 +5535,8 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
         }
       }
   }
-  splitPhis(dem);
+  if (hasExt)
+    splitPhis(dem);
   trimScratchVec(cands);
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     narrowEpoch = irEpoch;

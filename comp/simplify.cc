@@ -313,7 +313,7 @@ static bool sameArg(Inst* a, Inst* b) {
   return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
 }
 static u64 argKey(Inst* a) {
-  return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
+  return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
 }
 
 static u32 effAux(const Inst* i) {

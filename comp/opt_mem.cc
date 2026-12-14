@@ -476,7 +476,7 @@ void Opt::narrowLoads() {
     }
 }
 
-RIVR_NOINLINE Inst* Opt::addrObj(Inst* a) {
+RIVR_NOINLINE Inst* Opt::addrObjSlow(Inst* a) {
   if (aoEpoch != irEpoch) {
     if (aoSeen.n < f->nextId) {
       aoSeen.resize(f->nextId);
@@ -1198,13 +1198,14 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
         // a store of the exact value already held at the address is a no-op
         if (i->op == Op::Store) {
           bool red = false;
+          bool imFixed = fresh && fixedAddr(im.base);
           for (Inst* x : av) {
             if (x->size != i->size)
               continue;
             if (fresh) {
               const MemOp& xm = all[idxMap[x->id]];
               if (xm.off != im.off ||
-                  (xm.base != im.base && !(fixedAddr(xm.base) && xm.base->op == im.base->op && xm.base->imm == im.base->imm)))
+                  (xm.base != im.base && !(imFixed && xm.base->op == im.base->op && xm.base->imm == im.base->imm)))
                 continue;
             }
             if (covers(x, i) && sameAddr(x->args[0], i->args[0]) &&
@@ -1241,6 +1242,8 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
             osPriv = os && privateObject(os);
             bs = addrBase(sa, ds);
           }
+          bool osSlotPriv = os && os->op == Op::Slot && slotPrivateAt((u32)os->imm, b);
+          bool bsFixed = fixedAddr(bs);
           u32 w = 0;
           for (u32 k = 0; k < av.n; k++) {
             Inst* x = av[k];
@@ -1279,7 +1282,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               av[w++] = x;
               continue;
             }
-            if (!ol && os && os->op == Op::Slot && slotPrivateAt((u32)os->imm, b)) {
+            if (!ol && osSlotPriv) {
               av[w++] = x;
               continue;
             }
@@ -1287,7 +1290,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               av[w++] = x;
               continue;
             }
-            if (bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm)) {
+            if (bs == bl || (bsFixed && bs->op == bl->op && bs->imm == bl->imm)) {
               if (!(!isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz)))
                 av[w++] = x;
               continue;
@@ -1316,13 +1319,16 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       }
       if (i->op != Op::Load && i->op != Op::VLoad)
         continue;
+      if (!apply && av.n >= CAP)
+        continue;
       Inst *same = nullptr, *st = nullptr, *wid = nullptr;
+      bool imFixed = fresh && fixedAddr(im.base);
       for (Inst* a : av) {
         if (a->dead)
           continue;
         if (fresh) {
           const MemOp& am = all[idxMap[a->id]];
-          if (am.base != im.base && !(fixedAddr(am.base) && am.base->op == im.base->op && am.base->imm == im.base->imm))
+          if (am.base != im.base && !(imFixed && am.base->op == im.base->op && am.base->imm == im.base->imm))
             continue;
           if (am.off != im.off && (a->size <= i->size || !i->size || am.off > im.off || im.off + (i64)i->size > am.off + (i64)a->size))
             continue;
