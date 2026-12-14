@@ -3,6 +3,7 @@
 // exit: 0
 // ir-target: x86-64
 // ir: call fold$s2
+// ir: call fold$s3
 
 // The keys agree in their low word. Forward both constants through recursion.
 inline fn u64 mix(u64 x, u64 k) {
@@ -33,6 +34,29 @@ fn u64 fold(u64 x, u64 key, bool reverse, i32 n) {
     fold(x, key, reverse, n - 1)
 }
 
+// An outer mode eliminates one path and becomes a signed argument of the inner call.
+fn u64 route(u64 x, i32 mode, i32 n) {
+    if mode == 1 {
+        x = mix(x, 3);
+        x = mix(x, 4);
+        x = mix(x, 5);
+    } else {
+        x = mix(x, 6);
+        x = mix(x, 7);
+        x = mix(x, 8);
+    }
+    x = mix(x, mode as u64);
+    x = mix(x, 10);
+    x = mix(x, 11);
+    x = mix(x, 12);
+    x = mix(x, 13);
+    x = mix(x, 14);
+    for (i32 i = 0; i < n; i += 1)
+        x = mix(x, (i + mode) as u64);
+    fold(x, mode as u64, false, n)
+}
+
+volatile i32 mode = -1;
 volatile u64 high = 0x100000001;
 volatile u64 low = 1;
 volatile bool flag = true;
@@ -44,5 +68,7 @@ fn isize main() {
         return 2;
     if (fold(7, 1, false, 4) != fold(7, low, !flag, 4))
         return 3;
+    if (route(7, -1, 3) != route(7, mode, 3))
+        return 4;
     0
 }

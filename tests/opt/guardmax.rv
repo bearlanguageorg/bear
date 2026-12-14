@@ -1,0 +1,25 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-flags: --unroll 0
+// ir: sext32 %0
+
+pub fn i64 guarded(i32 i, isize n) {
+    i64 total = 0;
+    for (isize j = 0; j < n; j += 1) {
+        if (i == 2147483647)
+            break;
+        i += 1;
+        total ^= i as i64;
+    }
+    total
+}
+
+fn isize main() {
+    if (guarded(2147483646, 4) != 2147483647 || guarded(2147483647, 2) != 0)
+        return 1;
+    if (guarded(-3, 2) != 1 || guarded(-2, 0) != 0)
+        return 2;
+    0
+}

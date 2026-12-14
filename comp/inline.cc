@@ -751,8 +751,8 @@ struct Inliner {
       return;
     u32 origN = M.funcs.n;
     struct Candidate {
-      u64 calls, branches, forwarded;
-      u32 cost;
+      u64 calls, branches, forwarded, repeated;
+      u32 cost, spent;
     };
     Vec<Candidate> candidates;
     candidates.resize(origN);
@@ -761,7 +761,7 @@ struct Inliner {
       u32 gc = cost(M, g);
       if (gc <= SMALL || gc > SPEC_MAX)
         continue;
-      u64 mask = 0, branches = 0, forwarded = 0;
+      u64 mask = 0, branches = 0, forwarded = 0, repeated = 0;
       bool bsp = false;
       for (Block* b : g->blocks)
         for (Inst* i : b->insts) {
@@ -779,20 +779,39 @@ struct Inliner {
               else if (cond->args[0]->op == Op::Const)
                 cond = cond->args[1];
             }
-            branches |= paramBit(cond);
+            u64 bit = paramBit(cond);
+            repeated |= branches & bit;
+            branches |= bit;
           }
           if (i->op == Op::Call && M.funcs[(u32)i->imm]->inlineHint)
             for (Inst* a : i->args)
               forwarded |= paramBit(a);
         }
       if (!bsp)
-        candidates[gi] = {mask, branches, forwarded, gc};
+        candidates[gi] = {mask, branches, forwarded, repeated, gc, 0};
     }
     Vec<Vec<SpecEntry>> clones;
     clones.resize(origN);
     Vec<Binding> spec;
-    for (u32 fi = 0; fi < origN; fi++) {
+    Vec<u32> origins;
+    Vec<std::pair<Inst*, u32>> redirects;
+    // Visit new clones with the same budgets. Keep the originals available
+    // until all callers have supplied their own combinations of constants.
+    for (u32 fi = 0; fi < M.funcs.n; fi++) {
       IRFunc* f = M.funcs[fi];
+      if (fi >= origN) {
+        bool nested = false;
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::Call && (u64)i->imm < origN && (u32)i->imm != origins[fi - origN])
+              nested |= candidates[(u32)i->imm].branches || candidates[(u32)i->imm].calls;
+        if (!nested)
+          continue;
+        Opt opt(M, f);
+        opt.simplify();
+        opt.foldBranches();
+        irCleanup(f);
+      }
       for (Block* b : f->blocks) {
         if (b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)
           continue;
@@ -800,9 +819,9 @@ struct Inliner {
           if (call->dead || call->op != Op::Call)
             continue;
           u32 gi = (u32)call->imm;
-          if (gi >= origN)
+          if (gi >= origN || (fi >= origN && gi == origins[fi - origN]))
             continue;
-          Candidate candidate = candidates[gi];
+          Candidate& candidate = candidates[gi];
           if (!candidate.calls && !candidate.branches)
             continue;
           spec.clear();
@@ -835,25 +854,29 @@ struct Inliner {
             if (clones[gi].n >= SPEC_CLONES)
               continue;
             if (constants) {
-              // Bound total scalar cloning per callee before any helper inlining.
+              // Charge only reachable blocks. Repeated mode tests can simplify several paths.
               u32 full = candidate.cost;
-              if ((clones[gi].n + 1) * full > SPEC_MAX)
-                continue;
-              // Leave cheap paths to the inliner. Inline helpers can expose further dead paths.
               u32 remaining = callCost(M.funcs[gi], call, full, constants);
-              if (remaining <= SMALL || (!(constants & candidate.forwarded) && full - remaining < full / 3))
+              if (remaining <= SMALL || remaining + candidate.spent > SPEC_MAX)
                 continue;
+              u32 saving = constants & candidate.repeated ? SIZE_SMALL : full / 3;
+              if (!(constants & candidate.forwarded) && full - remaining < saving)
+                continue;
+              candidate.spent += remaining;
             }
             nf = cloneFunc(M.funcs[gi], spec, clones[gi].n);
+            origins.push(gi);
             SpecEntry& e = clones[gi].add();
             for (auto& kv : spec)
               e.spec.push(kv);
             e.fn = nf;
           }
-          call->imm = nf->index;
+          redirects.push(std::make_pair(call, nf->index));
         }
       }
     }
+    for (auto& r : redirects)
+      r.first->imm = r.second;
   }
 
   // outlines the slow path of non-recursive functions with a small single-block

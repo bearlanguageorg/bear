@@ -1,0 +1,53 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-flags: --unroll 0
+// ir-not: = and
+// ir-not: = or
+
+pub fn i64 partial(*i32 a, i32 mode, isize n) {
+    i64 total = 0;
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = a[i];
+        if ((mode == 3) as i32 & (x > 0) as i32) != 0 {
+            total += x as i64;
+            a[i] = 0;
+        } else {
+            total ^= x as i64;
+        }
+    }
+    total
+}
+
+pub fn i32 either(*i32 a, i32 mode, isize n) {
+    i32 count = 0;
+    for (isize i = 0; i < n; i += 1) {
+        if ((a[i] < 0) as i32 | (mode != 0) as i32) != 0 {
+            count += 1;
+            a[i] = -1;
+        }
+    }
+    count
+}
+
+volatile i32 enabled = 1;
+
+fn isize main() {
+    [3]i32 a = [2, -1, 4];
+    if (partial(&a[0], 3, 0) != 0)
+        return 1;
+    if (partial(&a[0], 0, 3) != -7)
+        return 1;
+    if (partial(&a[0], 3, 3) != 1)
+        return 2;
+    if (a[0] != 0)
+        return 4;
+    if (a[2] != 0)
+        return 2;
+    if (either(&a[0], 0, 3) != 1)
+        return 3;
+    if (either(&a[0], enabled, 3) != 3)
+        return 3;
+    0
+}

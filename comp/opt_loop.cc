@@ -48,6 +48,12 @@ RIVR_NOINLINE bool Opt::below(Inst* c, bool truth, Inst* v, u32 b, bool sign) {
     if (ok && c->args[0] == v && extendedFrom(c->args[1], b, sign, 2))
       return true;
   }
+  // An already extended counter can only overflow on increment at its maximum.
+  if ((truth ? c->op == Op::Ne : c->op == Op::Eq) && isK(c->args[1], (i64)lowMask(b - sign))) {
+    Inst* x = c->args[0];
+    if (x == v || ((u32)c->imm == b && v->op == (sign ? Op::SExt : Op::ZExt) && (u32)v->imm == b && x == v->args[0]))
+      return true;
+  }
   if (!sign && isK(v, 0) && c->args.n == 2 && (truth ? c->op == Op::Ne : c->op == Op::Eq)) {
     Inst* n = isK(c->args[1], 0) ? c->args[0] : isK(c->args[0], 0) ? c->args[1]
                                                                    : nullptr;
@@ -3219,6 +3225,10 @@ RIVR_NOINLINE void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst
 bool Opt::unswitchLoops(i32& budget, bool early) {
   if (!hasLoops())
     return false;
+  auto mixed = [](Inst* x) {
+    return (x->op == Op::And || x->op == Op::Or) && x->ty == IT_W &&
+           isCmp(x->args[0]->op) && isCmp(x->args[1]->op);
+  };
   u32 limit = M.level >= 3 ? 128 : 64;
   bool any = false;
   Loop L;
@@ -3234,7 +3244,7 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
       if (!loopAt(H, L))
         continue;
       const Vec<Block*>& body = L.blocks;
-      Inst *c = nullptr, *cs = nullptr;
+      Inst *c = nullptr, *cs = nullptr, *part = nullptr;
       bool memory = false;
       i32 ops = 0;
       for (Block* b : body)
@@ -3249,9 +3259,20 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
           else if (!early && !cs && i->op == Op::Select && i->args[0]->ty == IT_W && !isC(i->args[0]) &&
                    liftable(L, i->args[0]) && (!liftable(L, i->args[1]) || !liftable(L, i->args[2])))
             cs = i->args[0];
+          // Unswitch an invariant comparison in a mixed condition. One arm can
+          // discard the whole test, the other still tests the varying operand.
+          if (!early && !c && !part && i->op == Op::CondBr) {
+            Inst* test = i->args[0];
+            if (mixed(test))
+              for (Inst* a : test->args)
+                if (liftable(L, a)) {
+                  part = a;
+                  break;
+                }
+          }
         }
       if (!c)
-        c = cs;
+        c = cs ? cs : part;
       if (!c || ops > (i32)limit || (early && !memory))
         continue;
       // Both passes spend the same function-wide growth budget.
@@ -3278,10 +3299,20 @@ bool Opt::unswitchLoops(i32& budget, bool early) {
         for (Block* b : side ? cb : body)
           for (u32 j = 0; j < b->insts.n; j++) {
             Inst* i = b->insts[j];
-            if (!i->dead && (i->op == Op::CondBr || i->op == Op::Select) && i->args[0] == c) {
-              setArg(i, 0, constBefore(i, side ? 0 : 1, IT_W));
-              j++;
+            if (i->dead || (i->op != Op::CondBr && i->op != Op::Select))
+              continue;
+            Inst* test = i->args[0];
+            if (test != c) {
+              if (!mixed(test) || (test->args[0] != c && test->args[1] != c))
+                continue;
+              bool useOther = test->op == Op::And ? side == 0 : side == 1;
+              if (useOther) {
+                setArg(i, 0, test->args[test->args[0] == c ? 1 : 0]);
+                continue;
+              }
             }
+            setArg(i, 0, constBefore(i, side ? 0 : 1, IT_W));
+            j++;
           }
       any = again = changed = true;
       break;
