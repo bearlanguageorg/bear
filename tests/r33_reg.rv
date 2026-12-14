@@ -1,0 +1,61 @@
+// regression: IA-64 ADDP folding (F_COND check, Add(c, c), renamePreds)
+pub fn i64 add_same_cmp(i64 a, i64 b) {
+    i64 c = (a < b) as i64;
+    c + c
+}
+
+pub fn i64 add_same_fcmp(f64 a, f64 b) {
+    i64 c = (a < b) as i64;
+    c + c
+}
+
+pub fn i64 add_same_bit(i64 a) {
+    i64 c = a & 4;
+    c + c
+}
+
+pub fn usize postinc_add(*i64 base, isize n, usize bias) {
+    *i64 p = base;
+    usize sum = 0;
+    for (isize i = 0; i < n; i = i + 1) {
+        i64 v = *p;
+        *i64 q = &p[1];
+        usize t = (q as usize) + bias;
+        sum = sum + (t - (base as usize)) + (v as usize);
+        p = q;
+    }
+    sum
+}
+
+pub fn i64 superblock_addp(i64 a, i64 b, i64 c, i64 acc) {
+    if (a < 0)
+        return -1;
+    if (b < 0)
+        return -2;
+    if (c < 0)
+        return -3;
+    acc + ((a < b) as i64) + ((b < c) as i64)
+}
+
+fn main() {
+    [5]i64 arr = [10, 20, 30, 40, 50];
+    volatile *i64 vp = &arr[0];
+    i64 v0 = vp[0], v1 = vp[1];
+    isize n5 = (vp[4] / 10) as isize, n1 = (vp[0] / 10) as isize;
+    usize bias = (vp[4] / 10) as usize;
+    printf("%d\n", add_same_cmp(v0, v1));
+    printf("%d\n", add_same_cmp(v1, v0));
+    printf("%d\n", add_same_fcmp(v0 as f64, v1 as f64));
+    printf("%d\n", add_same_fcmp(v1 as f64, v0 as f64));
+    printf("%d\n", add_same_bit(v1));
+    printf("%d\n", add_same_bit(v0));
+    printf("%u\n", postinc_add(&arr[0], n5, bias) as u64);
+    printf("%u\n", postinc_add(&arr[0], n1, bias) as u64);
+    printf("%d\n", superblock_addp(-1, 2, 3, 10));
+    printf("%d\n", superblock_addp(1, -2, 3, 10));
+    printf("%d\n", superblock_addp(1, 2, -3, 10));
+    printf("%d\n", superblock_addp(1, 2, 3, 10));
+    printf("%d\n", superblock_addp(5, 2, 3, 10));
+    printf("%d\n", superblock_addp(5, 4, 3, 10));
+    printf("%d\n", superblock_addp(1, 4, 3, 10));
+}

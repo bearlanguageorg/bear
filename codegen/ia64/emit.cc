@@ -5473,6 +5473,7 @@ struct IaEmitter : Emitter {
           return;
         case SETP:
         case SEL:
+        case ADDP:
           m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (pair << CMP_PAIR_SHIFT);
           break;
         default: break;

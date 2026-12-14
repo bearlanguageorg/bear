@@ -546,7 +546,7 @@ struct Sel : ISel {
   }
   bool hasFoldsUse() override { return true; }
   bool foldsUse(Inst* c, Inst* u) override {
-    return u->op == ::Op::Add && (isCmp(c->op) || isFCmp(c->op) || bitMask(c));
+    return u->ty == IT_W && u->op == ::Op::Add && u->args[0] != u->args[1] && (isCmp(c->op) || isFCmp(c->op) || bitMask(c));
   }
 
   void branch(Inst* t) {
@@ -1311,8 +1311,8 @@ struct Sel : ISel {
         putI(a->ty == IT_F32 ? GETFS : GETFD, v(i), reg(a), 0);
       break;
     case ::Op::Add: {
-      if (folded[a->id] || folded[b->id]) {
-        Inst *c = folded[a->id] ? a : b, *x = c == a ? b : a;
+      if (folded[a->id] == F_COND || folded[b->id] == F_COND) {
+        Inst *c = folded[a->id] == F_COND ? a : b, *x = c == a ? b : a;
         u32 rx = reg(x), d = v(i);
         putI(P_MV, d, rx, 0);
         cond(c);
