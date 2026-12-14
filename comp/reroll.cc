@@ -224,15 +224,9 @@ struct Reroller {
   }
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = f->newInst(op, ty, b, cmp->loc, a, c);
-    b->insts.push(i);
-    return i;
+    return f->emitEnd(b, op, ty, cmp->loc, a, c);
   }
-  Inst* k(Block* b, i64 v) {
-    Inst* c = make(b, Op::Const, IT_W);
-    c->imm = canonW(v, M.wordBits);
-    return c;
-  }
+  Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, canonW(v, M.wordBits), IT_W, cmp->loc); }
   Block* block() {
     Block* b = f->newBlock();
     f->cfgEpoch++;
@@ -360,8 +354,7 @@ struct Reroller {
           clearDbg(w);
         continue;
       }
-      Inst* p = f->newInst(Op::Phi, v->ty, Z, v->loc, v, mapped(v));
-      Z->insts.insert(0, p);
+      Inst* p = f->emitAt(Z, 0, Op::Phi, v->ty, v->loc, v, mapped(v));
       for (Inst* w : users) {
         for (Inst*& a : w->args)
           if (a == v) {

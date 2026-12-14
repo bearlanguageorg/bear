@@ -101,7 +101,7 @@ struct AffineSpec {
   }
 };
 
-static bool affineRec(const AffineSpec& sp, Inst* e, i64 s, Affine& out, u32 rem) {
+RIVR_NOINLINE static bool affineRec(const AffineSpec& sp, Inst* e, i64 s, Affine& out, u32 rem) {
   if ((sp.flags & AF_CHECK_OVERFLOW) && (s > (1 << 24) || s < -(1 << 24)))
     return false;
   if (e == sp.iv) {

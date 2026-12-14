@@ -113,7 +113,7 @@ struct Abi {
   // n members of s bytes: all leaves floats of one size, covering the
   // aggregate without padding, at most max members (union members overlap,
   // the largest counts, as in clang's isHomogeneousAggregate)
-  static u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
+  RIVR_NOINLINE static u32 homogeneous(const AbiArg& a, u32 max, u32& s) {
     if (!a.leaves.n || a.leaves[0].kind != AK_FLOAT)
       return 0;
     s = a.leaves[0].size;
@@ -135,7 +135,7 @@ struct Abi {
   static u8 floatTy(u32 size) { return size == 2 ? (u8)IT_F16 : size == 4 ? (u8)IT_F32
                                                                           : (u8)IT_F64; }
   // the memory image as words, the last one partial
-  void imageWords(const AbiArg& a, AbiPart& p) {
+  RIVR_NOINLINE void imageWords(const AbiArg& a, AbiPart& p) {
     u32 n = words(a.size);
     for (u32 k = 0; k < n; k++) {
       AbiPiece x = piece(IT_W, 8, false, 8 * k);
@@ -732,7 +732,7 @@ struct Abi {
     scalar(IT_W, p);
   }
   // the next register of a class, else a stack word
-  void place(bool fp) {
+  RIVR_NOINLINE void place(bool fp) {
     // Microsoft x64: an argument's position selects the register of either class
     if (M.cc == CC_MS_X64) {
       if (g < ngpr())
@@ -747,7 +747,7 @@ struct Abi {
     }
     stackSlot(8, fp);
   }
-  void scalar(u8 ty, AbiPart& p) {
+  RIVR_NOINLINE void scalar(u8 ty, AbiPart& p) {
     bool fp = isFloatTy(ty);
     AbiPiece x = piece(ty, ty == IT_F16 ? 2 : ty == IT_F32 ? 4
                                                            : 8,

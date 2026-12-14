@@ -9,7 +9,7 @@
 
 Types types;
 
-u64 Type::size() const {
+RIVR_NOINLINE u64 Type::size() const {
   switch (kind) {
   case Void: return 0;
   case Bool: return 1;
@@ -34,7 +34,7 @@ u32 Type::align() const {
   }
 }
 
-void Types::init(u32 pb, u32 ma) {
+RIVR_NOINLINE void Types::init(u32 pb, u32 ma) {
   fns.clear();
   multis.clear();
   A.reset();
@@ -76,7 +76,7 @@ Type* Types::ptr(Type* e) {
 }
 
 // a volatile array is an array of volatile elements
-Type* Types::volat(Type* t) {
+RIVR_NOINLINE Type* Types::volat(Type* t) {
   if (t->vol || t->isErr() || t->kind == Type::Void)
     return t;
   if (t->kind == Type::Array)
@@ -190,7 +190,7 @@ static void appendU64(std::string& s, u64 v) {
     s.append(buf, (size_t)n);
 }
 
-static void typeStr(Type* t, std::string& s) {
+RIVR_NOINLINE static void typeStr(Type* t, std::string& s) {
   if (t->vol)
     s += "volatile ";
   switch (t->kind) {
@@ -333,7 +333,7 @@ bool Sema::cerror(Loc l, const char* msg) {
   return false;
 }
 
-u64 Sema::wrap(u64 v, Type* t) {
+RIVR_NOINLINE u64 Sema::wrap(u64 v, Type* t) {
   if (t->kind == Type::Bool)
     return v != 0;
   u32 w = t->kind == Type::Ptr || t->kind == Type::Fn ? types.ptrBytes * 8 : t->isInt() ? t->bits
@@ -373,7 +373,7 @@ u64 Sema::fbits(double d, Type* t) {
   return u;
 }
 
-bool Sema::eval(Expr* e, CVal& c) {
+RIVR_NOINLINE bool Sema::eval(Expr* e, CVal& c) {
   Type* t = e->ty;
   if (!t || bad(t))
     return false;
@@ -425,7 +425,7 @@ bool Sema::eval(Expr* e, CVal& c) {
 }
 
 // the address of a place within a global or an address constant
-bool Sema::place(Expr* p, CVal& c) {
+RIVR_NOINLINE bool Sema::place(Expr* p, CVal& c) {
   switch (p->k) {
   case EK::Name:
     if (!p->var || !p->var->global)
@@ -636,7 +636,7 @@ void Sema::constInit(Expr* e, u32 mark) {
 }
 
 // the type of an initializer for t (null for auto)
-Type* Sema::init(Expr* e, Type* t) {
+RIVR_NOINLINE Type* Sema::init(Expr* e, Type* t) {
   if (e->k == EK::ArrayLit)
     return expr(e, t);
   if (t && t->kind == Type::Array) {
@@ -657,7 +657,7 @@ Type* Sema::named(Sym s) {
   return nullptr;
 }
 
-Type* Sema::resolve(TypeExpr* te) {
+RIVR_NOINLINE Type* Sema::resolve(TypeExpr* te) {
   switch (te->k) {
   case TypeExpr::Bound: return te->bound;
   case TypeExpr::Name: {
@@ -1025,7 +1025,7 @@ void Sema::complete(Type* t) {
     layout(t->sd);
 }
 
-void Sema::layout(StructDecl* d) {
+RIVR_NOINLINE void Sema::layout(StructDecl* d) {
   if (d->state == 2)
     return;
   FileScope fs(curFile, d->loc.file);
@@ -1293,7 +1293,7 @@ bool Sema::sameParams(Func* a, Func* b) {
   return true;
 }
 
-void Sema::mangleType(Type* t, std::string& out) {
+RIVR_NOINLINE void Sema::mangleType(Type* t, std::string& out) {
   t = t->plain();
   switch (t->kind) {
   case Type::Void: out += "void"; break;

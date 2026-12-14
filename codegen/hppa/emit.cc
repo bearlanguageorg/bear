@@ -12,98 +12,97 @@
 
 namespace hppa {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "xor",
-    "andcm",
-    "sh1add",
-    "sh2add",
-    "sh3add",
-    "ldo",
-    "ldi",
-    "subi",
-    "addi",
-    "addc",
-    "subb",
-    "shli",
-    "shrli",
-    "shrai",
-    "extru",
-    "extrs",
-    "depi0",
-    "depi1",
-    "dep",
-    "depi",
-    "rotri",
-    "shlv",
-    "shrlv",
-    "shrav",
-    "rotrv",
-    "rotlv",
-    "bswap16",
-    "bswap32",
-    "bswap64",
-    "hadd",
-    "hsub",
-    "hshl",
-    "hshr",
-    "permh",
-    "hsplat",
-    "setc",
-    "setci",
-    "sel",
-    "abs",
-    "cmpb",
-    "cmpib",
-    "addib",
-    "ldb",
-    "ldh",
-    "ldw",
-    "ldd",
-    "stb",
-    "sth",
-    "stw",
-    "std",
-    "fldw",
-    "fldd",
-    "fstw",
-    "fstd",
-    "fadd",
-    "fsub",
-    "fmpy",
-    "fdiv",
-    "fabs",
-    "fsqrt",
-    "fneg",
-    "fmpyfadd",
-    "fmpynfadd",
-    "fcnv",
-    "xmpyu",
-    "divs",
-    "divu",
-    "rems",
-    "remu",
-    "fset",
-    "fbr",
-    "prefetch",
-    "copy",
-    "fcpy",
-    "la",
-    "laf",
-    "lab",
-    "b",
-    "bv",
-    "bl",
-    "blr",
-    "tail",
-    "ret",
-    "entry",
-    "syscall",
-};
-static_assert(countof(names) == OP_COUNT, "PA-RISC op names");
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "andcm\0"
+    "sh1add\0"
+    "sh2add\0"
+    "sh3add\0"
+    "ldo\0"
+    "ldi\0"
+    "subi\0"
+    "addi\0"
+    "addc\0"
+    "subb\0"
+    "shli\0"
+    "shrli\0"
+    "shrai\0"
+    "extru\0"
+    "extrs\0"
+    "depi0\0"
+    "depi1\0"
+    "dep\0"
+    "depi\0"
+    "rotri\0"
+    "shlv\0"
+    "shrlv\0"
+    "shrav\0"
+    "rotrv\0"
+    "rotlv\0"
+    "bswap16\0"
+    "bswap32\0"
+    "bswap64\0"
+    "hadd\0"
+    "hsub\0"
+    "hshl\0"
+    "hshr\0"
+    "permh\0"
+    "hsplat\0"
+    "setc\0"
+    "setci\0"
+    "sel\0"
+    "abs\0"
+    "cmpb\0"
+    "cmpib\0"
+    "addib\0"
+    "ldb\0"
+    "ldh\0"
+    "ldw\0"
+    "ldd\0"
+    "stb\0"
+    "sth\0"
+    "stw\0"
+    "std\0"
+    "fldw\0"
+    "fldd\0"
+    "fstw\0"
+    "fstd\0"
+    "fadd\0"
+    "fsub\0"
+    "fmpy\0"
+    "fdiv\0"
+    "fabs\0"
+    "fsqrt\0"
+    "fneg\0"
+    "fmpyfadd\0"
+    "fmpynfadd\0"
+    "fcnv\0"
+    "xmpyu\0"
+    "divs\0"
+    "divu\0"
+    "rems\0"
+    "remu\0"
+    "fset\0"
+    "fbr\0"
+    "prefetch\0"
+    "copy\0"
+    "fcpy\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "b\0"
+    "bv\0"
+    "bl\0"
+    "blr\0"
+    "tail\0"
+    "ret\0"
+    "entry\0"
+    "syscall\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
@@ -655,15 +654,15 @@ void HPPA::finalize(MFunc& f) {
   Vec<MInst> pro, epi;
   // rp goes into the caller's frame marker
   if (f.hasCalls)
-    pro.push(cfiSave(mS(st, SP, RP, rpAt), dwarfReg(RP), (i32)rpAt));
-  pro.push(cfiDef(mI(LDO, SP, SP, F), -F));
+    markCfiSave(pushS(pro, st, SP, RP, rpAt), dwarfReg(RP), (i32)rpAt);
+  markCfiDef(pushI(pro, LDO, SP, SP, F), -F);
   for (auto& s : saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? (u16)FSTD : st, SP, s.first, s.second), dwarfReg(s.first), s.second + F));
+    markCfiSave(pushS(pro, ri.cls[s.first] == RC_FP ? (u16)FSTD : st, SP, s.first, s.second), dwarfReg(s.first), s.second + F);
   for (auto& s : saved)
-    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? (u16)FLDD : ld, s.first, SP, s.second), dwarfReg(s.first)));
+    markCfiRestore(pushI(epi, ri.cls[s.first] == RC_FP ? (u16)FLDD : ld, s.first, SP, s.second), dwarfReg(s.first));
   if (f.hasCalls)
-    epi.push(cfiRestore(mI(ld, RP, SP, -F + rpAt), dwarfReg(RP)));
-  epi.push(cfiDef(mI(LDO, SP, SP, -F), 0));
+    markCfiRestore(pushI(epi, ld, RP, SP, -F + rpAt), dwarfReg(RP));
+  markCfiDef(pushI(epi, LDO, SP, SP, -F), 0);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
@@ -1016,21 +1015,129 @@ struct HppaEmitter : Emitter {
     b32(arith(X_SUB, R0, Q, Q));
   }
 
+  RIVR_NOINLINE void encodeSel(const MInst& m, u32 d, u32 a, u32 b) {
+    u32 k = m.aux & 31, ca = a, cb = b;
+    bool rr = (m.aux & SEL_RR) != 0;
+    i64 cimm = (i16)m.imm;
+    u32 next = rr ? 3 : 2;
+    struct Arm {
+      bool imm;
+      i64 val;
+      u32 reg;
+    };
+    auto decode = [&](u32 tag, u32 immShift) -> Arm {
+      if (tag == SA_IMM)
+        return {true, (i16)(m.imm >> immShift), R0};
+      if (tag == SA_A)
+        return {false, 0, ca};
+      if (tag == SA_B)
+        return {false, 0, cb};
+      return {false, 0, m.r[next++]};
+    };
+    Arm x = decode(m.aux >> SEL_X_SHIFT & 3, 16);
+    Arm y = decode(m.aux >> SEL_Y_SHIFT & 3, 32);
+    auto cmp = [&](u32 c, u32 dst) {
+      b32(rr ? arith(X_CMPCLR, ca, cb, dst, cf(c)) | dbit(c, 5) : cmpiclr(commute(c), cimm, ca, dst));
+    };
+    auto isZero = [](const Arm& v) { return (v.imm && !v.val) || (!v.imm && v.reg == R0); };
+    auto load = [&](const Arm& v, u32 dst) {
+      if (v.imm)
+        b32(ldo(R0, dst, v.val));
+      else if (dst != v.reg)
+        b32(copy(v.reg, dst));
+    };
+    if ((x.imm && y.imm && x.val == y.val) || (!x.imm && !y.imm && x.reg == y.reg)) {
+      load(x, d);
+      return;
+    }
+    if (isZero(y) && (x.imm || d != x.reg)) {
+      cmp(negate(k), d);
+      load(x, d);
+      return;
+    }
+    if (isZero(x) && (y.imm || d != y.reg)) {
+      cmp(k, d);
+      load(y, d);
+      return;
+    }
+    if (!x.imm && d == x.reg) {
+      cmp(k, R0);
+      load(y, d);
+      return;
+    }
+    if (!y.imm && d == y.reg) {
+      cmp(negate(k), R0);
+      load(x, d);
+      return;
+    }
+    u32 t = d == ca || (rr && d == cb) ? R1 : d;
+    load(y, t);
+    cmp(negate(k), R0);
+    load(x, t);
+    if (t != d)
+      b32(copy(t, d));
+  }
+
+  RIVR_NOINLINE void encodeBranch(const MInst& m, u8 st, i64 here, u32 d, u32 a) {
+    i64 dd = dest(m) - here;
+    auto br = [&](u32 c, i64 disp, bool n) {
+      if (m.op == ADDIB)
+        b32((c & 8 ? 0xac000000u : 0xa4000000u) | d << 21 | im5(m.imm) << 16 | (c & 7) << 13 | w12(disp) | (u32)n << 1);
+      else
+        b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
+    };
+    u32 inv = m.op == ADDIB ? m.aux ^ 8 : negate(m.aux);
+    bool slot = m.ds & DS_SLOT;
+    if (st == 0) {
+      br(m.aux, dd - 8, !slot);
+      return;
+    }
+    const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
+    if (h && oneWord(*h, w64, pa20) && !h->cfi) {
+      br(m.aux, dd - 4, true);
+      encode(*h, 0, here + 4);
+      return;
+    }
+    if (st == 1) {
+      br(m.aux, dd - 8, false);
+      b32(NOP);
+      return;
+    }
+    br(inv, 0, true);
+    b32(bl(R0, dd - 12, !slot));
+  }
+
   void encode(const MInst& m, u8 st, i64 here) override {
+    // fmt: 1=arith(ext, a, b, d), 2=fop0(sub, a, d)
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {SUB, X_SUB, 1},
+        {AND, X_AND, 1},
+        {OR, X_OR, 1},
+        {XOR, X_XOR, 1},
+        {ANDCM, X_ANDCM, 1},
+        {SH1ADD, X_SH1ADDL, 1},
+        {SH2ADD, X_SH1ADDL + 1, 1},
+        {SH3ADD, X_SH1ADDL + 2, 1},
+        {ADDC, X_ADDC, 1},
+        {SUBB, X_SUBB, 1},
+        {FABS, 3, 2},
+        {FSQRT, 4, 2},
+        {FNEG, 6, 2},
+    };
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     data = m.flags & MF_DATA ? &m : nullptr;
     u32 pos = (u32)m.imm & 63, len = (u32)m.imm >> 8 & 127;
     bool sgl = w64 && !m.imm;  // a single in a right half (float operations)
+    if (u8 ef = encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      if (ef == 1)
+        b32(arith(v, a, b, d));
+      else
+        b32(sgl ? fop0r(v, a, d) : fop0(v, (u32)m.imm, a, d));
+      return;
+    }
     switch (m.op) {
     case ADD: b32(arith(m.flags & MF_VOL ? X_ADD : X_ADDL, a, b, d)); break;
-    case SUB: b32(arith(X_SUB, a, b, d)); break;
-    case AND: b32(arith(X_AND, a, b, d)); break;
-    case OR: b32(arith(X_OR, a, b, d)); break;
-    case XOR: b32(arith(X_XOR, a, b, d)); break;
-    case ANDCM: b32(arith(X_ANDCM, a, b, d)); break;
-    case SH1ADD:
-    case SH2ADD:
-    case SH3ADD: b32(arith(X_SH1ADDL + (m.op - SH1ADD), a, b, d)); break;
     case LDO:
       if (fits14(m.imm)) {
         b32(ldo(a, d, m.imm));
@@ -1042,8 +1149,6 @@ struct HppaEmitter : Emitter {
     case LI: li(d, m.imm); break;
     case SUBI: b32(subi(m.imm, a, d)); break;
     case ADDI: b32(0xb4000000u | a << 21 | d << 16 | im11(m.imm)); break;
-    case ADDC: b32(arith(X_ADDC, a, b, d)); break;
-    case SUBB: b32(arith(X_SUBB, a, b, d)); break;
     case SHLI:
       if (w64)
         b32(depd(false, a, d, 63 - (u32)m.imm, 64 - (u32)m.imm));
@@ -1165,106 +1270,14 @@ struct HppaEmitter : Emitter {
       break;
     // select: cmpclr or cmpiclr nullifying the other arm (copy or ldi); a
     // zero arm clears d directly in the compare
-    case SEL: {
-      u32 k = m.aux & 31, ca = a, cb = b;
-      bool rr = (m.aux & SEL_RR) != 0;
-      i64 cimm = (i16)m.imm;
-      u32 next = rr ? 3 : 2;
-      struct Arm {
-        bool imm;
-        i64 val;
-        u32 reg;
-      };
-      auto decode = [&](u32 tag, u32 immShift) -> Arm {
-        if (tag == SA_IMM)
-          return {true, (i16)(m.imm >> immShift), R0};
-        if (tag == SA_A)
-          return {false, 0, ca};
-        if (tag == SA_B)
-          return {false, 0, cb};
-        return {false, 0, m.r[next++]};
-      };
-      Arm x = decode(m.aux >> SEL_X_SHIFT & 3, 16);
-      Arm y = decode(m.aux >> SEL_Y_SHIFT & 3, 32);
-      auto cmp = [&](u32 c, u32 dst) {
-        b32(rr ? arith(X_CMPCLR, ca, cb, dst, cf(c)) | dbit(c, 5) : cmpiclr(commute(c), cimm, ca, dst));
-      };
-      auto isZero = [](const Arm& v) { return (v.imm && !v.val) || (!v.imm && v.reg == R0); };
-      auto load = [&](const Arm& v, u32 dst) {
-        if (v.imm)
-          b32(ldo(R0, dst, v.val));
-        else if (dst != v.reg)
-          b32(copy(v.reg, dst));
-      };
-      if ((x.imm && y.imm && x.val == y.val) || (!x.imm && !y.imm && x.reg == y.reg)) {
-        load(x, d);
-        break;
-      }
-      if (isZero(y) && (x.imm || d != x.reg)) {
-        cmp(negate(k), d);
-        load(x, d);
-        break;
-      }
-      if (isZero(x) && (y.imm || d != y.reg)) {
-        cmp(k, d);
-        load(y, d);
-        break;
-      }
-      if (!x.imm && d == x.reg) {
-        cmp(k, R0);
-        load(y, d);
-        break;
-      }
-      if (!y.imm && d == y.reg) {
-        cmp(negate(k), R0);
-        load(x, d);
-        break;
-      }
-      u32 t = d == ca || (rr && d == cb) ? R1 : d;
-      load(y, t);
-      cmp(negate(k), R0);
-      load(x, t);
-      if (t != d)
-        b32(copy(t, d));
-      break;
-    }
+    case SEL: encodeSel(m, d, a, b); break;
     case ABS:
       b32(arith(X_OR, a, R0, d, cf(C_GE)) | (w64 ? 1u << 5 : 0));
       b32(arith(X_SUB, R0, d, d));
       break;
     case CMPB:
     case CMPIB:
-    case ADDIB: {
-      i64 dd = dest(m) - here;
-      auto br = [&](u32 c, i64 disp, bool n) {
-        if (m.op == ADDIB)
-          b32((c & 8 ? 0xac000000u : 0xa4000000u) | d << 21 | im5(m.imm) << 16 | (c & 7) << 13 | w12(disp) | (u32)n << 1);
-        else
-          b32(m.op == CMPB ? cmpb(c, d, a, disp, n) : cmpib(c, d, m.imm, disp, n));
-      };
-      u32 inv = m.op == ADDIB ? m.aux ^ 8 : negate(m.aux);
-      bool slot = m.ds & DS_SLOT;
-      if (st == 0) {
-        br(m.aux, dd - 8, !slot);
-        break;
-      }
-      // backward: the target's first instruction in the slot, run only
-      // when taken (,n), the branch to the one after it
-      const MInst* h = st == 1 && dd < 0 ? first(m.sym) : nullptr;
-      if (h && oneWord(*h, w64, pa20) && !h->cfi) {
-        br(m.aux, dd - 4, true);
-        encode(*h, 0, here + 4);
-        break;
-      }
-      if (st == 1) {
-        br(m.aux, dd - 8, false);
-        b32(NOP);
-        break;
-      }
-      br(inv, 0, true);
-      b32(bl(R0, dd - 12, !slot));
-      break;
-    }
+    case ADDIB: encodeBranch(m, st, here, d, a); break;
     // post-modify (,ma): the short displacement forms with m set; indexed
     // ones scaled by the size with ,s
     case LDB:
@@ -1331,9 +1344,6 @@ struct HppaEmitter : Emitter {
       break;
     case FMPYFADD:
     case FMPYNFADD: b32(fmpyfadd((u32)m.imm, m.op == FMPYNFADD, sgl, a, b, m.r[3], d)); break;
-    case FABS: b32(sgl ? fop0r(3, a, d) : fop0(3, (u32)m.imm, a, d)); break;
-    case FSQRT: b32(sgl ? fop0r(4, a, d) : fop0(4, (u32)m.imm, a, d)); break;
-    case FNEG: b32(sgl ? fop0r(6, a, d) : fop0(6, (u32)m.imm, a, d)); break;
     case P_FMV: b32(fop0(2, 1, a, d)); break;
     case FCNV: {
       u32 sub = (u32)m.imm & 15, sf = (u32)m.imm >> 4 & 3, df = (u32)m.imm >> 6 & 3;
@@ -1565,7 +1575,7 @@ void HPPA::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   out.push(ElfReloc{r.off + 4, 6, 0, false});
 }
 
-const char* HPPA::opName(u16 op) { return names[op]; }
+const char* HPPA::opName(u16 op) { return nthStr(names, op); }
 
 const char* HPPA::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)

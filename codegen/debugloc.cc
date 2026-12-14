@@ -90,7 +90,7 @@ struct Flow {
   // A call ends caller saved locations before it: unwinding cannot recover
   // them for the caller's frame, which is looked up at the call. Written
   // registers end after the instruction.
-  void kill(const MInst& m, Vec<DLoc>& st, Vec<u32>* moved, bool beforeInst) {
+  RIVR_NOINLINE void kill(const MInst& m, Vec<DLoc>& st, Vec<u32>* moved, bool beforeInst) {
     uses.clear();
     defs.clear();
     bool clob;

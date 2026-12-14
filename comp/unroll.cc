@@ -37,7 +37,7 @@ struct Unroller {
 
   bool dom(Block* a, Block* b) { return irDominates(f->domIdom, a, b); }
   bool inLoop(Inst* x) { return x->bb->id < in.n && in[x->bb->id]; }
-  bool addrOnly(Inst* x, u32 d = 0) const {
+  RIVR_NOINLINE bool addrOnly(Inst* x, u32 d = 0) const {
     if (d > 4 || x->ty != IT_W || (x->op != Op::Shl && x->op != Op::Add))
       return false;
     bool any = false;
@@ -144,7 +144,7 @@ struct Unroller {
     return false;
   }
   // the terms of address a's sum, constants and constant factors dropped
-  void terms(Inst* a, Vec<Inst*>& out, u32 depth = 0) {
+  RIVR_NOINLINE void terms(Inst* a, Vec<Inst*>& out, u32 depth = 0) {
     bool k = a->args.n == 2 && a->args[1]->op == Op::Const;
     if (a->op == Op::Const)
       return;
@@ -259,10 +259,8 @@ struct Unroller {
     }
   }
 
-  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = f->newInst(op, ty, b, loc, a, c, d);
-    b->insts.push(i);
-    return i;
+  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
+    return f->emitEnd(b, op, ty, loc, a, c, d);
   }
   // x, made last in b, moved before b's terminator
   static Inst* before(Block* b, Inst* x) {
@@ -270,11 +268,7 @@ struct Unroller {
     b->insts.insert(b->insts.n - 1, x);
     return x;
   }
-  RIVR_NOINLINE Inst* k(Block* b, i64 v) {
-    Inst* c = make(b, Op::Const, IT_W);
-    c->imm = canonW(v, M.wordBits);
-    return c;
-  }
+  Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, canonW(v, M.wordBits), IT_W, loc); }
   RIVR_NOINLINE Inst* clone(Inst* i, Block* b) {
     Inst* c = make(b, i->op, i->ty);
     c->size = i->size;
@@ -383,7 +377,7 @@ struct Unroller {
     return c;
   }
 
-  Inst* combineTree(Block* b, Op comb, u8 ty, const Vec<Inst*>& vals, bool atTop) {
+  RIVR_NOINLINE Inst* combineTree(Block* b, Op comb, u8 ty, const Vec<Inst*>& vals, bool atTop) {
     Vec<Inst*> cur;
     for (Inst* v : vals)
       cur.push(v);
@@ -410,7 +404,7 @@ struct Unroller {
     return cur[0];
   }
 
-  void findReductions(const Vec<Inst*>& hphis, u32 K, i32 room, Vec<Op>& redOp) {
+  RIVR_NOINLINE void findReductions(const Vec<Inst*>& hphis, u32 K, i32 room, Vec<Op>& redOp) {
     redOp.resize(hphis.n);
     redOp.fill(Op::Const);
     u32 nSplit = 0, nInt = 0;

@@ -475,6 +475,12 @@ struct IRFunc {
   Inst* newInst(Op op, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {},
                 Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
   Inst* newConst(i64 v, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {});
+  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty = IT_W, Loc loc = {},
+               Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
+  Inst* emitEnd(Block* bb, Op op, u8 ty = IT_W, Loc loc = {},
+                Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
+  Inst* emitConstAt(Block* bb, u32 pos, i64 v, u8 ty = IT_W, Loc loc = {});
+  Inst* emitConstEnd(Block* bb, i64 v, u8 ty = IT_W, Loc loc = {});
   Block* newBlock(bool sealed = true, bool push = true);
 };
 

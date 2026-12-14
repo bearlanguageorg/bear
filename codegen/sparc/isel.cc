@@ -6,7 +6,7 @@
 
 namespace sparc {
 // the instructions of Sel::li for v
-static u32 liCost(i64 v, bool v9) {
+RIVR_NOINLINE static u32 liCost(i64 v, bool v9) {
   if (fits13(v))
     return 1;
   if (!v9)
@@ -117,14 +117,13 @@ struct Sel : ISel {
     }
     return (u32)cvtSlot;
   }
-  MInst atSlot(MInst m, i64 off) {
+  void atSlot(MInst& m, i64 off) {
     m.flags = MF_FRAME;
     m.sym = slot();
     m.imm = off;
-    return m;
   }
-  void toSlot(u16 op, u32 r, i64 off = 0) { put(atSlot(mS(op, SP, r, 0), off)); }
-  void fromSlot(u16 op, u32 d, i64 off = 0) { put(atSlot(mI(op, d, SP, 0), off)); }
+  void toSlot(u16 op, u32 r, i64 off = 0) { atSlot(putS(op, SP, r, 0), off); }
+  void fromSlot(u16 op, u32 d, i64 off = 0) { atSlot(putI(op, d, SP, 0), off); }
 
   RIVR_NOINLINE void sethi(u32 d, u64 v) {
     MInst& m = putP(SETHI);
@@ -203,11 +202,10 @@ struct Sel : ISel {
   RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
     u32 sym = poolEntry(bits, single ? 4 : 8);
     if (foldsData) {
-      MInst m = mI(single ? LDF : LDDF, d, G0, 0);
+      MInst& m = putI(single ? LDF : LDDF, d, G0, 0);
       m.flags = MF_DATA;
       m.sym = sym;
       m.aux = 1;
-      put(m);
       return;
     }
     u32 t = newV();
@@ -353,7 +351,7 @@ struct Sel : ISel {
     }
   }
   // V9 64-bit register comparison against zero (for BPr and MOVR)
-  Inst* zeroCmp(Inst* c, u32& rc) {
+  RIVR_NOINLINE Inst* zeroCmp(Inst* c, u32& rc) {
     if (!v9)
       return nullptr;
     if (!folded[c->id]) {
@@ -383,10 +381,10 @@ struct Sel : ISel {
   }
   // a value tested against zero
   u32 testZero(Inst* a) {
-    MInst m = mP(CMP);
+    auto _h0 = reg(a);
+    MInst& m = putP(CMP);
     m.nu = 1;
-    m.r[0] = reg(a);
-    put(m);
+    m.r[0] = _h0;
     return C_NE | (v9 ? CC_X : 0);
   }
 
@@ -445,11 +443,10 @@ struct Sel : ISel {
     } else {
       cond = compare(i);
     }
-    MInst s = mP(SETCC);
+    MInst& s = putP(SETCC);
     s.nd = 1;
     s.r[0] = v(i);
     s.imm = cond;
-    put(s);
   }
 
   // X-form: base + index, without shift or displacement
@@ -664,8 +661,7 @@ struct Sel : ISel {
     u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
     fromSlot(LDDF, d);
     poolLoad(c, 0x4330000000000000ull, false);
-    MInst s = mR(FSUB, r, d, c);
-    put(s);
+    putR(FSUB, r, d, c);
     if (i->ty == IT_F32)
       putI(FDTOS, v(i), r, 0);
   }
@@ -805,9 +801,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, O0 + k - 1, av[k], 0);
     putI(P_MV, G1, av[0], 0);
-    MInst c = mP(TA);
+    MInst& c = putP(TA);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), O0, 0);
   }
@@ -817,12 +812,12 @@ struct Sel : ISel {
     u32 rc = 0;
     if (!T.cbcond)
       if (Inst* z = zeroCmp(c, rc)) {
-        MInst b = mP(BPR);
+        auto _h0 = reg(z);
+        MInst& b = putP(BPR);
         b.nu = 1;
-        b.r[0] = reg(z);
+        b.r[0] = _h0;
         b.imm = rc;
         b.sym = t->tgt[0]->id;
-        put(b);
         putBr(P_J, t->tgt[1]->id);
         return;
       }
@@ -887,7 +882,7 @@ struct Sel : ISel {
     return nullptr;
   }
   // and-not, or-not, xor-not (andn, orn, xnor): the operand under a Not
-  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) {
     Inst* y = b->op == ::Op::Not ? b->args[0] : nullptr;
     if (!y && a->op == ::Op::Not) {
       y = a->args[0];
@@ -947,7 +942,7 @@ struct Sel : ISel {
   }
 
   // the bits of x that may be set
-  static u32 valueBits(Inst* x) {
+  RIVR_NOINLINE static u32 valueBits(Inst* x) {
     if (isC(x))
       return 64 - (u32)__builtin_clzll((u64)(u32)x->imm | 1);
     u32 n = x->zeroAbove ? x->zeroAbove : 32;
@@ -967,7 +962,7 @@ struct Sel : ISel {
   // as signed, its sign adds the multiplier to the high word. The word and
   // high products of the same operands share the steps.
   Vec<u8> stepped;
-  void mulSteps(Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void mulSteps(Inst* i, Inst* a, Inst* b) {
     stepped.resize(f.nextId);
     if (stepped[i->id])
       return;
@@ -999,10 +994,10 @@ struct Sel : ISel {
       p = q;
     }
     if (lo && na == 32) {
-      MInst r = mP(RDY);
+      auto _h0 = v(lo);
+      MInst& r = putP(RDY);
       r.nd = 1;
-      r.r[0] = v(lo);
-      put(r);
+      r.r[0] = _h0;
     } else if (lo) {
       u32 y = newV(), s = newV(), t = newV();
       MInst& r = putP(RDY);
@@ -1048,10 +1043,9 @@ struct Sel : ISel {
   // significant); compares give integer bits (bit L - 1 lane 0), their
   // lane masks come from a table (search loops need no VAll: ldd aligns) ---
   u32 vecZero() override {
-    MInst m = mP(FZERO);
+    MInst& m = putP(FZERO);
     m.nd = 1;
     m.r[0] = newV(RC_FP);
-    put(m);
     return m.r[0];
   }
   static bool vcmp(Inst* x) { return (x->op == ::Op::Eq || x->op == ::Op::LtS) && isVecTy(x->ty); }
@@ -1132,11 +1126,10 @@ struct Sel : ISel {
     addrMode(i->args[0], l, 1, 4);
     put(l);
     if (L == 2 && s == 1) {
-      MInst z0 = mP(FZERO);
+      MInst& z0 = putP(FZERO);
       z0.nd = 1;
       z0.r[0] = newV(RC_FP);
       z0.imm = 1;
-      put(z0);
       putR(FPMERGE, z, z0.r[0], x);
     } else {
       for (u32 j = 0; j < 8; j++) {
@@ -1560,10 +1553,9 @@ struct Sel : ISel {
         }
         u32 rz = reg(z), ry = reg(y);
         if (isC(x) && fits10(x->imm)) {
-          MInst m = mR(MOVR, v(i), rz, ry);
+          MInst& m = putR(MOVR, v(i), rz, ry);
           m.imm = rc | MOV_IMM;
           m.aux = (u32)x->imm;
-          put(m);
         } else {
           u32 rx = reg(x);
           putR3(MOVR, v(i), rz, ry, rx).imm = rc;

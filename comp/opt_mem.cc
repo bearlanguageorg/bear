@@ -319,9 +319,8 @@ void Opt::promote() {
         if (i->op == Op::Store) {
           cur = i->args[1];
           for (i32 v : vars) {
-            Inst* d = f->newInst(Op::DbgValue, IT_VOID, b, i->loc, cur);
+            Inst* d = f->emitAt(b, ++k, Op::DbgValue, IT_VOID, i->loc, cur);
             d->imm = v;
-            b->insts.insert(++k, d);
           }
           kill(i);
           continue;
@@ -483,7 +482,7 @@ void Opt::narrowLoads() {
     }
 }
 
-Inst* Opt::addrObj(Inst* a) {
+RIVR_NOINLINE Inst* Opt::addrObj(Inst* a) {
   if (aoEpoch != irEpoch) {
     if (aoSeen.n < f->nextId) {
       aoSeen.resize(f->nextId);
@@ -675,7 +674,7 @@ void Opt::slotEscapeAnalysis() {
 }
 
 // no escaping use of slot s leads to block b: its address is not out yet
-bool Opt::slotPrivateAt(u32 s, Block* b) {
+RIVR_NOINLINE bool Opt::slotPrivateAt(u32 s, Block* b) {
   if (s >= slotEscapes.n)
     return false;
   if (!slotEscapes[s])
@@ -697,7 +696,7 @@ bool Opt::privateObject(Inst* obj) {
 }
 
 // decomposes base + ((idx + c) << sh) + d for relative-offset alias checks
-static bool addrIndexed(Inst* a, Inst*& base, Inst*& idx, u32& sh, i64& off) {
+RIVR_NOINLINE static bool addrIndexed(Inst* a, Inst*& base, Inst*& idx, u32& sh, i64& off) {
   a = addrBase(a, off);
   if (a->op != Op::Add)
     return false;
@@ -722,7 +721,7 @@ static bool addrIndexed(Inst* a, Inst*& base, Inst*& idx, u32& sh, i64& off) {
 // whether a store of n bytes at address s (n 0: unknown) may write the
 // bytes a load of m bytes at address l reads
 // at: the store's block, for slots private only before their escape
-bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
+RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 cs, u8 cl) {
   Inst *os = addrObj(s), *ol = addrObj(l);
   if (readOnlyObject(M, ol))
     return false;
@@ -990,7 +989,7 @@ static bool sameVl(Inst* a, Inst* b) {
 // the value a load of l's size reads where store s wrote v: v itself for
 // word, float and matching vector accesses, else extended like the load;
 // null if the types differ. The load becomes the extension in place.
-bool Opt::forwards(Inst* l, Inst* s) {
+RIVR_NOINLINE bool Opt::forwards(Inst* l, Inst* s) {
   Inst* v = s->args[1];
   if (l->op == Op::VLoad) {
     if (s->size != l->size || !sameAddr(s->args[0], l->args[0]))
@@ -1039,8 +1038,7 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
       u32 at = 0;
       while (at < l->bb->insts.n && l->bb->insts[at] != l)
         at++;
-      Inst* bc = insertAt(l->bb, at, Op::Bitcast, IT_W, l->loc);
-      addArg(bc, v);
+      Inst* bc = insertAt(l->bb, at, Op::Bitcast, IT_W, l->loc, v);
       toExt(l, bc);
       return true;
     }
@@ -1070,8 +1068,7 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
       u32 at = 0;
       while (at < l->bb->insts.n && l->bb->insts[at] != l)
         at++;
-      Inst* r = insertAt(l->bb, at, Op::ShrL, IT_W, l->loc);
-      addArg(r, v);
+      Inst* r = insertAt(l->bb, at, Op::ShrL, IT_W, l->loc, v);
       addArg(r, constBefore(r, (i64)sh, IT_W));
       v = r;
     }
@@ -1085,7 +1082,7 @@ bool Opt::forwardStore(Inst* l, Inst* s) {
 }
 
 // a narrow load becomes the extension of v from the load's width
-void Opt::toExt(Inst* l, Inst* v) {
+RIVR_NOINLINE void Opt::toExt(Inst* l, Inst* v) {
   for (Inst* a : l->args)
     removeUser(a, l);
   l->args.clear();
@@ -1112,7 +1109,7 @@ static inline void copyInstVec(Vec<Inst*>& dst, const Vec<Inst*>& src) {
     memcpy(dst.p, src.p, src.n * sizeof(Inst*));
 }
 
-static bool usedInAddr(Inst* l) {
+RIVR_NOINLINE static bool usedInAddr(Inst* l) {
   if (l->ty != IT_W)
     return false;
   for (Inst* u : l->users) {
@@ -1146,7 +1143,7 @@ static inline u32 objBucket(Inst* o) {
   return (k ^ (k >> 6)) & 63u;
 }
 
-void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply) {
+RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply) {
   const u32 CAP = 128;
   const u32 BKT = 64;
   const MemOp* all = scrMemOps.p;
@@ -1385,8 +1382,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
               u32 at = 0;
               while (at < i->bb->insts.n && i->bb->insts[at] != i)
                 at++;
-              Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc);
-              addArg(r, v);
+              Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc, v);
               addArg(r, constBefore(r, (i64)sh, IT_W));
               v = r;
             }
@@ -1723,8 +1719,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
             u32 at = 0;
             while (at < i->bb->insts.n && i->bb->insts[at] != i)
               at++;
-            Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc);
-            addArg(r, v);
+            Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc, v);
             addArg(r, constBefore(r, (i64)sh, IT_W));
             v = r;
           }
@@ -2175,8 +2170,7 @@ bool Opt::loadPRE(bool haveAvail) {
           pad->imm = base->imm;
         }
         if (offC) {
-          Inst* add = insertAt(p, p->insts.n - 1, Op::Add, IT_W, i->loc);
-          addArg(add, pad);
+          Inst* add = insertAt(p, p->insts.n - 1, Op::Add, IT_W, i->loc, pad);
           addArg(add, constBefore(add, offC->imm, offC->ty));
           pad = add;
         }
@@ -2577,11 +2571,9 @@ Inst* Opt::soleUser(Inst* i) {
   return x;
 }
 
-RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc) {
-  Inst* i = f->newInst(op, ty, b, loc);
-  b->insts.insert(at, i);
+RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc, Inst* a, Inst* c, Inst* d) {
   changed = true;
-  return i;
+  return f->emitAt(b, at, op, ty, loc, a, c, d);
 }
 
 // an or-tree of shifted 1/2/4-byte loads from consecutive addresses is one wide
@@ -2894,17 +2886,14 @@ u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u32 j) {
     if (off) {
       Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
       c->imm = canonW(off, M.wordBits);
-      a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc);
-      addArg(a, base);
-      addArg(a, c);
+      a = insertAt(b, at++, Op::Add, IT_W, run.back()->loc, base, c);
     }
     if (p.second == 16) {
       i16 bv = bytes[(u32)p.first];
       if (!lastSp || bv != lastB) {
         Inst* c = insertAt(b, at++, Op::Const, IT_W, run.back()->loc);
         c->imm = bv;
-        lastSp = insertAt(b, at++, Op::VSplat, IT_V8, run.back()->loc);
-        addArg(lastSp, c);
+        lastSp = insertAt(b, at++, Op::VSplat, IT_V8, run.back()->loc, c);
         lastB = bv;
       }
       if (!lastVl) {
@@ -2969,8 +2958,7 @@ Inst* Opt::negate(Inst* x, Block* b, u32& k) {
     return x->args[0];
   if (isC(x))
     return constBefore(b->insts[k++], x->imm ^ (i64)(1ull << (floatBits(x->ty) - 1)), x->ty);
-  Inst* n = insertAt(b, k, Op::FNeg, x->ty, b->insts[k]->loc);
-  addArg(n, x);
+  Inst* n = insertAt(b, k, Op::FNeg, x->ty, b->insts[k]->loc, x);
   k++;
   return n;
 }

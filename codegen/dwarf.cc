@@ -301,7 +301,7 @@ struct Ctx {
 };
 
 // one piece of a location: DW_OP_regx, a frame base offset, a constant or address
-void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
+RIVR_NOINLINE void piece(W& w, Ctx& c, const VarRange& r, u32 p, u32 size) {
   switch (r.kind[p]) {
   case DK_REG:
     w.u8_(DW_OP_regx);
@@ -419,7 +419,7 @@ struct FuncInfo {
     }
   }
 
-  void scope(u32 s) {
+  RIVR_NOINLINE void scope(u32 s) {
     for (u32 vi : siteVars[s])
       var(vi);
     for (u32 k : kids[s]) {
@@ -707,7 +707,7 @@ void advance(W& w, u64 d) {
 // one CIE with the entry state, then an FDE per function from its events
 // (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
 // 5.0, "Exception Frames"), the functions' start words at eh's offsets
-void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* eh) {
+RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* eh) {
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;

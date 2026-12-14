@@ -71,7 +71,7 @@ bool isRodataAddr(const IRModule& M, Inst* p) {
   return p->op == Op::Global && (u64)p->imm < M.globals.n && M.globals[(u32)p->imm].sect == Global::RODATA;
 }
 
-u32 instCost(const IRModule& M, Inst* i) {
+RIVR_NOINLINE u32 instCost(const IRModule& M, Inst* i) {
   switch (i->op) {
   case Op::DbgValue:
   case Op::Const:

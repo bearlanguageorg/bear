@@ -6,7 +6,7 @@
 Opt::Opt(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 Opt::~Opt() = default;
 
-void Opt::kill(Inst* i) {
+RIVR_NOINLINE void Opt::kill(Inst* i) {
   if (simpActive) {
     SmallVec<Inst*, 2> oldArgs;
     for (Inst* a : i->args)
@@ -22,7 +22,7 @@ void Opt::kill(Inst* i) {
   changed = true;
 }
 
-void Opt::replace(Inst* i, Inst* by) {
+RIVR_NOINLINE void Opt::replace(Inst* i, Inst* by) {
   if (simpActive) {
     simpPush(by);
     for (Inst* u : i->users)
@@ -33,7 +33,7 @@ void Opt::replace(Inst* i, Inst* by) {
 }
 
 // turns i into a constant in place, keeping its users and position
-void Opt::toConst(Inst* i, i64 v, u8 ty) {
+RIVR_NOINLINE void Opt::toConst(Inst* i, i64 v, u8 ty) {
   bool mem = isMemOrAddrOp(i->op);
   for (Inst* u : i->users)
     mem |= isMemOrAddrOp(u->op);
@@ -177,8 +177,14 @@ bool Opt::foldLoad(Inst* i) {
 }
 
 namespace {
-template <typename ArgFn>
-inline Opt::ValBounds boundsOfCore(u32 W, Inst* x, ArgFn&& arg) {
+RIVR_NOINLINE Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValBounds* tab, u32 tabN,
+                                          Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  auto arg = [&](u32 k) -> Opt::ValBounds {
+    Inst* a = x->args[k];
+    if (tab)
+      return a->ty == IT_W && a->id < tabN ? tab[a->id] : Opt::ValBounds{(u8)W, (u8)W};
+    return argFn ? argFn(a, ctx) : Opt::ValBounds{(u8)W, (u8)W};
+  };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
@@ -379,15 +385,12 @@ inline Opt::ValBounds boundsOfCore(u32 W, Inst* x, ArgFn&& arg) {
   return Opt::ValBounds{(u8)u, (u8)s};
 }
 
-RIVR_NOINLINE Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfCore(W, x, [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : Opt::ValBounds{(u8)W, (u8)W}; });
+static inline Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  return boundsOfCore(W, x, nullptr, 0, argFn, ctx);
 }
 
 static inline Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
-  return boundsOfCore(W, x, [&](u32 k) {
-    Inst* a = x->args[k];
-    return a->ty == IT_W && a->id < n ? p[a->id] : Opt::ValBounds{(u8)W, (u8)W};
-  });
+  return boundsOfCore(W, x, p, n, nullptr, nullptr);
 }
 }  // namespace
 
@@ -1135,10 +1138,7 @@ bool Opt::simplifyInst(Inst* i) {
           u32 pos = 0;
           while (i->bb->insts[pos] != i)
             pos++;
-          Inst* s = insertAt(i->bb, pos, Op::Select, IT_W, i->loc);
-          addArg(s, c);
-          addArg(s, ux);
-          addArg(s, uy);
+          Inst* s = insertAt(i->bb, pos, Op::Select, IT_W, i->loc, c, ux, uy);
           setArg(i, 0, s);
           removeUser(i->args[1], i);
           removeUser(i->args[2], i);
@@ -1173,8 +1173,7 @@ bool Opt::simplifyInst(Inst* i) {
     u64 sm = m << k;
     if (sm > 0x7fffffff)
       return false;
-    Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc);
-    addArg(na, s->args[0]);
+    Inst* na = insertAt(i->bb, indexOf(i->bb, i), Op::And, IT_W, i->loc, s->args[0]);
     addArg(na, constBefore(na, (i64)sm, IT_W));
     setArg(i, 0, na);
     changed = true;
@@ -1431,9 +1430,7 @@ bool Opt::simplifyInst(Inst* i) {
           realUsers(a) == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
         u32 W = M.wordBits, sh = (u32)b->imm;
         u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
-        Inst* s = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc);
-        addArg(s, a->args[0]);
-        addArg(s, b);
+        Inst* s = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, a->args[0], b);
         i->op = Op::Xor;
         setArg(i, 0, s);
         setArg(i, 1, constBefore(i, canonW((i64)(((u64)a->args[1]->imm & wmask) >> sh), W), IT_W));
@@ -1712,8 +1709,7 @@ bool Opt::simplifyInst(Inst* i) {
         u32 k = 0;
         while (i->bb->insts[k]->op == Op::Phi)
           k++;
-        Inst* nn = insertAt(i->bb, k, Op::Not, i->ty, i->loc);
-        addArg(nn, np);
+        Inst* nn = insertAt(i->bb, k, Op::Not, i->ty, i->loc, np);
         replace(i, nn);
         return true;
       }
@@ -1750,9 +1746,7 @@ bool Opt::simplifyInst(Inst* i) {
             u32 k = 0;
             while (i->bb->insts[k]->op == Op::Phi)
               k++;
-            Inst* add = insertAt(i->bb, k, Op::Add, IT_W, i->loc);
-            addArg(add, inv);
-            addArg(add, p);
+            Inst* add = insertAt(i->bb, k, Op::Add, IT_W, i->loc, inv, p);
             replace(i, add);
             return true;
           }
@@ -2405,16 +2399,10 @@ void Opt::ifConvert() {
           hoist(s1, B);
         Inst* r = v0;
         if (v0 != v1) {
-          if (isFmm) {
-            r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc);
-            addArg(r, v0);
-            addArg(r, v1);
-          } else {
-            r = insertAt(B, B->insts.n - 1, Op::Select, v0->ty, t->loc);
-            addArg(r, c);
-            addArg(r, v0);
-            addArg(r, v1);
-          }
+          if (isFmm)
+            r = insertAt(B, B->insts.n - 1, v0 == c->args[0] ? Op::FMin : Op::FMax, v0->ty, t->loc, v0, v1);
+          else
+            r = insertAt(B, B->insts.n - 1, Op::Select, v0->ty, t->loc, c, v0, v1);
         }
         while (B->succs.n)
           removeEdge(f, B, B->succs[0]);
@@ -2561,12 +2549,8 @@ void Opt::ifConvert() {
       hoist(s1, B);
     if (stAddr) {
       Inst* sv = stV0;
-      if (stV0 != stV1) {
-        sv = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc);
-        addArg(sv, c);
-        addArg(sv, stV0);
-        addArg(sv, stV1);
-      }
+      if (stV0 != stV1)
+        sv = insertAt(B, B->insts.n - 1, Op::Select, IT_W, t->loc, c, stV0, stV1);
       Inst* ns = insertAt(B, B->insts.n - 1, Op::Store, IT_VOID, stLoc);
       ns->size = stSize;
       ns->tc = stTc;
@@ -2581,16 +2565,10 @@ void Opt::ifConvert() {
         continue;
       Inst *a0 = p->args[k0], *a1 = p->args[k1], *sel = a0;
       if (a0 != a1) {
-        if (fminmax(p, a0, a1)) {
-          sel = insertAt(B, B->insts.n - 1, a0 == c->args[0] ? Op::FMin : Op::FMax, p->ty, t->loc);
-          addArg(sel, a0);
-          addArg(sel, a1);
-        } else {
-          sel = insertAt(B, B->insts.n - 1, Op::Select, p->ty, t->loc);
-          addArg(sel, c);
-          addArg(sel, a0);
-          addArg(sel, a1);
-        }
+        if (fminmax(p, a0, a1))
+          sel = insertAt(B, B->insts.n - 1, a0 == c->args[0] ? Op::FMin : Op::FMax, p->ty, t->loc, a0, a1);
+        else
+          sel = insertAt(B, B->insts.n - 1, Op::Select, p->ty, t->loc, c, a0, a1);
       }
       if (J->preds.n == 2)
         replace(p, sel);
@@ -2685,9 +2663,7 @@ Inst* Opt::inSet(Block* A, Inst* x, Ival s) {
   Inst* t = A->term();
   auto k = [&](u64 v) { return constBefore(t, canonW((i64)(v & m), M.wordBits), IT_W); };
   auto op = [&](Op o, Inst* a, Inst* b) {
-    Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc);
-    addArg(i, a);
-    addArg(i, b);
+    Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc, a, b);
     return i;
   };
   if (!s.len)
@@ -2759,9 +2735,7 @@ bool Opt::asIval(const Vec<Range>& r, Ival& s) {
 
 Inst* Opt::opBeforeTerm(Block* A, Op o, Inst* a, Inst* b) {
   Inst* t = A->term();
-  Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc);
-  addArg(i, a);
-  addArg(i, b);
+  Inst* i = insertAt(A, A->insts.n - 1, o, IT_W, t->loc, a, b);
   return i;
 }
 
@@ -2977,8 +2951,7 @@ void Opt::mergeConditions() {
           break;
         }
         Block* nb = blockAfter(b);
-        Inst* j = f->newInst(Op::CondBr, IT_VOID, nb, ta->loc);
-        nb->insts.push(j);
+        f->emitEnd(nb, Op::CondBr, IT_VOID, ta->loc);
         t->tgt[1] = nb;
         b->succs.push(nb);
         nb->preds.push(b);
@@ -3033,7 +3006,7 @@ void Opt::mergeBlocks() {
 // a block of only a jump: its predecessors jump to the target directly,
 // the target's phis take the block's value for each of them; only: just
 // the blocks it marks (by id), into targets without phis
-void Opt::forward(const Vec<u8>* only) {
+RIVR_NOINLINE void Opt::forward(const Vec<u8>* only) {
   if (f->blocks.n <= 1)
     return;
   for (Block* X : f->blocks) {
@@ -3215,7 +3188,7 @@ bool Opt::collapsePhiBlocks() {
   return any;
 }
 
-void Opt::dominators() {
+RIVR_NOINLINE void Opt::dominators() {
   if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && rpo.p == f->rpo.p && idom.p == f->domIdom.p &&
       firstKid.n == f->blocks.n)
     return;
@@ -3748,8 +3721,7 @@ Inst* Opt::Repair::atEntry(Block* b) {
   if (!v) {
     Inst* ph = getPhi(at->id);
     if (!ph) {
-      Inst* x = o.f->newInst(Op::Phi, ty, at, at->insts.n ? at->insts[0]->loc : Loc());
-      at->insts.insert(0, x);
+      Inst* x = o.f->emitAt(at, 0, Op::Phi, ty, at->insts.n ? at->insts[0]->loc : Loc());
       setPhi(at->id, x);
       if (!isDef(at->id))
         setEnd(at->id, x);
@@ -3767,7 +3739,7 @@ Inst* Opt::Repair::atEntry(Block* b) {
   return v;
 }
 
-void Opt::Repair::rewrite(Inst* v, const Vec<u8>* skip) {
+RIVR_NOINLINE void Opt::Repair::rewrite(Inst* v, const Vec<u8>* skip) {
   us.clear();
   if (seen.n < o.f->nextId)
     seen.resize(o.f->nextId);
@@ -3941,7 +3913,7 @@ bool Opt::edgeDecides(Block* T, u32 k, Inst* q, i64& out) {
 }
 
 // the outcome of compare op a0, a1 (imm 32: of the low 32 bits) under fs
-bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i64& out, bool rev) {
+RIVR_NOINLINE bool Opt::decides(const Fact* fp, u32 nf, Op op, Inst* a0, Inst* a1, u32 imm, i64& out, bool rev) {
   if (!nf)
     return false;
   if (rev) {
@@ -4627,7 +4599,7 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
   }
 }
 
-bool Opt::dfaKnown(DfaPath& d, Inst* x, i64& v) {
+RIVR_NOINLINE bool Opt::dfaKnown(DfaPath& d, Inst* x, i64& v) {
   if (isC(x) && !isFloatTy(x->ty)) {
     v = x->imm;
     return true;
@@ -4650,7 +4622,7 @@ void Opt::dfaSet(DfaPath& d, Inst* x, i64 v) {
 }
 
 // the path continues into b from 'from'; true once the switch X is decided
-bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
+RIVR_NOINLINE bool Opt::dfaSearch(DfaPath& d, Block* from, Block* b, Block* X) {
   if (d.self && d.canReachX[b->id] != d.reachGen)
     return false;
   if (d.on[b->id] || d.blocks.n >= DFA_PATH)
@@ -4988,7 +4960,7 @@ bool Opt::dfaThread() {
 // --- demanded bits ---
 
 // low bits of operand k that user u needs, given its own demand du
-u32 Opt::needs(Inst* u, u32 k, u32 du) {
+RIVR_NOINLINE u32 Opt::needs(Inst* u, u32 k, u32 du) {
   u32 W = M.wordBits;
   switch (u->op) {
   case Op::Add:
@@ -5081,7 +5053,7 @@ void Opt::setZeroAbove() {
   zeroEpoch = irEpoch;
 }
 
-void Opt::narrow(bool setZero) {
+RIVR_NOINLINE void Opt::narrow(bool setZero) {
   if (narrowEpoch == irEpoch && narrowCfgEpoch == f->cfgEpoch) {
     if (setZero)
       setZeroAbove();
@@ -6314,7 +6286,7 @@ Block* Opt::newBlock(Block* a) {
   return B;
 }
 
-void Opt::tidy() {
+RIVR_NOINLINE void Opt::tidy() {
   if (M.level < 2) {
     changed = false;
     simplify();
@@ -6396,7 +6368,7 @@ bool peelGlobal(Opt& O, Inst* x, u32& g, i64& off) {
   return false;
 }
 
-bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
+RIVR_NOINLINE bool matchTableLoad(Opt& O, Inst* L, TableLoad& tl) {
   if (!L || L->dead || L->op != Op::Load || L->vol || L->ty != IT_W || !L->size || L->size > 8)
     return false;
   i64 baseOff = 0;
@@ -6483,7 +6455,7 @@ bool evalTablePred(Opt& O, const TablePred& tp, i64 v) {
 }
 
 // exact unsigned upper bound: (cond == truth) iff (u64)idx < N
-bool condUpperBound(Opt& O, Inst* cond, bool truth, Inst* idx, u64& N) {
+RIVR_NOINLINE bool condUpperBound(Opt& O, Inst* cond, bool truth, Inst* idx, u64& N) {
   if (!cond || cond->dead || !isCmp(cond->op) || cond->ty != IT_W || cond->args.n != 2)
     return false;
   if (cond->imm == 32 && O.width(idx) > 32)
@@ -6813,7 +6785,7 @@ void foldTableLookups(Opt& O) {
 
 }  // namespace
 
-void Opt::fixpoint(bool late) {
+RIVR_NOINLINE void Opt::fixpoint(bool late) {
   if (M.level < 2) {
     changed = false;
     sroa();

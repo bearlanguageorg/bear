@@ -53,7 +53,7 @@ static const VecForm neonForms[] = {
 using Shrn = NeonShrn;
 
 // upper bound on |x| and non-negativity for sound vqmovun folding
-static i64 neonAbsBound(Inst* x, u32 d = 0) {
+RIVR_NOINLINE static i64 neonAbsBound(Inst* x, u32 d = 0) {
   const i64 UNK = 1ll << 40;
   if (d > 10)
     return UNK;
@@ -330,8 +330,7 @@ struct Sel : ISel {
       hi = newV();
       li(hi, (i64)(u32)(bits >> 32));
     }
-    MInst m = mR(VMOVDRR, d, lo, hi);
-    put(m);
+    putR(VMOVDRR, d, lo, hi);
   }
 
   RIVR_NOINLINE u32 reg(Inst* i) {
@@ -372,7 +371,7 @@ struct Sel : ISel {
 
   // the product of a sum or difference that mla or mls takes: a
   // multiplication only it uses, in its block, not beside an immediate
-  Inst* fusedProduct(Inst* s) {
+  RIVR_NOINLINE Inst* fusedProduct(Inst* s) {
     if ((T.ext & EXT_V6) && s->op == ::Op::Sub)
       return nullptr;
     if (s->ty != IT_W || (s->op != ::Op::Add && s->op != ::Op::Sub) || carryUser(s))
@@ -480,7 +479,7 @@ struct Sel : ISel {
     return isC(b->args[1]) && ((u32)b->args[1]->imm & 31) && realUsers(b) == 1 && realUser(b) == x && b->bb == x->bb;
   }
   // the register and shift of operand b of x
-  u32 operand(Inst* b, Inst* x, i64& sh) {
+  RIVR_NOINLINE u32 operand(Inst* b, Inst* x, i64& sh) {
     if (!shifted(b, x)) {
       sh = 0;
       return reg(b);
@@ -528,7 +527,7 @@ struct Sel : ISel {
     alu(rop, iop, i, a, b);
   }
 
-  static Cond cond(::Op op, bool swapped) {
+  RIVR_NOINLINE static Cond cond(::Op op, bool swapped) {
     switch (op) {
     case ::Op::Eq: return EQ;
     case ::Op::Ne: return NE;
@@ -551,12 +550,13 @@ struct Sel : ISel {
       return (Cond)cc;
     Inst *a = c->args[0], *b = c->args[1];
     if (isFCmp(c->op)) {
-      MInst m = mP(VCMP);
+      auto _h0 = reg(a);
+      auto _h1 = reg(b);
+      MInst& m = putP(VCMP);
       m.nu = 2;
-      m.r[0] = reg(a);
-      m.r[1] = reg(b);
+      m.r[0] = _h0;
+      m.r[1] = _h1;
       m.imm = a->ty == IT_F64;
-      put(m);
       Cond res = cond(c->op, false);
       flagsSet(c, res);
       return res;
@@ -582,16 +582,16 @@ struct Sel : ISel {
     flagsSet(c, res);
     return res;
   }
-  Cond test(Inst* c) {
+  RIVR_NOINLINE Cond test(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return (Cond)cc;
     if (folded[c->id])
       return c->op == ::Op::VAll ? allLanes(c) : cmp(c);
-    MInst m = mP(CMPI);
+    auto _h0 = reg(c);
+    MInst& m = putP(CMPI);
     m.nu = 1;
-    m.r[0] = reg(c);
-    put(m);
+    m.r[0] = _h0;
     return NE;
   }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || c->op == ::Op::VAll; }
@@ -747,9 +747,8 @@ struct Sel : ISel {
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, R0 + k - 1, av[k], 0);
     putI(P_MV, R7, av[0], 0);
-    MInst c = mP(SVC);
+    MInst& c = putP(SVC);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), R0, 0);
   }
@@ -818,15 +817,15 @@ struct Sel : ISel {
         b1.sym = isOr ? tBlk : fBlk;
         c = c2;
       }
-      MInst b = mP(BCC);
-      b.imm = emitCmp(c, last);
+      auto _h0 = emitCmp(c, last);
+      MInst& b = putP(BCC);
+      b.imm = _h0;
       b.sym = tBlk;
-      put(b);
     } else {
-      MInst b = mP(BCC);
-      b.imm = test(c);
+      auto _h0 = test(c);
+      MInst& b = putP(BCC);
+      b.imm = _h0;
       b.sym = tBlk;
-      put(b);
     }
     putBr(P_J, fBlk);
   }
@@ -889,11 +888,10 @@ struct Sel : ISel {
     case ::Op::FLe:
       if (!folded[i->id]) {
         Cond cc = cmp(i);
-        MInst s = mP(SETCC);
+        MInst& s = putP(SETCC);
         s.nd = 1;
         s.r[0] = v(i);
         s.imm = cc;
-        put(s);
       }
       break;
     // through a single: the integer moves in, the conversion works there
@@ -933,7 +931,7 @@ struct Sel : ISel {
                                  : 2;
   }
   // the lane size in imm; shifts: lane bits in aux, a right shift by 0 as vshl #0
-  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape != VS_SHIFT)
       m.imm = lanes(i->ty);
     else {
@@ -962,7 +960,7 @@ struct Sel : ISel {
   }
   u32 invReg(Inst* x) { return invMask.n && invMask[x->id] == 2 && x->op == ::Op::LtS ? reg(x->args[1]) : reg(x); }
   // the lane masks of x's zero lanes
-  u32 zeroLanes(Inst* x) {
+  RIVR_NOINLINE u32 zeroLanes(Inst* x) {
     if (notMask(x))
       return reg(x->args[0]);
     if (invMask.n && invMask[x->id]) {
@@ -997,9 +995,9 @@ struct Sel : ISel {
       return;
     }
     if (wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
-      MInst x = mR(NMULL, v(i), reg(i->args[0]), reg(i->args[1]));
-      x.imm = (lanes(i->ty) - 1) | (wmul[i->id] == 1) << 2;
-      put(x);
+      auto _h0 = (lanes(i->ty) - 1) | (wmul[i->id] == 1) << 2;
+      MInst& x = putR(NMULL, v(i), reg(i->args[0]), reg(i->args[1]));
+      x.imm = _h0;
       return;
     }
     if (wadd.n && wadd[i->id]) {
@@ -1008,9 +1006,9 @@ struct Sel : ISel {
       Inst *la = i->args[0], *lb = i->args[1];
       if (wide && !sub && vnarrow[la->id])
         std::swap(la, lb);
-      MInst x = mR(sub ? (wide ? NSUBW : NSUBL) : (wide ? NADDW : NADDL), v(i), reg(la), reg(lb));
-      x.imm = (lanes(i->ty) - 1) | uns << 2;
-      put(x);
+      auto _h0 = (lanes(i->ty) - 1) | uns << 2;
+      MInst& x = putR(sub ? (wide ? NSUBW : NSUBL) : (wide ? NADDW : NADDL), v(i), reg(la), reg(lb));
+      x.imm = _h0;
       return;
     }
     if (wshl.n && wshl[i->id]) {
@@ -1054,9 +1052,7 @@ struct Sel : ISel {
           putI(NMOVN, d, rv, w - 1);
         rv = d;
       }
-      MInst m = mS(NST1, ra, rv, 0);
-      m.aux = 16u >> (L - s);
-      put(m);
+      putSA(NST1, ra, rv, 0, 16u >> (L - s));
       break;
     }
     // -1 < b (inverted for VAll/VFirst) or a < 0 as vclt #0; a < b as b > a
@@ -1070,9 +1066,9 @@ struct Sel : ISel {
         putI(NCLTZ, v(i), reg(a), lanes(t));
         break;
       }
-      MInst m = mR(NCGT, v(i), reg(b), reg(a));
-      m.imm = lanes(t);
-      put(m);
+      auto _h0 = lanes(t);
+      MInst& m = putR(NCGT, v(i), reg(b), reg(a));
+      m.imm = _h0;
       break;
     }
     // a float from the low half of its d register
@@ -1082,11 +1078,10 @@ struct Sel : ISel {
     case ::Op::VAll:
       if (!folded[i->id]) {
         Cond cc = allLanes(i);
-        MInst s = mP(SETCC);
+        MInst& s = putP(SETCC);
         s.nd = 1;
         s.r[0] = v(i);
         s.imm = cc;
-        put(s);
       }
       break;
     // the zero lanes' masks narrowed to 4 bits per byte, their lowest set
@@ -1116,10 +1111,9 @@ struct Sel : ISel {
         l = (bits - l) & (bits - 1);
       u32 ra = reg(a);
       putIA(NSHL, v(i), ra, l, bits);
-      MInst r = mR(NSRI, v(i), v(i), ra);
+      MInst& r = putR(NSRI, v(i), v(i), ra);
       r.imm = bits - l;
       r.aux = bits;
-      put(r);
       break;
     }
     default: fatal("internal: no NEON form of vector '%s'", opName(i->op));
@@ -1412,11 +1406,10 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id]) {
         Cond cc = cmp(i);
-        MInst s = mP(SETCC);
+        MInst& s = putP(SETCC);
         s.nd = 1;
         s.r[0] = v(i);
         s.imm = cc;
-        put(s);
       }
       break;
     // conditional moves after the condition's compare

@@ -24,10 +24,9 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     bool single = c->ty == IT_F32;
-    MInst m = mI(P_FLI, d, 0, single ? (i64)(u32)c->imm : c->imm);
+    MInst& m = putI(P_FLI, d, 0, single ? (i64)(u32)c->imm : c->imm);
     m.nu = 0;
     m.aux = single;
-    put(m);
   }
   void fbits(u32 d, u64 bits) {
     MInst& m = putI(P_FLI, d, 0, (i64)bits);
@@ -49,10 +48,9 @@ struct Sel : ISel {
     case ::Op::Slot: {
       u32 t = newV();
       putI(P_MV, t, SP, 0);
-      MInst m = m2i(ADDI, t, 0);
+      MInst& m = put2i(ADDI, t, 0);
       m.flags = MF_FRAME;
       m.sym = (u32)i->imm;
-      put(m);
       return t;
     }
     case ::Op::Global:
@@ -84,9 +82,8 @@ struct Sel : ISel {
       std::swap(a, b);
     u32 rb = reg(b);
     copyTo(v(i), a);
-    MInst m = m2(op, v(i), rb);
+    MInst& m = put2(op, v(i), rb);
     m.imm = imm;
-    put(m);
   }
   // clrt and addc or subc setting T for the AddC or SubC after them (kept
   // though nothing else reads them)
@@ -155,11 +152,11 @@ struct Sel : ISel {
       if (isC(a) && !isC(b))
         std::swap(a, b);
       if (isC(b) && fits8(b->imm)) {
-        MInst m = mP(CMPEQI);
+        auto _h0 = reg(a);
+        MInst& m = putP(CMPEQI);
         m.nu = 1;
-        m.r[0] = reg(a);
+        m.r[0] = _h0;
         m.imm = b->imm;
-        put(m);
         break;
       }
       both(CMPEQ, a, b);
@@ -208,11 +205,10 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   RIVR_NOINLINE void setT(Inst* i) {
     u32 sense = cmp(i);
-    MInst s = mP(MOVT);
+    MInst& s = putP(MOVT);
     s.nd = 1;
     s.r[0] = v(i);
     s.imm = !sense;
-    put(s);
   }
 
   // --- memory: @Rn, @(disp,Rn) of words, @(r0,Rn) with an index or
@@ -375,29 +371,28 @@ struct Sel : ISel {
     putMov(R3, av[0], false);
     if (av.n > 5)
       putMov(R0, av[5], false);
-    MInst c = mP(TRAPA);
+    MInst& c = putP(TRAPA);
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putMov(v(i), R0, false);
   }
 
   RIVR_NOINLINE void branch(Inst* t) {
-    MInst b = mP(BCC);
-    b.imm = test(t->args[0]);
+    auto _h0 = test(t->args[0]);
+    MInst& b = putP(BCC);
+    b.imm = _h0;
     b.sym = t->tgt[0]->id;
-    put(b);
     putBr(P_J, t->tgt[1]->id);
   }
 
   // the table holds the targets' offsets from its start
   RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
-    MInst l = mP(P_LAB);
+    auto _h0 = table(i->bb);
+    MInst& l = putP(P_LAB);
     l.nd = 1;
     l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    l.sym = _h0;
     copyTo(s, i->args[0]);
     put2i(SHLI, s, 2);
     MInst& ld = putR(LDL, e, t, s);
@@ -436,9 +431,8 @@ struct Sel : ISel {
         std::swap(a, b);
       u32 rb = reg(b);
       copyTo(v(i), a);
-      MInst m = m2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
+      MInst& m = put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
       m.imm = dbl;
-      put(m);
       break;
     }
     // fmac fr0, frm, frn: the multiplicand that dies here goes to fr0
@@ -477,10 +471,9 @@ struct Sel : ISel {
       if (!i->sign) {
         u32 c = newV(RC_FP);
         fbits(c, 0x41f0000000000000ull);
-        MInst m = m2(FADDU, d, c);
+        MInst& m = put2(FADDU, d, c);
         m.nu = 3;
         m.r[3] = ra;
-        put(m);
       }
       if (i->ty == IT_F32)
         putI(FCNVDS, v(i), d, 0);

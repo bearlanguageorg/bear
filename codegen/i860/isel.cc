@@ -58,8 +58,7 @@ struct Sel : ISel {
     putI(IXFR, d, word((u32)bits), 0);
     if (c->ty == IT_F32)
       return;
-    MInst h = mR(IXFRH, d, word((u32)(bits >> 32)), d);
-    put(h);
+    putR(IXFRH, d, word((u32)(bits >> 32)), d);
   }
 
   RIVR_NOINLINE u32 reg(Inst* i) {
@@ -232,12 +231,11 @@ struct Sel : ISel {
       m.flags = MF_FRAME;
       m.sym = (u32)r.slot;
     } else if (r.base->op == ::Op::Global && dataFolded(r.base, r.disp, size)) {
-      MInst h = mP(P_HA);
+      MInst& h = putP(P_HA);
       h.nd = 1;
       h.r[0] = m.r[bi] = newV();
       h.sym = (u32)r.base->imm;
       h.imm = r.disp;
-      put(h);
       m.flags = MF_DATA;
       m.sym = h.sym;
     } else {
@@ -327,11 +325,11 @@ struct Sel : ISel {
 
   void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
-    MInst l = mP(P_LAB);
+    auto _h0 = table(i->bb);
+    MInst& l = putP(P_LAB);
     l.nd = 1;
     l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    l.sym = _h0;
     putI(SHLI, s, reg(i->args[0]), 2);
     putR(LDLX, e, t, s);
     putR(ADDU, q, t, e);
@@ -439,8 +437,7 @@ struct Sel : ISel {
   u8 cls(Inst* i) override { return isVecTy(i->ty) || isFloatTy(i->ty) ? RC_FP : RC_INT; }
   // a lane operation as its low half and its high half, which keeps the low
   void halves(u16 op, u32 d, u32 a, u32 b) {
-    MInst lo = mR(op, d, a, b);
-    put(lo);
+    MInst& lo = putR(op, d, a, b);
     MInst hi = lo;
     hi.imm = 1;
     hi.nu = 3;
@@ -448,7 +445,7 @@ struct Sel : ISel {
     put(hi);
   }
   u32 vecZero() override { return F0; }
-  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape == VS_UN || m.op == FZCHKS || m.op == FZCHKL)
       put(m);
     else

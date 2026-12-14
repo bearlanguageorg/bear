@@ -9,14 +9,14 @@ namespace alpha {
 // lda, ldah and lda, or the upper part recursively, sll 32, ldah and lda
 void li(Vec<MInst>& out, u32 rd, i64 v) {
   if (fits16(v)) {
-    out.push(mI(LDA, rd, ZERO, v));
+    pushI(out, LDA, rd, ZERO, v);
     return;
   }
   i64 hi, lo;
   if (hiLo(v, hi, lo)) {
-    out.push(mI(LDAH, rd, ZERO, hi));
+    pushI(out, LDAH, rd, ZERO, hi);
     if (lo)
-      out.push(mI(LDA, rd, rd, lo));
+      pushI(out, LDA, rd, rd, lo);
     return;
   }
   // v = u << 32 + hi << 16 + lo, the halves signed (exact, no overflow)
@@ -25,11 +25,11 @@ void li(Vec<MInst>& out, u32 rd, i64 v) {
   hi = (i64)(i16)r;
   i64 u = (r >> 16) + ((r >> 15) & 1);
   li(out, rd, u);
-  out.push(mI(SLL, rd, rd, 32));
+  pushI(out, SLL, rd, rd, 32);
   if (hi)
-    out.push(mI(LDAH, rd, rd, hi));
+    pushI(out, LDAH, rd, rd, hi);
   if (lo)
-    out.push(mI(LDA, rd, rd, lo));
+    pushI(out, LDA, rd, rd, lo);
 }
 
 // MVI byte/halfword min/max and 64-bit GPR bitwise logic
@@ -77,11 +77,11 @@ struct Sel : ISel {
     Vec<MInst> t;
     li(t, d, v);
     if (t.n > 3) {
-      MInst m = mI(LDQ, d, gp(), 0);
+      auto _h0 = poolEntry((u64)v, 8);
+      MInst& m = putI(LDQ, d, gp(), 0);
       m.flags = MF_DATA;
       m.aux = 1;
-      m.sym = poolEntry((u64)v, 8);
-      put(m);
+      m.sym = _h0;
       return;
     }
     for (MInst& m : t)
@@ -89,14 +89,13 @@ struct Sel : ISel {
   }
 
   // the stack slot of moves between integer and float registers
-  MInst atSlot(MInst m) {
+  void atSlot(MInst& m) {
     if (xslot < 0) {
       mf.slots.push(MSlot{8, 8, 0});
       xslot = (i32)mf.slots.n - 1;
     }
     m.flags = MF_FRAME;
     m.sym = (u32)xslot;
-    return m;
   }
   RIVR_NOINLINE u32 toFloat(u32 x) {
     u32 t = newV(RC_FP);
@@ -104,8 +103,8 @@ struct Sel : ISel {
       putR(ITOFT, t, x, FZERO);
       return t;
     }
-    put(atSlot(mS(STQ, SP, x, 0)));
-    put(atSlot(mI(LDT, t, SP, 0)));
+    atSlot(putS(STQ, SP, x, 0));
+    atSlot(putI(LDT, t, SP, 0));
     return t;
   }
   RIVR_NOINLINE void toInt(u32 d, u32 f) {
@@ -113,8 +112,8 @@ struct Sel : ISel {
       putR(FTOIT, d, f, ZERO);
       return;
     }
-    put(atSlot(mS(STT, SP, f, 0)));
-    put(atSlot(mI(LDQ, d, SP, 0)));
+    atSlot(putS(STT, SP, f, 0));
+    atSlot(putI(LDQ, d, SP, 0));
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -136,11 +135,11 @@ struct Sel : ISel {
   // singles load in S format (lds widens them to the register format)
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u32 sz = c->ty == IT_F32 ? 4 : 8;
-    MInst m = mI(sz == 4 ? LDS : LDT, d, gp(), 0);
+    auto _h0 = poolEntry(sz == 4 ? (u64)c->imm & 0xffffffff : (u64)c->imm, sz);
+    MInst& m = putI(sz == 4 ? LDS : LDT, d, gp(), 0);
     m.flags = MF_DATA;
     m.aux = 1;
-    m.sym = poolEntry(sz == 4 ? (u64)c->imm & 0xffffffff : (u64)c->imm, sz);
-    put(m);
+    m.sym = _h0;
   }
 
   // constants and addresses are rematerialized at each use
@@ -227,7 +226,7 @@ struct Sel : ISel {
 
   // c as a test of one value x against zero, or of its low bit: the
   // branch on x, 0 for none
-  static u16 zeroTest(Inst* c, Inst*& x) {
+  RIVR_NOINLINE static u16 zeroTest(Inst* c, Inst*& x) {
     if (c->op == ::Op::And && isC(c->args[1]) && c->args[1]->imm == 1) {
       x = c->args[0];
       return BLBS;
@@ -282,12 +281,11 @@ struct Sel : ISel {
     putR(op, d, a, b);
     if (!ieee)
       return;
-    MInst k = mP(P_KEEP);
+    MInst& k = putP(P_KEEP);
     if (a != FZERO)
       k.r[k.nu++] = a;
     if (b != FZERO)
       k.r[k.nu++] = b;
-    put(k);
   }
 
   // ft = 2.0 where the float compare holds, else 0.0 (FNe: where FEq holds)
@@ -631,10 +629,9 @@ struct Sel : ISel {
       putR(EXTQL, t1, lo, c);
       putR(EXTQH, t2, hi, c);
       putR(BIS, v(i), t1, t2);
-      MInst m = mR(CMOVEQ, v(i), c, hi);
+      MInst& m = putR(CMOVEQ, v(i), c, hi);
       m.nu = 3;
       m.r[3] = v(i);
-      put(m);
       break;
     }
     default: fatal("internal: no Alpha form of vector '%s'", opName(i->op));
@@ -910,11 +907,11 @@ struct Sel : ISel {
     // the table holds the targets' offsets from its start
     case ::Op::JumpTable: {
       u32 t = newV(), p = newV(), e = newV(), q = newV();
-      MInst l = mP(P_LAB);
+      auto _h0 = table(i->bb);
+      MInst& l = putP(P_LAB);
       l.nd = 1;
       l.r[0] = t;
-      l.sym = table(i->bb);
-      put(l);
+      l.sym = _h0;
       putR(S4ADDQ, p, reg(a), t);
       putI(LDL, e, p, 0);
       putR(ADDQ, q, t, e);

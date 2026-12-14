@@ -9,7 +9,7 @@
 
 static const u32 COLS = 100;
 
-static int binop(Tok k) {
+RIVR_NOINLINE static int binop(Tok k) {
   switch (k) {
   case T_OROR: return 1;
   case T_ANDAND: return 2;
@@ -149,7 +149,7 @@ struct Fmt {
 
   // comments leading the tokens after a up to b
   bool hasCmt(u32 a, u32 b) { return cfirst[b + 1] > cfirst[a + 1]; }
-  u32 match(u32 k) {
+  RIVR_NOINLINE u32 match(u32 k) {
     for (u32 d = 0; k < t.n; k++) {
       Tok x = t[k].k;
       if (x == T_LPAREN || x == T_LBRACK || x == T_LBRACE)
@@ -180,7 +180,7 @@ struct Fmt {
     return x;
   }
   Node* body(u32& k) { return t[k].k == T_LBRACE && !(t[k].fmt & (FM_LIT | FM_EXPR)) ? block(k) : stmt(k); }
-  void cond(Node* x, u32& k) {
+  RIVR_NOINLINE void cond(Node* x, u32& k) {
     if (t[k].k == T_LPAREN) {
       u32 m = match(k);
       if (!continues(t[m + 1].k)) {
@@ -203,7 +203,7 @@ struct Fmt {
     }
     x->cb = k;
   }
-  Node* stmt(u32& k) {
+  RIVR_NOINLINE Node* stmt(u32& k) {
     u32 a = k, h = t[k].k == T_IDENT && t[k + 1].k == T_COLON ? k + 2 : k;
     Tok x = t[h].k, y = t[h + 1].k;
     Node* r;

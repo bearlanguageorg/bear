@@ -316,12 +316,13 @@ struct Sel : ISel {
     Inst* sb = nullptr;
     bool lt0 = false;
     if (signBitCmp(c, sb, lt0) && sb->op == ::Op::Load && !isFloatTy(sb->ty) && sb->sign && sb->size < 4 && skipLoadSext(sb)) {
-      MInst m = mP(CMP);
+      auto _h0 = reg(sb);
+      auto _h1 = CMP_BIT | CMP_IMM | (lt0 ? (u32)CMP_NOT : 0);
+      MInst& m = putP(CMP);
       m.nu = 1;
-      m.r[0] = reg(sb);
+      m.r[0] = _h0;
       m.imm = 8 * sb->size - 1;
-      m.aux = CMP_BIT | CMP_IMM | (lt0 ? (u32)CMP_NOT : 0);
-      put(m);
+      m.aux = _h1;
       return;
     }
     Inst *x = c->args[0], *y = c->args[1];
@@ -357,24 +358,27 @@ struct Sel : ISel {
     };
     if (Inst* a = tested(c); a && folded[a->id] == F_AND) {
       Inst* k = isC(a->args[1]) ? a->args[1] : a->args[0];
-      MInst m = mP(CMP);
+      auto _h0 = reg(k == a->args[1] ? a->args[0] : a->args[1]);
+      auto _h1 = __builtin_ctzll((u64)k->imm);
+      auto _h2 = CMP_BIT | CMP_IMM | (neg ? (u32)CMP_NOT : 0);
+      MInst& m = putP(CMP);
       m.nu = 1;
-      m.r[0] = reg(k == a->args[1] ? a->args[0] : a->args[1]);
-      m.imm = __builtin_ctzll((u64)k->imm);
-      m.aux = CMP_BIT | CMP_IMM | (neg ? (u32)CMP_NOT : 0);
-      put(m);
+      m.r[0] = _h0;
+      m.imm = _h1;
+      m.aux = _h2;
       return;
     }
     if (rel == CMP_EQ && isC(y) && !isC(x))
       std::swap(x, y);
     // x < k is not k - 1 < x
     if (rel != CMP_EQ && isC(y) && !isC(x) && y->imm != INT64_MIN && (rel != CMP_LTU || y->imm >= 1) && imm(y, y->imm - 1)) {
-      MInst m = mP(CMP);
+      auto _h0 = reg(x);
+      auto _h1 = aux | CMP_IMM | (neg ? 0 : (u32)CMP_NOT);
+      MInst& m = putP(CMP);
       m.nu = 1;
-      m.r[0] = reg(x);
+      m.r[0] = _h0;
       m.imm = y->imm - 1;
-      m.aux = aux | CMP_IMM | (neg ? 0 : (u32)CMP_NOT);
-      put(m);
+      m.aux = _h1;
       return;
     }
     MInst m = mP(CMP);
@@ -467,12 +471,14 @@ struct Sel : ISel {
       std::swap(x, y);
       neg = !neg;
     }
-    MInst m = mP(CMP);
+    auto _h0 = reg(x);
+    auto _h1 = reg(y);
+    auto _h2 = aux | (neg ? (u32)CMP_NOT : 0);
+    MInst& m = putP(CMP);
     m.nu = 2;
-    m.r[0] = reg(x);
-    m.r[1] = reg(y);
-    m.aux = aux | (neg ? (u32)CMP_NOT : 0);
-    put(m);
+    m.r[0] = _h0;
+    m.r[1] = _h1;
+    m.aux = _h2;
   }
   void emitParTree(Inst* c, ::Op op, u32 par, bool inv) {
     for (u32 k = 0; k < 2; k++) {
@@ -501,24 +507,25 @@ struct Sel : ISel {
     }
     if (folded[c->id] && c->op == ::Op::And) {
       Inst* k = isC(c->args[1]) ? c->args[1] : c->args[0];
-      MInst m = mP(CMP);
+      auto _h0 = reg(k == c->args[1] ? c->args[0] : c->args[1]);
+      auto _h1 = __builtin_ctzll((u64)k->imm);
+      MInst& m = putP(CMP);
       m.nu = 1;
-      m.r[0] = reg(k == c->args[1] ? c->args[0] : c->args[1]);
-      m.imm = __builtin_ctzll((u64)k->imm);
+      m.r[0] = _h0;
+      m.imm = _h1;
       m.aux = CMP_BIT | CMP_IMM | CMP_NOT;
-      put(m);
       return;
     }
     if (folded[c->id]) {
       fcmp(c);
       return;
     }
-    MInst m = mP(CMP);
+    auto _h0 = reg(c);
+    MInst& m = putP(CMP);
     m.nu = 1;
-    m.r[0] = reg(c);
+    m.r[0] = _h0;
     m.imm = 0;
     m.aux = CMP_EQ | CMP_IMM | CMP_NOT;
-    put(m);
   }
   static bool bitMask(Inst* c) {
     if (c->op != ::Op::And || c->ty != IT_W)
@@ -561,11 +568,11 @@ struct Sel : ISel {
   // the table holds the targets' offsets from its start
   void jumpTable(Inst* i) {
     u32 t = newV(), e = newV(), x = newV(), q = newV();
-    MInst l = mP(P_LAB);
+    auto _h0 = table(i->bb);
+    MInst& l = putP(P_LAB);
     l.nd = 1;
     l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    l.sym = _h0;
     putRI(SHLADD, e, reg(i->args[0]), t, 2);
     putI(LD4, x, e, 0);
     putI(EXTR, x, x, 32 << 8);
@@ -747,10 +754,9 @@ struct Sel : ISel {
     case ::Op::FLe:
       if (!folded[i->id]) {
         fcmp(i);
-        MInst s = mP(SETP);
+        MInst& s = putP(SETP);
         s.nd = 1;
         s.r[0] = v(i);
-        put(s);
       }
       break;
     // the integer as significand, signed ones converted, then rounded
@@ -1279,10 +1285,9 @@ struct Sel : ISel {
     case ::Op::CallRes: putMov(v(i), retReg(callSig(i->args[0]).rets[(u32)i->imm])); break;
     case ::Op::Sp: putMov(v(i), SP); break;
     case ::Op::Bsp: {
-      MInst m = mP(BSP);
+      MInst& m = putP(BSP);
       m.nd = 1;
       m.r[0] = v(i);
-      put(m);
       break;
     }
     case ::Op::FAdd:
@@ -1438,10 +1443,9 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id]) {
         cmp(i);
-        MInst m = mP(SETP);
+        MInst& m = putP(SETP);
         m.nd = 1;
         m.r[0] = v(i);
-        put(m);
       }
       break;
     // predicated moves on the condition, recomputed by each select
@@ -1456,11 +1460,11 @@ struct Sel : ISel {
     case ::Op::Load: load(i); break;
     case ::Op::Store: store(i); break;
     case ::Op::Prefetch: {
-      MInst m = mP(LFETCH);
+      auto _h0 = reg(a);
+      MInst& m = putP(LFETCH);
       m.nu = 1;
-      m.r[0] = reg(a);
+      m.r[0] = _h0;
       m.imm = i->imm;
-      put(m);
       break;
     }
     case ::Op::Call:
@@ -1473,10 +1477,10 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: jumpTable(i); break;
     case ::Op::CountSet: {
-      MInst m = mP(MOVTLC);
+      auto _h0 = reg(a);
+      MInst& m = putP(MOVTLC);
       m.nu = 1;
-      m.r[0] = reg(a);
-      put(m);
+      m.r[0] = _h0;
       break;
     }
     case ::Op::CountBr: {

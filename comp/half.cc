@@ -41,7 +41,7 @@ struct Half {
   }
 
   // the f32 value of f16 x, once per block
-  Inst* wide(Inst* x) {
+  RIVR_NOINLINE Inst* wide(Inst* x) {
     if (x->id < wides.n && wides[x->id])
       return wides[x->id];
     Inst* r;

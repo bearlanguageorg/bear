@@ -878,29 +878,49 @@ void insertFrame(MFunc& f, const Vec<MInst>& pro, const Vec<MInst>& epi, u16 ret
   events(epi, f.cfiEntry);
 }
 
-MInst cfiDef(MInst m, i64 cfaOffset) {
+void markCfiDef(MInst& m, i64 cfaOffset) {
   m.cfi |= CFI_DEF;
   m.coff = (i32)cfaOffset;
-  return m;
 }
 
-MInst cfiSave(MInst m, u32 dwarfReg, i64 cfaOffset) {
+void markCfiSave(MInst& m, u32 dwarfReg, i64 cfaOffset) {
   m.cfi |= CFI_SAVE;
   m.creg = (u16)dwarfReg;
   m.coff = (i32)cfaOffset;
-  return m;
 }
 
-MInst cfiReg(MInst m, u32 dwarfReg, u32 reg) {
+void markCfiReg(MInst& m, u32 dwarfReg, u32 reg) {
   m.cfi |= CFI_REG;
   m.creg = (u16)dwarfReg;
   m.coff = (i32)reg;
+}
+
+void markCfiRestore(MInst& m, u32 dwarfReg) {
+  m.cfi |= CFI_RESTORE;
+  m.creg = (u16)dwarfReg;
+}
+
+MInst cfiDef(const MInst& in, i64 cfaOffset) {
+  MInst m = in;
+  markCfiDef(m, cfaOffset);
   return m;
 }
 
-MInst cfiRestore(MInst m, u32 dwarfReg) {
-  m.cfi |= CFI_RESTORE;
-  m.creg = (u16)dwarfReg;
+MInst cfiSave(const MInst& in, u32 dwarfReg, i64 cfaOffset) {
+  MInst m = in;
+  markCfiSave(m, dwarfReg, cfaOffset);
+  return m;
+}
+
+MInst cfiReg(const MInst& in, u32 dwarfReg, u32 reg) {
+  MInst m = in;
+  markCfiReg(m, dwarfReg, reg);
+  return m;
+}
+
+MInst cfiRestore(const MInst& in, u32 dwarfReg) {
+  MInst m = in;
+  markCfiRestore(m, dwarfReg);
   return m;
 }
 
@@ -1003,19 +1023,19 @@ void Target::emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameO
     return;
   auto dw = [&](u32 r) { return ops.useDwarfReg ? dwarfReg(r) : r; };
   Vec<MInst> pro, epi;
-  pro.push(cfiDef(mI(ops.addi, ops.sp, ops.sp, -F), F));
+  markCfiDef(pushI(pro, ops.addi, ops.sp, ops.sp, -F), F);
   if (res.raOff >= 0)
-    pro.push(cfiSave(mS(ops.stRa, ops.sp, ops.ra, res.raOff), dw(ops.ra), res.raOff - F));
+    markCfiSave(pushS(pro, ops.stRa, ops.sp, ops.ra, res.raOff), dw(ops.ra), res.raOff - F);
   for (auto& s : res.saved) {
     bool fp = ri.cls[s.first] == RC_FP;
-    pro.push(cfiSave(mS(fp ? ops.stFp : ops.stInt, ops.sp, s.first, s.second), dw(s.first), s.second - F));
+    markCfiSave(pushS(pro, fp ? ops.stFp : ops.stInt, ops.sp, s.first, s.second), dw(s.first), s.second - F);
   }
   for (auto& s : res.saved) {
     bool fp = ri.cls[s.first] == RC_FP;
-    epi.push(cfiRestore(mI(fp ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second), dw(s.first)));
+    markCfiRestore(pushI(epi, fp ? ops.ldFp : ops.ldInt, s.first, ops.sp, s.second), dw(s.first));
   }
   if (res.raOff >= 0)
-    epi.push(cfiRestore(mI(ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra)));
-  epi.push(cfiDef(mI(ops.addi, ops.sp, ops.sp, F), 0));
+    markCfiRestore(pushI(epi, ops.ldRa, ops.ra, ops.sp, res.raOff), dw(ops.ra));
+  markCfiDef(pushI(epi, ops.addi, ops.sp, ops.sp, F), 0);
   insertFrame(f, pro, epi, ops.retOp, ops.tailOp, res.need);
 }

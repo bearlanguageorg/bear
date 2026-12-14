@@ -7,59 +7,58 @@
 
 namespace avr {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "eor",
-    "addi",
-    "andi",
-    "ori",
-    "eori",
-    "neg",
-    "com",
-    "sext8",
-    "zext8",
-    "swapb",
-    "lsli",
-    "lsri",
-    "asri",
-    "lsl",
-    "lsr",
-    "asr",
-    "mul",
-    "mulhu",
-    "cmp",
-    "cmpi",
-    "setcc",
-    "bcc",
-    "li",
-    "la",
-    "laf",
-    "laslot",
-    "ld8u",
-    "ld8s",
-    "ld16",
-    "st8",
-    "st16",
-    "stz8",
-    "stz16",
-    "jtab",
-    "rdsp",
-    "push",
-    "pop",
-    "enter",
-    "leave",
-    "mov",
-    "j",
-    "call",
-    "callr",
-    "tail",
-    "ret",
-    "entry",
-};
-static_assert(countof(names) == OP_COUNT, "AVR op names");
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "eor\0"
+    "addi\0"
+    "andi\0"
+    "ori\0"
+    "eori\0"
+    "neg\0"
+    "com\0"
+    "sext8\0"
+    "zext8\0"
+    "swapb\0"
+    "lsli\0"
+    "lsri\0"
+    "asri\0"
+    "lsl\0"
+    "lsr\0"
+    "asr\0"
+    "mul\0"
+    "mulhu\0"
+    "cmp\0"
+    "cmpi\0"
+    "setcc\0"
+    "bcc\0"
+    "li\0"
+    "la\0"
+    "laf\0"
+    "laslot\0"
+    "ld8u\0"
+    "ld8s\0"
+    "ld16\0"
+    "st8\0"
+    "st16\0"
+    "stz8\0"
+    "stz16\0"
+    "jtab\0"
+    "rdsp\0"
+    "push\0"
+    "pop\0"
+    "enter\0"
+    "leave\0"
+    "mov\0"
+    "j\0"
+    "call\0"
+    "callr\0"
+    "tail\0"
+    "ret\0"
+    "entry\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 // I/O addresses (in/out) and data addresses of the ATmega2560
 enum : u32 { IO_RAMPZ = 0x3b,
@@ -190,25 +189,21 @@ void AVR::finalize(MFunc& f) {
   computeFrameNeedRegs(f, ~0u, saved, nullptr, need);
   Vec<MInst> pro, epi;
   for (u32 p : saved) {
-    MInst a = mP(PUSH), b = mP(PUSH);
+    MInst &a = pushP(pro, PUSH), b = mP(PUSH);
     a.imm = lo(p);
     b.imm = hi(p);
-    pro.push(a);
     pro.push(b);
   }
   if (fp) {
-    MInst e = mP(ENTER);
+    MInst& e = pushP(pro, ENTER);
     e.imm = F;
-    pro.push(e);
-    MInst l = mP(LEAVE);
+    MInst& l = pushP(epi, LEAVE);
     l.imm = F;
-    epi.push(l);
   }
   for (u32 k = saved.n; k-- > 0;) {
-    MInst a = mP(POP), b = mP(POP);
+    MInst &a = pushP(epi, POP), b = mP(POP);
     a.imm = hi(saved[k]);
     b.imm = lo(saved[k]);
-    epi.push(a);
     epi.push(b);
   }
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
@@ -696,7 +691,7 @@ struct AVREmitter : Emitter {
       break;
     case P_RET: b16(0x9508); break;
     case P_ENTRY: break;
-    default: fatal("internal: cannot encode '%s'", m.op < OP_COUNT ? names[m.op] : "?");
+    default: fatal("internal: cannot encode '%s'", m.op < OP_COUNT ? nthStr(names, m.op) : "?");
     }
   }
   // jmp to block sym of this function, absolute
@@ -814,7 +809,7 @@ void AVR::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
 
 u64 AVR::addrWord(u64 S, u8 skind) { return (skind == RS_DATA ? S : S >> 1) & 0xffff; }
 
-const char* AVR::opName(u16 op) { return names[op]; }
+const char* AVR::opName(u16 op) { return nthStr(names, op); }
 
 const char* AVR::regName(u32 r, char* buf) {
   if (r == Y)

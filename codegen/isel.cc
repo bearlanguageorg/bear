@@ -61,6 +61,48 @@ MInst mS(u16 op, u32 base, u32 val, i64 imm) {
   return m;
 }
 
+MInst& pushP(Vec<MInst>& out, u16 op) {
+  MInst m;
+  m.op = op;
+  out.push(m);
+  return out.back();
+}
+
+MInst& pushI(Vec<MInst>& out, u16 op, u32 d, u32 a, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  out.push(m);
+  return out.back();
+}
+
+MInst& pushR(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b) {
+  MInst m;
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  out.push(m);
+  return out.back();
+}
+
+MInst& pushS(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 imm) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  out.push(m);
+  return out.back();
+}
+
 bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit) {
   clobber = false;
   if (pushExplicit) {
@@ -93,6 +135,17 @@ bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u
     return true;
   }
   return false;
+}
+
+void asmOperands(const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  clobber = false;
+  const AsmBlob& b = (*f.asms)[m.sym];
+  for (u32 r : b.inRegs)
+    uses.push(r);
+  for (u32 r : b.outRegs)
+    defs.push(r);
+  for (u32 r : b.clobRegs)
+    defs.push(r);
 }
 
 u32 MFunc::newVreg(u8 cls) {
@@ -185,6 +238,17 @@ MInst& ISel::putS(u16 op, u32 base, u32 val, i64 imm) {
   return put(m);
 }
 
+MInst& ISel::putSA(u16 op, u32 base, u32 val, i64 imm, u32 aux) {
+  MInst m;
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  m.aux = aux;
+  return put(m);
+}
+
 MInst& ISel::putU(u16 op, u32 d, i64 imm) {
   MInst m;
   m.op = op;
@@ -255,6 +319,8 @@ MInst& ISel::putBr2(u16 op, u32 a, u32 b, u32 sym) {
 }
 
 MInst& ISel::put2(u16 op, u32 d, u32 b) { return putR(op, d, d, b); }
+
+MInst& ISel::put2A(u16 op, u32 d, u32 b, u32 aux) { return putRA(op, d, d, b, aux); }
 
 MInst& ISel::put2i(u16 op, u32 d, i64 imm) { return putI(op, d, d, imm); }
 
@@ -407,7 +473,7 @@ static bool peelableOr(Inst* a) {
          (u64)a->args[1]->imm < (1ull << (u32)s->args[1]->imm);
 }
 
-bool ISel::onlyAddresses(Inst* x) {
+RIVR_NOINLINE bool ISel::onlyAddresses(Inst* x) {
   for (Inst* u : x->users) {
     if (u->op == Op::DbgValue || u->op == Op::Add)
       continue;
@@ -1168,7 +1234,7 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
   }
 }
 
-Inst* ISel::fuse32(Inst* i) {
+RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {
   if (ext32() == Op::Const || M.wordBits != 64 || i->ty != IT_W)
     return nullptr;
   switch (i->op) {
@@ -1290,7 +1356,7 @@ bool ISel::vecForm(Inst* i) {
   return true;
 }
 
-bool ISel::privateObj(Inst* o) {
+RIVR_NOINLINE bool ISel::privateObj(Inst* o) {
   if (o->op == Op::Global)
     return o->imm < M.escapes.n && !M.escapes[(u32)o->imm];
   if (!slotEsc.n) {
@@ -1334,7 +1400,7 @@ bool ISel::keeps(Inst* w, Inst* l) {
   }
 }
 
-bool ISel::unchanged(Inst* l, u32 e) {
+RIVR_NOINLINE bool ISel::unchanged(Inst* l, u32 e) {
   const u32 BUDGET = 256;
   u32 n = 0;
   bool haveObj = false, calm = false;
@@ -1616,7 +1682,7 @@ u32 ISel::realUsers(Inst* x) {
   return n;
 }
 
-bool ISel::foldable(Inst* c, Block* b) {
+RIVR_NOINLINE bool ISel::foldable(Inst* c, Block* b) {
   if (c->bb != b)
     return false;
   for (Inst* u : c->users) {

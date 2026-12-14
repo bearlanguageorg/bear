@@ -467,7 +467,7 @@ struct Vectorizer : VecBase {
   static bool invCb(Inst* x, void* ctx) { return static_cast<Vectorizer*>(ctx)->invariant(x); }
   // the index term of an address: (+/-iv + c + ix) << log2 sz, c constants
   // that add c * sz to disp
-  bool index(Inst* t, i32 sign, Mem& m) {
+  RIVR_NOINLINE bool index(Inst* t, i32 sign, Mem& m) {
     Inst* s = nullptr;
     if (m.sz > 1) {
       if (t->op != Op::Shl || !inLoop(t) || t->args[1]->op != Op::Const || (u64)t->args[1]->imm >= 64 || (1ull << t->args[1]->imm) != m.sz)
@@ -3236,7 +3236,7 @@ struct Vectorizer : VecBase {
     return U.unpack && m.op->op == Op::Load && grp[j] == ~0u && m.st == 1 && m.sz < S && !loadAfterStore(j) ? S / m.sz : 1;
   }
   // a load that realigns: whole vectors, one per step (unpacked: per parts vectors)
-  bool realignable(u32 j) {
+  RIVR_NOINLINE bool realignable(u32 j) {
     if (!U.realign || mem[j].op->op != Op::Load || loadAfterStore(j))
       return false;
     if (grp[j] == ~0u)
@@ -3258,7 +3258,7 @@ struct Vectorizer : VecBase {
                             parts(j) > 1 ? laneType(m.sz) : lane, parts(j), streams.n < ncarry});
     }
   }
-  u8 groupTc(u32 gi) {
+  RIVR_NOINLINE u8 groupTc(u32 gi) {
     u8 tc = TC_ANY;
     bool first = true;
     for (u32 j = 0; j < mem.n; j++)
@@ -4633,7 +4633,7 @@ struct EarlyExit : VecBase {
   bool inLoop(Inst* x) override { return x->bb->id < in.n && in[x->bb->id]; }
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x); }
 
-  bool address(Inst* a, Inst*& base, i64& disp) {
+  RIVR_NOINLINE bool address(Inst* a, Inst*& base, i64& disp) {
     disp = 0;
     stripDisp(a, disp);
     if (a->op != Op::Add || !inLoop(a))
@@ -4867,7 +4867,7 @@ struct EarlyExit : VecBase {
   }
 
   // the slot or global an address points into, else its base
-  static Inst* root(Inst* a, bool& object) {
+  RIVR_NOINLINE static Inst* root(Inst* a, bool& object) {
     for (u32 d = 0; d < 16 && a->op == Op::Add; d++) {
       if (a->args[1]->op == Op::Slot || a->args[1]->op == Op::Global) {
         a = a->args[1];
@@ -4934,7 +4934,7 @@ struct EarlyExit : VecBase {
     return s ? (a + s - 1) / s : 1;
   }
   Vec<Block*> made;  // the vector loops' blocks
-  Block* blockAfter(Block* after) {
+  RIVR_NOINLINE Block* blockAfter(Block* after) {
     Block* b = f->newBlock(true, false);
     made.push(b);
     u32 at = 0;
@@ -4945,7 +4945,7 @@ struct EarlyExit : VecBase {
     return b;
   }
   // an invariant in P: constants, slots and globals of the loop are copied
-  Inst* inv(Inst* x) {
+  RIVR_NOINLINE Inst* inv(Inst* x) {
     if (!inLoop(x))
       return x;
     if (inP[x->id])
@@ -5853,7 +5853,7 @@ struct SLP {
     return f->newInst(op, ty, B, loc, a, b, c);
   }
 
-  void insertAfter(Inst* after, Inst* x) {
+  RIVR_NOINLINE void insertAfter(Inst* after, Inst* x) {
     u32 idx = 0;
     while (idx < B->insts.n && B->insts[idx]->op == Op::Phi)
       idx++;
@@ -5977,7 +5977,7 @@ struct SLP {
     return res;
   }
 
-  static Inst* singleUse(Inst* x) {
+  RIVR_NOINLINE static Inst* singleUse(Inst* x) {
     Inst* use = nullptr;
     for (Inst* u : x->users)
       if (u->op != Op::DbgValue) {

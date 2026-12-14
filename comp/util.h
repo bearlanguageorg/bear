@@ -31,6 +31,17 @@ constexpr u32 countof(const T (&)[N]) {
   return N;
 }
 
+// NUL-delimited string pool helpers (each entry ends with '\0')
+template <size_t N>
+constexpr u32 countStrs(const char (&s)[N]) {
+  u32 n = 0;
+  for (size_t i = 0; i + 1 < N; i++)
+    if (!s[i])
+      n++;
+  return n;
+}
+const char* nthStr(const char* pool, u32 idx);
+
 #ifndef RIVR_NOINLINE
 #if defined(__GNUC__) || defined(__clang__)
 #define RIVR_NOINLINE __attribute__((noinline))
@@ -57,6 +68,8 @@ void smallVecGrowRaw(VecRaw* v, const void* inl, u32 c, size_t sz) __attribute__
 void smallVecPush4(VecRaw* v, const void* inl, u32 val);
 void smallVecPush8(VecRaw* v, const void* inl, u64 val);
 void smallVecPushBytes(VecRaw* v, const void* inl, const void* elem, size_t sz);
+void smallVecInsertRaw(VecRaw* v, const void* inl, u32 i, const void* elem, size_t sz);
+void smallVecResizeZeroRaw(VecRaw* v, const void* inl, u32 m, size_t sz);
 void vecGrowRaw(VecRaw* v, u32 c, size_t sz) __attribute__((cold));
 void vecReserveRaw(VecRaw* v, u32 c, size_t sz);
 void vecPushRaw(VecRaw* v, const void* elem, size_t sz) __attribute__((cold));
@@ -70,6 +83,7 @@ void vecClearVecRaw(VecRaw* v);
 void vecResetVecRaw(VecRaw* v);
 void vecResizeVecRaw(VecRaw* v, u32 m);
 void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz);
+void* vecAddZeroRaw(VecRaw* v, size_t sz);
 void vecFill1(VecRaw* v, u8 val);
 void vecFill2(VecRaw* v, u16 val);
 void vecFill4(VecRaw* v, u32 val);
@@ -213,6 +227,8 @@ struct Vec {
     }
   }
   T& add() {
+    if constexpr (std::is_trivially_default_constructible<T>::value)
+      return *(T*)vecAddZeroRaw(raw(), sizeof(T));
     if (n == cap)
       grow(n + 1);
     new (p + n) T();
@@ -232,7 +248,7 @@ struct Vec {
     n = m;
   }
   void resize(u32 m) {
-    if constexpr (std::is_scalar<T>::value)
+    if constexpr (std::is_trivially_default_constructible<T>::value && std::is_trivially_destructible<T>::value)
       vecResizeZeroRaw(raw(), m, sizeof(T));
     else if constexpr (IsPodVec<T>::value)
       vecResizeVecRaw(raw(), m);
@@ -373,14 +389,18 @@ struct SmallVec {
     return p[n++];
   }
   void resize(u32 m) {
-    if (m < n) {
+    if constexpr (std::is_trivially_default_constructible<T>::value)
+      smallVecResizeZeroRaw(raw(), (const void*)inl, m, sizeof(T));
+    else {
+      if (m < n) {
+        n = m;
+        return;
+      }
+      reserve(m);
+      for (u32 i = n; i < m; i++)
+        p[i] = T();
       n = m;
-      return;
     }
-    reserve(m);
-    for (u32 i = n; i < m; i++)
-      p[i] = T();
-    n = m;
   }
   VecRaw* raw() { return (VecRaw*)this; }
   void fill(const T& v) {
@@ -405,17 +425,8 @@ struct SmallVec {
         p[i] = v;
     }
   }
-  void insert(u32 i, const T& v) {
-    T tmp = v;
-    reserve(n + 1);
-    memmove((void*)(p + i + 1), (void*)(p + i), (size_t)(n - i) * sizeof(T));
-    p[i] = tmp;
-    n++;
-  }
-  void erase(u32 i) {
-    memmove((void*)(p + i), (void*)(p + i + 1), (size_t)(n - i - 1) * sizeof(T));
-    n--;
-  }
+  void insert(u32 i, const T& v) { smallVecInsertRaw(raw(), (const void*)inl, i, &v, sizeof(T)); }
+  void erase(u32 i) { vecEraseRaw(raw(), i, sizeof(T)); }
   void pop() { n--; }
   T& back() { return p[n - 1]; }
   const T& back() const { return p[n - 1]; }
@@ -455,6 +466,7 @@ struct Arena {
   ~Arena();
   void reset();
   void* alloc(size_t sz, size_t align = 16);
+  void* copySlice(const void* p, u32 n, size_t sz, size_t align);
   template <class T, class... A>
   T* make(A&&... a) {
     T* o = new (alloc(sizeof(T), alignof(T))) T(std::forward<A>(a)...);
@@ -465,13 +477,7 @@ struct Arena {
   template <class T>
   Slice<T> slice(Vec<T>& v) {
     static_assert(std::is_trivially_copyable<T>::value, "slice needs POD");
-    Slice<T> s;
-    s.n = v.n;
-    if (v.n) {
-      s.p = (T*)alloc(sizeof(T) * v.n, alignof(T));
-      memcpy((void*)s.p, (void*)v.p, sizeof(T) * v.n);
-    }
-    return s;
+    return {(T*)copySlice(v.p, v.n, sizeof(T), alignof(T)), v.n};
   }
 };
 

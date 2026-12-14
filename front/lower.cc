@@ -272,7 +272,7 @@ struct Lower {
   }
 
   // --- floating point ---
-  u8 ity(Type* t) {
+  RIVR_NOINLINE u8 ity(Type* t) {
     if (t->isFloat())
       return t->bits == 16 ? IT_F16 : t->bits == 32 ? IT_F32
                                   : t->bits == 64   ? IT_F64
@@ -585,7 +585,7 @@ struct Lower {
     return k;
   }
   // --- debug info, only with -g ---
-  u32 dbgType(Type* t) {
+  RIVR_NOINLINE u32 dbgType(Type* t) {
     if (t->dbgIndex)
       return t->dbgIndex - 1;
     if (t->vol) {
@@ -835,7 +835,7 @@ struct Lower {
 
   // scalar fields of an aggregate at their offsets, overlapping in unions;
   // depth 1 are its own fields, in marks those within arrays (1) and unions (2)
-  void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
+  RIVR_NOINLINE void abiLeaves(Type* t, u32 base, AbiArg& a, u32 depth = 0, u8 in = 0) {
     Vec<AbiLeaf>& out = a.leaves;
     bool own = depth == 1;
     switch (t->kind) {
@@ -1021,7 +1021,7 @@ struct Lower {
 
   // the bytes of a constant initializer at g.data[at], in target byte
   // order; addresses are references, linked later
-  void encode(Expr* e, Type* t, u32 gi, u64 at) {
+  RIVR_NOINLINE void encode(Expr* e, Type* t, u32 gi, u64 at) {
     if (e->k == EK::ArrayLit) {
       for (u32 k = 0; k < e->args.n; k++)
         encode(e->args[k], t->elem, gi, at + k * t->elem->size());
@@ -1186,7 +1186,7 @@ struct Lower {
   }
   // of the lvalue e: a union's member (also within its fields and array
   // elements) accesses anything
-  static u8 lvClass(Expr* e) {
+  RIVR_NOINLINE static u8 lvClass(Expr* e) {
     for (Expr* x = e;;) {
       if (x->k == EK::Field) {
         bool ptr = x->a->ty->kind == Type::Ptr;
@@ -1516,7 +1516,7 @@ struct Lower {
 
   // a call's value; for an aggregate result the address of a copy
   // pieces: several results in registers are given there, not in a slot
-  Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr) {
+  RIVR_NOINLINE Inst* call(Expr* e, Vec<Inst*>* pieces = nullptr) {
     if (e->builtin && e->builtin != BI_SYSCALL)
       return builtin(e);
     if (e->builtin) {
@@ -1707,7 +1707,7 @@ struct Lower {
     mem.clear();
   }
 
-  Inst* addr(Expr* e) {
+  RIVR_NOINLINE Inst* addr(Expr* e) {
     switch (e->k) {
     case EK::Name: return slotAddr(e->var);
     case EK::Call: {
@@ -1764,7 +1764,7 @@ struct Lower {
     }
   }
 
-  Inst* rval(Expr* e) {
+  RIVR_NOINLINE Inst* rval(Expr* e) {
     switch (e->k) {
     case EK::Int: return icnst(e->neg ? (i64)(0 - e->ival) : (i64)e->ival, ity(e->ty));
     case EK::Float: return fcnst(e->ival, ity(e->ty));
@@ -1879,7 +1879,7 @@ struct Lower {
       copyMem(dst, addr(e), t, e->ty);
   }
   // store the struct result of a valued Block, If, Switch or tail Expr into dst
-  void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) {
+  RIVR_NOINLINE void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) {
     switch (s->k) {
     case SK::Expr: {
       curLoc = s->loc;
@@ -1992,7 +1992,7 @@ struct Lower {
       }
     }
   }
-  Inst* switchStmt(Stmt* s, bool val = false, Inst* dst = nullptr, Type* dstTy = nullptr, u32 dstAl = 0) {
+  RIVR_NOINLINE Inst* switchStmt(Stmt* s, bool val = false, Inst* dst = nullptr, Type* dstTy = nullptr, u32 dstAl = 0) {
     Type* st = s->e->ty->plain();
     Block *join = newBlock(false), *def = join;
     Vec<Block*> bodies;

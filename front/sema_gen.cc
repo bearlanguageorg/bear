@@ -53,7 +53,7 @@ bool Sema::derives(StructDecl* d, StructDecl* b) {
 }
 
 // virtual member functions, its own or of a base
-bool Sema::polymorphic(StructDecl* d) {
+RIVR_NOINLINE bool Sema::polymorphic(StructDecl* d) {
   if (d->poly >= 2)
     return d->poly == 2;
   if (d->poly == 1)
@@ -224,7 +224,7 @@ void Sema::denied(Loc l, StructDecl* d, const char* what, Sym name) {
 }
 
 // a struct with a destructor, its own or of a member, cannot be copied
-bool Sema::needsDtor(StructDecl* d) {
+RIVR_NOINLINE bool Sema::needsDtor(StructDecl* d) {
   if (d->life >= 2)
     return d->life == 2;
   if (d->life == 1)
@@ -248,7 +248,7 @@ bool Sema::noCopy(Type* t) {
 }
 
 // a call whose function is known, its arguments from 'from' on unchecked
-Type* Sema::resolvedCall(Expr* e, u32 from) {
+RIVR_NOINLINE Type* Sema::resolvedCall(Expr* e, u32 from) {
   Func* f = e->fn;
   signature(f);
   if (f != fn)
@@ -373,7 +373,7 @@ Type* Sema::memberCall(Expr* e) {
 }
 
 // evaluated twice without a difference: no calls
-bool Sema::pure(Expr* x) {
+RIVR_NOINLINE bool Sema::pure(Expr* x) {
   switch (x->k) {
   case EK::Name:
   case EK::Int:
@@ -454,7 +454,7 @@ int Sema::implicitField(Expr* e) {
   return 1;
 }
 
-Expr* Sema::mkCall(Func* f, Expr* self, Loc l) {
+RIVR_NOINLINE Expr* Sema::mkCall(Func* f, Expr* self, Loc l) {
   Expr* c = mkExpr(EK::Call, l);
   c->fn = f;
   Vec<Expr*> args;
@@ -463,7 +463,7 @@ Expr* Sema::mkCall(Func* f, Expr* self, Loc l) {
   return c;
 }
 
-Expr* Sema::addrOfField(Sym field, Loc l) {
+RIVR_NOINLINE Expr* Sema::addrOfField(Sym field, Loc l) {
   Expr* t = mkExpr(EK::Name, l);
   t->sym = symThis;
   Expr* fe = mkExpr(EK::Field, l);
@@ -522,7 +522,7 @@ Func* Sema::implicitMember(StructDecl* d, u8 kind) {
 // types with constructors constructed before each constructor's body
 // (by their default constructor), members with destructors destroyed
 // after the destructor's body, last first
-void Sema::members(StructDecl* d) {
+RIVR_NOINLINE void Sema::members(StructDecl* d) {
   if (d->membered)
     return;
   d->membered = true;
@@ -808,7 +808,7 @@ Func* Sema::instFn(Sym s, Slice<TypeExpr*> targs, Loc l) {
 }
 
 // soft: only parameters not bound yet (by a literal's default type)
-bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft) {
+RIVR_NOINLINE bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft) {
   if (bad(t))
     return true;
   switch (te->k) {
@@ -997,7 +997,7 @@ void Sema::desugarRaii(Func* f) {
       return def;
     }
 
-    void expr(Expr* e) {
+    RIVR_NOINLINE void expr(Expr* e) {
       if (!e)
         return;
       switch (e->k) {
@@ -1057,7 +1057,7 @@ void Sema::desugarRaii(Func* f) {
       }
     }
 
-    void stmt(Stmt* s, Vec<Stmt*>* out) {
+    RIVR_NOINLINE void stmt(Stmt* s, Vec<Stmt*>* out) {
       if (!s)
         return;
       switch (s->k) {

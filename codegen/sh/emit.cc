@@ -8,113 +8,112 @@
 
 namespace sh4 {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "xor",
-    "add",
-    "and",
-    "or",
-    "xor",
-    "neg",
-    "not",
-    "exts.b",
-    "exts.w",
-    "extu.b",
-    "extu.w",
-    "swap.b",
-    "swap.w",
-    "mul.l",
-    "dmulu.l",
-    "shll",
-    "shlr",
-    "shar",
-    "shld",
-    "shld.r",
-    "shad.r",
-    "cmp/eq",
-    "cmp/hs",
-    "cmp/ge",
-    "cmp/hi",
-    "cmp/gt",
-    "tst",
-    "cmp/pz",
-    "cmp/pl",
-    "cmp/eq",
-    "movt",
-    "clrt",
-    "addc",
-    "subc",
-    "sel",
-    "fsel",
-    "bt",
-    "mov.b",
-    "mov.w",
-    "mov.l",
-    "movu.b",
-    "movu.w",
-    "mov.b",
-    "mov.w",
-    "mov.l",
-    "fmov.s",
-    "fmov.d",
-    "fmov.s",
-    "fmov.d",
-    "fadd",
-    "fsub",
-    "fmul",
-    "fdiv",
-    "fmac",
-    "faddv",
-    "fneg",
-    "fabs",
-    "fsqrt",
-    "fcmp/eq",
-    "fcmp/gt",
-    "fcmp/le",
-    "float",
-    "faddu",
-    "ftrc",
-    "fcnvsd",
-    "fcnvds",
-    "fmov.sr",
-    "fmov.rs",
-    "vld",
-    "vst",
-    "vsplat",
-    "vmv",
-    "vext",
-    "fipr",
-    "trapa",
-    "push",
-    "pop",
-    "fpush",
-    "fpop",
-    "sts.l pr",
-    "lds.l pr",
-    "spadj",
-    "fpscr",
-    "pool",
-    "align",
-    "mov",
-    "fmov",
-    "li",
-    "fli",
-    "la",
-    "laf",
-    "lab",
-    "jmp",
-    "jsr",
-    "bra",
-    "call",
-    "tail",
-    "rts",
-    "entry",
-    "cfi",
-};
-static_assert(countof(names) == OP_COUNT, "SH-4 op names");
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "add\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "neg\0"
+    "not\0"
+    "exts.b\0"
+    "exts.w\0"
+    "extu.b\0"
+    "extu.w\0"
+    "swap.b\0"
+    "swap.w\0"
+    "mul.l\0"
+    "dmulu.l\0"
+    "shll\0"
+    "shlr\0"
+    "shar\0"
+    "shld\0"
+    "shld.r\0"
+    "shad.r\0"
+    "cmp/eq\0"
+    "cmp/hs\0"
+    "cmp/ge\0"
+    "cmp/hi\0"
+    "cmp/gt\0"
+    "tst\0"
+    "cmp/pz\0"
+    "cmp/pl\0"
+    "cmp/eq\0"
+    "movt\0"
+    "clrt\0"
+    "addc\0"
+    "subc\0"
+    "sel\0"
+    "fsel\0"
+    "bt\0"
+    "mov.b\0"
+    "mov.w\0"
+    "mov.l\0"
+    "movu.b\0"
+    "movu.w\0"
+    "mov.b\0"
+    "mov.w\0"
+    "mov.l\0"
+    "fmov.s\0"
+    "fmov.d\0"
+    "fmov.s\0"
+    "fmov.d\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "fdiv\0"
+    "fmac\0"
+    "faddv\0"
+    "fneg\0"
+    "fabs\0"
+    "fsqrt\0"
+    "fcmp/eq\0"
+    "fcmp/gt\0"
+    "fcmp/le\0"
+    "float\0"
+    "faddu\0"
+    "ftrc\0"
+    "fcnvsd\0"
+    "fcnvds\0"
+    "fmov.sr\0"
+    "fmov.rs\0"
+    "vld\0"
+    "vst\0"
+    "vsplat\0"
+    "vmv\0"
+    "vext\0"
+    "fipr\0"
+    "trapa\0"
+    "push\0"
+    "pop\0"
+    "fpush\0"
+    "fpop\0"
+    "sts.l pr\0"
+    "lds.l pr\0"
+    "spadj\0"
+    "fpscr\0"
+    "pool\0"
+    "align\0"
+    "mov\0"
+    "fmov\0"
+    "li\0"
+    "fli\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "jmp\0"
+    "jsr\0"
+    "bra\0"
+    "call\0"
+    "tail\0"
+    "rts\0"
+    "entry\0"
+    "cfi\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 SH4::SH4() {
   name = "sh4";
@@ -447,56 +446,56 @@ void SH4::finalize(MFunc& f) {
     Vec<MInst> pro, epi;
     i64 at = 0;
     for (u32 r : saved) {
-      MInst m = mP(PUSH);
+      MInst& m = pushP(pro, PUSH);
       m.nu = 1;
       m.r[0] = r;
       at += 4;
-      pro.push(cfiDef(m, at));
+      markCfiDef(m, at);
       pro.push(cfi(CFI_SAVE, dwarfReg(r), -at));
     }
     for (u32 r : fsaved)
       for (u32 h = 0; h < 2; h++) {
-        MInst m = mP(FPUSH);
+        MInst& m = pushP(pro, FPUSH);
         m.imm = frOf(r) + h;
         at += 4;
-        pro.push(cfiDef(m, at));
+        markCfiDef(m, at);
         pro.push(cfi(CFI_SAVE, DWARF_FR0 + (u32)m.imm, -at));
       }
     if (pr) {
       at += 4;
-      pro.push(cfiDef(mP(PUSHPR), at));
+      markCfiDef(pushP(pro, PUSHPR), at);
       pro.push(cfi(CFI_SAVE, DWARF_PR, -at));
     }
     if (L) {
-      MInst a = mP(SPADJ);
+      MInst& a = pushP(pro, SPADJ);
       a.imm = -L;
-      pro.push(cfiDef(a, F));
+      markCfiDef(a, F);
     }
     at = P;
     if (L) {
-      MInst a = mP(SPADJ);
+      MInst& a = pushP(epi, SPADJ);
       a.imm = L;
-      epi.push(cfiDef(a, at));
+      markCfiDef(a, at);
     }
     if (pr) {
       at -= 4;
-      epi.push(cfiDef(mP(POPPR), at));
+      markCfiDef(pushP(epi, POPPR), at);
       epi.push(cfi(CFI_RESTORE, DWARF_PR, 0));
     }
     for (u32 k = fsaved.n; k-- > 0;)
       for (u32 h = 2; h-- > 0;) {
-        MInst m = mP(FPOP);
+        MInst& m = pushP(epi, FPOP);
         m.imm = frOf(fsaved[k]) + h;
         at -= 4;
-        epi.push(cfiDef(m, at));
+        markCfiDef(m, at);
         epi.push(cfi(CFI_RESTORE, DWARF_FR0 + (u32)m.imm, 0));
       }
     for (u32 k = saved.n; k-- > 0;) {
-      MInst m = mP(POP);
+      MInst& m = pushP(epi, POP);
       m.nd = 1;
       m.r[0] = saved[k];
       at -= 4;
-      epi.push(cfiDef(m, at));
+      markCfiDef(m, at);
       epi.push(cfi(CFI_RESTORE, dwarfReg(saved[k]), 0));
     }
     insertFrame(f, pro, epi, P_RET, P_TAIL, need);
@@ -692,12 +691,11 @@ void SH4::fpscrModes(MFunc& f) {
     auto sw = [&](const MInst& at, bool dbl, bool r0) {
       if (r0)
         fatal("internal: FPSCR switch while r0 is live in '%s'", S(f.name));
-      MInst s = mP(P_FPSCR);
+      MInst& s = pushP(res, P_FPSCR);
       s.imm = dbl;
       s.line = at.line;
       s.file = at.file;
       s.site = at.site;
-      res.push(s);
       single = !dbl;
     };
     auto next = [&](u32 j) {
@@ -720,7 +718,7 @@ void SH4::fpscrModes(MFunc& f) {
       if (md == 1 && !single)
         sw(m, false, live[k]);
       if (md == 2 && single)
-        fatal("internal: single precision mode at '%s'", names[m.op]);
+        fatal("internal: single precision mode at '%s'", nthStr(names, m.op));
       res.push(m);
       if (md == 1 && ends(k + 1))
         sw(m, true, live[k + 1]);
@@ -1455,7 +1453,7 @@ struct ShEmitter : Emitter {
       break;
     case P_ENTRY:
     case P_CFI: break;
-    default: fatal("internal: cannot encode '%s'", names[m.op]);
+    default: fatal("internal: cannot encode '%s'", nthStr(names, m.op));
     }
   }
 
@@ -1534,7 +1532,7 @@ struct ShEmitter : Emitter {
   // along) when it is slotable, keeps r0 for a call or bra (their target
   // or offset) and the register of jsr and jmp. The transfer is marked
   // filled (imm bit 0); its CFI_RESTATE goes to the end of the slot.
-  void fill(u32 tb) {
+  RIVR_NOINLINE void fill(u32 tb) {
     Vec<MInst> moved, dbg;
     for (u32 b = 0; b < tb; b++) {
       Vec<MInst>& in = f.blocks[b].insts;
@@ -1777,7 +1775,7 @@ void SH4::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 // R_SH_DIR32, R_SH_REL32, the addend in the RELA entry
 void SH4::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) { out.push(ElfReloc{r.off, r.kind == REL_REL32 ? 2u : 1u, 0, false}); }
 
-const char* SH4::opName(u16 op) { return names[op]; }
+const char* SH4::opName(u16 op) { return nthStr(names, op); }
 
 const char* SH4::regName(u32 r, char* buf) {
   if (r >= D0 && r < D0 + 8)

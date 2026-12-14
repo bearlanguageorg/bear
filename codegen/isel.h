@@ -55,6 +55,7 @@ struct ISel {
   MInst& putRA(u16 op, u32 d, u32 a, u32 b, u32 aux);
   MInst& putRI(u16 op, u32 d, u32 a, u32 b, i64 imm);
   MInst& putS(u16 op, u32 base, u32 val, i64 imm = 0);
+  MInst& putSA(u16 op, u32 base, u32 val, i64 imm, u32 aux);
   MInst& putU(u16 op, u32 d, i64 imm);
   MInst& putR3(u16 op, u32 d, u32 a, u32 b, u32 c);
   MInst& putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm = 0);
@@ -63,6 +64,7 @@ struct ISel {
   MInst& putBr1(u16 op, u32 a, u32 sym);
   MInst& putBr2(u16 op, u32 a, u32 b, u32 sym);
   MInst& put2(u16 op, u32 d, u32 b);
+  MInst& put2A(u16 op, u32 d, u32 b, u32 aux);
   MInst& put2i(u16 op, u32 d, i64 imm);
 
   // Condition flags shared by the users of one compare: flagsCond's
@@ -329,7 +331,7 @@ struct ISel {
   const VecForm* vec = nullptr;
   u32 nvec = 0;
   const VecForm* vecOf(Op op, u8 ty);
-  virtual void vecPut(MInst m, const VecForm& f, Inst* i) { put(m); }
+  virtual void vecPut(MInst& m, const VecForm& f, Inst* i) { put(m); }
   virtual u32 vecZero() { fatal("internal: no vector zero"); }
   bool vecForm(Inst* i);
 

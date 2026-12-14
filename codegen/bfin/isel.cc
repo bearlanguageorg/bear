@@ -374,7 +374,7 @@ struct Sel : ISel {
       }
       if (isC(b))
         high = !high && j < np;
-      MInst m = mR(MAC, cur, ra, isC(b) && (hi || high) ? two : toR(b));
+      MInst& m = putR(MAC, cur, ra, isC(b) && (hi || high) ? two : toR(b));
       if (k + 1 < np) {
         m.nd = 0;
         m.r[0] = m.r[1];
@@ -382,7 +382,6 @@ struct Sel : ISel {
       }
       m.imm = k ? 1 + (terms[k].neg != neg) : 0;
       m.aux = sgn | (isC(b) && hi) << 1;
-      put(m);
     }
     for (u32 k = np; neg && k < terms.n; k++)
       if (!terms[k].neg) {
@@ -494,21 +493,19 @@ struct Sel : ISel {
       emitFrameAddr(v(i), (u32)i->imm, 0);
       break;
     case ::Op::Global: {
-      MInst m = mP(LA);
+      MInst& m = putP(LA);
       m.nd = 1;
       m.r[0] = v(i);
       m.sym = (u32)i->imm;
-      put(m);
       break;
     }
     case ::Op::Func: {
-      MInst m = mP(LAF);
+      MInst& m = putP(LAF);
       m.nd = 1;
       m.r[0] = v(i);
       m.sym = (u32)i->imm == FUNC_HERE ? mf.index : (u32)i->imm;
       if ((u32)i->imm == FUNC_HERE)
         m.flags |= MF_HERE;
-      put(m);
       break;
     }
     case ::Op::Add: {
@@ -646,10 +643,9 @@ struct Sel : ISel {
       u8 sense = emitCmp(i);
       if (!sense)
         putP(CCNOT);
-      MInst m = mP(CC2D);
+      MInst& m = putP(CC2D);
       m.nd = 1;
       m.r[0] = v(i);
-      put(m);
       break;
     }
     case ::Op::Select: {
@@ -658,9 +654,8 @@ struct Sel : ISel {
       u32 tv = rc(d) == RC_ADDR ? toP(b) : toR(b);
       u32 fv = rc(d) == RC_ADDR ? toP(i->args[2]) : toR(i->args[2]);
       putI(P_MV, d, fv);
-      MInst m = m2T(CCMV, d, tv);
+      MInst& m = put2(CCMV, d, tv);
       m.imm = sense;
-      put(m);
       break;
     }
     case ::Op::Load: {
@@ -725,10 +720,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::CountSet: {
-      MInst m = mP(LC0_SET);
+      auto _h0 = toP(a);
+      MInst& m = putP(LC0_SET);
       m.nu = 1;
-      m.r[0] = toP(a);
-      put(m);
+      m.r[0] = _h0;
       break;
     }
     case ::Op::CountBr: {

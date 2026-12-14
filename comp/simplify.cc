@@ -10,7 +10,7 @@ static bool isK(Inst* i, i64 v) { return isC(i) && !isFloatTy(i->ty) && i->imm =
 static u32 trailingOnes(u64 m) { return ~m ? (u32)__builtin_ctzll(~m) : 64; }
 
 // conservative mask of bits known to be zero in integer value i
-static u64 knownZeroBits(Inst* i, u32 wordBits, u32 depth = 0) {
+RIVR_NOINLINE static u64 knownZeroBits(Inst* i, u32 wordBits, u32 depth = 0) {
   if (!i || depth >= 6)
     return 0;
   u64 wmask = wordBits >= 64 ? ~0ull : (1ull << wordBits) - 1;

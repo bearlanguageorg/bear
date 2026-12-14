@@ -71,7 +71,7 @@ static void heapSortRanges(Range* p, u32 m) {
   }
 }
 
-static void introSortRanges(Range* p, u32 m, u32 depth) {
+RIVR_NOINLINE static void introSortRanges(Range* p, u32 m, u32 depth) {
   while (m > 24) {
     if (!depth) {
       heapSortRanges(p, m);
@@ -268,7 +268,7 @@ struct Ranges {
     return NONE;
   }
   // first position both cover from o[cur] onward, advancing cur past ranges ending before r[0].s
-  u32 intersectFrom(const Ranges& o, u32& cur) const {
+  RIVR_NOINLINE u32 intersectFrom(const Ranges& o, u32& cur) const {
     u32 on = o.n;
     if (cur >= on)
       return NONE;
@@ -492,7 +492,7 @@ struct Loops {
 
 // a spill load or store of vreg (or register) v of class c and slot s,
 // built on a placeholder register of the class; the final rewrite builds it again
-MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
+RIVR_NOINLINE MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
   u32 ph = !isVreg(v) ? v : f.order[c].n ? f.order[c][0]
                                          : T.ri.order[c][0];
   MInst m = load ? T.spillLoad(ph, s, c) : T.spillStore(ph, s, c);
@@ -505,7 +505,7 @@ MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c
   return m;
 }
 
-bool sameInst(const MInst& a, const MInst& b) {
+RIVR_NOINLINE bool sameInst(const MInst& a, const MInst& b) {
   if (a.op != b.op || a.nd != b.nd || a.nu != b.nu || a.sym != b.sym || a.imm != b.imm || a.aux != b.aux)
     return false;
   for (u32 j = 0; j < MI_OPS; j++)
@@ -516,7 +516,7 @@ bool sameInst(const MInst& a, const MInst& b) {
 
 // m is spill code built by access() on a vreg, not an instruction with a
 // memory operand folded from a slot
-bool isAccess(MFunc& f, Target& T, const MInst& m) {
+RIVR_NOINLINE bool isAccess(MFunc& f, Target& T, const MInst& m) {
   u32 v = 0;
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (isVreg(m.r[j])) {
@@ -1036,7 +1036,7 @@ struct Allocator {
       q *= 8;
     return q;
   }
-  u32 blockOf(u32 p) const {
+  RIVR_NOINLINE u32 blockOf(u32 p) const {
     u32 lo = 0, hi = nb;
     while (lo + 1 < hi) {
       u32 mid = (lo + hi) / 2;
@@ -3605,7 +3605,7 @@ static void deadSpillStores(MFunc& f, Target& T, u32 first) {
   read.resize(ns);
   read.fill(0);
   for (const MBlock& mb : f.blocks)
-    for (const MInst& m : mb.insts) {
+    for (MInst m : mb.insts) {
       i32 s = slotOf(f, m, first);
       if (s >= 0 && spillStoreReg(T, m) < 0)
         read[(u32)s - first] = 1;

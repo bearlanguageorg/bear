@@ -31,7 +31,7 @@ static u32 parenEnd(const Vec<Token>& v, u32 k) {
 }
 // a type parameter list '<' T, U '>' at k: its names, end past the '>';
 // '<>' (none) marks a variadic generic
-static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps, u32& end) {
+RIVR_NOINLINE static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps, u32& end) {
   if (k + 1 >= v.n || v[k].k != T_LT)
     return false;
   ps.clear();
@@ -53,7 +53,7 @@ static bool paramList(const Vec<Token>& v, u32 k, Vec<Sym>& ps, u32& end) {
 // a generic declaration at k ('struct', 'union', 'inline' or 'fn'): the
 // name's token and the parameters; a function's are the list right before
 // its parameters' '(' (past function types of the result)
-static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps) {
+RIVR_NOINLINE static bool genericHeader(const Vec<Token>& v, u32 k, u32& nameAt, Vec<Sym>& ps) {
   u32 e;
   if (v[k].k == T_STRUCT || v[k].k == T_UNION) {
     nameAt = k + 1;
@@ -436,7 +436,7 @@ struct Parser {
     accept(T_GT);
   }
 
-  static int prec(Tok k) {
+  RIVR_NOINLINE static int prec(Tok k) {
     switch (k) {
     case T_OROR: return 1;
     case T_ANDAND: return 2;
@@ -921,7 +921,7 @@ struct Parser {
     return s;
   }
 
-  static Tok compoundOp(Tok k) {
+  RIVR_NOINLINE static Tok compoundOp(Tok k) {
     switch (k) {
     case T_PLUSEQ: return T_PLUS;
     case T_MINUSEQ: return T_MINUS;
@@ -1819,7 +1819,7 @@ void parseTokens(Vec<Token>& toks, Module& m) {
 }
 
 // a parser of g's tokens for an instance: the parameters bound to args
-static void instance(Parser& p, Generic* g, Slice<Type*> args, Sym name) {
+RIVR_NOINLINE static void instance(Parser& p, Generic* g, Slice<Type*> args, Sym name) {
   p.genName = g->name;
   p.instName = name;
   p.tparams = g->params;

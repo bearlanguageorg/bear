@@ -7,95 +7,94 @@
 
 namespace i860 {
 
-static const char* names[] = {
-    "addu",
-    "subu",
-    "and",
-    "or",
-    "xor",
-    "andnot",
-    "shl",
-    "shr",
-    "shra",
-    "addu",
-    "and",
-    "or",
-    "xor",
-    "subu",
-    "shl",
-    "shr",
-    "shra",
-    "rotr",
-    "rotr",
-    "li",
-    "ld.b",
-    "ld.s",
-    "ld.l",
-    "ld.bu",
-    "ld.su",
-    "fld.l",
-    "fld.d",
-    "fld.q",
-    "ld.l",
-    "st.b",
-    "st.s",
-    "st.l",
-    "fst.l",
-    "fst.d",
-    "fst.q",
-    "fmlow.dd",
-    "ixfr",
-    "fxfr",
-    "ixfr.h",
-    "fxfr.h",
-    "fadd",
-    "fsub",
-    "fmul",
-    "pfadd",
-    "pfsub",
-    "pfmul",
-    "pfam",
-    "pfsm",
-    "loadkr",
-    "fneg",
-    "fabs",
-    "fmov.sd",
-    "fmov.ds",
-    "vadd32",
-    "vsub32",
-    "vfadd",
-    "vfsub",
-    "vfmul",
-    "vsplatf",
-    "vfneg",
-    "fzchks",
-    "fzchkl",
-    "fisub.dd",
-    "ftrunc",
-    "cmpbr",
-    "bla",
-    "bla.prime",
-    "setcc",
-    "trap",
-    "mov",
-    "fmov",
-    "la",
-    "laf",
-    "lab",
-    "ha",
-    "br",
-    "bri",
-    "call",
-    "calli",
-    "tail",
-    "ret",
-    "entry",
-    "cfi",
-    "nop",
-    "fnop",
-    "dual.in",
-};
-static_assert(countof(names) == OP_COUNT, "i860 op names");
+static constexpr char names[] =
+    "addu\0"
+    "subu\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "andnot\0"
+    "shl\0"
+    "shr\0"
+    "shra\0"
+    "addu\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "subu\0"
+    "shl\0"
+    "shr\0"
+    "shra\0"
+    "rotr\0"
+    "rotr\0"
+    "li\0"
+    "ld.b\0"
+    "ld.s\0"
+    "ld.l\0"
+    "ld.bu\0"
+    "ld.su\0"
+    "fld.l\0"
+    "fld.d\0"
+    "fld.q\0"
+    "ld.l\0"
+    "st.b\0"
+    "st.s\0"
+    "st.l\0"
+    "fst.l\0"
+    "fst.d\0"
+    "fst.q\0"
+    "fmlow.dd\0"
+    "ixfr\0"
+    "fxfr\0"
+    "ixfr.h\0"
+    "fxfr.h\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "pfadd\0"
+    "pfsub\0"
+    "pfmul\0"
+    "pfam\0"
+    "pfsm\0"
+    "loadkr\0"
+    "fneg\0"
+    "fabs\0"
+    "fmov.sd\0"
+    "fmov.ds\0"
+    "vadd32\0"
+    "vsub32\0"
+    "vfadd\0"
+    "vfsub\0"
+    "vfmul\0"
+    "vsplatf\0"
+    "vfneg\0"
+    "fzchks\0"
+    "fzchkl\0"
+    "fisub.dd\0"
+    "ftrunc\0"
+    "cmpbr\0"
+    "bla\0"
+    "bla.prime\0"
+    "setcc\0"
+    "trap\0"
+    "mov\0"
+    "fmov\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "ha\0"
+    "br\0"
+    "bri\0"
+    "call\0"
+    "calli\0"
+    "tail\0"
+    "ret\0"
+    "entry\0"
+    "cfi\0"
+    "nop\0"
+    "fnop\0"
+    "dual.in\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 I860::I860() {
   name = "i860";
@@ -366,40 +365,40 @@ void I860::finalize(MFunc& f) {
     out.push(save ? cfiSave(c, dwarfReg(r), at - F) : cfiRestore(c, dwarfReg(r)));
   };
   Vec<MInst> pro, epi;
-  pro.push(cfiDef(mI(ADDI, SP, SP, -F), F));
+  markCfiDef(pushI(pro, ADDI, SP, SP, -F), F);
   if (raOff >= 0)
-    pro.push(cfiSave(mS(STL, SP, R1, raOff), dwarfReg(R1), raOff - F));
+    markCfiSave(pushS(pro, STL, SP, R1, raOff), dwarfReg(R1), raOff - F);
   for (u32 k = 0; k < saved.n; k++) {
     auto& s = saved[k];
     if (fpQuad && s.first == F0 + 4) {
-      pro.push(cfiSave(mS(FSTQ, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+      markCfiSave(pushS(pro, FSTQ, SP, s.first, s.second), dwarfReg(s.first), s.second - F);
       for (u32 j = 1; j < 4; j++)
         cfiReg(pro, s.first + j, s.second + 4 * (i64)j, true);
       k++;
       continue;
     }
     bool fpr = ri.cls[s.first] == RC_FP;
-    pro.push(cfiSave(mS(fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
+    markCfiSave(pushS(pro, fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F);
     if (fpr)
       cfiReg(pro, s.first + 1, s.second + 4, true);
   }
   if (raOff >= 0)
-    epi.push(cfiRestore(mI(LDL, R1, SP, raOff), dwarfReg(R1)));
+    markCfiRestore(pushI(epi, LDL, R1, SP, raOff), dwarfReg(R1));
   for (u32 k = 0; k < saved.n; k++) {
     auto& s = saved[k];
     if (fpQuad && s.first == F0 + 4) {
-      epi.push(cfiRestore(mI(FLDQ, s.first, SP, s.second), dwarfReg(s.first)));
+      markCfiRestore(pushI(epi, FLDQ, s.first, SP, s.second), dwarfReg(s.first));
       for (u32 j = 1; j < 4; j++)
         cfiReg(epi, s.first + j, s.second + 4 * (i64)j, false);
       k++;
       continue;
     }
     bool fpr = ri.cls[s.first] == RC_FP;
-    epi.push(cfiRestore(mI(fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first)));
+    markCfiRestore(pushI(epi, fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first));
     if (fpr)
       cfiReg(epi, s.first + 1, s.second + 4, false);
   }
-  epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
+  markCfiDef(pushI(epi, ADDI, SP, SP, F), 0);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
 
@@ -959,10 +958,9 @@ struct I860Emitter : Emitter {
     for (u32 k = 0; k < in.n; k++)
       if (in[k].flags & MF_DBG)
         out.push(in[k]);
-    MInst din = mP(P_DIN);
+    MInst& din = pushP(out, P_DIN);
     din.line = bla.line;
     din.file = bla.file;
-    out.push(din);
     auto fnop = [&](bool d) { MInst m = mP(P_FNOP); m.aux = d ? AUX_D : 0; m.line = bla.line; m.file = bla.file; return m; };
     auto cnop = [&]() { MInst m = mP(P_NOP); m.line = bla.line; m.file = bla.file; return m; };
     bla.aux |= AUX_D;
@@ -998,19 +996,44 @@ struct I860Emitter : Emitter {
   }
 
   void encodeOp(const MInst& m, u8 st, i64 here) {
+    // fmt: 1=rrr(op<<26, b, a, d), 2=rrr(op<<26, a, b, d), 3=rri(op<<26, im, a, d),
+    // 4=fop(v, m.r[1], m.r[2], m.r[0]), 5=fop(v, m.r[1], F0, m.r[0])
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {ADDU, (u16)(O_ADDU >> 26), 1},
+        {SUBU, (u16)(O_SUBU >> 26), 2},
+        {AND, (u16)(O_AND >> 26), 1},
+        {OR, (u16)(O_OR >> 26), 1},
+        {XOR, (u16)(O_XOR >> 26), 1},
+        {ANDNOT, (u16)(O_ANDNOT >> 26), 1},
+        {SHL, (u16)(O_SHL >> 26), 1},
+        {SHR, (u16)(O_SHR >> 26), 1},
+        {SHRA, (u16)(O_SHRA >> 26), 1},
+        {LDLX, (u16)(O_LDL >> 26), 1},
+        {SHLI, (u16)(O_SHL >> 26), 3},
+        {SHRI, (u16)(O_SHR >> 26), 3},
+        {SHRAI, (u16)(O_SHRA >> 26), 3},
+        {MUL, F_MLOW, 4},
+        {FZCHKS, F_ZCHKS, 4},
+        {FZCHKL, F_ZCHKL, 4},
+        {FISUB64, F_ISUBD, 4},
+        {FCVTSD, F_MOVSD, 5},
+        {FCVTDS, F_MOVDS, 5},
+    };
     u32 d = gr(m.r[0]), a = gr(m.r[1]), b = gr(m.r[2]);
     i64 im = m.imm;
     bool single = m.imm & 1;
+    if (u8 ef = encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (ef) {
+      case 1: b32(rrr(v << 26, b, a, d)); break;
+      case 2: b32(rrr(v << 26, a, b, d)); break;
+      case 3: b32(rri(v << 26, im, a, d)); break;
+      case 4: b32(fop(v, m.r[1], m.r[2], m.r[0])); break;
+      case 5: b32(fop(v, m.r[1], F0, m.r[0])); break;
+      }
+      return;
+    }
     switch (m.op) {
-    case ADDU: b32(rrr(O_ADDU, b, a, d)); break;
-    case SUBU: b32(rrr(O_SUBU, a, b, d)); break;
-    case AND: b32(rrr(O_AND, b, a, d)); break;
-    case OR: b32(rrr(O_OR, b, a, d)); break;
-    case XOR: b32(rrr(O_XOR, b, a, d)); break;
-    case ANDNOT: b32(rrr(O_ANDNOT, b, a, d)); break;
-    case SHL: b32(rrr(O_SHL, b, a, d)); break;
-    case SHR: b32(rrr(O_SHR, b, a, d)); break;
-    case SHRA: b32(rrr(O_SHRA, b, a, d)); break;
     case ADDI: addi(d, a, im); break;
     case ANDI:
     case ORI:
@@ -1023,9 +1046,6 @@ struct I860Emitter : Emitter {
       li(R31, im);
       b32(rrr(O_SUBU, R31, a, d));
       break;
-    case SHLI: b32(rri(O_SHL, im, a, d)); break;
-    case SHRI: b32(rri(O_SHR, im, a, d)); break;
-    case SHRAI: b32(rri(O_SHRA, im, a, d)); break;
     // shr sets SC, shrd shifts the pair a:a by it
     case ROTRI:
       b32(rri(O_SHR, im, R0, R0));
@@ -1050,14 +1070,12 @@ struct I860Emitter : Emitter {
     case FLDL: mem(m, O_FLDL, fr(m.r[0]), a, 4, 2, false); break;
     case FLDD: mem(m, O_FLDD, fr(m.r[0]), a, 8, 0, false); break;
     case FLDQ: mem(m, O_FLDQ, fr(m.r[0]), a, 16, 4, false); break;
-    case LDLX: b32(rrr(O_LDL, b, a, d)); break;
     case STB: mem(m, O_STB, a, d, 1, 0, true); break;
     case STS: mem(m, O_STS, a, d, 2, 0, true); break;
     case STL: mem(m, O_STL, a, d, 4, 1, true); break;
     case FSTL: mem(m, O_FSTL, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 4, 2, false); break;
     case FSTD: mem(m, O_FSTD, fr(m.aux & AUX_UPD ? m.r[2] : m.r[1]), d, 8, 0, false); break;
     case FSTQ: mem(m, O_FSTQ, fr(m.r[1]), d, 16, 4, false); break;
-    case MUL: b32(fop(F_MLOW, m.r[1], m.r[2], m.r[0])); break;
     case IXFR: b32(O_IXFR | a << 11 | fr(m.r[0]) << 16); break;
     case IXFRH: b32(O_IXFR | a << 11 | fr(m.r[0] + 1) << 16); break;
     case FXFR: b32(0x48000000 | d << 16 | fr(m.r[1]) << 11 | F_XFR); break;
@@ -1084,7 +1102,6 @@ struct I860Emitter : Emitter {
       break;
     case FNEG: sign(m, true); break;
     case FABS: sign(m, false); break;
-    case FCVTSD: b32(fop(F_MOVSD, m.r[1], F0, m.r[0])); break;
     case VADD32:
     case VSUB32:
     case VFADD:
@@ -1104,10 +1121,6 @@ struct I860Emitter : Emitter {
       }
       break;
     case VSPLATF: b32(fop(F_IADD, m.r[1], F0, m.r[0] + (u32)m.imm)); break;
-    case FZCHKS: b32(fop(F_ZCHKS, m.r[1], m.r[2], m.r[0])); break;
-    case FZCHKL: b32(fop(F_ZCHKL, m.r[1], m.r[2], m.r[0])); break;
-    case FISUB64: b32(fop(F_ISUBD, m.r[1], m.r[2], m.r[0])); break;
-    case FCVTDS: b32(fop(F_MOVDS, m.r[1], F0, m.r[0])); break;
     case FTRUNC: b32(fop(F_TRUNCSD | (single ? 0 : 0x100), m.r[1], F0, m.r[0])); break;
     case CMPBR: {
       bool set = m.aux >> 4 & 1;
@@ -1237,7 +1250,7 @@ struct I860Emitter : Emitter {
       b32(O_FNOP | D_BIT);
       nop();
       break;
-    default: fatal("internal: cannot encode '%s'", names[m.op]);
+    default: fatal("internal: cannot encode '%s'", nthStr(names, m.op));
     }
   }
 };
@@ -1325,7 +1338,7 @@ void I860::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   out.push(ElfReloc{r.off + 4, 0x40, 0, false});
 }
 
-const char* I860::opName(u16 op) { return names[op]; }
+const char* I860::opName(u16 op) { return nthStr(names, op); }
 
 const char* I860::regName(u32 r, char* buf) {
   if (isFP(r))

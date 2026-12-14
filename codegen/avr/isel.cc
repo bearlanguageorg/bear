@@ -197,10 +197,10 @@ struct Sel : ISel {
     if (folded[c->id])
       j.imm = cmp(c);
     else {
-      MInst m = mP(CMPI);
+      auto _h0 = reg(c);
+      MInst& m = putP(CMPI);
       m.nu = 1;
-      m.r[0] = reg(c);
-      put(m);
+      m.r[0] = _h0;
       j.imm = CNE;
     }
     put(j);
@@ -248,10 +248,9 @@ struct Sel : ISel {
     }
     case ::Op::CallRes: putI(P_MV, v(i), callSig(a).rets[(u32)i->imm].reg); break;
     case ::Op::Sp: {
-      MInst m = mP(RDSP);
+      MInst& m = putP(RDSP);
       m.nd = 1;
       m.r[0] = v(i);
-      put(m);
       break;
     }
     case ::Op::Add: alu(ADD, ADDI, i, a, b, true); break;
@@ -307,11 +306,10 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id]) {
         u8 cc = cmp(i);
-        MInst s = mP(SETCC);
+        MInst& s = putP(SETCC);
         s.nd = 1;
         s.r[0] = v(i);
         s.aux = cc;
-        put(s);
       }
       break;
     case ::Op::Load: load(i); break;
@@ -325,10 +323,10 @@ struct Sel : ISel {
     case ::Op::CondBr: branch(i); break;
     case ::Op::JumpTable: {
       // kept although nothing reads its temporary
-      MInst m = m1(JTAB, newV(), reg(a));
+      auto _h0 = table(i->bb);
+      MInst& m = putI(JTAB, newV(), reg(a));
       m.flags = MF_VOL;
-      m.sym = table(i->bb);
-      put(m);
+      m.sym = _h0;
       break;
     }
     case ::Op::Ret: stdRet(i, P_RET); break;

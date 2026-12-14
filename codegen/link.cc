@@ -2,6 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 #include "codegen/link.h"
+#include <sys/stat.h>
 
 Layout layoutAt(const Obj& o, u64 textVA, u64 page) {
   Layout L;
@@ -36,4 +37,18 @@ void link(Obj& o, ObjTarget& T, const Layout& L) {
     Vec<u8>& sec = r.sect == Global::RELRO ? o.relro : o.data;
     setN(sec.p + r.off, T.addrWord(S, r.skind), T.wordBits() / 8, T.bigEndian);
   }
+}
+
+bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
+  FILE* fp = fopen(path, "wb");
+  if (!fp)
+    return false;
+  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
+  ok &= fclose(fp) == 0;
+  if (ok && exec) {
+    mode_t m = umask(0);
+    umask(m);
+    chmod(path, 0777 & ~m);
+  }
+  return ok;
 }

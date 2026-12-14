@@ -394,7 +394,7 @@ struct Licm {
           }
         }
     // before the preheader's jump, at its source position
-    for (MInst m : moved) {
+    for (MInst& m : moved) {
       m.line = pi[jt].line;
       m.file = pi[jt].file;
       m.site = pi[jt].site;

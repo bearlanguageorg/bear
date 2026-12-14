@@ -8,115 +8,114 @@
 
 namespace mips {
 
-static const char* names[] = {
-    "addu",
-    "subu",
-    "and",
-    "or",
-    "xor",
-    "nor",
-    "slt",
-    "sltu",
-    "sllv",
-    "srlv",
-    "srav",
-    "addiu",
-    "slti",
-    "sltiu",
-    "andi",
-    "ori",
-    "xori",
-    "sll",
-    "srl",
-    "sra",
-    "sll32",
-    "lui",
-    "mult",
-    "multu",
-    "div",
-    "divu",
-    "mfhi",
-    "mflo",
-    "lb",
-    "lbu",
-    "lh",
-    "lhu",
-    "lw",
-    "lwu",
-    "ld",
-    "sb",
-    "sh",
-    "sw",
-    "sd",
-    "lwc1",
-    "ldc1",
-    "swc1",
-    "sdc1",
-    "lwxc1",
-    "ldxc1",
-    "swxc1",
-    "sdxc1",
-    "beq",
-    "bne",
-    "blez",
-    "bgtz",
-    "bltz",
-    "bgez",
-    "bc1t",
-    "bc1f",
-    "add.fmt",
-    "sub.fmt",
-    "mul.fmt",
-    "div.fmt",
-    "madd.fmt",
-    "msub.fmt",
-    "nmadd.fmt",
-    "nmsub.fmt",
-    "neg.fmt",
-    "abs.fmt",
-    "sqrt.fmt",
-    "c.cond.fmt",
-    "fset",
-    "cvt",
-    "trunc",
-    "mtc1",
-    "mfc1",
-    "dmtc1",
-    "dmfc1",
-    "movn",
-    "movz",
-    "movn.fmt",
-    "movt",
-    "syscall",
-    "pref",
-    "mul",
-    "clz",
-    "rotr",
-    "rotrv",
-    "rotr32",
-    "rotrv32",
-    "seb",
-    "seh",
-    "wsbh",
-    "dsbh",
-    "dshd",
-    "dext",
-    "dins",
-    "move",
-    "mov.d",
-    "la",
-    "laf",
-    "lab",
-    "b",
-    "jr",
-    "jal",
-    "jalr",
-    "tail",
-    "ret",
-    "entry",
-    "nop",
-};
-static_assert(countof(names) == OP_COUNT, "MIPS op names");
+static constexpr char names[] =
+    "addu\0"
+    "subu\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "nor\0"
+    "slt\0"
+    "sltu\0"
+    "sllv\0"
+    "srlv\0"
+    "srav\0"
+    "addiu\0"
+    "slti\0"
+    "sltiu\0"
+    "andi\0"
+    "ori\0"
+    "xori\0"
+    "sll\0"
+    "srl\0"
+    "sra\0"
+    "sll32\0"
+    "lui\0"
+    "mult\0"
+    "multu\0"
+    "div\0"
+    "divu\0"
+    "mfhi\0"
+    "mflo\0"
+    "lb\0"
+    "lbu\0"
+    "lh\0"
+    "lhu\0"
+    "lw\0"
+    "lwu\0"
+    "ld\0"
+    "sb\0"
+    "sh\0"
+    "sw\0"
+    "sd\0"
+    "lwc1\0"
+    "ldc1\0"
+    "swc1\0"
+    "sdc1\0"
+    "lwxc1\0"
+    "ldxc1\0"
+    "swxc1\0"
+    "sdxc1\0"
+    "beq\0"
+    "bne\0"
+    "blez\0"
+    "bgtz\0"
+    "bltz\0"
+    "bgez\0"
+    "bc1t\0"
+    "bc1f\0"
+    "add.fmt\0"
+    "sub.fmt\0"
+    "mul.fmt\0"
+    "div.fmt\0"
+    "madd.fmt\0"
+    "msub.fmt\0"
+    "nmadd.fmt\0"
+    "nmsub.fmt\0"
+    "neg.fmt\0"
+    "abs.fmt\0"
+    "sqrt.fmt\0"
+    "c.cond.fmt\0"
+    "fset\0"
+    "cvt\0"
+    "trunc\0"
+    "mtc1\0"
+    "mfc1\0"
+    "dmtc1\0"
+    "dmfc1\0"
+    "movn\0"
+    "movz\0"
+    "movn.fmt\0"
+    "movt\0"
+    "syscall\0"
+    "pref\0"
+    "mul\0"
+    "clz\0"
+    "rotr\0"
+    "rotrv\0"
+    "rotr32\0"
+    "rotrv32\0"
+    "seb\0"
+    "seh\0"
+    "wsbh\0"
+    "dsbh\0"
+    "dshd\0"
+    "dext\0"
+    "dins\0"
+    "move\0"
+    "mov.d\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "b\0"
+    "jr\0"
+    "jal\0"
+    "jalr\0"
+    "tail\0"
+    "ret\0"
+    "entry\0"
+    "nop\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   name = krnl ? "mips64-krnl" : n64 ? (be ? "mips64" : "mips64el")
@@ -412,25 +411,25 @@ void MIPS::finalize(MFunc& f) {
       return load ? (fpr ? LDC1 : LW) : (fpr ? SDC1 : SW);
     };
     Vec<MInst> pro, epi;
-    pro.push(cfiDef(mI(ADDIU, SP, SP, -F), F));
+    markCfiDef(pushI(pro, ADDIU, SP, SP, -F), F);
     if (raOff >= 0)
-      pro.push(cfiSave(mS(SW, SP, RA, raOff), RA, raOff - F));
+      markCfiSave(pushS(pro, SW, SP, RA, raOff), RA, raOff - F);
     for (auto& s : fr.saved) {
       // the even register holds the low word, the second one on big endian
       bool pair = ri.cls[s.first] == RC_FP;
       i64 lo = pair && bigEndian ? 4 : 0;
-      pro.push(cfiSave(mS(saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F));
+      markCfiSave(pushS(pro, saveOp(s.first, false), SP, s.first, s.second), dwarfReg(s.first), s.second + lo - F);
       if (pair)
         cfiPair(pro, s.first, s.second, true);
     }
     for (auto& s : fr.saved) {
-      epi.push(cfiRestore(mI(saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first)));
+      markCfiRestore(pushI(epi, saveOp(s.first, true), s.first, SP, s.second), dwarfReg(s.first));
       if (ri.cls[s.first] == RC_FP)
         cfiPair(epi, s.first, s.second, false);
     }
     if (raOff >= 0)
-      epi.push(cfiRestore(mI(LW, RA, SP, raOff), RA));
-    epi.push(cfiDef(mI(ADDIU, SP, SP, F), 0));
+      markCfiRestore(pushI(epi, LW, RA, SP, raOff), RA);
+    markCfiDef(pushI(epi, ADDIU, SP, SP, F), 0);
     insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
   }
 }
@@ -492,11 +491,10 @@ void MIPS::hazards(MFunc& f) {
           need = h - j;
       }
       for (u32 k = 0; k < need; k++) {
-        MInst n = mP(P_NOP);
+        MInst& n = pushP(out, P_NOP);
         n.line = m.line;
         n.file = m.file;
         n.site = m.site;
-        out.push(n);
         add(n);
       }
       out.push(m);
@@ -1114,7 +1112,7 @@ u64 MIPS::elfRelInfo(u32 sym, u32 type) {
   return bigEndian ? (u64)sym << 32 | type : (u64)(type & 0xff) << 56 | (u64)(type >> 8 & 0xff) << 48 | (u64)(type >> 16 & 0xff) << 40 | sym;
 }
 
-const char* MIPS::opName(u16 op) { return names[op]; }
+const char* MIPS::opName(u16 op) { return nthStr(names, op); }
 
 const char* MIPS::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 32)

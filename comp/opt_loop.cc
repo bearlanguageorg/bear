@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "opt.h"
 
-bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
+RIVR_NOINLINE bool Opt::extendedFrom(Inst* x, u32 b, bool sign, u32 depth) {
   switch (x->op) {
   case Op::SExt: return sign && x->imm <= b;
   case Op::ZExt:
@@ -181,8 +181,7 @@ Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
   if (!s && c == 1)
     return v;
   Inst* t = D->insts.back();
-  Inst* m = insertAt(D, D->insts.n - 1, Op::Mul, IT_W, t->loc);
-  addArg(m, v);
+  Inst* m = insertAt(D, D->insts.n - 1, Op::Mul, IT_W, t->loc, v);
   addArg(m, s ? s : constBefore(m, canonW(c, M.wordBits), IT_W));
   return m;
 }
@@ -278,17 +277,12 @@ bool Opt::strengthReduce() {
           Block* e = H->preds[k];
           Inst* a = p->args[k];
           Inst* val;
-          if (!body[e->id]) {
-            val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, cand[j].u->loc);
-            addArg(val, a);
-            addArg(val, v);
-          } else if (a == p) {
+          if (!body[e->id])
+            val = insertAt(e, e->insts.n - 1, Op::Mul, IT_W, cand[j].u->loc, a, v);
+          else if (a == p)
             val = q;
-          } else {
-            val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc);
-            addArg(val, q);
-            addArg(val, sv);
-          }
+          else
+            val = insertAt(e, e->insts.n - 1, Op::Add, IT_W, cand[j].u->loc, q, sv);
           addArg(q, val);
         }
         for (; j < cand.n && cand[j].v == v; j++) {
@@ -298,9 +292,7 @@ bool Opt::strengthReduce() {
             continue;
           }
           Inst* cv = mulAt(D, v, nullptr, cand[j].c);
-          Inst* x = insertAt(u->bb, indexOf(u->bb, u), Op::Add, IT_W, u->loc);
-          addArg(x, q);
-          addArg(x, cv);
+          Inst* x = insertAt(u->bb, indexOf(u->bb, u), Op::Add, IT_W, u->loc, q, cv);
           replace(u, x);
         }
         any = true;
@@ -354,7 +346,7 @@ Block* Opt::funnel(Block* H, const Vec<Block*>& ps) {
 
 // x's value, from env for loop values (inMark[block id] == inGen) and from its
 // operands outside; depth bounds the walk over invariant address arithmetic
-Opt::EVal Opt::evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env, u32 depth) {
+RIVR_NOINLINE Opt::EVal Opt::evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, const Vec<EVal>& env, u32 depth) {
   if (inMark[x->bb->id] == inGen)
     return x->id < env.n ? env[x->id] : EVal();
   EVal r;
@@ -470,7 +462,7 @@ bool Opt::isMainEntry() {
   return !mainCalled;
 }
 
-bool Opt::known(const EVal& a, u32 n, u64& v) {
+RIVR_NOINLINE bool Opt::known(const EVal& a, u32 n, u64& v) {
   KnownMem* km = nullptr;
   for (KnownMem& k : knownMem)
     if (k.slot == a.slot && k.obj == a.g)
@@ -976,8 +968,7 @@ bool Opt::unroll(Block* H) {
         prev->succs.push(nb);
         nb->preds.push(prev);
       }
-      Inst* j2 = f->newInst(Op::Br, IT_VOID, nb, b->term()->loc);
-      nb->insts.push(j2);
+      f->emitEnd(nb, Op::Br, IT_VOID, b->term()->loc);
       prev = nb;
       from = b;
     }
@@ -1241,7 +1232,7 @@ bool Opt::rotate(Block* H) {
 // the phi copies run only on that edge (loop exits after rotation).
 // a block on the edge into S from its k-th predecessor, S's phis keep
 // their operands
-Block* Opt::splitEdge(Block* S, u32 k) {
+RIVR_NOINLINE Block* Opt::splitEdge(Block* S, u32 k) {
   Block* p = S->preds[k];
   Inst* pt = p->term();
   Block* E = f->newBlock(true, false);
@@ -1251,9 +1242,8 @@ Block* Opt::splitEdge(Block* S, u32 k) {
   f->blocks.insert(at, E);
   E->id = f->blocks.n - 1;
   f->cfgEpoch++;
-  Inst* j = f->newInst(Op::Br, IT_VOID, E, pt->loc);
+  Inst* j = f->emitEnd(E, Op::Br, IT_VOID, pt->loc);
   j->tgt[0] = S;
-  E->insts.push(j);
   for (u32 q = 0; q < countof(pt->tgt); q++)
     if (pt->tgt[q] == S) {
       pt->tgt[q] = E;
@@ -1456,7 +1446,7 @@ u32 Opt::indexOf(Block* b, Inst* x) {
 
 // only addresses of accesses (fp: of floats) and prefetches, or of
 // constant offsets from it
-bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
+RIVR_NOINLINE bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
   for (Inst* u : a->users) {
     if (u->op == Op::DbgValue || u->op == Op::Prefetch)
       continue;
@@ -1571,7 +1561,7 @@ bool Opt::balanceSums() {
 }
 
 // x * m: a shift for a power of two
-Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc) {
+RIVR_NOINLINE Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc) {
   if (m == 1)
     return x;
   u32 s = log2of(m);
@@ -1596,7 +1586,7 @@ u32 Opt::log2of(i64 m) {
   return s;
 }
 
-bool Opt::loopAt(Block* H, Loop& L) {
+RIVR_NOINLINE bool Opt::loopAt(Block* H, Loop& L) {
   L.H = H;
   if (!irMatchLoopHeader(H, f->domOrder, f->domIdom, L.P, L.pk, L.latches))
     return false;
@@ -1667,7 +1657,7 @@ bool Opt::invariantOp(const Loop& L, Inst* x) {
 }
 
 // x (and its constants in L) to the end of P, or the equal value there: which
-Inst* Opt::hoistExpr(const Loop& L, Inst* x, Block* P) {
+RIVR_NOINLINE Inst* Opt::hoistExpr(const Loop& L, Inst* x, Block* P) {
   for (Inst* a : x->args)
     if (L.in[a->bb->id])
       hoistExpr(L, a, P);
@@ -2006,7 +1996,7 @@ bool Opt::countable(const Loop& L) {
 
 // the step of a basic induction variable: a word phi of H that every
 // latch edge steps by the same addition of a constant
-Inst* Opt::ivStep(const Loop& L, Inst* iv) {
+RIVR_NOINLINE Inst* Opt::ivStep(const Loop& L, Inst* iv) {
   if (iv->dead || iv->op != Op::Phi || iv->ty != IT_W)
     return nullptr;
   Inst* x = nullptr;
@@ -2064,7 +2054,7 @@ Inst* Opt::invCopy(const Loop& L, Inst* s, Block* P, u32& j) {
 // its only predecessor before a latch of only a jump (T), continuing
 // into the loop on a compare of the step x with an invariant n: x < n
 // for a step of +1, n < x for -1 (down); its compare, nullptr if none
-Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
+RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, Block*& T, bool multi) {
   bool reg = !isC(x->args[1]);
   if (reg && !multi)
     return nullptr;
@@ -2117,7 +2107,7 @@ bool Opt::wordTest(Inst* c, Inst* i0, Inst* n) {
 // its only predecessor on a < b, or the other way on b <= a (with to: P's
 // own branch into to); with ranges (current dominators) also the facts at
 // P's entry (factsAt) that hold either or decide it (unsigned 0 < b: b != 0)
-bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
+RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
   // or constants that hold it
   if (isC(a) && isC(b) && !c->imm) {
     u32 sh = 64 - M.wordBits;
@@ -2165,7 +2155,7 @@ bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, bool ranges) {
 
 // a memory access at p (plus constants, shifts or an invariant) in a block that
 // runs on every iteration (dominating the latches): p stays in one object
-bool Opt::everyIteration(const Loop& L, Inst* p) {
+RIVR_NOINLINE bool Opt::everyIteration(const Loop& L, Inst* p) {
   for (Inst* u : p->users) {
     bool mem = (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == p;
     if (mem) {
@@ -2997,7 +2987,7 @@ Inst* Opt::fixedCopy(Inst* v, Block* b, u32& j) {
 
 // the loads of X in blocks bs become the value reaching them, its stores
 // define it: loaded at the end of pre, stored on every edge leaving bs
-void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux, const Vec<u8>* flush) {
+RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux, const Vec<u8>* flush) {
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<u8> in;
@@ -3322,7 +3312,7 @@ void Opt::nest(Loop& L, Inst* i0, Inst* n, bool down, Vec<Level>& ls) {
 
 // x as a + the sum of s[l] times the iteration of ls[l] (or *single) for l < m,
 // a and s[l] invariant in the outermost loop; with emit computed before j of G
-bool Opt::affineOf(const Loop* single, const Vec<Level>* ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth) {
+RIVR_NOINLINE bool Opt::affineOf(const Loop* single, const Vec<Level>* ls, u32 m, Inst* x, Inst*& a, Vec<Inst*>& s, bool emit, Block* G, u32& j, u32 depth) {
   const Loop& top = single ? *single : (*ls)[m - 1].L;
   auto inv = [&](Inst* v) { return emit && (single ? top.in[v->bb->id] : fixedAddr(v)) ? fixedCopy(v, G, j) : v; };
   s.resize(m);
@@ -3390,7 +3380,7 @@ bool Opt::affineOf(const Loop* single, const Vec<Level>* ls, u32 m, Inst* x, Ins
 // over the iterations of ls[0 .. m) the bytes of no promoted X overlap
 // those of an access that may alias it: the check (bad where some may),
 // with emit computed before instruction j of G; false if not affine
-bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad) {
+RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>& ps, const Vec<Inst*>& chk, bool emit, Block* G, u32& j, Inst*& bad) {
   const Loop& top = ls[m - 1].L;
   Loc loc = emit ? G->term()->loc : Loc();
   auto K = [&](i64 v) {
@@ -4178,7 +4168,7 @@ bool Opt::foldOp(Inst* u, Inst* v) {
   return u->op == Op::Add && addressOnly(u, M.addr.fpIndex, true);
 }
 
-void Opt::endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
+RIVR_NOINLINE void Opt::endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
   for (Inst* u : v->users) {
     if (u->dead || u->op == Op::DbgValue || u == stop)
       continue;
@@ -4789,7 +4779,7 @@ static bool crcHasCycle(Block* H, const Vec<u8>& in, Vec<u8>& color, Block* b) {
   return evalCond(v, takeBody) && !takeBody ? 16 : 0;
 }
 
-static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u32& p, bool& p16) {
+RIVR_NOINLINE static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u32& p, bool& p16) {
   if (!Opt::isC(x))
     return false;
   u64 v = mw ? (u64)(u32)x->imm : (u64)x->imm;

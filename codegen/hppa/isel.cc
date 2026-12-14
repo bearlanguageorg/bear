@@ -62,9 +62,8 @@ struct Sel : ISel {
 
   // moves between the register files go through the frame marker's
   // scratch area (see scratchAt), as GCC's
-  MInst atSlot(MInst m, i64 off) {
+  void atSlot(MInst& m, i64 off) {
     m.imm = scratchAt(w64) + off;
-    return m;
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -103,10 +102,10 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     if (func && w64 && sym != FUNC_HERE) {
-      MInst m = mI(LDD, d, R0, 0);
+      auto _h0 = descWord(sym);
+      MInst& m = putI(LDD, d, R0, 0);
       m.flags = MF_DATA;
-      m.sym = descWord(sym);
-      put(m);
+      m.sym = _h0;
       return;
     }
     MInst m;
@@ -390,15 +389,15 @@ struct Sel : ISel {
   void mul(Inst* i) {
     u32 ra = reg(i->args[0]), rb = reg(i->args[1]), t = newV(RC_FP), p = newV(RC_FP);
     Inst* o = otherWord(i);
-    put(atSlot(mS(STW, SP, ra, 0), 0));
-    put(atSlot(mS(STW, SP, rb, 0), 4));
-    put(atSlot(mI(FLDD, t, SP, 0), 0));
+    atSlot(putS(STW, SP, ra, 0), 0);
+    atSlot(putS(STW, SP, rb, 0), 4);
+    atSlot(putI(FLDD, t, SP, 0), 0);
     put(xmpyu(p, t, t, 2));
-    put(atSlot(mS(FSTD, SP, p, 0), 0));
-    put(atSlot(mI(LDW, v(i), SP, 0), i->op == ::Op::MulHU ? 0 : 4));
+    atSlot(putS(FSTD, SP, p, 0), 0);
+    atSlot(putI(LDW, v(i), SP, 0), i->op == ::Op::MulHU ? 0 : 4);
     if (!o)
       return;
-    put(atSlot(mI(LDW, v(o), SP, 0), o->op == ::Op::MulHU ? 0 : 4));
+    atSlot(putI(LDW, v(o), SP, 0), o->op == ::Op::MulHU ? 0 : 4);
     folded[o->id] = 2;
   }
   // a word known to fit 32 bits
@@ -416,43 +415,43 @@ struct Sel : ISel {
     u32 ra = reg(a), rb = reg(b);
     if (!hi && ((i->lowBits && i->lowBits <= 32) || (fits32u(a) && fits32u(b)))) {
       u32 t = newV(RC_FP), p = newV(RC_FP);
-      put(atSlot(mS(STW, SP, ra, 0), 0));
-      put(atSlot(mS(STW, SP, rb, 0), 4));
-      put(atSlot(mI(FLDD, t, SP, 0), 0));
+      atSlot(putS(STW, SP, ra, 0), 0);
+      atSlot(putS(STW, SP, rb, 0), 4);
+      atSlot(putI(FLDD, t, SP, 0), 0);
       put(xmpyu(p, t, t, 2));
-      put(atSlot(mS(FSTD, SP, p, 0), 0));
-      put(atSlot(mI(LDD, v(i), SP, 0), 0));
+      atSlot(putS(FSTD, SP, p, 0), 0);
+      atSlot(putI(LDD, v(i), SP, 0), 0);
       return;
     }
     u32 fa = newV(RC_FP), fb = newV(RC_FP);
-    put(atSlot(mS(STD, SP, ra, 0), 0));
-    put(atSlot(mS(STD, SP, rb, 0), 8));
-    put(atSlot(mI(FLDD, fa, SP, 0), 0));
-    put(atSlot(mI(FLDD, fb, SP, 0), 8));
+    atSlot(putS(STD, SP, ra, 0), 0);
+    atSlot(putS(STD, SP, rb, 0), 8);
+    atSlot(putI(FLDD, fa, SP, 0), 0);
+    atSlot(putI(FLDD, fb, SP, 0), 8);
     // al*bl, ah*bl, al*bh, ah*bh at 0, 8, 16, 24 of the scratch area
     static const u32 halves[] = {3, 2, 1, 0};
     for (u32 k = 0; k < countof(halves) - !hi; k++) {
       u32 p = newV(RC_FP);
       put(xmpyu(p, fa, fb, halves[k]));
-      put(atSlot(mS(FSTD, SP, p, 0), 8 * k));
+      atSlot(putS(FSTD, SP, p, 0), 8 * k);
     }
     u32 s = newV(), t = newV();
-    put(atSlot(mI(LDW, s, SP, 0), 12));
-    put(atSlot(mI(LDW, t, SP, 0), 20));
+    atSlot(putI(LDW, s, SP, 0), 12);
+    atSlot(putI(LDW, t, SP, 0), 20);
     putR(ADD, s, s, t);
     if (lo) {
       u32 p0 = newV(), sh = newV();
-      put(atSlot(mI(LDD, p0, SP, 0), 0));
+      atSlot(putI(LDD, p0, SP, 0), 0);
       putI(SHLI, sh, s, 32);
       putR(ADD, v(lo), p0, sh);
     }
     if (hi) {
       u32 m = newV(), x = newV(), y = newV(), z = newV(), h = newV(), c = newV();
-      put(atSlot(mI(LDW, m, SP, 0), 0));
+      atSlot(putI(LDW, m, SP, 0), 0);
       putR(ADD, m, m, s);
-      put(atSlot(mI(LDD, h, SP, 0), 24));
-      put(atSlot(mI(LDW, x, SP, 0), 8));
-      put(atSlot(mI(LDW, y, SP, 0), 16));
+      atSlot(putI(LDD, h, SP, 0), 24);
+      atSlot(putI(LDW, x, SP, 0), 8);
+      atSlot(putI(LDW, y, SP, 0), 16);
       putR(ADD, z, x, y);
       putR(ADD, h, h, z);
       putI(SHRLI, c, m, 32);
@@ -501,10 +500,10 @@ struct Sel : ISel {
     case ::Op::FNe:
     case ::Op::FLt:
     case ::Op::FLe: {
-      MInst m = mR(FSET, v(i), reg(a), reg(b));
-      m.aux = fcond(i->op);
+      auto _h0 = fcond(i->op);
+      MInst& m = putR(FSET, v(i), reg(a), reg(b));
+      m.aux = _h0;
       m.imm = dbl;
-      put(m);
       break;
     }
     // 32-bit: a signed word converts from fr.L, an unsigned one as the
@@ -512,17 +511,17 @@ struct Sel : ISel {
     case ::Op::IToF: {
       u32 x = reg(a), t = newV(RC_FP), df = i->ty == IT_F64;
       if (w64) {
-        put(atSlot(mS(STD, SP, x, 0), 0));
-        put(atSlot(mI(FLDD, t, SP, 0), 0));
+        atSlot(putS(STD, SP, x, 0), 0);
+        atSlot(putI(FLDD, t, SP, 0), 0);
         putI(FCNV, v(i), t, (i->sign ? 1 : 5) | 1 << 4 | df << 6);
       } else if (i->sign) {
-        put(atSlot(mS(STW, SP, x, 0), 0));
-        put(atSlot(mI(FLDW, t, SP, 0), 0));
+        atSlot(putS(STW, SP, x, 0), 0);
+        atSlot(putI(FLDW, t, SP, 0), 0);
         putI(FCNV, v(i), t, 1 | df << 6);
       } else {
-        put(atSlot(mS(STW, SP, R0, 0), 0));
-        put(atSlot(mS(STW, SP, x, 0), 4));
-        put(atSlot(mI(FLDD, t, SP, 0), 0));
+        atSlot(putS(STW, SP, R0, 0), 0);
+        atSlot(putS(STW, SP, x, 0), 4);
+        atSlot(putI(FLDD, t, SP, 0), 0);
         putI(FCNV, v(i), t, 1 | 1 << 4 | df << 6);
       }
       break;
@@ -533,13 +532,13 @@ struct Sel : ISel {
       u32 t = newV(RC_FP);
       if (w64) {
         putI(FCNV, t, reg(a), (i->sign ? 3 : 7) | dbl << 4 | 1 << 6);
-        put(atSlot(mS(FSTD, SP, t, 0), 0));
-        put(atSlot(mI(LDD, v(i), SP, 0), 0));
+        atSlot(putS(FSTD, SP, t, 0), 0);
+        atSlot(putI(LDD, v(i), SP, 0), 0);
         break;
       }
       putI(FCNV, t, reg(a), 3 | dbl << 4);
-      put(atSlot(mS(FSTW, SP, t, 0), 0));
-      put(atSlot(mI(LDW, v(i), SP, 0), 0));
+      atSlot(putS(FSTW, SP, t, 0), 0);
+      atSlot(putI(LDW, v(i), SP, 0), 0);
       break;
     }
     case ::Op::FConv: putI(FCNV, v(i), reg(a), dbl << 4 | (i->ty == IT_F64) << 6); break;
@@ -668,14 +667,16 @@ struct Sel : ISel {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id;
     if (folded[c->id] && isFCmp(c->op)) {
-      MInst m = mP(FBR);
+      auto _h0 = reg(c->args[0]);
+      auto _h1 = reg(c->args[1]);
+      auto _h2 = fcond(c->op);
+      MInst& m = putP(FBR);
       m.nu = 2;
-      m.r[0] = reg(c->args[0]);
-      m.r[1] = reg(c->args[1]);
-      m.aux = fcond(c->op);
+      m.r[0] = _h0;
+      m.r[1] = _h1;
+      m.aux = _h2;
       m.imm = c->args[0]->ty == IT_F64;
       m.sym = tb;
-      put(m);
     } else if (folded[c->id]) {
       cmpBranch(c->args[0], c->args[1], cond(c->op), dw(c), tb);
     } else {
@@ -695,11 +696,11 @@ struct Sel : ISel {
   // it (negative ones sign extended on hppa64)
   void jumpTable(Inst* i) {
     u32 t = newV(), a = newV(), e = newV(), q = newV();
-    MInst l = mP(P_LAB);
+    auto _h0 = table(i->bb);
+    MInst& l = putP(P_LAB);
     l.nd = 1;
     l.r[0] = t;
-    l.sym = table(i->bb);
-    put(l);
+    l.sym = _h0;
     putR(SH2ADD, a, reg(i->args[0]), t);
     putI(LDW, e, a, 0);
     if (w64)

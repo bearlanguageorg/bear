@@ -16,126 +16,126 @@
 
 namespace ia64 {
 
-static const char* names[OP_COUNT] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "xor",
-    "andcm",
-    "adds",
-    "subi",
-    "andi",
-    "ori",
-    "xori",
-    "shladd",
-    "movi",
-    "cmp",
-    "shl",
-    "shr",
-    "shr.u",
-    "dep.z",
-    "extr",
-    "extr.u",
-    "shrp",
-    "mux1.rev",
-    "unpack.l",
-    "unpack.h",
-    "fmin",
-    "fmax",
-    "padd",
-    "padd.uuu",
-    "psub",
-    "pmpyshr2",
-    "pmpyshr2.u",
-    "pmpy2.r",
-    "dep",
-    "mix2.r",
-    "pack2.uss",
-    "mux2",
-    "pshl",
-    "pshr",
-    "pshr.u",
-    "psplat",
-    "ldf8",
-    "stf8",
-    "fpma",
-    "fpms",
-    "fpneg",
-    "fpack",
-    "setp",
-    "sel",
-    "addp",
-    "ld1",
-    "ld2",
-    "ld4",
-    "ld8",
-    "ldfs",
-    "ldfd",
-    "ldf.fill",
-    "lfetch",
-    "st1",
-    "st2",
-    "st4",
-    "st8",
-    "stfs",
-    "stfd",
-    "stf.spill",
-    "fma",
-    "fms",
-    "fnma",
-    "fmerge.s",
-    "fmerge.ns",
-    "fcmp",
-    "fcvt.fx.trunc",
-    "fcvt.fxu.trunc",
-    "fcvt.xf",
-    "xma.l",
-    "xma.hu",
-    "setf.sig",
-    "setf.d",
-    "setf.s",
-    "getf.sig",
-    "getf.d",
-    "getf.s",
-    "br.cond",
-    "fdiv.d",
-    "fdiv.s",
-    "fsqrt.d",
-    "fsqrt.s",
-    "idiv",
-    "idiv.u",
-    "irem",
-    "irem.u",
-    "alloc",
-    "mov.fb0",
-    "mov.tb0",
-    "mov.tpfs",
-    "mov.flc",
-    "mov.tlc",
-    "br.cloop",
-    "mov.fpr",
-    "mov.tpr",
-    "mov.tec",
-    "mov.prrot",
-    "clrrrb",
-    "br.ctop",
-    "br.wtop",
-    "bsp",
-    "syscall",
-    "mov",
-    "fmov",
-    "la",
-    "laf",
-    "lab",
-    "br",
-    "jr",
-    "call",
-    "callr",
-    "tail",
-    "ret",
-    "entry",
-};
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "andcm\0"
+    "adds\0"
+    "subi\0"
+    "andi\0"
+    "ori\0"
+    "xori\0"
+    "shladd\0"
+    "movi\0"
+    "cmp\0"
+    "shl\0"
+    "shr\0"
+    "shr.u\0"
+    "dep.z\0"
+    "extr\0"
+    "extr.u\0"
+    "shrp\0"
+    "mux1.rev\0"
+    "unpack.l\0"
+    "unpack.h\0"
+    "fmin\0"
+    "fmax\0"
+    "padd\0"
+    "padd.uuu\0"
+    "psub\0"
+    "pmpyshr2\0"
+    "pmpyshr2.u\0"
+    "pmpy2.r\0"
+    "dep\0"
+    "mix2.r\0"
+    "pack2.uss\0"
+    "mux2\0"
+    "pshl\0"
+    "pshr\0"
+    "pshr.u\0"
+    "psplat\0"
+    "ldf8\0"
+    "stf8\0"
+    "fpma\0"
+    "fpms\0"
+    "fpneg\0"
+    "fpack\0"
+    "setp\0"
+    "sel\0"
+    "addp\0"
+    "ld1\0"
+    "ld2\0"
+    "ld4\0"
+    "ld8\0"
+    "ldfs\0"
+    "ldfd\0"
+    "ldf.fill\0"
+    "lfetch\0"
+    "st1\0"
+    "st2\0"
+    "st4\0"
+    "st8\0"
+    "stfs\0"
+    "stfd\0"
+    "stf.spill\0"
+    "fma\0"
+    "fms\0"
+    "fnma\0"
+    "fmerge.s\0"
+    "fmerge.ns\0"
+    "fcmp\0"
+    "fcvt.fx.trunc\0"
+    "fcvt.fxu.trunc\0"
+    "fcvt.xf\0"
+    "xma.l\0"
+    "xma.hu\0"
+    "setf.sig\0"
+    "setf.d\0"
+    "setf.s\0"
+    "getf.sig\0"
+    "getf.d\0"
+    "getf.s\0"
+    "br.cond\0"
+    "fdiv.d\0"
+    "fdiv.s\0"
+    "fsqrt.d\0"
+    "fsqrt.s\0"
+    "idiv\0"
+    "idiv.u\0"
+    "irem\0"
+    "irem.u\0"
+    "alloc\0"
+    "mov.fb0\0"
+    "mov.tb0\0"
+    "mov.tpfs\0"
+    "mov.flc\0"
+    "mov.tlc\0"
+    "br.cloop\0"
+    "mov.fpr\0"
+    "mov.tpr\0"
+    "mov.tec\0"
+    "mov.prrot\0"
+    "clrrrb\0"
+    "br.ctop\0"
+    "br.wtop\0"
+    "bsp\0"
+    "syscall\0"
+    "mov\0"
+    "fmov\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "br\0"
+    "jr\0"
+    "call\0"
+    "callr\0"
+    "tail\0"
+    "ret\0"
+    "entry\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 static bool fits14(i64 v) { return v >= -8192 && v <= 8191; }
 static bool fits22(i64 v) { return v >= -(1 << 21) && v < (1 << 21); }
@@ -505,32 +505,30 @@ void IA64::finalize(MFunc& f) {
   u32 sC = calls ? savePoint(f, idom, needC) : 0, sL = lc ? savePoint(f, idom, needL) : 0, sF = F ? savePoint(f, idom, needF) : 0;
   Vec<MInst> proA, proC, proL, proF;
   if (alloc) {
-    MInst a = mP(ALLOC);
+    MInst& a = pushP(proA, ALLOC);
     a.nd = 1;
     a.r[0] = pfs;
     a.imm = (i64)(nin + nloc + nout) | (i64)(nin + nloc) << 8;
-    proA.push(cfiDef(a, nin + nloc));
+    markCfiDef(a, nin + nloc);
   }
   if (calls) {
-    MInst m = mP(MOVFB0);
+    MInst& m = pushP(proC, MOVFB0);
     m.nd = 1;
     m.r[0] = rp;
-    proC.push(cfiReg(m, dwarfRA, rp));
+    markCfiReg(m, dwarfRA, rp);
   }
   if (lc) {
-    MInst m = mP(MOVFLC);
+    MInst& m = pushP(proL, MOVFLC);
     m.nd = 1;
     m.r[0] = lcs;
-    proL.push(m);
-    MInst p = mP(MOVFPR);
+    MInst& p = pushP(proL, MOVFPR);
     p.nd = 1;
     p.r[0] = prs;
-    proL.push(p);
   }
   if (F)
-    proF.push(mI(ADDS, SP, SP, -F));
+    pushI(proF, ADDS, SP, SP, -F);
   for (auto& s : saved)
-    proF.push(mS(STFSP, SP, s.first, s.second));
+    pushS(proF, STFSP, SP, s.first, s.second);
   // the saves of a block, the entry's after P_ENTRY and alloc
   for (u32 b = 0; b < nb; b++) {
     Vec<MInst> pro;
@@ -562,24 +560,21 @@ void IA64::finalize(MFunc& f) {
       Vec<MInst> epi;
       if (F && blockDominates(idom, sF, b)) {
         for (auto& s : saved)
-          epi.push(mI(LDFF, s.first, SP, s.second));
-        epi.push(mI(ADDS, SP, SP, F));
+          pushI(epi, LDFF, s.first, SP, s.second);
+        pushI(epi, ADDS, SP, SP, F);
       }
       if (lc && blockDominates(idom, sL, b)) {
-        MInst m = mP(MOVTLC);
+        MInst& m = pushP(epi, MOVTLC);
         m.nu = 1;
         m.r[0] = lcs;
-        epi.push(m);
-        MInst p = mP(MOVTPR);
+        MInst& p = pushP(epi, MOVTPR);
         p.nu = 1;
         p.r[0] = prs;
-        epi.push(p);
       }
       if (calls && blockDominates(idom, sC, b)) {
-        MInst m = mP(MOVTPFS);
+        MInst& m = pushP(epi, MOVTPFS);
         m.nu = 1;
         m.r[0] = pfs;
-        epi.push(m);
         MInst r = mP(MOVTB0);
         r.nu = 1;
         r.r[0] = rp;
@@ -1130,7 +1125,7 @@ struct IaEmitter : Emitter {
     g.lat = 5;
   }
 
-  void fconst(u32 d, double v) {
+  RIVR_NOINLINE void fconst(u32 d, double v) {
     u64 bits;
     memcpy(&bits, &v, 8);
     u32 t = addrTmp();
@@ -1824,7 +1819,7 @@ struct IaEmitter : Emitter {
   // disjoint ranges at one base register value do not overlap; frame
   // slots whose address is not taken no pointer reaches: 0 apart, 1 may
   // overlap, 2 overlaps (known ranges)
-  static u32 alias(const Ins& a, i32 va, const Ins& b, i32 vb) {
+  RIVR_NOINLINE static u32 alias(const Ins& a, i32 va, const Ins& b, i32 vb) {
     auto apart = [&]() { return a.moff + a.msz <= b.moff || b.moff + b.msz <= a.moff; };
     if (a.mk == MK_ANY || b.mk == MK_ANY)
       return 1;
@@ -1943,7 +1938,7 @@ struct IaEmitter : Emitter {
   }
   // speculation where the list schedule gets shorter and its bundles
   // issue in fewer cycles (checks take slots: a third bundle a cycle)
-  void schedule(const Vec<u32>& R0, Vec<u32>& seq, Vec<u32>& meta) {
+  RIVR_NOINLINE void schedule(const Vec<u32>& R0, Vec<u32>& seq, Vec<u32>& meta) {
     if (R0.n <= 1 || !f.level) {
       for (u32 k : R0)
         unscheduled(k, seq, meta);
@@ -2496,7 +2491,7 @@ struct IaEmitter : Emitter {
     return u == U_L ? 0 : NOP[u];
   }
 
-  static bool pureRegOp(const MInst& m) {
+  RIVR_NOINLINE static bool pureRegOp(const MInst& m) {
     switch (m.op) {
     case ADD:
     case SUB:
@@ -2786,7 +2781,7 @@ struct IaEmitter : Emitter {
   // (MAXSIDE_NEST when containing nested cmp.unc if-converted code), then a
   // jump (to) or a return (ret); usedMask gets its internal predicate pairs
   static const u32 MAXSIDE = 8, MAXSIDE_NEST = 14;
-  bool side(u32 b, const Vec<u32>& refs, u32& to, bool& ret, u32 prob, u8& usedMask) {
+  RIVR_NOINLINE bool side(u32 b, const Vec<u32>& refs, u32& to, bool& ret, u32 prob, u8& usedMask) {
     usedMask = 0;
     Vec<MInst>& in = f.blocks[b].insts;
     if (!b || !refs[b] || !in.n || (in.back().op != P_J && in.back().op != P_RET))
@@ -3028,7 +3023,7 @@ struct IaEmitter : Emitter {
     default: return 1;
     }
   }
-  static bool swpMM(const MInst& m) {
+  RIVR_NOINLINE static bool swpMM(const MInst& m) {
     switch (m.op) {
     case MUX1REV:
     case UNPACKL:
@@ -3054,7 +3049,7 @@ struct IaEmitter : Emitter {
   }
   // the unit of m: 0 load, 1 store, 2 other M, 3 I (I0/I1), 4 F, 5 A, 6 I0-only
   static const u32 SWP_CLASSES = 7;
-  u32 swpUnit(const MInst& m) {
+  RIVR_NOINLINE u32 swpUnit(const MInst& m) {
     switch (m.op) {
     case LD1:
     case LD2:
@@ -3275,7 +3270,7 @@ struct IaEmitter : Emitter {
   // rets: returns read the preserved registers (r1, r4-r7, sp, tp, f2-f5,
   // f16-f31), for code moved above side exits
   RegSet retLive;
-  void liveness(bool rets = false) {
+  RIVR_NOINLINE void liveness(bool rets = false) {
     u32 nb = f.blocks.n;
     Vec<RegSet> use, def;
     use.resize(nb);
@@ -3513,14 +3508,13 @@ struct IaEmitter : Emitter {
       u32 sh = log2u((u64)step);
       u32 line = pi.n ? pi[at ? at - 1 : 0].line : 0;
       Vec<MInst> seq;
-      seq.push(mR(SUB, R2, lim, iv));
+      pushR(seq, SUB, R2, lim, iv);
       if (sh)
-        seq.push(mI(EXTRU, R2, R2, sh | ((64 - sh) << 8)));
-      seq.push(mI(ADDS, R2, R2, -1));
-      MInst lc = mP(MOVTLC);
+        pushI(seq, EXTRU, R2, R2, sh | ((64 - sh) << 8));
+      pushI(seq, ADDS, R2, R2, -1);
+      MInst& lc = pushP(seq, MOVTLC);
       lc.nu = 1;
       lc.r[0] = R2;
-      seq.push(lc);
       for (u32 k = 0; k < seq.n; k++) {
         seq[k].line = line;
         pi.insert(at + k, seq[k]);
@@ -3542,7 +3536,7 @@ struct IaEmitter : Emitter {
     i64 off;
     u32 size;
   };
-  bool smem(const MInst& m, SMem& x) {
+  RIVR_NOINLINE bool smem(const MInst& m, SMem& x) {
     // lfetch is a hint: it accesses no memory, so it has no memory dependences
     u32 u = swpUnit(m);
     if (u > 1 || m.op == LFETCH)
@@ -4284,9 +4278,8 @@ struct IaEmitter : Emitter {
       if (pCond) {
         u32 NP = f.blocks.n;
         MBlock& npb = f.blocks.add();
-        MInst jh = mP(P_J);
+        MInst& jh = pushP(npb.insts, P_J);
         jh.sym = h;
-        npb.insts.push(jh);
         npb.succs.push(h);
         kernel.push(0);
         MBlock& pb = f.blocks[(u32)P];
@@ -4303,11 +4296,10 @@ struct IaEmitter : Emitter {
             m.sym = NP;
         }
         if (last && last->op != P_J && last->op != P_RET && last->op != P_TAIL && last->op != P_JR && resolve((u32)P + 1) == h) {
-          MInst jnp = mP(P_J);
+          MInst& jnp = pushP(pb.insts, P_J);
           jnp.sym = NP;
           jnp.line = pline;
           jnp.file = pfile;
-          pb.insts.push(jnp);
         }
         for (u32& s : pb.succs)
           if (resolve(s) == h)
@@ -4563,19 +4555,17 @@ struct IaEmitter : Emitter {
       if ((m.op == CLOOP || (isWhile && m.op == BRC)) && m.sym == h)
         m.sym = F;
     if (fb.insts.back().op != P_J) {
-      MInst j = mP(P_J);
+      MInst& j = pushP(fb.insts, P_J);
       j.sym = X;
-      fb.insts.push(j);
     }
     fb.succs.push(F);
     fb.succs.push(X);
     kernel.push(0);
     Vec<MInst> ck;
     if (!isWhile) {
-      MInst n1 = mP(MOVFLC);
+      MInst& n1 = pushP(ck, MOVFLC);
       n1.nd = 1;
       n1.r[0] = R2;
-      ck.push(n1);
     }
     // the iterations' span in d, or in r2 for a step of 1; other steps
     // than powers of two multiply in the float unit
@@ -4585,61 +4575,57 @@ struct IaEmitter : Emitter {
       if (s == 1ull << k) {
         if (!k)
           return (u32)R2;
-        ck.push(mI(DEPZ, d, R2, k | (64 - k) << 8));
+        pushI(ck, DEPZ, d, R2, k | (64 - k) << 8);
         return d;
       }
-      MInst c = mP(MOVI);
+      MInst& c = pushP(ck, MOVI);
       c.nd = 1;
       c.r[0] = d;
       c.imm = (i64)s;
-      ck.push(c);
-      ck.push(mI(SETFSIG, F6, R2, 0));
-      ck.push(mI(SETFSIG, F7, d, 0));
-      ck.push(mR(XMAL, F6, F6, F7));
-      ck.push(mI(GETFSIG, d, F6, 0));
+      pushI(ck, SETFSIG, F6, R2, 0);
+      pushI(ck, SETFSIG, F7, d, 0);
+      pushR(ck, XMAL, F6, F6, F7);
+      pushI(ck, GETFSIG, d, F6, 0);
       return d;
     };
     // lo and hi of range r into d
     auto lo = [&](u32 d, const Range& r) {
       if (r.step >= 0) {
-        ck.push(mI(ADDS, d, r.base, r.lo));
+        pushI(ck, ADDS, d, r.base, r.lo);
         return;
       }
-      ck.push(mR(SUB, d, r.base, spanTo(d, r)));
-      ck.push(mI(ADDS, d, d, r.lo));
+      pushR(ck, SUB, d, r.base, spanTo(d, r));
+      pushI(ck, ADDS, d, d, r.lo);
     };
     auto hi = [&](u32 d, const Range& r) {
       if (r.step < 0) {
-        ck.push(mI(ADDS, d, r.base, r.hi));
+        pushI(ck, ADDS, d, r.base, r.hi);
         return;
       }
-      ck.push(mR(ADD, d, spanTo(d, r), r.base));
-      ck.push(mI(ADDS, d, d, r.hi));
+      pushR(ck, ADD, d, spanTo(d, r), r.base);
+      pushI(ck, ADDS, d, d, r.hi);
     };
     auto cmpLtu = [&](u32 a, u32 b, u8 pred) {
-      MInst c = mP(CMP);
+      MInst& c = pushP(ck, CMP);
       c.nu = 2;
       c.r[0] = a;
       c.r[1] = b;
       c.aux = CMP_LTU;
       c.pred = pred;
-      ck.push(c);
     };
     auto brFallback = [&]() {
-      MInst b = mP(BRC);
+      MInst& b = pushP(ck, BRC);
       b.imm = 6;
       b.sym = F;
       b.aux = 1;
-      ck.push(b);
     };
     if (!isWhile && minIter > 1) {
       // p6 = !(minIter - 2 <u lc): lc + 1 < minIter
-      MInst c = mP(CMP);
+      MInst& c = pushP(ck, CMP);
       c.nu = 1;
       c.r[0] = R2;
       c.imm = minIter - 2;
       c.aux = CMP_LTU | CMP_IMM | CMP_NOT;
-      ck.push(c);
       brFallback();
     }
     // Emit constant-step pairs before vstep pairs: vstep checks clobber R2 (ar.lc).
@@ -4650,57 +4636,49 @@ struct IaEmitter : Emitter {
           continue;
         if (p.vstep) {
           i64 wp = p.hi - p.lo, wq = q.hi - q.lo, wmax = wp > wq ? wp : wq;
-          MInst wm = mP(MOVI);
+          MInst& wm = pushP(ck, MOVI);
           wm.nd = 1;
           wm.r[0] = R3;
           wm.imm = wmax;
-          ck.push(wm);
-          MInst cs = mP(CMP);
+          MInst& cs = pushP(ck, CMP);
           cs.nu = 2;
           cs.r[0] = p.vstep;
           cs.r[1] = R3;
           cs.aux = CMP_LT;
-          ck.push(cs);
           brFallback();
           if (pq.first == pq.second)
             continue;
           // check diff = |b0 - a0| satisfies w_this <= diff <= s - w_other
-          ck.push(mI(ADDS, R3, p.base, p.lo));
-          ck.push(mI(ADDS, R30, q.base, q.lo));
+          pushI(ck, ADDS, R3, p.base, p.lo);
+          pushI(ck, ADDS, R30, q.base, q.lo);
           cmpLtu(R30, R3, 0);  // p6: b0 < a0, p7: b0 >= a0
-          MInst s1 = mR(SUB, R31, R30, R3);
+          MInst& s1 = pushR(ck, SUB, R31, R30, R3);
           s1.pred = 7;
-          ck.push(s1);
-          MInst s2 = mR(SUB, R31, R3, R30);
+          MInst& s2 = pushR(ck, SUB, R31, R3, R30);
           s2.pred = 6;
-          ck.push(s2);
-          MInst m1 = mP(MOVI);
+          MInst& m1 = pushP(ck, MOVI);
           m1.nd = 1;
           m1.r[0] = R2;
           m1.imm = wp;
           m1.pred = 7;
-          ck.push(m1);
-          MInst m2 = mP(MOVI);
+          MInst& m2 = pushP(ck, MOVI);
           m2.nd = 1;
           m2.r[0] = R2;
           m2.imm = wq;
           m2.pred = 6;
-          ck.push(m2);
-          MInst o1 = mP(MOVI);
+          MInst& o1 = pushP(ck, MOVI);
           o1.nd = 1;
           o1.r[0] = R3;
           o1.imm = wq;
           o1.pred = 7;
-          ck.push(o1);
-          MInst o2 = mP(MOVI);
+          MInst& o2 = pushP(ck, MOVI);
           o2.nd = 1;
           o2.r[0] = R3;
           o2.imm = wp;
           o2.pred = 6;
-          ck.push(o2);
           cmpLtu(R31, R2, 0);  // diff < w_this -> overlap
           brFallback();
-          ck.push(mR(SUB, R2, p.vstep, R3));
+          pushR(ck, SUB, R2, p.vstep, R3);
           cmpLtu(R2, R31, 0);  // s - w_other < diff -> overlap
           brFallback();
           continue;
@@ -4723,7 +4701,7 @@ struct IaEmitter : Emitter {
   }
 
   // whether block b ends in an unconditional jump, return or loop branch
-  bool endsJump(u32 b) {
+  RIVR_NOINLINE bool endsJump(u32 b) {
     const Vec<MInst>& in = f.blocks[b].insts;
     for (u32 k = in.n; k-- > 0;) {
       const MInst& m = in[k];
@@ -4736,7 +4714,7 @@ struct IaEmitter : Emitter {
     return false;
   }
   // a branch out of block b: the registers live where it goes
-  bool exitLiveM(const MInst& m, u32 b, RegSet& out) {
+  RIVR_NOINLINE bool exitLiveM(const MInst& m, u32 b, RegSet& out) {
     out = RegSet();
     if (m.op == P_RET) {
       out = retLive;
@@ -4765,7 +4743,7 @@ struct IaEmitter : Emitter {
   static bool postInc(const MInst& m) { return ((m.op >= LD1 && m.op <= LDFF) || (m.op >= ST1 && m.op <= STFSP)) && (m.aux & 1); }
   // whether block b may go on with the next one (loop branches fall
   // through when they end)
-  bool falls(u32 b) {
+  RIVR_NOINLINE bool falls(u32 b) {
     const Vec<MInst>& in = f.blocks[b].insts;
     for (u32 k = in.n; k-- > 0;) {
       const MInst& m = in[k];
@@ -5397,12 +5375,11 @@ struct IaEmitter : Emitter {
       Vec<MInst>& out = f.blocks[b].insts;
       out.erase((u32)bi);
       out.erase((u32)ci);
-      MInst init = mP(CMP);
+      MInst& init = pushP(out, CMP);
       init.nu = 2;
       init.r[0] = R0;
       init.r[1] = R0;
       init.aux = CMP_EQ | CMP_NOT;
-      out.push(init);
       for (const MInst& c : cmps)
         out.push(c);
       out.push(br);
@@ -5769,7 +5746,7 @@ void IA64::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
 }
 
 // a slot of the bundle at p: bits 5-45, 46-86, 87-127
-static u64 getSlot(const u8* p, u32 k) {
+RIVR_NOINLINE static u64 getSlot(const u8* p, u32 k) {
   u64 lo = getN(p, 8, false), hi = getN(p + 8, 8, false);
   u64 m = (1ull << 41) - 1;
   if (k == 0)
@@ -5778,7 +5755,7 @@ static u64 getSlot(const u8* p, u32 k) {
     return (lo >> 46 | hi << 18) & m;
   return hi >> 23 & m;
 }
-static void setSlot(u8* p, u32 k, u64 v) {
+RIVR_NOINLINE static void setSlot(u8* p, u32 k, u64 v) {
   u64 lo = getN(p, 8, false), hi = getN(p + 8, 8, false);
   u64 m = (1ull << 41) - 1;
   v &= m;
@@ -5838,7 +5815,7 @@ void IA64::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   out.push(ElfReloc{r.off + (r.kind >> 4), 0x49, 0, false});
 }
 
-const char* IA64::opName(u16 op) { return names[op]; }
+const char* IA64::opName(u16 op) { return nthStr(names, op); }
 
 const char* IA64::regName(u32 r, char* buf) {
   if (r >= F0 && r < F0 + 128)

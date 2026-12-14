@@ -407,7 +407,7 @@ struct SoftFP {
     c->imm = canonTy(v, ty, M.wordBits);
     return c;
   }
-  Inst* call(const char* name, u8 ty, Inst* a, Inst* b = nullptr, Inst* c = nullptr) {
+  RIVR_NOINLINE Inst* call(const char* name, u8 ty, Inst* a, Inst* b = nullptr, Inst* c = nullptr) {
     Inst* r = mk(Op::Call, ty, a, b);
     if (c)
       addArg(r, c);

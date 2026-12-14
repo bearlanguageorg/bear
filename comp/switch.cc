@@ -38,15 +38,9 @@ struct Lower {
   Lower(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
   Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr) {
-    Inst* i = f->newInst(op, ty, b, loc, a, c);
-    b->insts.push(i);
-    return i;
+    return f->emitEnd(b, op, ty, loc, a, c);
   }
-  Inst* k(Block* b, i64 x) {
-    Inst* c = make(b, Op::Const, IT_W);
-    c->imm = canonW(x, M.wordBits);
-    return c;
-  }
+  Inst* k(Block* b, i64 x) { return f->emitConstEnd(b, canonW(x, M.wordBits), IT_W, loc); }
   Inst* offset(Block* b, i64 lo) { return lo ? make(b, Op::Add, IT_W, v, k(b, (i64)(0 - (u64)lo))) : v; }
   Block* block() {
     Block* b = f->newBlock(true, false);

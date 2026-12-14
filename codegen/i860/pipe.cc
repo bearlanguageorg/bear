@@ -908,7 +908,7 @@ struct Pipeliner {
       MInst line = pi[(u32)pj];
       pi.erase((u32)pj);
       pi.erase((u32)pb);
-      MInst c = mP(CMPBR);
+      MInst& c = pushP(pi, CMPBR);
       c.line = line.line;
       c.file = line.file;
       c.nu = 1;
@@ -916,10 +916,8 @@ struct Pipeliner {
       c.imm = (i64)S - 1;
       c.aux = CK_SUBS | 1u << 4;
       c.sym = o;
-      pi.push(c);
-      MInst j = mP(P_J);
+      MInst& j = pushP(pi, P_J);
       j.sym = pro;
-      pi.push(j);
       Vec<u32>& ps = f.blocks[p].succs;
       for (u32& s : ps)
         if (s == h)
@@ -933,45 +931,39 @@ struct Pipeliner {
     {
       MBlock& ob = f.blocks[o];
       ob.insts.push(prime);
-      MInst j = mP(P_J);
+      MInst& j = pushP(ob.insts, P_J);
       j.sym = h;
-      ob.insts.push(j);
       ob.succs.push(h);
     }
     u32 cnt2 = f.newVreg(RC_INT), step2 = f.newVreg(RC_INT);
     {
       Vec<MInst> out;
       if (dualMode) {
-        MInst kr = mP(P_KR);
+        MInst& kr = pushP(out, P_KR);
         kr.nu = 1;
         kr.r[0] = dualInv;
         kr.imm = dualSingle;
-        out.push(kr);
       }
       for (u32 r = 0; r + 1 < S; r++)
         run(out, r, 0);
-      out.push(mI(ADDI, cnt2, cnt, -((i64)S - 1)));
-      MInst li = mI(LI, step2, 0, -1);
+      pushI(out, ADDI, cnt2, cnt, -((i64)S - 1));
+      MInst& li = pushI(out, LI, step2, 0, -1);
       li.nu = 0;
-      out.push(li);
-      out.push(mR(BLAP, cnt2, step2, cnt2));
-      MInst j = mP(P_J);
+      pushR(out, BLAP, cnt2, step2, cnt2);
+      MInst& j = pushP(out, P_J);
       j.sym = kb;
-      out.push(j);
       f.blocks[pro].insts = std::move(out);
       f.blocks[pro].succs.push(kb);
     }
     {
       Vec<MInst> out;
       run(out, 0, 1);
-      MInst b = mR(BLA, cnt2, step2, cnt2);
+      MInst& b = pushR(out, BLA, cnt2, step2, cnt2);
       b.sym = kb;
       b.line = bla.line;
       b.file = bla.file;
-      out.push(b);
-      MInst j = mP(P_J);
+      MInst& j = pushP(out, P_J);
       j.sym = dr;
-      out.push(j);
       f.blocks[kb].insts = std::move(out);
       f.blocks[kb].succs.push(kb);
       f.blocks[kb].succs.push(dr);
@@ -980,9 +972,8 @@ struct Pipeliner {
       Vec<MInst> out;
       for (u32 r = 0; r + 1 < S; r++)
         run(out, r, 2);
-      MInst j = mP(P_J);
+      MInst& j = pushP(out, P_J);
       j.sym = x;
-      out.push(j);
       f.blocks[dr].insts = std::move(out);
       f.blocks[dr].succs.push(x);
     }
@@ -1013,10 +1004,10 @@ struct Pipeliner {
       lo[k] = rs[k];
       if (l) {
         lo[k] = f.newVreg(RC_INT);
-        out.push(mI(ADDI, lo[k], rs[k], l));
+        pushI(out, ADDI, lo[k], rs[k], l);
       }
       hi[k] = f.newVreg(RC_INT);
-      out.push(mI(ADDI, hi[k], rs[k], hgh));
+      pushI(out, ADDI, hi[k], rs[k], hgh);
       if (!st)
         continue;
       u32 sh = 0;
@@ -1026,10 +1017,10 @@ struct Pipeliner {
       out.push(sh ? mI(SHLI, e, cnt, sh) : mI(P_MV, e, cnt, 0));
       u32 t = f.newVreg(RC_INT);
       if (st > 0) {
-        out.push(mR(ADDU, t, hi[k], e));
+        pushR(out, ADDU, t, hi[k], e);
         hi[k] = t;
       } else {
-        out.push(mR(SUBU, t, lo[k], e));
+        pushR(out, SUBU, t, lo[k], e);
         lo[k] = t;
       }
     }
@@ -1078,11 +1069,11 @@ struct Pipeliner {
         const MInst& m = hi[k];
         if ((m.aux & AUX_UPD) && !(m.aux & AUX_UREG) && (isLoad(m.op) || isStore(m.op))) {
           if (isLoad(m.op)) {
-            body.push(mI(ADDI, m.r[1], m.r[2], m.imm));
-            body.push(mI(m.op, m.r[0], m.r[1], 0));
+            pushI(body, ADDI, m.r[1], m.r[2], m.imm);
+            pushI(body, m.op, m.r[0], m.r[1], 0);
           } else {
-            body.push(mI(ADDI, m.r[0], m.r[1], m.imm));
-            body.push(mS(m.op, m.r[0], m.r[2], 0));
+            pushI(body, ADDI, m.r[0], m.r[1], m.imm);
+            pushS(body, m.op, m.r[0], m.r[2], 0);
           }
           continue;
         }

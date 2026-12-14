@@ -11,128 +11,126 @@ static inline void trimVec(Vec<T>& v, u32 maxBytes = 65536) {
     v.reset();
 }
 
-static const char* opNames[] = {
-    "const",
-    "arg",
-    "slot",
-    "global",
-    "func",
-    "add",
-    "sub",
-    "mul",
-    "divs",
-    "divu",
-    "rems",
-    "remu",
-    "and",
-    "or",
-    "xor",
-    "shl",
-    "shrl",
-    "shra",
-    "rotl",
-    "rotr",
-    "neg",
-    "not",
-    "bswap",
-    "clz",
-    "ctz",
-    "popcnt",
-    "bitrev",
-    "crc32",
-    "clmul",
-    "clmulh",
-    "uaddsat",
-    "abs",
-    "smin",
-    "smax",
-    "umin",
-    "umax",
-    "eq",
-    "ne",
-    "lts",
-    "les",
-    "ltu",
-    "leu",
-    "sext",
-    "zext",
-    "load",
-    "store",
-    "phi",
-    "call",
-    "syscall",
-    "callind",
-    "br",
-    "condbr",
-    "ret",
-    "switch",
-    "jumptable",
-    "countset",
-    "countbr",
-    "fadd",
-    "fsub",
-    "fmul",
-    "fdiv",
-    "fneg",
-    "feq",
-    "fne",
-    "flt",
-    "fle",
-    "itof",
-    "ftoi",
-    "fconv",
-    "fsqrt",
-    "fabs",
-    "fmin",
-    "fmax",
-    "fma",
-    "fround",
-    "bitcast",
-    "ext64",
-    "trunc64",
-    "mulhu",
-    "mulhs",
-    "select",
-    "callres",
-    "dbg",
-    "vlen",
-    "vload",
-    "vstore",
-    "vsplat",
-    "vall",
-    "vfirst",
-    "vloaded",
-    "vlanes",
-    "vred",
-    "vdot",
-    "viota",
-    "valignctl",
-    "vrealign",
-    "vunpack",
-    "vperm",
-    "vnarrow",
-    "vdotb",
-    "vreverse",
-    "vextract",
-    "vpack",
-    "vswap",
-    "prefetch",
-    "vfield",
-    "build_error",
-    "sp",
-    "pc",
-    "bsp",
-    "slotend",
-    "addc",
-    "subc",
-    "memcopy",
-    "memset",
-    "asm",
-};
+static constexpr char opNames[] =
+    "const\0"
+    "arg\0"
+    "slot\0"
+    "global\0"
+    "func\0"
+    "add\0"
+    "sub\0"
+    "mul\0"
+    "divs\0"
+    "divu\0"
+    "rems\0"
+    "remu\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "shl\0"
+    "shrl\0"
+    "shra\0"
+    "rotl\0"
+    "rotr\0"
+    "neg\0"
+    "not\0"
+    "bswap\0"
+    "clz\0"
+    "ctz\0"
+    "popcnt\0"
+    "bitrev\0"
+    "crc32\0"
+    "clmul\0"
+    "clmulh\0"
+    "uaddsat\0"
+    "abs\0"
+    "smin\0"
+    "smax\0"
+    "umin\0"
+    "umax\0"
+    "eq\0"
+    "ne\0"
+    "lts\0"
+    "les\0"
+    "ltu\0"
+    "leu\0"
+    "sext\0"
+    "zext\0"
+    "load\0"
+    "store\0"
+    "phi\0"
+    "call\0"
+    "syscall\0"
+    "callind\0"
+    "br\0"
+    "condbr\0"
+    "ret\0"
+    "switch\0"
+    "jumptable\0"
+    "countset\0"
+    "countbr\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "fdiv\0"
+    "fneg\0"
+    "feq\0"
+    "fne\0"
+    "flt\0"
+    "fle\0"
+    "itof\0"
+    "ftoi\0"
+    "fconv\0"
+    "fsqrt\0"
+    "fabs\0"
+    "fmin\0"
+    "fmax\0"
+    "fma\0"
+    "fround\0"
+    "bitcast\0"
+    "ext64\0"
+    "trunc64\0"
+    "mulhu\0"
+    "mulhs\0"
+    "select\0"
+    "callres\0"
+    "dbg\0"
+    "vlen\0"
+    "vload\0"
+    "vstore\0"
+    "vsplat\0"
+    "vall\0"
+    "vfirst\0"
+    "vloaded\0"
+    "vlanes\0"
+    "vred\0"
+    "vdot\0"
+    "viota\0"
+    "valignctl\0"
+    "vrealign\0"
+    "vunpack\0"
+    "vperm\0"
+    "vnarrow\0"
+    "vdotb\0"
+    "vreverse\0"
+    "vextract\0"
+    "vpack\0"
+    "vswap\0"
+    "prefetch\0"
+    "vfield\0"
+    "build_error\0"
+    "sp\0"
+    "pc\0"
+    "bsp\0"
+    "slotend\0"
+    "addc\0"
+    "subc\0"
+    "memcopy\0"
+    "memset\0"
+    "asm\0";
+static_assert(countStrs(opNames) == (u32)Op::COUNT, "opNames out of sync");
 
-static_assert(countof(opNames) == (u32)Op::COUNT, "opNames out of sync with Op");
-
-const char* opName(Op o) { return opNames[(int)o]; }
+const char* opName(Op o) { return nthStr(opNames, (int)o); }
 
 const char* featureName(u64 bit) {
   switch (bit) {
@@ -314,7 +312,7 @@ void escapeAnalysis(IRModule& m, bool program) {
 
 static Inst* const ADDR_SELF = (Inst*)(uintptr_t)1;
 
-static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** seen, u32& nseen) {
+RIVR_NOINLINE static Inst* addrObjectRec(Inst* a, u32 d, u32& budget, Inst** seen, u32& nseen) {
   for (; d < 16 && budget; d++) {
     budget--;
     if (a->op == Op::Slot || a->op == Op::Global)
@@ -431,6 +429,30 @@ Inst* IRFunc::newConst(i64 v, u8 ty, Block* bb, Loc loc) {
   return k;
 }
 
+Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, Loc loc, Inst* a, Inst* b, Inst* c) {
+  Inst* i = newInst(op, ty, bb, loc, a, b, c);
+  bb->insts.insert(pos, i);
+  return i;
+}
+
+Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, Loc loc, Inst* a, Inst* b, Inst* c) {
+  Inst* i = newInst(op, ty, bb, loc, a, b, c);
+  bb->insts.push(i);
+  return i;
+}
+
+Inst* IRFunc::emitConstAt(Block* bb, u32 pos, i64 v, u8 ty, Loc loc) {
+  Inst* k = newConst(v, ty, bb, loc);
+  bb->insts.insert(pos, k);
+  return k;
+}
+
+Inst* IRFunc::emitConstEnd(Block* bb, i64 v, u8 ty, Loc loc) {
+  Inst* k = newConst(v, ty, bb, loc);
+  bb->insts.push(k);
+  return k;
+}
+
 Block* IRFunc::newBlock(bool sealed, bool push) {
   Block* b = A.make<Block>();
   b->sealed = sealed;
@@ -442,7 +464,7 @@ Block* IRFunc::newBlock(bool sealed, bool push) {
   return b;
 }
 
-void removeUser(Inst* v, Inst* user) {
+RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   irEpoch++;
   if (isMemOrAddrOp(user->op) || v->op == Op::Slot || v->op == Op::Global)
     memEpoch++;
@@ -587,11 +609,7 @@ Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* a
   while (after && f->blocks[at - 1] != after)
     at--;
   f->blocks.insert(at, d);
-  auto make = [&](Op op, u8 ty, Loc l) {
-    Inst* i = f->newInst(op, ty, d, l);
-    d->insts.push(i);
-    return i;
-  };
+  auto make = [&](Op op, u8 ty, Loc l) { return f->emitEnd(d, op, ty, l); };
   for (Inst* x : b->insts) {
     if (x->dead || x->op != Op::Phi)
       continue;

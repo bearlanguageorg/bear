@@ -8,349 +8,348 @@
 
 namespace x86 {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "xor",
-    "imul",
-    "addi",
-    "subi",
-    "andi",
-    "ori",
-    "xori",
-    "imul3",
-    "neg",
-    "not",
-    "bswap",
-    "shl",
-    "shr",
-    "sar",
-    "rol",
-    "ror",
-    "shli",
-    "shri",
-    "sari",
-    "roli",
-    "rori",
-    "shrdi",
-    "cmp",
-    "cmpi",
-    "test",
-    "setcc",
-    "movzx8",
-    "movsx8",
-    "movsx16",
-    "movsxd",
-    "movzx16",
-    "mov32",
-    "cqo",
-    "idiv",
-    "div",
-    "mul",
-    "imulw",
-    "movi",
-    "ld8u",
-    "ld8s",
-    "ld16u",
-    "ld16s",
-    "ld32u",
-    "ld32s",
-    "ld64",
-    "st8",
-    "st16",
-    "st32",
-    "st64",
-    "sti8",
-    "sti16",
-    "sti32",
-    "sti64",
-    "lea",
-    "jcc",
-    "fadd",
-    "fsub",
-    "fmul",
-    "fdiv",
-    "fand",
-    "fandn",
-    "for",
-    "fxor",
-    "fzero",
-    "fmin",
-    "fmax",
-    "fsqrt",
-    "rounds",
-    "cmps",
-    "vfmadd",
-    "ucomi",
-    "cvtsi2f",
-    "cvttf2si",
-    "cvtf2f",
-    "movq.fx",
-    "movq.xf",
-    "ldf",
-    "stf",
-    "movq.st",
-    "syscall",
-    "wincall",
-    "winprobe",
-    "paddb",
-    "paddw",
-    "paddd",
-    "paddq",
-    "paddusb",
-    "paddusw",
-    "pminub",
-    "pmaxub",
-    "pminsw",
-    "pmaxsw",
-    "psubb",
-    "psubw",
-    "psubd",
-    "psubq",
-    "pand",
-    "por",
-    "pxor",
-    "pmullw",
-    "pcmpeqd",
-    "addps",
-    "subps",
-    "mulps",
-    "divps",
-    "minps",
-    "maxps",
-    "addpd",
-    "subpd",
-    "mulpd",
-    "divpd",
-    "minpd",
-    "maxpd",
-    "punpcklbw",
-    "punpcklwd",
-    "punpcklqdq",
-    "punpckldq",
-    "punpckhbw",
-    "pfadd",
-    "pfsub",
-    "pfmul",
-    "pfmin",
-    "pfmax",
-    "pfcmpeq",
-    "pfcmpge",
-    "pfcmpgt",
-    "pfacc",
-    "psllw",
-    "psrlw",
-    "psraw",
-    "pslld",
-    "psrld",
-    "psrad",
-    "psllq",
-    "psrlq",
-    "movdqu",
-    "movdqu",
-    "movdqa",
-    "pshufd",
-    "movq.xg",
-    "vzero",
-    "vones",
-    "vpmulld",
-    "vpbroadcast",
-    "vzeroupper",
-    "emms",
-    "femms",
-    "pi2fd",
-    "pf2id",
-    "pfrcp",
-    "pfrsqrt",
-    "pswapd",
-    "pfrcpit1",
-    "pfrsqit1",
-    "pfrcpit2",
-    "vprol",
-    "pcmpeqb",
-    "pcmpeqw",
-    "pmovmskb",
-    "pandn",
-    "vpternlog",
-    "blendvps",
-    "blendvpd",
-    "pblendvb",
-    "bsf",
-    "bsr",
-    "vpbroadcast.g",
-    "cmov",
-    "bzhi",
-    "kmovq",
-    "pshufb",
-    "pcmpeqq",
-    "ptest",
-    "pmovx",
-    "pmovxr",
-    "vpmovt",
-    "packssdw",
-    "packsswb",
-    "packusdw",
-    "packuswb",
-    "pcmpgtd",
-    "shufps",
-    "vshuff32x4",
-    "vshufi32x4",
-    "vperm2i128",
-    "vextracti128",
-    "vextracti64x4",
-    "vbroadcasti128",
-    "vinserti128",
-    "vextracti128.m",
-    "pshufb.m",
-    "vcvtph2ps",
-    "vcvtps2ph",
-    "vpinsrw",
-    "vpextrw",
-    "pextrw",
-    "pcmpgtb",
-    "pcmpgtw",
-    "pcmpgtq",
-    "pmuludq",
-    "pmaddwd",
-    "pmaddubsw",
-    "phaddw",
-    "vpermq",
-    "vpmovwb",
-    "vpmovdw",
-    "vpmovqd",
-    "psadbw",
-    "pabsb",
-    "pabsw",
-    "pabsd",
-    "pabsq",
-    "cvttps2dq",
-    "sqrtps",
-    "sqrtpd",
-    "pminsb",
-    "pminsd",
-    "pminuw",
-    "pminud",
-    "pmaxsb",
-    "pmaxsd",
-    "pmaxuw",
-    "pmaxud",
-    "kcmpgt",
-    "kcmplt",
-    "kcmpugt",
-    "kcmpult",
-    "kcmpeq",
-    "cmpps",
-    "cmppd",
-    "kcmpf",
-    "vpmovm2",
-    "vpmovb2m",
-    "vptestmb",
-    "kortestq",
-    "kmovq.g",
-    "leab",
-    "jmpr",
-    "jmpt",
-    "add.m",
-    "sub.m",
-    "and.m",
-    "or.m",
-    "xor.m",
-    "imul.m",
-    "fadd.m",
-    "fsub.m",
-    "fmul.m",
-    "fdiv.m",
-    "fmin.m",
-    "fmax.m",
-    "cmovcc.m",
-    "cmp.m",
-    "ucomi.m",
-    "fsqrt.m",
-    "cvtsi2f.m",
-    "cvtf2f.m",
-    "cvttf2si.m",
-    "cmp.mr",
-    "cmp.mi",
-    "add.mr",
-    "sub.mr",
-    "and.mr",
-    "or.mr",
-    "xor.mr",
-    "add.mi",
-    "sub.mi",
-    "and.mi",
-    "or.mi",
-    "xor.mi",
-    "adci",
-    "sbbi",
-    "sbbr",
-    "testi",
-    "sbb",
-    "adc",
-    "bt",
-    "bti",
-    "bts",
-    "btr",
-    "btc",
-    "btsi",
-    "btri",
-    "btci",
-    "andn",
-    "blsr",
-    "blsmsk",
-    "blsi",
-    "shlx",
-    "shrx",
-    "sarx",
-    "rorx",
-    "lzcnt",
-    "tzcnt",
-    "popcnt",
-    "pclmulqdq",
-    "crc32",
-    "inc",
-    "dec",
-    "prefetch",
-    "movbe.ld",
-    "movbe.st",
-    "rep movsb",
-    "rep movsw",
-    "rep stosb",
-    "rep stosw",
-    "mov",
-    "la",
-    "jmp",
-    "call",
-    "ret",
-    "entry",
-    "fmov",
-    "callr",
-    "laf",
-    "tail",
-};
-static_assert(countof(names) == OP_COUNT, "a name per operation");
-static const char* names32[OP32_END - OP_COUNT] = {
-    "xld",
-    "xst",
-    "xop",
-    "xun",
-    "xcmp",
-    "xconst",
-    "xmov",
-    "fldcw",
-    "fnstcw",
-    "x87",
-    "x87.m",
-    "fnstsw",
-    "ah",
-    "xop.m",
-    "int80",
-    "pcbase",
-    "push",
-    "pop",
-};
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "imul\0"
+    "addi\0"
+    "subi\0"
+    "andi\0"
+    "ori\0"
+    "xori\0"
+    "imul3\0"
+    "neg\0"
+    "not\0"
+    "bswap\0"
+    "shl\0"
+    "shr\0"
+    "sar\0"
+    "rol\0"
+    "ror\0"
+    "shli\0"
+    "shri\0"
+    "sari\0"
+    "roli\0"
+    "rori\0"
+    "shrdi\0"
+    "cmp\0"
+    "cmpi\0"
+    "test\0"
+    "setcc\0"
+    "movzx8\0"
+    "movsx8\0"
+    "movsx16\0"
+    "movsxd\0"
+    "movzx16\0"
+    "mov32\0"
+    "cqo\0"
+    "idiv\0"
+    "div\0"
+    "mul\0"
+    "imulw\0"
+    "movi\0"
+    "ld8u\0"
+    "ld8s\0"
+    "ld16u\0"
+    "ld16s\0"
+    "ld32u\0"
+    "ld32s\0"
+    "ld64\0"
+    "st8\0"
+    "st16\0"
+    "st32\0"
+    "st64\0"
+    "sti8\0"
+    "sti16\0"
+    "sti32\0"
+    "sti64\0"
+    "lea\0"
+    "jcc\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "fdiv\0"
+    "fand\0"
+    "fandn\0"
+    "for\0"
+    "fxor\0"
+    "fzero\0"
+    "fmin\0"
+    "fmax\0"
+    "fsqrt\0"
+    "rounds\0"
+    "cmps\0"
+    "vfmadd\0"
+    "ucomi\0"
+    "cvtsi2f\0"
+    "cvttf2si\0"
+    "cvtf2f\0"
+    "movq.fx\0"
+    "movq.xf\0"
+    "ldf\0"
+    "stf\0"
+    "movq.st\0"
+    "syscall\0"
+    "wincall\0"
+    "winprobe\0"
+    "paddb\0"
+    "paddw\0"
+    "paddd\0"
+    "paddq\0"
+    "paddusb\0"
+    "paddusw\0"
+    "pminub\0"
+    "pmaxub\0"
+    "pminsw\0"
+    "pmaxsw\0"
+    "psubb\0"
+    "psubw\0"
+    "psubd\0"
+    "psubq\0"
+    "pand\0"
+    "por\0"
+    "pxor\0"
+    "pmullw\0"
+    "pcmpeqd\0"
+    "addps\0"
+    "subps\0"
+    "mulps\0"
+    "divps\0"
+    "minps\0"
+    "maxps\0"
+    "addpd\0"
+    "subpd\0"
+    "mulpd\0"
+    "divpd\0"
+    "minpd\0"
+    "maxpd\0"
+    "punpcklbw\0"
+    "punpcklwd\0"
+    "punpcklqdq\0"
+    "punpckldq\0"
+    "punpckhbw\0"
+    "pfadd\0"
+    "pfsub\0"
+    "pfmul\0"
+    "pfmin\0"
+    "pfmax\0"
+    "pfcmpeq\0"
+    "pfcmpge\0"
+    "pfcmpgt\0"
+    "pfacc\0"
+    "psllw\0"
+    "psrlw\0"
+    "psraw\0"
+    "pslld\0"
+    "psrld\0"
+    "psrad\0"
+    "psllq\0"
+    "psrlq\0"
+    "movdqu\0"
+    "movdqu\0"
+    "movdqa\0"
+    "pshufd\0"
+    "movq.xg\0"
+    "vzero\0"
+    "vones\0"
+    "vpmulld\0"
+    "vpbroadcast\0"
+    "vzeroupper\0"
+    "emms\0"
+    "femms\0"
+    "pi2fd\0"
+    "pf2id\0"
+    "pfrcp\0"
+    "pfrsqrt\0"
+    "pswapd\0"
+    "pfrcpit1\0"
+    "pfrsqit1\0"
+    "pfrcpit2\0"
+    "vprol\0"
+    "pcmpeqb\0"
+    "pcmpeqw\0"
+    "pmovmskb\0"
+    "pandn\0"
+    "vpternlog\0"
+    "blendvps\0"
+    "blendvpd\0"
+    "pblendvb\0"
+    "bsf\0"
+    "bsr\0"
+    "vpbroadcast.g\0"
+    "cmov\0"
+    "bzhi\0"
+    "kmovq\0"
+    "pshufb\0"
+    "pcmpeqq\0"
+    "ptest\0"
+    "pmovx\0"
+    "pmovxr\0"
+    "vpmovt\0"
+    "packssdw\0"
+    "packsswb\0"
+    "packusdw\0"
+    "packuswb\0"
+    "pcmpgtd\0"
+    "shufps\0"
+    "vshuff32x4\0"
+    "vshufi32x4\0"
+    "vperm2i128\0"
+    "vextracti128\0"
+    "vextracti64x4\0"
+    "vbroadcasti128\0"
+    "vinserti128\0"
+    "vextracti128.m\0"
+    "pshufb.m\0"
+    "vcvtph2ps\0"
+    "vcvtps2ph\0"
+    "vpinsrw\0"
+    "vpextrw\0"
+    "pextrw\0"
+    "pcmpgtb\0"
+    "pcmpgtw\0"
+    "pcmpgtq\0"
+    "pmuludq\0"
+    "pmaddwd\0"
+    "pmaddubsw\0"
+    "phaddw\0"
+    "vpermq\0"
+    "vpmovwb\0"
+    "vpmovdw\0"
+    "vpmovqd\0"
+    "psadbw\0"
+    "pabsb\0"
+    "pabsw\0"
+    "pabsd\0"
+    "pabsq\0"
+    "cvttps2dq\0"
+    "sqrtps\0"
+    "sqrtpd\0"
+    "pminsb\0"
+    "pminsd\0"
+    "pminuw\0"
+    "pminud\0"
+    "pmaxsb\0"
+    "pmaxsd\0"
+    "pmaxuw\0"
+    "pmaxud\0"
+    "kcmpgt\0"
+    "kcmplt\0"
+    "kcmpugt\0"
+    "kcmpult\0"
+    "kcmpeq\0"
+    "cmpps\0"
+    "cmppd\0"
+    "kcmpf\0"
+    "vpmovm2\0"
+    "vpmovb2m\0"
+    "vptestmb\0"
+    "kortestq\0"
+    "kmovq.g\0"
+    "leab\0"
+    "jmpr\0"
+    "jmpt\0"
+    "add.m\0"
+    "sub.m\0"
+    "and.m\0"
+    "or.m\0"
+    "xor.m\0"
+    "imul.m\0"
+    "fadd.m\0"
+    "fsub.m\0"
+    "fmul.m\0"
+    "fdiv.m\0"
+    "fmin.m\0"
+    "fmax.m\0"
+    "cmovcc.m\0"
+    "cmp.m\0"
+    "ucomi.m\0"
+    "fsqrt.m\0"
+    "cvtsi2f.m\0"
+    "cvtf2f.m\0"
+    "cvttf2si.m\0"
+    "cmp.mr\0"
+    "cmp.mi\0"
+    "add.mr\0"
+    "sub.mr\0"
+    "and.mr\0"
+    "or.mr\0"
+    "xor.mr\0"
+    "add.mi\0"
+    "sub.mi\0"
+    "and.mi\0"
+    "or.mi\0"
+    "xor.mi\0"
+    "adci\0"
+    "sbbi\0"
+    "sbbr\0"
+    "testi\0"
+    "sbb\0"
+    "adc\0"
+    "bt\0"
+    "bti\0"
+    "bts\0"
+    "btr\0"
+    "btc\0"
+    "btsi\0"
+    "btri\0"
+    "btci\0"
+    "andn\0"
+    "blsr\0"
+    "blsmsk\0"
+    "blsi\0"
+    "shlx\0"
+    "shrx\0"
+    "sarx\0"
+    "rorx\0"
+    "lzcnt\0"
+    "tzcnt\0"
+    "popcnt\0"
+    "pclmulqdq\0"
+    "crc32\0"
+    "inc\0"
+    "dec\0"
+    "prefetch\0"
+    "movbe.ld\0"
+    "movbe.st\0"
+    "rep movsb\0"
+    "rep movsw\0"
+    "rep stosb\0"
+    "rep stosw\0"
+    "mov\0"
+    "la\0"
+    "jmp\0"
+    "call\0"
+    "ret\0"
+    "entry\0"
+    "fmov\0"
+    "callr\0"
+    "laf\0"
+    "tail\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
+static constexpr char names32[] =
+    "xld\0"
+    "xst\0"
+    "xop\0"
+    "xun\0"
+    "xcmp\0"
+    "xconst\0"
+    "xmov\0"
+    "fldcw\0"
+    "fnstcw\0"
+    "x87\0"
+    "x87.m\0"
+    "fnstsw\0"
+    "ah\0"
+    "xop.m\0"
+    "int80\0"
+    "pcbase\0"
+    "push\0"
+    "pop\0";
+static_assert(countStrs(names32) == OP32_END - OP_COUNT, "names32 out of sync");
 
 static const char* regNames[] = {
     "rax",
@@ -1346,80 +1345,46 @@ bool X86::enableExt(std::string_view name) {
 }
 
 bool X86::enableExt64(std::string_view name) {
-  // F16C (Ivy Bridge, Bulldozer; every AVX2 CPU): f16 scalars in xmm
-  // registers, converted by vcvtph2ps and vcvtps2ph; VEX encoded, it implies
-  // AVX (SDM vol. 1, 14.4.1), whose VEX forms of the scalar code avoid
-  // mixing them with legacy SSE (Zen 5: GELU at 0.4x)
-  if (name == "all" || name == "avx512" || name == "avx2" || name == "f16c") {
+  struct Profile {
+    const char* name;
+    u32 extAdd;
+    u8 bytes, regs;
+    bool partial, slp, f16, permPart, isMmx;
+    u64 featAdd;
+  };
+  static constexpr Profile profs[] = {
+      {"ssse3", EXT_SSSE3, 0, 0, false, false, false, true, false, 0},
+      {"sse4.1", EXT_SSSE3 | EXT_SSE41, 0, 0, false, false, false, true, false, FT_FROUND | FT_FSELECT},
+      {"sse4.2", EXT_SSSE3 | EXT_SSE41 | EXT_SSE42, 0, 0, false, false, false, true, false, FT_FROUND | FT_FSELECT | FT_CRC32C},
+      {"avx", EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX | EXT_PCLMUL, 0, 0, false, false, false, true, false, FT_FROUND | FT_FSELECT | FT_CRC32C},
+      {"avx2", EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL, 32, 16, false, false, true, true, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT},
+      {"avx512", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT},
+      {"all", EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL, 64, 32, true, true, true, false, false, FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT},
+      {"mmx", EXT_MMX, 8, 8, false, false, false, false, true, 0},
+      {"3dnow", EXT_3DNOW, 8, 8, false, false, false, false, true, 0},
+      {"3dnowext", EXT_3DNOW | EXT_3DNOWEXT, 8, 8, false, false, false, false, true, 0},
+  };
+  if (name == "f16c") {
     features |= FT_F16CVT;
     halfFromDouble = false;
     vec.caps[4] |= VC_HALF;
-    if (name == "f16c")
-      return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
+    return ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512) ? true : enableExt("avx");
   }
-  // SSSE3's pshufb permutes the bytes of each 128-bit block (AVX-512:
-  // no stores of partial blocks)
-  if (name == "all" || name == "avx512" || name == "avx2" || name == "ssse3" || name == "sse4.1" || name == "sse4.2" || name == "avx") {
-    vec.perm = 16;
-    vec.permPart = name != "all" && name != "avx512";
-    vec.permMem = name != "all" && name != "avx512";
-  }
-  if (name == "ssse3" || name == "sse4.1" || name == "sse4.2" || name == "avx") {
-    // adds to what a CPU model implied (bulldozer's avx stays with sse4.1)
-    ext = (ext & (EXT_SCALAR | EXT_PCLMUL | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | EXT_SSSE3 | (name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (name == "sse4.2" || name == "avx" ? (u32)EXT_SSE42 : 0u) | (name == "avx" ? (u32)(EXT_AVX | EXT_PCLMUL) : 0u);
-    for (u32 k = 0; k < 3; k++)
-      vec.caps[k] |= VC_ABS;
-    vec.caps[1] |= VC_DOTB;
-    if (ext & EXT_SSE41) {
-      features |= FT_FROUND | FT_FSELECT;  // roundsd, roundss, cmpss/d + blendvp*
-      vec.caps[0] |= VC_SMIN;
-      vec.caps[1] |= VC_UMIN;
-      vec.caps[2] |= VC_SMIN | VC_UMIN;
+  const Profile* p = nullptr;
+  for (const Profile& e : profs)
+    if (name == e.name) {
+      p = &e;
+      break;
     }
-    if (ext & EXT_SSE42)
-      features |= FT_CRC32C;
-    vec.fpBytes = (ext & EXT_AVX) && !(ext & EXT_AVX2) ? 32 : 0;
-    return true;
+  if (!p)
+    return false;
+  if (p->f16) {
+    features |= FT_F16CVT;
+    halfFromDouble = false;
+    vec.caps[4] |= VC_HALF;
   }
-  // AVX-512 (F, BW, DQ): 64 bytes, masked partial vectors through k1,
-  // native 32 and 64-bit rotates, 64-bit multiplication and arithmetic
-  // shift, lane compares into k2
-  if (name == "all" || name == "avx512") {
-    features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
-    ext = (ext & EXT_SCALAR) | EXT_AVX512 | EXT_SSE42 | EXT_BMI | EXT_PCLMUL;
-    vec.bytes = 64;
-    vec.fpBytes = 0;
-    vec.partial = true;
-    vec.slp = true;
-    vec.regs = 32;
-    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_NARROW;
-    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;
-    vec.caps[2] = vec.caps[3] =
-        VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
-    vec.caps[2] |= VC_NARROW;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    return true;
-  }
-  if (name == "avx2") {
-    // FMA3 came with AVX2 (Haswell, Excavator)
-    features |= FT_FMA | FT_FROUND | FT_CRC32C | FT_FSELECT;
-    ext = (ext & EXT_SCALAR) | EXT_AVX2 | EXT_AVX | EXT_SSE42 | EXT_SSE41 | EXT_SSSE3 | EXT_BMI | EXT_PCLMUL;
-    vec.bytes = 32;
-    vec.fpBytes = 0;
-    vec.caps[1] &= ~VC_EXTRACT;
-    vec.regs = 16;
-    for (u32 k = 0; k < 3; k++)
-      vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
-    vec.caps[1] |= VC_DOTB;
-    vec.caps[3] |= VC_LT;
-    vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
-    return true;
-  }
-  if (name == "mmx" || name == "3dnow" || name == "3dnowext") {
-    ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | (name == "mmx" ? EXT_MMX : name == "3dnow" ? EXT_3DNOW
-                                                                                         : EXT_3DNOW | EXT_3DNOWEXT);
+  if (p->isMmx) {
+    ext = (ext & (EXT_SCALAR | EXT_PCLMUL)) | p->extAdd;
     features &= ~(FT_FROUND | FT_CRC32C | FT_FSELECT);
     vec.bytes = 8;
     vec.fpBytes = 0;
@@ -1437,7 +1402,45 @@ bool X86::enableExt64(std::string_view name) {
     vec.earlyUnroll = false;
     return true;
   }
-  return false;
+  vec.perm = 16;
+  vec.permPart = p->permPart;
+  vec.permMem = p->permPart;
+  features |= p->featAdd;
+  if (!p->bytes) {
+    ext = (ext & (EXT_SCALAR | EXT_PCLMUL | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42 | EXT_AVX)) | p->extAdd;
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] |= VC_ABS;
+    vec.caps[1] |= VC_DOTB;
+    if (ext & EXT_SSE41) {
+      vec.caps[0] |= VC_SMIN;
+      vec.caps[1] |= VC_UMIN;
+      vec.caps[2] |= VC_SMIN | VC_UMIN;
+    }
+    vec.fpBytes = (ext & EXT_AVX) && !(ext & EXT_AVX2) ? 32 : 0;
+    return true;
+  }
+  ext = (ext & EXT_SCALAR) | p->extAdd;
+  vec.bytes = p->bytes;
+  vec.fpBytes = 0;
+  vec.regs = p->regs;
+  vec.caps[4] = (vec.caps[4] & VC_HALF) | VC_FTOI | VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+  vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FMA | VC_RED;
+  if (p->bytes == 64) {
+    vec.partial = true;
+    vec.slp = true;
+    vec.caps[0] = VC_ADD | VC_LOGIC | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_NARROW;
+    vec.caps[1] = VC_INT | VC_MUL | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_DOTB | VC_NARROW;
+    vec.caps[2] = vec.caps[3] =
+        VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_WIDEN | VC_LT | VC_LTU | VC_ABS | VC_SMIN | VC_UMIN | VC_RED;
+    vec.caps[2] |= VC_NARROW;
+  } else {
+    vec.caps[1] &= ~VC_EXTRACT;
+    for (u32 k = 0; k < 3; k++)
+      vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
+    vec.caps[1] |= VC_DOTB;
+    vec.caps[3] |= VC_LT;
+  }
+  return true;
 }
 
 MInst X86::addIndex(u32 d, u32 base, u32 index, u32 shift) {
@@ -1459,7 +1462,7 @@ bool X86::isCopy(const MInst& m, u32& d, u32& s) {
 }
 
 // the flags as m reads (1) or writes/clobbers (2) them, 0 neither
-u8 X86::flagsRW(const MInst& m) {
+RIVR_NOINLINE u8 X86::flagsRW(const MInst& m) {
   if ((m.flags & MF_DBG) || m.op == OP_TABLE)
     return 0;
   if (m.op == OP_ASM)
@@ -1935,13 +1938,12 @@ void X86::finalize(MFunc& f) {
     out.reserve(b.insts.n + 4);
     for (const MInst& m : b.insts) {
       if (needsZero(m)) {
-        MInst z = mP(FZERO);
+        MInst& z = pushP(out, FZERO);
         z.nd = 1;
         z.r[0] = m.r[0];
         z.line = m.line;
         z.file = m.file;
         z.site = m.site;
-        out.push(z);
       }
       out.push(m);
     }
@@ -1998,9 +2000,8 @@ void X86::finalize(MFunc& f) {
     if (!pe || n + 2 * W <= (i64)pageSize)
       return;
     if (n > 4 * (i64)pageSize && n <= 0x7fff0000) {
-      MInst p = mP(WINPROBE);
+      MInst& p = pushP(pro, WINPROBE);
       p.imm = n;
-      pro.push(p);
       return;
     }
     for (i64 d = (i64)pageSize; d < n + (i64)pageSize; d += (i64)pageSize)
@@ -2010,14 +2011,13 @@ void X86::finalize(MFunc& f) {
     i64 local = F - (i64)saved.n * W;
     i64 cfa = W;
     for (auto& s : saved) {
-      MInst p = mP(PUSH);
+      MInst& p = pushP(pro, PUSH);
       p.nu = 1;
       p.r[0] = s.first;
       cfa += W;
       p.cfi = CFI_DEF | CFI_SAVE;
       p.creg = dwarfReg(s.first);
       p.coff = cfa;
-      pro.push(p);
     }
     probe(local);
     if (local) {
@@ -2025,13 +2025,12 @@ void X86::finalize(MFunc& f) {
       epi.push(cfiDef(m2i(ADDI, RSP, local), W + (i64)saved.n * W));
     }
     for (u32 k = saved.n; k-- > 0;) {
-      MInst p = mP(POP);
+      MInst& p = pushP(epi, POP);
       p.nd = 1;
       p.r[0] = saved[k].first;
       p.cfi = CFI_RESTORE | CFI_DEF;
       p.creg = dwarfReg(saved[k].first);
       p.coff = W + (i64)k * W;
-      epi.push(p);
     }
     insertFrame(f, pro, epi, P_RET, P_TAIL, need);
     return;
@@ -2601,6 +2600,56 @@ struct X64Emitter : Emitter {
         mv = m.r[data ? 0 : 1];
     if (m32 && enc32(m, r0, r1, mb, mv, st, here))
       return;
+    // fmt high 3 bits: 1=rr(0, !aux, op, r0, r2), 2=rr(0, w, op, ext, r0),
+    // 3=rr(0, w, op, r0, r1, byte), 4=rm(0, w, op, r0, r1, imm),
+    // 5=rm(pfx, w, op, r1, r0, imm, byte); low 5 bits: flags/ext
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {SUB, 0x2B, 1 << 5},
+        {AND, 0x23, 1 << 5},
+        {XOR, 0x33, 1 << 5},
+        {IMUL, 0x0FAF, 1 << 5},
+        {SBB, 0x1B, 1 << 5},
+        {ADC, 0x13, 1 << 5},
+        {NEG, 0xF7, (2 << 5) | 3},
+        {NOT, 0xF7, (2 << 5) | 2},
+        {IDIV, 0xF7, (2 << 5) | 7},
+        {DIV, 0xF7, (2 << 5) | 6},
+        {MULW, 0xF7, (2 << 5) | 0x10 | 4},
+        {IMULW, 0xF7, (2 << 5) | 0x10 | 5},
+        {CMP, 0x3B, (3 << 5) | 2},
+        {MOVZX8R, 0x0FB6, (3 << 5) | 4},
+        {MOVSX8R, 0x0FBE, (3 << 5) | 1},
+        {MOVSX16R, 0x0FBF, (3 << 5) | 1},
+        {MOVSXDR, 0x63, (3 << 5) | 1},
+        {MOVZX16R, 0x0FB7, 3 << 5},
+        {MOV32R, 0x8B, 3 << 5},
+        {LD8U, 0x0FB6, 4 << 5},
+        {LD8S, 0x0FBE, (4 << 5) | 1},
+        {LD16U, 0x0FB7, 4 << 5},
+        {LD16S, 0x0FBF, (4 << 5) | 1},
+        {LD32U, 0x8B, 4 << 5},
+        {LD32S, 0x63, (4 << 5) | 1},
+        {LD64, 0x8B, (4 << 5) | 1},
+        {LEA, 0x8D, (4 << 5) | 2},
+        {ST8, 0x88, (5 << 5) | 4},
+        {ST16, 0x89, (5 << 5) | 8},
+        {ST32, 0x89, 5 << 5},
+        {ST64, 0x89, (5 << 5) | 1},
+    };
+    if (m.op < OP_COUNT) {
+      if (u8 ef = encTab.fmt[m.op]) {
+        u32 op = encTab.base[m.op], fl = ef & 31;
+        bool w = (fl & 2) ? !m.aux : (fl & 1) != 0;
+        switch (ef >> 5) {
+        case 1: rr(0, !m.aux, op, r0, r2); break;
+        case 2: rr(0, (fl & 0x10) ? true : !m.aux, op, fl & 7, r0); break;
+        case 3: rr(0, w, op, r0, r1, (fl & 4) != 0); break;
+        case 4: rm(0, w, op, r0, r1, m.imm); break;
+        case 5: rm((fl & 8) ? 0x66 : 0, (fl & 1) != 0, op, r1, r0, m.imm, (fl & 4) != 0); break;
+        }
+        return;
+      }
+    }
     switch (m.op) {
     case ADDM:
     case SUBM:
@@ -2664,11 +2713,7 @@ struct X64Emitter : Emitter {
       break;
     }
     case ADD: rr(m.aux == 3 ? 0x66 : 0, !m.aux, (u8)(m.aux == 2 ? 0x02 : 0x03), r0, r2, m.aux == 2); break;
-    case SUB: rr(0, !m.aux, 0x2B, r0, r2); break;
-    case AND: rr(0, !m.aux, 0x23, r0, r2); break;
     case OR: rr(m.aux == 3 ? 0x66 : 0, !m.aux, (u8)(m.aux == 2 ? 0x0A : 0x0B), r0, r2, m.aux == 2); break;
-    case XOR: rr(0, !m.aux, 0x33, r0, r2); break;
-    case IMUL: rr(0, !m.aux, 0x0FAF, r0, r2); break;
     case ADDI:
       if (m.aux == 2) {
         rr(0, false, 0x80, 0, r0, true);
@@ -2709,8 +2754,6 @@ struct X64Emitter : Emitter {
         rr(0, !m.aux, 0xFF, m.op == DEC, r0);
       break;
     case SBBR: rr(0, !m.aux, 0x1B, r0, r0); break;
-    case SBB: rr(0, !m.aux, 0x1B, r0, r2); break;
-    case ADC: rr(0, !m.aux, 0x13, r0, r2); break;
     // 0F A3 /r, 0F BA /4 ib; bts, btr, btc AB, B3, BB and /5, /6, /7
     case BT: rr(0, !m.aux, 0x0FA3, r1, r0); break;
     case BTI:
@@ -2738,8 +2781,6 @@ struct X64Emitter : Emitter {
         b32((u32)m.imm);
       }
       break;
-    case NEG: rr(0, !m.aux, 0xF7, 3, r0); break;
-    case NOT: rr(0, !m.aux, 0xF7, 2, r0); break;
     case BSWAP:
       rex(!m.aux, 0, r0);
       b8(0x0F);
@@ -2768,7 +2809,6 @@ struct X64Emitter : Emitter {
       rr(0, !m.aux, 0x0FAC, r2, r0);
       b8((u32)m.imm);
       break;
-    case CMP: rr(0, !m.aux, 0x3B, r0, r1); break;
     case CMPI: aluImm(7, r0, m.imm, !m.aux); break;
     case TEST: rr(0, !m.aux, 0x85, m.nu > 1 ? r1 : r0, r0); break;
     // test r, imm: a byte immediate on byte registers, imm32 zero extended
@@ -2782,33 +2822,12 @@ struct X64Emitter : Emitter {
       }
       break;
     case SETCC: rr(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(0x90 + m.imm))), 0, r0, true); break;
-    case MOVZX8R: rr(0, false, 0x0FB6, r0, r1, true); break;
-    case MOVSX8R: rr(0, true, 0x0FBE, r0, r1); break;
-    case MOVSX16R: rr(0, true, 0x0FBF, r0, r1); break;
-    case MOVSXDR: rr(0, true, 0x63, r0, r1); break;
-    case MOVZX16R: rr(0, false, 0x0FB7, r0, r1); break;
-    case MOV32R: rr(0, false, 0x8B, r0, r1); break;
     case CQO:
       if (!m.aux)
         b8(0x48);
       b8(0x99);
       break;
-    case IDIV: rr(0, !m.aux, 0xF7, 7, r0); break;
-    case DIV: rr(0, !m.aux, 0xF7, 6, r0); break;
-    case MULW: rr(0, true, 0xF7, 4, r0); break;
-    case IMULW: rr(0, true, 0xF7, 5, r0); break;
     case MOVRI: movImm(r0, m.imm); break;
-    case LD8U: rm(0, false, 0x0FB6, r0, r1, m.imm); break;
-    case LD8S: rm(0, true, 0x0FBE, r0, r1, m.imm); break;
-    case LD16U: rm(0, false, 0x0FB7, r0, r1, m.imm); break;
-    case LD16S: rm(0, true, 0x0FBF, r0, r1, m.imm); break;
-    case LD32U: rm(0, false, 0x8B, r0, r1, m.imm); break;
-    case LD32S: rm(0, true, 0x63, r0, r1, m.imm); break;
-    case LD64: rm(0, true, 0x8B, r0, r1, m.imm); break;
-    case ST8: rm(0, false, 0x88, r1, r0, m.imm, true); break;
-    case ST16: rm(0x66, false, 0x89, r1, r0, m.imm); break;
-    case ST32: rm(0, false, 0x89, r1, r0, m.imm); break;
-    case ST64: rm(0, true, 0x89, r1, r0, m.imm); break;
     case STI8:
       tail = 1;
       rm(0, false, 0xC6, 0, r0, m.imm);
@@ -2829,7 +2848,6 @@ struct X64Emitter : Emitter {
       rm(0, true, 0xC7, 0, r0, m.imm);
       b32(m.aux);
       break;
-    case LEA: rm(0, !m.aux, 0x8D, r0, r1, m.imm); break;
     case PREFETCH: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & 8 ? 0x0D : 0x18))), m.aux & 7, r0, m.imm); break;
     case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F0, r0, r1, m.imm); break;
     case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F1, r1, r0, m.imm); break;
@@ -3784,7 +3802,7 @@ u16 X86::coffReloc(const Reloc& r, i64& addend) {
   return m32 ? 20 : 4;
 }
 
-const char* X86::opName(u16 op) { return op >= OP_COUNT ? names32[op - OP_COUNT] : names[op]; }
+const char* X86::opName(u16 op) { return op >= OP_COUNT ? nthStr(names32, op - OP_COUNT) : nthStr(names, op); }
 
 const char* X86::regName(u32 r, char* buf) {
   if (m32 && r < countof(regNames32))

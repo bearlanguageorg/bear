@@ -75,6 +75,35 @@ void smallVecPushBytes(VecRaw* v, const void* inl, const void* elem, size_t sz) 
   v->n++;
 }
 
+void smallVecInsertRaw(VecRaw* v, const void* inl, u32 i, const void* elem, size_t sz) {
+  const u8* e = (const u8*)elem;
+  const u8* base = (const u8*)v->p;
+  bool inside = base && e >= base && e < base + (size_t)v->n * sz;
+  size_t off = inside ? (size_t)(e - base) : 0;
+  if (v->n == v->cap)
+    smallVecGrowRaw(v, inl, v->n + 1, sz);
+  u8* dst = (u8*)v->p + (size_t)i * sz;
+  if (i < v->n) {
+    if (inside && off >= (size_t)i * sz)
+      off += sz;
+    memmove(dst + sz, dst, (size_t)(v->n - i) * sz);
+  }
+  memcpy(dst, inside ? (const u8*)v->p + off : e, sz);
+  v->n++;
+}
+
+void smallVecResizeZeroRaw(VecRaw* v, const void* inl, u32 m, size_t sz) {
+  if (m < v->n) {
+    v->n = m;
+    return;
+  }
+  if (m > v->cap)
+    smallVecGrowRaw(v, inl, m, sz);
+  if (m > v->n)
+    memset((u8*)v->p + (size_t)v->n * sz, 0, (size_t)(m - v->n) * sz);
+  v->n = m;
+}
+
 void vecGrowRaw(VecRaw* v, u32 c, size_t sz) {
   VecMem m = vecGrow(v->p, v->cap, c, sz);
   v->p = m.p;
@@ -183,6 +212,15 @@ void vecResizeZeroRaw(VecRaw* v, u32 m, size_t sz) {
   if (m > v->n)
     memset((u8*)v->p + (size_t)v->n * sz, 0, (size_t)(m - v->n) * sz);
   v->n = m;
+}
+
+void* vecAddZeroRaw(VecRaw* v, size_t sz) {
+  if (v->n == v->cap)
+    vecGrowRaw(v, v->n + 1, sz);
+  void* dst = (u8*)v->p + (size_t)v->n * sz;
+  memset(dst, 0, sz);
+  v->n++;
+  return dst;
 }
 
 void vecFill1(VecRaw* v, u8 val) {
@@ -369,6 +407,14 @@ void* Arena::alloc(size_t sz, size_t align) {
   return alloc(sz, align);
 }
 
+void* Arena::copySlice(const void* p, u32 n, size_t sz, size_t align) {
+  if (!n)
+    return nullptr;
+  void* dst = alloc(sz * n, align);
+  memcpy(dst, p, sz * n);
+  return dst;
+}
+
 static u32 fnv(const char* s, u32 len) {
   u32 h = 2166136261u;
   for (u32 i = 0; i < len; i++)
@@ -441,4 +487,11 @@ Sym StrTab::internf(const char* fmt, ...) {
   vsnprintf(big.p, big.n, fmt, ap2);
   va_end(ap2);
   return intern(big.p, (u32)n);
+}
+
+const char* nthStr(const char* pool, u32 idx) {
+  const char* p = pool;
+  for (u32 i = 0; i < idx; i++)
+    p += strlen(p) + 1;
+  return p;
 }

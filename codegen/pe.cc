@@ -125,7 +125,7 @@ RIVR_NOINLINE void putU32Dec(Vec<u8>& b, u32 v) {
 // address words (of w bytes) the loader fills, a zero-ended run per DLL
 // (o.iatSlot: each import's word), their lookup copy, the directory, then
 // the hint/name entries and DLL names
-void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, u32& iat) {
+RIVR_NOINLINE void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, u32& iat) {
   Vec<std::string_view> dlls;
   Vec<u32> dllOf, first, nameAt, dllAt;
   Vec<u8> str, used;
@@ -227,7 +227,7 @@ struct Unwind {
   bool open = false;
 
   // a scaled 16-bit operand, or the far form's 32 bits
-  void code(u32 off, u8 op, u8 info, i64 v, u32 scale) {
+  RIVR_NOINLINE void code(u32 off, u8 op, u8 info, i64 v, u32 scale) {
     bool far = v % scale || v / scale > 0xFFFF;
     if (op == UWOP_ALLOC_LARGE)
       info = far;
@@ -354,7 +354,7 @@ struct Unwind {
     codes.clear();
     all.clear();
   }
-  void function(u32 off, u32 size, const Vec<CfiEvent>& cfi) {
+  RIVR_NOINLINE void function(u32 off, u32 size, const Vec<CfiEvent>& cfi) {
     cfa = 8;
     open = false;
     saves.clear();
@@ -458,7 +458,7 @@ RIVR_NOINLINE void putSectName(Vec<u8>& img, Vec<u8>& strs, std::string_view nam
 // reads for a backtrace's names as it reads the JIT's (lib/std/unwind.rv;
 // it takes either class, so i386 has this one too); values: where the
 // image holds the addresses (an object's relocations)
-void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = nullptr) {
+RIVR_NOINLINE void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = nullptr) {
   const u32 HEADER = 64, SECTION = 64, SYMBOL = 24, SHT_SYMTAB = 2, SHT_STRTAB = 3;
   Vec<u8> sym, str;
   put8(str, 0);
@@ -516,7 +516,7 @@ void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = n
 // the export directory at rva of the DLL name: the exported functions' and
 // data's addresses, their names in ascending order (the loader searches
 // them) with each one's index, ordinals from 1
-void buildExports(Vec<u8>& out, const Obj& o, const Layout& L, u64 base, u32 rva, std::string_view name) {
+RIVR_NOINLINE void buildExports(Vec<u8>& out, const Obj& o, const Layout& L, u64 base, u32 rva, std::string_view name) {
   struct Export {
     std::string_view name;
     u32 rva;
@@ -637,20 +637,6 @@ void buildBaseRelocs(Vec<u8>& out, Vec<u32>& sites, u32 type) {
     padTo(out, alignUp(out.n, 4));
     setN(&out[at + 4], out.n - at, 4, false);
   }
-}
-
-bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
-  FILE* fp = fopen(path, "wb");
-  if (!fp)
-    return false;
-  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
-  ok &= fclose(fp) == 0;
-  if (ok && exec) {
-    mode_t m = umask(0);
-    umask(m);
-    chmod(path, 0777 & ~m);
-  }
-  return ok;
 }
 
 // a section of an object: its bytes (null: zeroed ones), its relocations

@@ -404,7 +404,6 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZBC = 1u << 12 };
 
 struct OpInfo {
-  const char* name;
   u8 fmt, opc, f3, f7, rs2 = 0;
 };  // rs2: fixed for F_R1, F_VM; lumop of F_VL
 extern const OpInfo info[];

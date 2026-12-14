@@ -6,27 +6,27 @@
 
 namespace riscv {
 
-static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
+RIVR_NOINLINE static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
   if (fits12(v)) {
-    out.push(mI(ADDI, rd, ZERO, v));
+    pushI(out, ADDI, rd, ZERO, v);
     return;
   }
   // Zbs: a single bit neither lui nor addi gives (as LLVM's RISCVMatInt)
   if (zbs && isPow2((u64)v) && ((u64)v > INT32_MAX || v == 2048)) {
-    out.push(mI(BSETI, rd, ZERO, log2u((u64)v)));
+    pushI(out, BSETI, rd, ZERO, log2u((u64)v));
     return;
   }
   if (v >= INT32_MIN && v <= INT32_MAX) {
     i64 hi = (v + 0x800) >> 12, lo = v - (hi << 12);
     out.push(mU(LUI, rd, hi & 0xfffff));
     if (lo)
-      out.push(mI(ADDIW, rd, rd, lo));
+      pushI(out, ADDIW, rd, rd, lo);
     return;
   }
   // Zba: unsigned 32-bit constant in [0x80000000, 0xffffffff] via lui [+ addiw] + zext.w
   if (zba && (u64)v >= 0x80000000ull && (u64)v <= 0xffffffffull) {
     liSeq(out, rd, (i64)(i32)v, zbs, false);
-    out.push(mR(ADDUW, rd, rd, ZERO));
+    pushR(out, ADDUW, rd, rd, ZERO);
     return;
   }
   // upper bits recursively, then shift and add the low 12 bits
@@ -38,9 +38,9 @@ static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
     sh++;
   }
   liSeq(out, rd, hi, zbs, zba);
-  out.push(mI(SLLI, rd, rd, sh));
+  pushI(out, SLLI, rd, rd, sh);
   if (lo)
-    out.push(mI(ADDI, rd, rd, lo));
+    pushI(out, ADDI, rd, rd, lo);
 }
 
 void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
@@ -56,7 +56,7 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool zba) {
     if (t.n + __builtin_popcountll(hi) >= out.n - from)
       continue;
     for (; hi; hi &= hi - 1)
-      t.push(mI(clr ? BCLRI : BSETI, rd, t.n ? rd : ZERO, __builtin_ctzll(hi)));
+      pushI(t, clr ? BCLRI : BSETI, rd, t.n ? rd : ZERO, __builtin_ctzll(hi));
     out.resize(from);
     for (const MInst& m : t)
       out.push(m);
@@ -121,7 +121,7 @@ static const VxForm vxForms[] = {
 
 static bool fits5(i64 v) { return v >= -16 && v <= 15; }
 
-static bool splatFolded(Inst* s) {
+RIVR_NOINLINE static bool splatFolded(Inst* s) {
   auto isSplat = [](Inst* x) { return x->op == ::Op::VSplat; };
   bool sfl = isFloatTy(s->args[0]->ty);
   for (Inst* u : s->users) {
@@ -353,11 +353,10 @@ struct Sel : ISel {
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     i32 k = exts & EXT_ZFA ? fliIndex(c->ty, c->imm) : -1;
     if (k >= 0) {
-      MInst m = mP(FLI);
+      MInst& m = putP(FLI);
       m.nd = 1;
       m.r[0] = d;
       m.imm = fpFmt(c->ty) | k << 8;
-      put(m);
       return;
     }
     u32 t = ZERO;
@@ -762,10 +761,9 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8, bool inarg) override {
-    MInst s = mS(fp(val) ? FSD : SD, SP, val, l.off);
+    MInst& s = putS(fp(val) ? FSD : SD, SP, val, l.off);
     if (inarg)
       s.flags = MF_INARG;
-    put(s);
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, argReg(l)); }
@@ -800,9 +798,7 @@ struct Sel : ISel {
       putBr2(BEQ, stopLanes(c), ZERO, tb);
     } else if (folded[c->id] && c->op == ::Op::FNe) {
       u32 ra = reg(c->args[0]), rb = reg(c->args[1]), r = newV();
-      MInst m = mR(FEQ, r, ra, rb);
-      m.imm = fpFmt(c->args[0]->ty);
-      put(m);
+      putRI(FEQ, r, ra, rb, fpFmt(c->args[0]->ty));
       putBr2(BEQ, r, ZERO, tb);
     } else if (folded[c->id]) {
       Inst *a = c->args[0], *b = c->args[1];
@@ -942,7 +938,7 @@ struct Sel : ISel {
     return false;
   }
   // counts beyond the 5-bit immediates from a register (vsll.vx)
-  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape == VS_SHIFT && m.imm >= 32) {
       m.op = (u16)(m.op - VSLL_VI + VSLL_VX);
       m.nu = 2;
@@ -960,7 +956,7 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  bool fusedMaskAcc(Inst* e) const {
+  RIVR_NOINLINE bool fusedMaskAcc(Inst* e) const {
     if ((e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     Inst* u = nullptr;
@@ -1191,10 +1187,9 @@ struct Sel : ISel {
         continue;
       u32 a = segField(i, (u32)f->imm, stride);
       if (xthead()) {
-        MInst m = mR((u16)(VLSE8 + s), v(f), a, stride);
+        MInst& m = putR((u16)(VLSE8 + s), v(f), a, stride);
         if (s < L && f->sign)
           m.imm = 1;
-        put(m);
         continue;
       }
       u32 t = s == L ? v(f) : newV(RC_VEC);
@@ -2167,11 +2162,11 @@ struct Sel : ISel {
     // the table holds the targets' offsets from its start
     case ::Op::JumpTable: {
       u32 t = newV(), p = newV(), e = newV(), q = newV();
-      MInst l = mP(P_LAB);
+      auto _h0 = table(i->bb);
+      MInst& l = putP(P_LAB);
       l.nd = 1;
       l.r[0] = t;
-      l.sym = table(i->bb);
-      put(l);
+      l.sym = _h0;
       if (zba())
         putR(SH2ADD, p, reg(a), t);
       else {
@@ -2193,6 +2188,72 @@ struct Sel : ISel {
 
   void entry() override { stdEntry(P_ENTRY); }
 };
+
+RIVR_NOINLINE static void collectVecDefs(Inst* i, const Vec<i32>& vid, u64* dst) {
+  if (i->op == ::Op::VLoad && i->imm >= 2) {
+    for (Inst* u : i->users)
+      if (u->op == ::Op::VField && vid[u->id] >= 0) {
+        u32 k = (u32)vid[u->id];
+        dst[k / 64] |= 1ull << (k % 64);
+      }
+  } else if (i->op != ::Op::VField && vid[i->id] >= 0) {
+    u32 k = (u32)vid[i->id];
+    dst[k / 64] |= 1ull << (k % 64);
+  }
+}
+
+RIVR_NOINLINE static void collectVecUses(Inst* i, const Sel& sel, const Vec<i32>& vid, u64* dst, const u64* skip) {
+  if (i->op == ::Op::DbgValue || i->op == ::Op::Phi || i->op == ::Op::VField || sel.vmulFused[i->id])
+    return;
+  if (i->op == ::Op::VSplat && splatFolded(i))
+    return;
+  if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
+    return;
+  if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
+    return;
+  auto addArg = [&](Inst* a) {
+    if (vid[a->id] >= 0) {
+      u32 k = (u32)vid[a->id];
+      if (!skip || !(skip[k / 64] >> (k % 64) & 1))
+        dst[k / 64] |= 1ull << (k % 64);
+    }
+  };
+  auto stopUses = [&](Inst* x) {
+    bool nx = x->op == ::Op::Not;
+    Inst* e = nx ? x->args[0] : x;
+    if (Sel::fusedEq(e)) {
+      addArg(e->args[0]);
+      addArg(e->args[1]);
+    } else {
+      addArg(e);
+    }
+  };
+  if (i->op == ::Op::VAll || i->op == ::Op::VFirst) {
+    stopUses(i->args[0]);
+    return;
+  }
+  if (i->op == ::Op::CondBr && i->args[0]->op == ::Op::VAll) {
+    stopUses(i->args[0]->args[0]);
+    return;
+  }
+  if ((i->op == ::Op::Sub || i->op == ::Op::Add) && isVecTy(i->ty) && !isVecFloat(i->ty)) {
+    Inst *a = i->args[0], *b = i->args[1];
+    Inst* c = i->op == ::Op::Sub ? (sel.fusedMaskAcc(b) ? b : nullptr)
+                                 : (sel.fusedMaskAcc(a) ? a : sel.fusedMaskAcc(b) ? b
+                                                                                  : nullptr);
+    if (c) {
+      addArg(c->args[0]);
+      addArg(c->args[1]);
+    }
+  }
+  // A fused multiply has no result register. Its inputs live until
+  // the multiply-accumulate, across the copy of the accumulator.
+  if (Inst* mul = sel.vmacMul[i->id])
+    for (Inst* a : mul->args)
+      addArg(a);
+  for (Inst* a : i->args)
+    addArg(a);
+}
 
 // maximum simultaneously live RVV register groups across f, accounting for
 // folded splats/compares, segment fields, narrowing/widening temps and phis
@@ -2223,64 +2284,6 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
 
   u32 nb = f.blocks.n, W = (nv + 63) / 64;
   auto setBit = [&](Vec<u64>& v, u32 row, u32 bit) { v[row * W + bit / 64] |= 1ull << (bit % 64); };
-  auto vecDefs = [&](Inst* i, auto&& fn) {
-    if (i->op == ::Op::VLoad && i->imm >= 2) {
-      for (Inst* u : i->users)
-        if (u->op == ::Op::VField && vid[u->id] >= 0)
-          fn((u32)vid[u->id]);
-    } else if (i->op != ::Op::VField && vid[i->id] >= 0) {
-      fn((u32)vid[i->id]);
-    }
-  };
-  auto vecUses = [&](Inst* i, auto&& fn) {
-    if (i->op == ::Op::DbgValue || i->op == ::Op::Phi || i->op == ::Op::VField || sel.vmulFused[i->id])
-      return;
-    if (i->op == ::Op::VSplat && splatFolded(i))
-      return;
-    if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
-      return;
-    if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
-      return;
-    auto addArg = [&](Inst* a) {
-      if (vid[a->id] >= 0)
-        fn((u32)vid[a->id]);
-    };
-    auto stopUses = [&](Inst* x) {
-      bool nx = x->op == ::Op::Not;
-      Inst* e = nx ? x->args[0] : x;
-      if (Sel::fusedEq(e)) {
-        addArg(e->args[0]);
-        addArg(e->args[1]);
-      } else {
-        addArg(e);
-      }
-    };
-    if (i->op == ::Op::VAll || i->op == ::Op::VFirst) {
-      stopUses(i->args[0]);
-      return;
-    }
-    if (i->op == ::Op::CondBr && i->args[0]->op == ::Op::VAll) {
-      stopUses(i->args[0]->args[0]);
-      return;
-    }
-    if ((i->op == ::Op::Sub || i->op == ::Op::Add) && isVecTy(i->ty) && !isVecFloat(i->ty)) {
-      Inst *a = i->args[0], *b = i->args[1];
-      Inst* c = i->op == ::Op::Sub ? (sel.fusedMaskAcc(b) ? b : nullptr)
-                                   : (sel.fusedMaskAcc(a) ? a : sel.fusedMaskAcc(b) ? b
-                                                                                    : nullptr);
-      if (c) {
-        addArg(c->args[0]);
-        addArg(c->args[1]);
-      }
-    }
-    // A fused multiply has no result register. Its inputs live until
-    // the multiply-accumulate, across the copy of the accumulator.
-    if (Inst* mul = sel.vmacMul[i->id])
-      for (Inst* a : mul->args)
-        addArg(a);
-    for (Inst* a : i->args)
-      addArg(a);
-  };
 
   Vec<u64> use, def, phiDef, liveIn, liveOut;
   use.resize(nb * W);
@@ -2288,11 +2291,6 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
   phiDef.resize(nb * W);
   liveIn.resize(nb * W);
   liveOut.resize(nb * W);
-  use.fill(0);
-  def.fill(0);
-  phiDef.fill(0);
-  liveIn.fill(0);
-  liveOut.fill(0);
   for (Block* b : f.blocks) {
     u32 bi = b->id;
     for (Inst* i : b->insts) {
@@ -2303,11 +2301,8 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
         }
         continue;
       }
-      vecUses(i, [&](u32 k) {
-        if (!(def[bi * W + k / 64] >> (k % 64) & 1))
-          setBit(use, bi, k);
-      });
-      vecDefs(i, [&](u32 k) { setBit(def, bi, k); });
+      collectVecUses(i, sel, vid, &use[bi * W], &def[bi * W]);
+      collectVecDefs(i, vid, &def[bi * W]);
     }
   }
 
@@ -2387,8 +2382,8 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
         break;
       dmask.fill(0);
       umask.fill(0);
-      vecDefs(i, [&](u32 k) { dmask[k / 64] |= 1ull << (k % 64); });
-      vecUses(i, [&](u32 k) { umask[k / 64] |= 1ull << (k % 64); });
+      collectVecDefs(i, vid, dmask.p);
+      collectVecUses(i, sel, vid, umask.p, nullptr);
       u32 extra = 0;
       if (i->op == ::Op::VLoad) {
         if (Sel::lg(laneBytes(i->ty)) > Sel::lg(i->size))

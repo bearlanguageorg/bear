@@ -751,20 +751,6 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
   e.finish(out, ET_DYN, 0, segs);
 }
 
-static bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
-  FILE* fp = fopen(path, "wb");
-  if (!fp)
-    return false;
-  bool ok = fwrite(img.p, 1, img.n, fp) == img.n;
-  ok &= fclose(fp) == 0;
-  if (ok && exec) {
-    mode_t m = umask(0);
-    umask(m);
-    chmod(path, 0777 & ~m);
-  }
-  return ok;
-}
-
 bool writeElfExec(const char* path, Obj& o, ObjTarget& T, u64 base, bool debug) {
   Layout L = T.dataVA ? harvardLayout(o, base, T.dataVA, T.maxAlign ? T.maxAlign : 16) : layoutAt(o, base + T.pageSize, T.pageSize);
   link(o, T, L);

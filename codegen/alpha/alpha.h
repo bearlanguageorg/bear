@@ -177,7 +177,6 @@ enum Ext : u32 { EXT_FIX = 1u << 0,
                  EXT_MVI = 1u << 2 };
 
 struct OpInfo {
-  const char* name;
   u8 fmt, opc;
   u16 fn;
 };

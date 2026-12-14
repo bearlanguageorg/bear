@@ -7,163 +7,163 @@
 
 namespace arm32 {
 
-static const char* names[OP_COUNT] = {
-    "and",
-    "eor",
-    "sub",
-    "rsb",
-    "add",
-    "orr",
-    "bic",
-    "and",
-    "eor",
-    "sub",
-    "rsb",
-    "add",
-    "orr",
-    "bic",
-    "mvn",
-    "lsl",
-    "lsr",
-    "asr",
-    "ror",
-    "lsl",
-    "lsr",
-    "asr",
-    "ror",
-    "cmp",
-    "cmp",
-    "cmn",
-    "mul",
-    "mulhu",
-    "sdiv",
-    "udiv",
-    "mla",
-    "mls",
-    "sxtb",
-    "sxth",
-    "uxtb",
-    "uxth",
-    "rev",
-    "ubfx",
-    "sbfx",
-    "bfi",
-    "bfc",
-    "ldr",
-    "ldrb",
-    "ldrh",
-    "ldrsb",
-    "ldrsh",
-    "str",
-    "strb",
-    "strh",
-    "vldr.32",
-    "vldr.64",
-    "vstr.32",
-    "vstr.64",
-    "vadd",
-    "vsub",
-    "vmul",
-    "vdiv",
-    "vfma",
-    "vmla",
-    "vmls",
-    "vnmls",
-    "vneg",
-    "vabs",
-    "vsqrt",
-    "vcmp",
-    "vcvt.f64.f32",
-    "vcvt.f32.f64",
-    "vcvtb.f32.f16",
-    "vcvtb.f16.f32",
-    "vcvt.f.i",
-    "vcvt.i.f",
-    "vmov.sr",
-    "vmov.rs",
-    "vmov.drr",
-    "vmov.imm",
-    "vadd.i",
-    "vsub.i",
-    "vmul.i",
-    "vand",
-    "vorr",
-    "veor",
-    "vceq.i",
-    "vcgt.s",
-    "vadd.f32",
-    "vsub.f32",
-    "vmul.f32",
-    "vmla.i",
-    "vmls.i",
-    "vmull",
-    "vmlal",
-    "vmlsl",
-    "vaddl",
-    "vaddw",
-    "vsubl",
-    "vsubw",
-    "vmla.f32",
-    "vmls.f32",
-    "vmvn",
-    "vneg.s",
-    "vabs.s",
-    "vneg.f32",
-    "vabs.f32",
-    "vmin.s",
-    "vmax.s",
-    "vmin.u",
-    "vmax.u",
-    "vceq.i0",
-    "vclt.s0",
-    "vshl.i",
-    "vshr.u",
-    "vshr.s",
-    "vsri",
-    "vdup",
-    "vdup.32",
-    "vld1.8",
-    "vst1.8",
-    "vmovl",
-    "vmovn",
-    "vqmovun",
-    "vorr.d",
-    "vshrn.i16",
-    "vmov.rrd",
-    "clz",
-    "rbit",
-    "sel",
-    "fsel",
-    "setcc",
-    "b.cc",
-    "svc",
-    "push",
-    "pop",
-    "vpush",
-    "vpop",
-    "adds",
-    "subs",
-    "adc",
-    "sbc",
-    "adds",
-    "subs",
-    "adc",
-    "sbc",
-    "mov",
-    "vmov",
-    "li",
-    "la",
-    "laf",
-    "lab",
-    "bx",
-    "blx",
-    "b",
-    "bl",
-    "tail",
-    "ret",
-    "entry",
-    "cfi",
-};
+static constexpr char names[] =
+    "and\0"
+    "eor\0"
+    "sub\0"
+    "rsb\0"
+    "add\0"
+    "orr\0"
+    "bic\0"
+    "and\0"
+    "eor\0"
+    "sub\0"
+    "rsb\0"
+    "add\0"
+    "orr\0"
+    "bic\0"
+    "mvn\0"
+    "lsl\0"
+    "lsr\0"
+    "asr\0"
+    "ror\0"
+    "lsl\0"
+    "lsr\0"
+    "asr\0"
+    "ror\0"
+    "cmp\0"
+    "cmp\0"
+    "cmn\0"
+    "mul\0"
+    "mulhu\0"
+    "sdiv\0"
+    "udiv\0"
+    "mla\0"
+    "mls\0"
+    "sxtb\0"
+    "sxth\0"
+    "uxtb\0"
+    "uxth\0"
+    "rev\0"
+    "ubfx\0"
+    "sbfx\0"
+    "bfi\0"
+    "bfc\0"
+    "ldr\0"
+    "ldrb\0"
+    "ldrh\0"
+    "ldrsb\0"
+    "ldrsh\0"
+    "str\0"
+    "strb\0"
+    "strh\0"
+    "vldr.32\0"
+    "vldr.64\0"
+    "vstr.32\0"
+    "vstr.64\0"
+    "vadd\0"
+    "vsub\0"
+    "vmul\0"
+    "vdiv\0"
+    "vfma\0"
+    "vmla\0"
+    "vmls\0"
+    "vnmls\0"
+    "vneg\0"
+    "vabs\0"
+    "vsqrt\0"
+    "vcmp\0"
+    "vcvt.f64.f32\0"
+    "vcvt.f32.f64\0"
+    "vcvtb.f32.f16\0"
+    "vcvtb.f16.f32\0"
+    "vcvt.f.i\0"
+    "vcvt.i.f\0"
+    "vmov.sr\0"
+    "vmov.rs\0"
+    "vmov.drr\0"
+    "vmov.imm\0"
+    "vadd.i\0"
+    "vsub.i\0"
+    "vmul.i\0"
+    "vand\0"
+    "vorr\0"
+    "veor\0"
+    "vceq.i\0"
+    "vcgt.s\0"
+    "vadd.f32\0"
+    "vsub.f32\0"
+    "vmul.f32\0"
+    "vmla.i\0"
+    "vmls.i\0"
+    "vmull\0"
+    "vmlal\0"
+    "vmlsl\0"
+    "vaddl\0"
+    "vaddw\0"
+    "vsubl\0"
+    "vsubw\0"
+    "vmla.f32\0"
+    "vmls.f32\0"
+    "vmvn\0"
+    "vneg.s\0"
+    "vabs.s\0"
+    "vneg.f32\0"
+    "vabs.f32\0"
+    "vmin.s\0"
+    "vmax.s\0"
+    "vmin.u\0"
+    "vmax.u\0"
+    "vceq.i0\0"
+    "vclt.s0\0"
+    "vshl.i\0"
+    "vshr.u\0"
+    "vshr.s\0"
+    "vsri\0"
+    "vdup\0"
+    "vdup.32\0"
+    "vld1.8\0"
+    "vst1.8\0"
+    "vmovl\0"
+    "vmovn\0"
+    "vqmovun\0"
+    "vorr.d\0"
+    "vshrn.i16\0"
+    "vmov.rrd\0"
+    "clz\0"
+    "rbit\0"
+    "sel\0"
+    "fsel\0"
+    "setcc\0"
+    "b.cc\0"
+    "svc\0"
+    "push\0"
+    "pop\0"
+    "vpush\0"
+    "vpop\0"
+    "adds\0"
+    "subs\0"
+    "adc\0"
+    "sbc\0"
+    "adds\0"
+    "subs\0"
+    "adc\0"
+    "sbc\0"
+    "mov\0"
+    "vmov\0"
+    "li\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "bx\0"
+    "blx\0"
+    "b\0"
+    "bl\0"
+    "tail\0"
+    "ret\0"
+    "entry\0"
+    "cfi\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 // data processing opcodes of the register and immediate forms
 static const u8 dpOp[] = {0, 1, 2, 3, 4, 12, 14};
@@ -967,37 +967,37 @@ void ARM32::finalize(MFunc& f) {
       return kind == CFI_SAVE ? cfiSave(c, reg, at) : cfiRestore(c, reg);
     };
     Vec<MInst> pro, epi;
-    MInst pu = mP(PUSH);
+    MInst& pu = pushP(pro, PUSH);
     pu.imm = mask;
-    pro.push(cfiDef(pu, P));
+    markCfiDef(pu, P);
     for (u32 r = 0, k = 0; r < 16; r++)
       if (mask >> r & 1)
         pro.push(cfi(CFI_SAVE, dwarfReg(r), 4 * (i64)k++ - P));
     i64 at = P;
     for (auto& run : runs) {
-      MInst v = mP(VPUSH);
+      MInst& v = pushP(pro, VPUSH);
       v.imm = (run.first - D0) | run.second << 8;
       at += 8 * run.second;
-      pro.push(cfiDef(v, at));
+      markCfiDef(v, at);
       for (u32 k = 0; k < run.second; k++)
         pro.push(cfi(CFI_SAVE, dwarfReg(run.first + k), 8 * (i64)k - at));
     }
     if (L)
-      pro.push(cfiDef(mI(SUBI, SP, SP, L), F));
+      markCfiDef(pushI(pro, SUBI, SP, SP, L), F);
     if (L)
-      epi.push(cfiDef(mI(ADDI, SP, SP, L), P + V));
+      markCfiDef(pushI(epi, ADDI, SP, SP, L), P + V);
     at = P + V;
     for (u32 k = runs.n; k-- > 0;) {
-      MInst v = mP(VPOP);
+      MInst& v = pushP(epi, VPOP);
       v.imm = (runs[k].first - D0) | runs[k].second << 8;
       at -= 8 * runs[k].second;
-      epi.push(cfiDef(v, at));
+      markCfiDef(v, at);
       for (u32 j = 0; j < runs[k].second; j++)
         epi.push(cfi(CFI_RESTORE, dwarfReg(runs[k].first + j), 0));
     }
-    MInst po = mP(POP);
+    MInst& po = pushP(epi, POP);
     po.imm = mask;
-    epi.push(cfiDef(po, 0));
+    markCfiDef(po, 0);
     for (u32 r = 0; r < 16; r++)
       if (mask >> r & 1)
         epi.push(cfi(CFI_RESTORE, dwarfReg(r), 0));
@@ -1628,7 +1628,7 @@ struct A32Emitter : Emitter {
       break;
     case P_ENTRY:
     case P_CFI: break;
-    default: fatal("internal: cannot encode '%s'", names[m.op]);
+    default: fatal("internal: cannot encode '%s'", nthStr(names, m.op));
     }
   }
 };
@@ -1738,7 +1738,7 @@ void ARM32::relAddend(u32 type, u8* p, i64 addend, u32 size) {
   setN(p, a, size, false);
 }
 
-const char* ARM32::opName(u16 op) { return names[op]; }
+const char* ARM32::opName(u16 op) { return nthStr(names, op); }
 
 const char* ARM32::regName(u32 r, char* buf) {
   if (isQ(r))

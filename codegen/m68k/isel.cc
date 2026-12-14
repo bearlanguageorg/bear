@@ -388,7 +388,7 @@ struct Sel : ISel {
     }
   }
   // m's memory operand is load l's, after its registers
-  void memAt(MInst& m, Inst* l) {
+  RIVR_NOINLINE void memAt(MInst& m, Inst* l) {
     Mem x = memOf(l->args[0], l->size, !m.nd && !m.nu);
     addBase(m, x);
     addIndex(m, x);
@@ -595,10 +595,10 @@ struct Sel : ISel {
     } else if (folded[c->id]) {
       j.imm = cmp(c);
     } else {
-      MInst m = mP(TST);
+      auto _h0 = reg(c);
+      MInst& m = putP(TST);
       m.nu = 1;
-      m.r[0] = reg(c);
-      put(m);
+      m.r[0] = _h0;
       j.imm = CNE;
     }
     put(j);
@@ -613,11 +613,10 @@ struct Sel : ISel {
       mf.slots.push(MSlot{8, 4, 0});
       rndSlot = (i32)mf.slots.n - 1;
     }
-    MInst m = m2(FRND, d, SP);
+    MInst& m = put2(FRND, d, SP);
     m.flags = MF_FRAME;
     m.sym = (u32)rndSlot;
     m.aux = ty == IT_F32 ? 4 : 8;
-    put(m);
   }
   // -mieee: a double product or quotient rounds to 53 bits in the extended
   // exponent range, then again where subnormal; FFIX corrects it (sums and
@@ -643,17 +642,16 @@ struct Sel : ISel {
           mf.slots.push(MSlot{16, 8, 0});
           fixSlot = (i32)mf.slots.n - 1;
         }
-        MInst st = mSt(FSTD, SP, ra, 8);
+        auto _h0 = (u32)fixSlot;
+        MInst& st = putS(FSTD, SP, ra, 8);
         st.flags = MF_FRAME;
-        st.sym = (u32)fixSlot;
-        put(st);
+        st.sym = _h0;
         putMov(v(i), ra);
         put2(ops[(u32)i->op - (u32)::Op::FAdd], v(i), rb);
-        MInst x = m2(FFIX, v(i), rb);
+        MInst& x = put2(FFIX, v(i), rb);
         x.flags = MF_FRAME;
         x.sym = (u32)fixSlot;
         x.aux = i->op == ::Op::FMul;
-        put(x);
         break;
       }
       if (memLoad(b)) {
@@ -683,11 +681,10 @@ struct Sel : ISel {
     case ::Op::FLt:
     case ::Op::FLe: {
       u8 p = fcmp(i);
-      MInst s = mP(FSCC);
+      MInst& s = putP(FSCC);
       s.nd = 1;
       s.r[0] = v(i);
       s.imm = p;
-      put(s);
       break;
     }
     // words convert exactly; unsigned ones add 2^32 where they are negative
@@ -743,10 +740,10 @@ struct Sel : ISel {
         continue;
       }
       if (isC(x)) {
-        MInst s = mSt(STI32, SP, 0, l.off);
+        auto _h0 = (u32)x->imm;
+        MInst& s = putS(STI32, SP, 0, l.off);
         s.nu = 1;
-        s.aux = (u32)x->imm;
-        put(s);
+        s.aux = _h0;
         continue;
       }
       putS(ST32, SP, reg(x), l.off);
@@ -799,9 +796,9 @@ struct Sel : ISel {
   bool insertOk(const Insert& r) override { return r.y; }
   // the field of x at lsb into the data register d
   void bfext(u32 d, u32 x, u32 lsb, u32 w, bool sgn) {
-    MInst m = m1(sgn ? BFEXTS : BFEXTU, d, x);
-    m.imm = (32 - lsb - w) | w << 8;
-    put(m);
+    auto _h0 = (32 - lsb - w) | w << 8;
+    MInst& m = putI(sgn ? BFEXTS : BFEXTU, d, x);
+    m.imm = _h0;
   }
   // a data register for i, moved to an address register i is in
   u32 dataV(Inst* i) { return rc(v(i)) == RC_INT ? v(i) : newV(RC_INT); }
@@ -813,9 +810,8 @@ struct Sel : ISel {
       s = t;
     }
     copyTo(d, r.x);
-    MInst m = m2(BFINS, d, s);
+    MInst& m = put2(BFINS, d, s);
     m.imm = (32 - r.lsb - r.width) | r.width << 8;
-    put(m);
     if (d != v(i))
       putMov(v(i), d);
   }
@@ -984,11 +980,10 @@ struct Sel : ISel {
     case ::Op::LeU:
       if (!folded[i->id]) {
         u8 cc = cmp(i);
-        MInst s = mP(SCC);
+        MInst& s = putP(SCC);
         s.nd = 1;
         s.r[0] = v(i);
         s.imm = cc;
-        put(s);
       }
       break;
     case ::Op::Load: load(i); break;
@@ -1004,11 +999,11 @@ struct Sel : ISel {
     // the table holds the targets' offsets from its start
     case ::Op::JumpTable: {
       u32 t = newV(RC_ADDR), e = newV(), x = dr(a);
-      MInst l = mP(LEAB);
+      auto _h0 = table(i->bb);
+      MInst& l = putP(LEAB);
       l.nd = 1;
       l.r[0] = t;
-      l.sym = table(i->bb);
-      put(l);
+      l.sym = _h0;
       MInst ld = mLd(LD32, e, t, 0);
       ld.nu = 2;
       ld.r[2] = x;

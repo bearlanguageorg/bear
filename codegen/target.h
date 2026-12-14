@@ -166,16 +166,11 @@ struct Target : TargetCost, ObjTarget {
   virtual u8 symKind(u16 op) = 0;
 };
 
+void asmOperands(const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) __attribute__((cold, noinline));
+
 inline void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  if (m.op == OP_ASM) {
-    clobber = false;
-    const AsmBlob& b = (*f.asms)[m.sym];
-    for (u32 r : b.inRegs)
-      uses.push(r);
-    for (u32 r : b.outRegs)
-      defs.push(r);
-    for (u32 r : b.clobRegs)
-      defs.push(r);
+  if (__builtin_expect(m.op == OP_ASM, 0)) {
+    asmOperands(f, m, uses, defs, clobber);
     return;
   }
   T.operands(m, uses, defs, clobber);

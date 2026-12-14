@@ -13,127 +13,249 @@
 
 namespace alpha {
 
+static constexpr char opNames[] =
+    "lda\0"
+    "ldah\0"
+    "ldbu\0"
+    "ldwu\0"
+    "ldl\0"
+    "ldq\0"
+    "ldq_u\0"
+    "lds\0"
+    "ldt\0"
+    "stb\0"
+    "stw\0"
+    "stl\0"
+    "stq\0"
+    "sts\0"
+    "stt\0"
+    "addl\0"
+    "s4addl\0"
+    "s8addl\0"
+    "subl\0"
+    "s4subl\0"
+    "s8subl\0"
+    "addq\0"
+    "s4addq\0"
+    "s8addq\0"
+    "subq\0"
+    "s4subq\0"
+    "s8subq\0"
+    "cmpeq\0"
+    "cmplt\0"
+    "cmple\0"
+    "cmpult\0"
+    "cmpule\0"
+    "and\0"
+    "bic\0"
+    "bis\0"
+    "ornot\0"
+    "xor\0"
+    "eqv\0"
+    "sll\0"
+    "srl\0"
+    "sra\0"
+    "zapnot\0"
+    "extql\0"
+    "extqh\0"
+    "mull\0"
+    "mulq\0"
+    "umulh\0"
+    "sextb\0"
+    "sextw\0"
+    "ftoit\0"
+    "ftois\0"
+    "ctlz\0"
+    "minsb8\0"
+    "minsw4\0"
+    "minub8\0"
+    "minuw4\0"
+    "maxub8\0"
+    "maxuw4\0"
+    "maxsb8\0"
+    "maxsw4\0"
+    "cmoveq\0"
+    "cmovne\0"
+    "cmovlt\0"
+    "cmovge\0"
+    "cmovle\0"
+    "cmovgt\0"
+    "cmovlbs\0"
+    "cmovlbc\0"
+    "adds/su\0"
+    "subs/su\0"
+    "muls/su\0"
+    "divs/su\0"
+    "addt/su\0"
+    "subt/su\0"
+    "mult/su\0"
+    "divt/su\0"
+    "cmpteq/su\0"
+    "cmptlt/su\0"
+    "cmptle/su\0"
+    "cvttq/svc\0"
+    "cvtqs\0"
+    "cvtqt\0"
+    "cvtts/su\0"
+    "cvtst/s\0"
+    "sqrts/su\0"
+    "sqrtt/su\0"
+    "cpys\0"
+    "cpysn\0"
+    "itofs\0"
+    "itoft\0"
+    "beq\0"
+    "bne\0"
+    "blt\0"
+    "bge\0"
+    "ble\0"
+    "bgt\0"
+    "blbc\0"
+    "blbs\0"
+    "fbeq\0"
+    "fbne\0"
+    "trapb\0"
+    "mov\0"
+    "fmov\0"
+    "entry\0"
+    "ret\0"
+    "br\0"
+    "bsr\0"
+    "jsr\0"
+    "br\0"
+    "jmp\0"
+    "la\0"
+    "laf\0"
+    "gp\0"
+    "lab\0"
+    "callsys\0"
+    "fset\0"
+    "ufloat\0"
+    "keep\0"
+    "prefetch\0";
+static_assert(countStrs(opNames) == OP_COUNT, "opNames out of sync");
+
 const OpInfo info[OP_COUNT] = {
-    {"lda", F_MEM, 0x08, 0},
-    {"ldah", F_MEM, 0x09, 0},
-    {"ldbu", F_MEM, 0x0A, 0},
-    {"ldwu", F_MEM, 0x0C, 0},
-    {"ldl", F_MEM, 0x28, 0},
-    {"ldq", F_MEM, 0x29, 0},
-    {"ldq_u", F_MEM, 0x0B, 0},
-    {"lds", F_MEM, 0x22, 0},
-    {"ldt", F_MEM, 0x23, 0},
-    {"stb", F_MEM, 0x0E, 0},
-    {"stw", F_MEM, 0x0D, 0},
-    {"stl", F_MEM, 0x2C, 0},
-    {"stq", F_MEM, 0x2D, 0},
-    {"sts", F_MEM, 0x26, 0},
-    {"stt", F_MEM, 0x27, 0},
-    {"addl", F_OPR, 0x10, 0x00},
-    {"s4addl", F_OPR, 0x10, 0x02},
-    {"s8addl", F_OPR, 0x10, 0x12},
-    {"subl", F_OPR, 0x10, 0x09},
-    {"s4subl", F_OPR, 0x10, 0x0B},
-    {"s8subl", F_OPR, 0x10, 0x1B},
-    {"addq", F_OPR, 0x10, 0x20},
-    {"s4addq", F_OPR, 0x10, 0x22},
-    {"s8addq", F_OPR, 0x10, 0x32},
-    {"subq", F_OPR, 0x10, 0x29},
-    {"s4subq", F_OPR, 0x10, 0x2B},
-    {"s8subq", F_OPR, 0x10, 0x3B},
-    {"cmpeq", F_OPR, 0x10, 0x2D},
-    {"cmplt", F_OPR, 0x10, 0x4D},
-    {"cmple", F_OPR, 0x10, 0x6D},
-    {"cmpult", F_OPR, 0x10, 0x1D},
-    {"cmpule", F_OPR, 0x10, 0x3D},
-    {"and", F_OPR, 0x11, 0x00},
-    {"bic", F_OPR, 0x11, 0x08},
-    {"bis", F_OPR, 0x11, 0x20},
-    {"ornot", F_OPR, 0x11, 0x28},
-    {"xor", F_OPR, 0x11, 0x40},
-    {"eqv", F_OPR, 0x11, 0x48},
-    {"sll", F_OPR, 0x12, 0x39},
-    {"srl", F_OPR, 0x12, 0x34},
-    {"sra", F_OPR, 0x12, 0x3C},
-    {"zapnot", F_OPR, 0x12, 0x31},
-    {"extql", F_OPR, 0x12, 0x36},
-    {"extqh", F_OPR, 0x12, 0x7A},
-    {"mull", F_OPR, 0x13, 0x00},
-    {"mulq", F_OPR, 0x13, 0x20},
-    {"umulh", F_OPR, 0x13, 0x30},
-    {"sextb", F_OPR, 0x1C, 0x00},
-    {"sextw", F_OPR, 0x1C, 0x01},
-    {"ftoit", F_OPR, 0x1C, 0x70},
-    {"ftois", F_OPR, 0x1C, 0x78},
-    {"ctlz", F_OPR, 0x1C, 0x32},
-    {"minsb8", F_OPR, 0x1C, 0x38},
-    {"minsw4", F_OPR, 0x1C, 0x39},
-    {"minub8", F_OPR, 0x1C, 0x3A},
-    {"minuw4", F_OPR, 0x1C, 0x3B},
-    {"maxub8", F_OPR, 0x1C, 0x3C},
-    {"maxuw4", F_OPR, 0x1C, 0x3D},
-    {"maxsb8", F_OPR, 0x1C, 0x3E},
-    {"maxsw4", F_OPR, 0x1C, 0x3F},
-    {"cmoveq", F_CMOV, 0x11, 0x24},
-    {"cmovne", F_CMOV, 0x11, 0x26},
-    {"cmovlt", F_CMOV, 0x11, 0x44},
-    {"cmovge", F_CMOV, 0x11, 0x46},
-    {"cmovle", F_CMOV, 0x11, 0x64},
-    {"cmovgt", F_CMOV, 0x11, 0x66},
-    {"cmovlbs", F_CMOV, 0x11, 0x14},
-    {"cmovlbc", F_CMOV, 0x11, 0x16},
+    {F_MEM, 0x08, 0},
+    {F_MEM, 0x09, 0},
+    {F_MEM, 0x0A, 0},
+    {F_MEM, 0x0C, 0},
+    {F_MEM, 0x28, 0},
+    {F_MEM, 0x29, 0},
+    {F_MEM, 0x0B, 0},
+    {F_MEM, 0x22, 0},
+    {F_MEM, 0x23, 0},
+    {F_MEM, 0x0E, 0},
+    {F_MEM, 0x0D, 0},
+    {F_MEM, 0x2C, 0},
+    {F_MEM, 0x2D, 0},
+    {F_MEM, 0x26, 0},
+    {F_MEM, 0x27, 0},
+    {F_OPR, 0x10, 0x00},
+    {F_OPR, 0x10, 0x02},
+    {F_OPR, 0x10, 0x12},
+    {F_OPR, 0x10, 0x09},
+    {F_OPR, 0x10, 0x0B},
+    {F_OPR, 0x10, 0x1B},
+    {F_OPR, 0x10, 0x20},
+    {F_OPR, 0x10, 0x22},
+    {F_OPR, 0x10, 0x32},
+    {F_OPR, 0x10, 0x29},
+    {F_OPR, 0x10, 0x2B},
+    {F_OPR, 0x10, 0x3B},
+    {F_OPR, 0x10, 0x2D},
+    {F_OPR, 0x10, 0x4D},
+    {F_OPR, 0x10, 0x6D},
+    {F_OPR, 0x10, 0x1D},
+    {F_OPR, 0x10, 0x3D},
+    {F_OPR, 0x11, 0x00},
+    {F_OPR, 0x11, 0x08},
+    {F_OPR, 0x11, 0x20},
+    {F_OPR, 0x11, 0x28},
+    {F_OPR, 0x11, 0x40},
+    {F_OPR, 0x11, 0x48},
+    {F_OPR, 0x12, 0x39},
+    {F_OPR, 0x12, 0x34},
+    {F_OPR, 0x12, 0x3C},
+    {F_OPR, 0x12, 0x31},
+    {F_OPR, 0x12, 0x36},
+    {F_OPR, 0x12, 0x7A},
+    {F_OPR, 0x13, 0x00},
+    {F_OPR, 0x13, 0x20},
+    {F_OPR, 0x13, 0x30},
+    {F_OPR, 0x1C, 0x00},
+    {F_OPR, 0x1C, 0x01},
+    {F_OPR, 0x1C, 0x70},
+    {F_OPR, 0x1C, 0x78},
+    {F_OPR, 0x1C, 0x32},
+    {F_OPR, 0x1C, 0x38},
+    {F_OPR, 0x1C, 0x39},
+    {F_OPR, 0x1C, 0x3A},
+    {F_OPR, 0x1C, 0x3B},
+    {F_OPR, 0x1C, 0x3C},
+    {F_OPR, 0x1C, 0x3D},
+    {F_OPR, 0x1C, 0x3E},
+    {F_OPR, 0x1C, 0x3F},
+    {F_CMOV, 0x11, 0x24},
+    {F_CMOV, 0x11, 0x26},
+    {F_CMOV, 0x11, 0x44},
+    {F_CMOV, 0x11, 0x46},
+    {F_CMOV, 0x11, 0x64},
+    {F_CMOV, 0x11, 0x66},
+    {F_CMOV, 0x11, 0x14},
+    {F_CMOV, 0x11, 0x16},
     // function codes with the trap qualifiers: /SU 0x500, /S 0x400, /SVC (chopped) 0x500 | 0x02F
-    {"adds/su", F_FOP, 0x16, 0x580},
-    {"subs/su", F_FOP, 0x16, 0x581},
-    {"muls/su", F_FOP, 0x16, 0x582},
-    {"divs/su", F_FOP, 0x16, 0x583},
-    {"addt/su", F_FOP, 0x16, 0x5A0},
-    {"subt/su", F_FOP, 0x16, 0x5A1},
-    {"mult/su", F_FOP, 0x16, 0x5A2},
-    {"divt/su", F_FOP, 0x16, 0x5A3},
-    {"cmpteq/su", F_FOP, 0x16, 0x5A5},
-    {"cmptlt/su", F_FOP, 0x16, 0x5A6},
-    {"cmptle/su", F_FOP, 0x16, 0x5A7},
-    {"cvttq/svc", F_FOP, 0x16, 0x52F},
-    {"cvtqs", F_FOP, 0x16, 0x0BC},
-    {"cvtqt", F_FOP, 0x16, 0x0BE},
-    {"cvtts/su", F_FOP, 0x16, 0x5AC},
-    {"cvtst/s", F_FOP, 0x16, 0x6AC},
-    {"sqrts/su", F_FOP, 0x14, 0x58B},
-    {"sqrtt/su", F_FOP, 0x14, 0x5AB},
-    {"cpys", F_FOP, 0x17, 0x020},
-    {"cpysn", F_FOP, 0x17, 0x021},
-    {"itofs", F_FOP, 0x14, 0x004},
-    {"itoft", F_FOP, 0x14, 0x024},
-    {"beq", F_BR, 0x39, 0},
-    {"bne", F_BR, 0x3D, 0},
-    {"blt", F_BR, 0x3A, 0},
-    {"bge", F_BR, 0x3E, 0},
-    {"ble", F_BR, 0x3B, 0},
-    {"bgt", F_BR, 0x3F, 0},
-    {"blbc", F_BR, 0x38, 0},
-    {"blbs", F_BR, 0x3C, 0},
-    {"fbeq", F_BR, 0x31, 0},
-    {"fbne", F_BR, 0x35, 0},
-    {"trapb", F_MISC, 0x18, 0x0000},
-    {"mov", F_P, 0, 0},
-    {"fmov", F_P, 0, 0},
-    {"entry", F_P, 0, 0},
-    {"ret", F_P, 0, 0},
-    {"br", F_P, 0, 0},
-    {"bsr", F_P, 0, 0},
-    {"jsr", F_P, 0, 0},
-    {"br", F_P, 0, 0},
-    {"jmp", F_P, 0, 0},
-    {"la", F_P, 0, 0},
-    {"laf", F_P, 0, 0},
-    {"gp", F_P, 0, 0},
-    {"lab", F_P, 0, 0},
-    {"callsys", F_P, 0, 0},
-    {"fset", F_P, 0, 0},
-    {"ufloat", F_P, 0, 0},
-    {"keep", F_P, 0, 0},
-    {"prefetch", F_P, 0, 0},
+    {F_FOP, 0x16, 0x580},
+    {F_FOP, 0x16, 0x581},
+    {F_FOP, 0x16, 0x582},
+    {F_FOP, 0x16, 0x583},
+    {F_FOP, 0x16, 0x5A0},
+    {F_FOP, 0x16, 0x5A1},
+    {F_FOP, 0x16, 0x5A2},
+    {F_FOP, 0x16, 0x5A3},
+    {F_FOP, 0x16, 0x5A5},
+    {F_FOP, 0x16, 0x5A6},
+    {F_FOP, 0x16, 0x5A7},
+    {F_FOP, 0x16, 0x52F},
+    {F_FOP, 0x16, 0x0BC},
+    {F_FOP, 0x16, 0x0BE},
+    {F_FOP, 0x16, 0x5AC},
+    {F_FOP, 0x16, 0x6AC},
+    {F_FOP, 0x14, 0x58B},
+    {F_FOP, 0x14, 0x5AB},
+    {F_FOP, 0x17, 0x020},
+    {F_FOP, 0x17, 0x021},
+    {F_FOP, 0x14, 0x004},
+    {F_FOP, 0x14, 0x024},
+    {F_BR, 0x39, 0},
+    {F_BR, 0x3D, 0},
+    {F_BR, 0x3A, 0},
+    {F_BR, 0x3E, 0},
+    {F_BR, 0x3B, 0},
+    {F_BR, 0x3F, 0},
+    {F_BR, 0x38, 0},
+    {F_BR, 0x3C, 0},
+    {F_BR, 0x31, 0},
+    {F_BR, 0x35, 0},
+    {F_MISC, 0x18, 0x0000},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
+    {F_P, 0, 0},
 };
 
 static const char* intNames[] = {
@@ -379,11 +501,10 @@ void Alpha::trapShadows(MFunc& f) {
     bool open = false, memUsed = false;
     RegSet used, defd;
     auto close = [&](const MInst& at) {
-      MInst t = mP(TRAPB);
+      MInst& t = pushP(out, TRAPB);
       t.line = at.line;
       t.file = at.file;
       t.site = at.site;
-      out.push(t);
       open = false;
     };
     for (MInst m : b.insts) {
@@ -699,7 +820,7 @@ void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   patch16(o, r.off + 4, lo);
 }
 
-const char* Alpha::opName(u16 op) { return info[op].name; }
+const char* Alpha::opName(u16 op) { return nthStr(opNames, op); }
 
 const char* Alpha::regName(u32 r, char* buf) {
   if (r < countof(intNames))

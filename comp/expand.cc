@@ -170,7 +170,7 @@ struct Expander {
   static bool misaligned(Inst* m) { return (m->op == Op::Load || m->op == Op::Store) && m->aux == 1; }
   // the known low bits of x: x mod 2^n == v, n returned (the trailing bits
   // of LLVM's computeKnownBits, as for its getKnownAlignment)
-  u32 knownLow(Inst* x, u64& v, u32 depth = 6) {
+  RIVR_NOINLINE u32 knownLow(Inst* x, u64& v, u32 depth = 6) {
     auto tz = [](u64 a) { return a ? (u32)__builtin_ctzll(a) : 64u; };
     v = 0;
     if (x->op == Op::Const)
@@ -278,7 +278,7 @@ struct Expander {
   // the fewest instructions computing x n for an odd n by shifts, adds and
   // subtracts, branch and bound, above bound if none fits (Bernstein,
   // "Multiplication by Integer Constants", Software: Practice and Experience 16(7), 1986)
-  u32 mulCost(u64 n, u32 bound) {
+  RIVR_NOINLINE u32 mulCost(u64 n, u32 bound) {
     if (n == 1)
       return 0;
     u32 best = bound + 1;
@@ -580,9 +580,7 @@ struct Expander {
     Inst* k0 = hi ? k(1) : nullptr;
     auto mkBlk = [&]() { return f->newBlock(); };
     auto addInst = [&](Block* blk, Op op, Inst* x = nullptr, Inst* y = nullptr) {
-      Inst* ins = f->newInst(op, IT_W, blk, loc, x, y);
-      blk->insts.push(ins);
-      return ins;
+      return f->emitEnd(blk, op, IT_W, loc, x, y);
     };
     Block *pre = cur, *hdr = mkBlk(), *body = mkBlk(), *exit = mkBlk();
     for (Block* s : pre->succs) {
@@ -670,7 +668,7 @@ struct Expander {
            a->args[1]->op == Op::Const && ((u64)a->args[1]->imm % wb) == 0;
   }
 
-  Block* splitForLoop(Block*& hdr, Block*& body) {
+  RIVR_NOINLINE Block* splitForLoop(Block*& hdr, Block*& body) {
     Block* pre = cur;
     hdr = f->newBlock();
     body = f->newBlock();
@@ -704,9 +702,7 @@ struct Expander {
   }
 
   Inst* addBlkInst(Block* blk, Op op, u8 ty = IT_W, Inst* x = nullptr, Inst* y = nullptr) {
-    Inst* ins = f->newInst(op, ty, blk, loc, x, y);
-    blk->insts.push(ins);
-    return ins;
+    return f->emitEnd(blk, op, ty, loc, x, y);
   }
 
   RIVR_NOINLINE void expandMemSet(Inst* i) {
@@ -900,7 +896,7 @@ struct Expander {
   // CHOOSE_MULTIPLIER (figure 6.2) for N-bit words, 1 < d < 2^N, d <= 2^prec:
   // the multiplier m of N + 1 bits and the shift sh, n / d = m * n >> (N + sh)
   // for every n < 2^prec; every multiplier above low up to m does (theorem 4.2)
-  static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr) {
+  RIVR_NOINLINE static Wide chooseMultiplier(u64 d, u32 N, u32 prec, u32& sh, Wide* low = nullptr) {
     u32 l = ceilLog2(d), x = N + l - prec;
     sh = l;
     Wide lo = divWide(1ull << l, 0, d, N);
@@ -1335,7 +1331,7 @@ static Inst* nonDbgUser(Inst* i, u32& n) {
   return x;
 }
 
-bool swapLoad(Inst* s) {
+RIVR_NOINLINE bool swapLoad(Inst* s) {
   Inst* a = s->args[0];
   u32 n;
   if (a->op != Op::Load || a->vol || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb)
@@ -1542,9 +1538,8 @@ void formCarries(IRModule& m, IRFunc* f) {
         s->args[1] = k;
         k->users.push(s);
       }
-      Inst* r = f->newInst(sub ? Op::SubC : Op::AddC, IT_W, bb, u->loc, a, b, s);
+      Inst* r = f->emitAt(bb, P + 1, sub ? Op::SubC : Op::AddC, IT_W, u->loc, a, b, s);
       r->lowBits = u->lowBits;
-      bb->insts.insert(P + 1, r);
       replaceAllUses(u, r);
       any = true;
       j = P;

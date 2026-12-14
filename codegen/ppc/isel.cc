@@ -9,35 +9,31 @@ namespace ppc {
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
 static bool fitsU16(i64 v) { return v >= 0 && v <= 0xffff; }
 
-void li(Vec<MInst>& out, u32 rd, i64 v) {
+RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
   auto orImm = [&](u16 op, u32 imm) {
-    MInst m = mI(op, rd, rd, imm);
-    out.push(m);
+    pushI(out, op, rd, rd, imm);
   };
   if (fits16(v)) {
-    MInst m = mI(LI, rd, 0, v);
+    MInst& m = pushI(out, LI, rd, 0, v);
     m.nu = 0;
-    out.push(m);
     return;
   }
   if (v >= INT32_MIN && v <= INT32_MAX) {
-    MInst m = mI(LIS, rd, 0, (i16)(v >> 16));
+    MInst& m = pushI(out, LIS, rd, 0, (i16)(v >> 16));
     m.nu = 0;
-    out.push(m);
     if (v & 0xffff)
       orImm(ORI, (u32)(v & 0xffff));
     return;
   }
   if ((u64)v >= 0xffff8000ull && (u64)v <= 0xffffffffull) {
-    MInst m = mI(LI, rd, 0, (i16)v);
+    MInst& m = pushI(out, LI, rd, 0, (i16)v);
     m.nu = 0;
-    out.push(m);
-    out.push(mI(CLRLDI, rd, rd, 32));
+    pushI(out, CLRLDI, rd, rd, 32);
     return;
   }
   li(out, rd, (i32)(v >> 32));
   if (v >> 32)
-    out.push(mI(SLDI, rd, rd, 32));
+    pushI(out, SLDI, rd, rd, 32);
   if ((v >> 16) & 0xffff)
     orImm(ORIS, (u32)((v >> 16) & 0xffff));
   if (v & 0xffff)
@@ -288,11 +284,10 @@ struct Sel : ISel {
     }
     return cvtSlots[cvtNext++];
   }
-  static MInst atSlot(MInst m, i64 off, u32 s) {
+  static void atSlot(MInst& m, i64 off, u32 s) {
     m.flags = MF_FRAME;
     m.sym = s;
     m.imm = off;
-    return m;
   }
   // a doubleword between the register files (through memory without direct moves)
   RIVR_NOINLINE u32 toFpr(u32 x) {
@@ -301,8 +296,8 @@ struct Sel : ISel {
       putI(MTVSRD, t, x, 0);
     else {
       u32 s = cvtSlot();
-      put(atSlot(mS(STD, R1, x, 0), 0, s));
-      put(atSlot(mI(LFD, t, R1, 0), 0, s));
+      atSlot(putS(STD, R1, x, 0), 0, s);
+      atSlot(putI(LFD, t, R1, 0), 0, s);
     }
     return t;
   }
@@ -311,8 +306,8 @@ struct Sel : ISel {
       putI(MFVSRD, t, f, 0);
     else {
       u32 s = cvtSlot();
-      put(atSlot(mS(STFD, R1, f, 0), 0, s));
-      put(atSlot(mI(LD, t, R1, 0), 0, s));
+      atSlot(putS(STFD, R1, f, 0), 0, s);
+      atSlot(putI(LD, t, R1, 0), 0, s);
     }
     return t;
   }
@@ -433,17 +428,16 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
     u32 g = poolEntry(bits, single ? 4 : 8);
-    MInst m = mI(single ? LFS : LFD, d, R2, 0);
-    m.aux = 1;
+    u16 op = single ? LFS : LFD;
     if (!w32) {
+      MInst& m = putIA(op, d, R2, 0, 1);
       m.flags = MF_DATA;
       m.sym = g;
-      put(m);
       return;
     }
-    m.r[1] = newV();
-    la(m.r[1], g);
-    put(m);
+    u32 base = newV();
+    la(base, g);
+    putIA(op, d, base, 0, 1);
   }
 
   // FPRs hold singles in double format, so f32 constants use the double bits
@@ -585,7 +579,7 @@ struct Sel : ISel {
   // r from an andi. (or vector compare when vec) of this block with CR
   // unchanged since: its CR stands for the compare (PowerPC Compiler Writer's
   // Guide 3.1.1.3)
-  bool recorded(u32 r, bool vec = false) {
+  RIVR_NOINLINE bool recorded(u32 r, bool vec = false) {
     for (u32 k = cb->insts.n; k-- > 0;) {
       MInst& m = cb->insts[k];
       if (m.flags & MF_DBG)
@@ -691,7 +685,7 @@ struct Sel : ISel {
   }
 
   // cr0 bit and whether it must be set for the condition to hold
-  static void cond(::Op op, u32& bit, bool& t, bool& uns) {
+  RIVR_NOINLINE static void cond(::Op op, u32& bit, bool& t, bool& uns) {
     uns = op == ::Op::LtU || op == ::Op::LeU;
     switch (op) {
     case ::Op::Eq:
@@ -835,10 +829,9 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool inarg) override {
-    MInst s = mS(stackOp(l, ty, false), R1, val, l.off);
+    MInst& s = putS(stackOp(l, ty, false), R1, val, l.off);
     if (inarg)
       s.flags = MF_INARG;
-    put(s);
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
   void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, argReg(l)); }
@@ -896,19 +889,19 @@ struct Sel : ISel {
           putRI(ISEL, v(i), R0, t, 3);
         break;
       }
-      MInst c = mP(FCMPU);
+      auto _h0 = reg(a);
+      auto _h1 = reg(b);
+      MInst& c = putP(FCMPU);
       c.nu = 2;
-      c.r[0] = reg(a);
-      c.r[1] = reg(b);
-      put(c);
+      c.r[0] = _h0;
+      c.r[1] = _h1;
       // unordered leaves LT, GT and EQ clear; a <= b ors LT into EQ first
-      MInst s = mP(SETCR);
+      MInst& s = putP(SETCR);
       s.nd = 1;
       s.r[0] = v(i);
       s.imm = i->op == ::Op::FLt ? CR_LT : i->op == ::Op::FNe ? (CR_EQ | 0x10)
                                        : i->op == ::Op::FLe   ? (CR_EQ | 0x20)
                                                               : CR_EQ;
-      put(s);
       break;
     }
     // 32-bit: the double 2^52 + 2^31 + x (or 2^52 + x unsigned) built in memory
@@ -922,10 +915,10 @@ struct Sel : ISel {
         }
         li(cb->insts, hi, 0x43300000);
         u32 sl = cvtSlot();
-        put(atSlot(mS(STW, R1, hi, 0), be ? 0 : 4, sl));
-        put(atSlot(mS(STW, R1, lo, 0), be ? 4 : 0, sl));
+        atSlot(putS(STW, R1, hi, 0), be ? 0 : 4, sl);
+        atSlot(putS(STW, R1, lo, 0), be ? 4 : 0, sl);
         u32 d = newV(RC_FP), c = newV(RC_FP), r = i->ty == IT_F32 ? newV(RC_FP) : v(i);
-        put(atSlot(mI(LFD, d, R1, 0), 0, sl));
+        atSlot(putI(LFD, d, R1, 0), 0, sl);
         poolLoad(c, i->sign ? 0x4330000080000000ull : 0x4330000000000000ull, false);
         putR(FSUB, r, d, c);
         if (i->ty == IT_F32)
@@ -943,8 +936,8 @@ struct Sel : ISel {
       if (w32) {
         u32 t = newV(RC_FP), sl = cvtSlot();
         putI(FCTIWZ, t, reg(a), 0);
-        put(atSlot(mS(STFD, R1, t, 0), 0, sl));
-        put(atSlot(mI(LWZ, v(i), R1, 0), be ? 4 : 0, sl));
+        atSlot(putS(STFD, R1, t, 0), 0, sl);
+        atSlot(putI(LWZ, v(i), R1, 0), be ? 4 : 0, sl);
         break;
       } else if (!fpcvt() && !i->sign) {
         ftou(i);
@@ -972,11 +965,10 @@ struct Sel : ISel {
       av.push(reg(a));
     for (u32 k = 1; k < av.n; k++)
       putI(P_MV, R3 + k - 1, av[k]);
-    MInst c = mP(SC);
+    MInst& c = putP(SC);
     c.nu = 1;
     c.r[0] = av[0];
     c.aux = av.n - 1;
-    put(c);
     if (hasRealUser(i))
       putI(P_MV, v(i), R3);
   }
@@ -1139,7 +1131,7 @@ struct Sel : ISel {
            (u->op == ::Op::Sub && u->args[1] == c && u->args[0] != c && c->op == ::Op::LtU);
   }
   // d = x + c, x - c (sub), -c (no x): CA is !c for a < b, c for a <= b
-  void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
+  RIVR_NOINLINE void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
     if (x && sub && isK0(x))
       x = nullptr;
     if (signForm(c)) {
@@ -1178,11 +1170,12 @@ struct Sel : ISel {
     u8 cc;
     if (flagsHold(c, cc))
       return;
-    MInst m = mP(FCMPU);
+    auto _h0 = reg(c->args[0]);
+    auto _h1 = reg(c->args[1]);
+    MInst& m = putP(FCMPU);
     m.nu = 2;
-    m.r[0] = reg(c->args[0]);
-    m.r[1] = reg(c->args[1]);
-    put(m);
+    m.r[0] = _h0;
+    m.r[1] = _h1;
     flagsSet(c, (u8)bit);
   }
   RIVR_NOINLINE void branch(Inst* t) {
@@ -1311,7 +1304,7 @@ struct Sel : ISel {
   u32 vecZero() override { return vsplti(2, 0); }
 
   // x ^ the lanes' sign bits: x (unsigned compares of flipped values)
-  Inst* unflip(Inst* x) {
+  RIVR_NOINLINE Inst* unflip(Inst* x) {
     if (x->op != ::Op::Xor)
       return nullptr;
     u64 sb = 1ull << (8 * laneBytes(x->ty) - 1);
@@ -1323,19 +1316,22 @@ struct Sel : ISel {
     return nullptr;
   }
   bool ltU(Inst* c) { return c->op == ::Op::LtS && unflip(c->args[0]) && unflip(c->args[1]); }
-  bool flipOnly(Inst* x) {
-    if (x->op == ::Op::VSplat) {
-      for (Inst* u : x->users)
-        if (u->op != ::Op::DbgValue && (!flipOnly(u) || unflip(u) == x))
-          return false;
-      return true;
-    }
+  RIVR_NOINLINE bool flipXor(Inst* x) {
     if (!unflip(x))
       return false;
     for (Inst* u : x->users)
       if (u->op != ::Op::DbgValue && !ltU(u))
         return false;
     return true;
+  }
+  RIVR_NOINLINE bool flipOnly(Inst* x) {
+    if (x->op == ::Op::VSplat) {
+      for (Inst* u : x->users)
+        if (u->op != ::Op::DbgValue && (!flipXor(u) || unflip(u) == x))
+          return false;
+      return true;
+    }
+    return flipXor(x);
   }
   // a lane compare that only its block's VAll tests, in the record form there;
   // an And tree of (-1 < x) (all lanes non-negative) folds to a vor tree + one vcmpgts.
@@ -1347,7 +1343,7 @@ struct Sel : ISel {
     return x->bb == bb && realUsers(x) == 1 &&
            (isNonNeg(x) || (x->op == ::Op::And && allNonNeg(x->args[0], bb) && allNonNeg(x->args[1], bb)));
   }
-  bool allFused(Inst* c) {
+  RIVR_NOINLINE bool allFused(Inst* c) {
     Inst* u = realUser(c);
     if ((c->op == ::Op::Eq || c->op == ::Op::LtS || c->op == ::Op::LtU) && realUsers(c) == 1 && u->op == ::Op::VAll && u->bb == c->bb)
       return true;
@@ -1381,10 +1377,9 @@ struct Sel : ISel {
       op = (u16)(VCMPGTUB + k);
       std::swap(a, b);
     }
-    MInst m = mR(op, d, reg(a), reg(b));
+    MInst& m = putR(op, d, reg(a), reg(b));
     m.aux = rec;
     m.flags |= rec ? MF_VOL : 0;
-    put(m);
   }
   // VAll's condition in cr6: every lane of a fused compare true, or none of
   // the mask's lanes equal to zero (MF_VOL: the record kept for cr6 alone)
@@ -1393,10 +1388,9 @@ struct Sel : ISel {
     if (m->op == ::Op::And && allNonNeg(m, c->bb)) {
       Inst* negOne = nullptr;
       u32 o = emitOrTree(m, negOne);
-      MInst e = mR((u16)(VCMPGTSB + lg(laneBytes(m->ty))), newV(RC_VEC), o, reg(negOne));
+      MInst& e = putR((u16)(VCMPGTSB + lg(laneBytes(m->ty))), newV(RC_VEC), o, reg(negOne));
       e.aux = 1;
       e.flags |= MF_VOL;
-      put(e);
       return CR_6 | CR_LT;
     }
     if (allFused(m)) {
@@ -1407,10 +1401,9 @@ struct Sel : ISel {
     if (recorded(rm, true))
       return CR_6 | CR_LT;
     u32 z = vsplti(2, 0);
-    MInst e = mR((u16)(VCMPEQUB + lg(laneBytes(m->ty))), newV(RC_VEC), rm, z);
+    MInst& e = putR((u16)(VCMPEQUB + lg(laneBytes(m->ty))), newV(RC_VEC), rm, z);
     e.aux = 1;
     e.flags |= MF_VOL;
-    put(e);
     return CR_6 | CR_EQ;
   }
 
@@ -1418,7 +1411,7 @@ struct Sel : ISel {
   struct Blend {
     Inst *e, *t, *m, *a, *x;
   };
-  bool blendOf(Inst* o, Blend& r) {
+  RIVR_NOINLINE bool blendOf(Inst* o, Blend& r) {
     if (o->op != ::Op::Xor || flipOnly(o))
       return false;
     for (u32 k = 0; k < 2; k++) {
@@ -1603,7 +1596,7 @@ struct Sel : ISel {
     }
   }
 
-  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     u32 k = lg(laneBytes(i->ty));
     if (f.shape == VS_SHIFT || f.shape == VS_ROTL) {
       m.op = (u16)(m.op + k);
@@ -1719,11 +1712,12 @@ struct Sel : ISel {
     case ::Op::LtU: vcmp(i, v(i), false); break;
     case ::Op::VAll:
       if (!folded[i->id]) {
-        MInst s = mP(SETCR);
-        s.imm = allLanes(i);
+        auto _h0 = allLanes(i);
+        auto _h1 = v(i);
+        MInst& s = putP(SETCR);
+        s.imm = _h0;
         s.nd = 1;
-        s.r[0] = v(i);
-        put(s);
+        s.r[0] = _h1;
       }
       break;
     // POWER8: the zero lanes' byte bits gathered by vbpermq with the bit
@@ -1757,16 +1751,14 @@ struct Sel : ISel {
       putR(VSUMSWS, s, q, z);
       if (vsx()) {
         u32 u = newV(RC_VEC);
-        MInst p = mR(XXPERMDI, u, s, s);
-        p.imm = 3;
-        put(p);
+        putRI(XXPERMDI, u, s, s, 3);
         putI(MFVSRD, v(i), u, 0);
       } else {
         u32 u = newV(RC_VEC), sl = cvtSlot(), addr = newV();
         putI(VSPLTW, u, s, 3);
-        put(atSlot(mI(ADDI, addr, R1, 0), 0, sl));
-        put(mS(STVEWX, addr, u, 0));
-        put(atSlot(mI(LWZ, v(i), R1, 0), 0, sl));
+        atSlot(putI(ADDI, addr, R1, 0), 0, sl);
+        putS(STVEWX, addr, u, 0);
+        atSlot(putI(LWZ, v(i), R1, 0), 0, sl);
       }
       break;
     }
@@ -1818,8 +1810,7 @@ struct Sel : ISel {
         break;
       }
       if (t == IT_VF64) {
-        MInst m = mR(XXPERMDI, v(i), x, x);
-        put(m);
+        putR(XXPERMDI, v(i), x, x);
         break;
       }
       if (k == 3) {
@@ -2356,10 +2347,10 @@ struct Sel : ISel {
     case ::Op::JumpTable: jumpTable(i); break;
     // counted loops: mtctr of the count plus one (CL_DEC), bdnz
     case ::Op::CountSet: {
-      MInst m = mP(MTCTR);
+      auto _h0 = reg(a);
+      MInst& m = putP(MTCTR);
       m.nu = 1;
-      m.r[0] = reg(a);
-      put(m);
+      m.r[0] = _h0;
       break;
     }
     case ::Op::CountBr: {

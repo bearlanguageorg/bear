@@ -149,6 +149,10 @@ MInst mP(u16 op);
 MInst mI(u16 op, u32 d, u32 a, i64 imm);
 MInst mR(u16 op, u32 d, u32 a, u32 b);
 MInst mS(u16 op, u32 base, u32 val, i64 imm);
+MInst& pushP(Vec<MInst>& out, u16 op);
+MInst& pushI(Vec<MInst>& out, u16 op, u32 d, u32 a, i64 imm = 0);
+MInst& pushR(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b);
+MInst& pushS(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 imm = 0);
 
 inline u32 dbgKind(u32 aux, u32 k) { return (aux >> (4 * k)) & 15; }
 inline u32 dbgPieces(u32 aux) { return (aux >> 8) & 3; }

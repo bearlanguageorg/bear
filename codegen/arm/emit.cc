@@ -7,251 +7,250 @@
 
 namespace arm {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "orr",
-    "eor",
-    "orn",
-    "bic",
-    "eon",
-    "mul",
-    "sdiv",
-    "udiv",
-    "lslv",
-    "lsrv",
-    "asrv",
-    "rorv",
-    "rorvw",
-    "umulh",
-    "smulh",
-    "addi",
-    "subi",
-    "andi",
-    "orri",
-    "eori",
-    "ubfm",
-    "sbfm",
-    "bfm",
-    "extr",
-    "rev",
-    "revw",
-    "rev16w",
-    "rbit",
-    "clz",
-    "crc32",
-    "addlsl",
-    "madd",
-    "msub",
-    "movz",
-    "movn",
-    "movk",
-    "cmp",
-    "cmpi",
-    "cset",
-    "csel",
-    "ldrb",
-    "ldrh",
-    "ldrw",
-    "ldrx",
-    "ldrsb",
-    "ldrsh",
-    "ldrsw",
-    "strb",
-    "strh",
-    "strw",
-    "strx",
-    "ldrs",
-    "ldrd",
-    "strs",
-    "strd",
-    "ldrq",
-    "strq",
-    "ldrhf",
-    "strhf",
-    "ldpw",
-    "ldpx",
-    "ldps",
-    "ldpd",
-    "ldpq",
-    "stpw",
-    "stpx",
-    "stps",
-    "stpd",
-    "stpq",
-    "fadd",
-    "fsub",
-    "fmul",
-    "fdiv",
-    "fneg",
-    "fsqrt",
-    "fabs",
-    "frint",
-    "fcsel",
-    "fmadd",
-    "fcmp",
-    "fcvt",
-    "scvtf",
-    "ucvtf",
-    "fcvtzs",
-    "fcvtzu",
-    "fmov.fx",
-    "fmov.xf",
-    "b.cc",
-    "cbnz",
-    "cbz",
-    "svc",
-    "add.v",
-    "sub.v",
-    "mul.v",
-    "and.v",
-    "orr.v",
-    "eor.v",
-    "fadd.v",
-    "fsub.v",
-    "fmul.v",
-    "fdiv.v",
-    "fmax.v",
-    "fmin.v",
-    "faddp.v",
-    "fcmeq.v",
-    "fcmgt.v",
-    "fcmge.v",
-    "uqadd.v",
-    "abs.v",
-    "smin.v",
-    "smax.v",
-    "umin.v",
-    "umax.v",
-    "not.v",
-    "neg.v",
-    "fneg.v",
-    "fabs.v",
-    "fsqrt.v",
-    "fcvtzs.v",
-    "shl.v",
-    "ushr.v",
-    "sshr.v",
-    "sri.v",
-    "dup.v",
-    "dup.ve",
-    "zip1.v",
-    "rev64.v",
-    "ext.v",
-    "cmeq.v",
-    "uminv.v",
-    "umaxv.v",
-    "shrn.v",
-    "mla.v",
-    "mull.v",
-    "mlal.v",
-    "addl.v",
-    "addw.v",
-    "uqxtn.v",
-    "cnt.8b",
-    "addv.v",
-    "uaddlv.v",
-    "addp.d",
-    "umov",
-    "pmull",
-    "bsl.v",
-    "whilelt",
-    "ptrue",
-    "cntp",
-    "cnt.v",
-    "ld1",
-    "st1",
-    "ldr.z",
-    "str.z",
-    "addvl",
-    "add.z",
-    "sub.z",
-    "and.z",
-    "orr.z",
-    "eor.z",
-    "fadd.z",
-    "fsub.z",
-    "fmul.z",
-    "uqadd.z",
-    "abs.z",
-    "smin.z",
-    "smax.z",
-    "umin.z",
-    "umax.z",
-    "not.z",
-    "neg.z",
-    "fneg.z",
-    "fabs.z",
-    "mul.z",
-    "fdiv.z",
-    "movprfx",
-    "lsl.z",
-    "lsr.z",
-    "asr.z",
-    "dup.z",
-    "dup.ze",
-    "cmpeq.z",
-    "all.z",
-    "first.z",
-    "loaded.z",
-    "rdffr",
-    "test.z",
-    "firstc.z",
-    "setffr",
-    "ldff1",
-    "sri.z",
-    "xar.z",
-    "ldr.n",
-    "str.n",
-    "xtl.v",
-    "xtn.v",
-    "fcvtl.v",
-    "fcvtn.v",
-    "cmgt.v",
-    "cmhi.v",
-    "cmpgt.z",
-    "red.z",
-    "faddv.z",
-    "index.z",
-    "ldseg.v",
-    "stseg.v",
-    "ldsegl.v",
-    "stsegl.v",
-    "ldseg.z",
-    "stseg.z",
-    "unpk.z",
-    "uzp1.z",
-    "fmla.v",
-    "fmlal.v",
-    "fmla.z",
-    "tsti",
-    "tst",
-    "csinc",
-    "csinv",
-    "csneg",
-    "sbc",
-    "tbz",
-    "tbnz",
-    "fmovi",
-    "adr",
-    "br",
-    "prfm",
-    "mops.cpy",
-    "mops.set",
-    "blr",
-    "laf",
-    "mov",
-    "la",
-    "adrp",
-    "b",
-    "bl",
-    "ret",
-    "entry",
-    "fmov",
-    "tail",
-};
-static_assert(countof(names) == OP_COUNT, "a name per operation");
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "orr\0"
+    "eor\0"
+    "orn\0"
+    "bic\0"
+    "eon\0"
+    "mul\0"
+    "sdiv\0"
+    "udiv\0"
+    "lslv\0"
+    "lsrv\0"
+    "asrv\0"
+    "rorv\0"
+    "rorvw\0"
+    "umulh\0"
+    "smulh\0"
+    "addi\0"
+    "subi\0"
+    "andi\0"
+    "orri\0"
+    "eori\0"
+    "ubfm\0"
+    "sbfm\0"
+    "bfm\0"
+    "extr\0"
+    "rev\0"
+    "revw\0"
+    "rev16w\0"
+    "rbit\0"
+    "clz\0"
+    "crc32\0"
+    "addlsl\0"
+    "madd\0"
+    "msub\0"
+    "movz\0"
+    "movn\0"
+    "movk\0"
+    "cmp\0"
+    "cmpi\0"
+    "cset\0"
+    "csel\0"
+    "ldrb\0"
+    "ldrh\0"
+    "ldrw\0"
+    "ldrx\0"
+    "ldrsb\0"
+    "ldrsh\0"
+    "ldrsw\0"
+    "strb\0"
+    "strh\0"
+    "strw\0"
+    "strx\0"
+    "ldrs\0"
+    "ldrd\0"
+    "strs\0"
+    "strd\0"
+    "ldrq\0"
+    "strq\0"
+    "ldrhf\0"
+    "strhf\0"
+    "ldpw\0"
+    "ldpx\0"
+    "ldps\0"
+    "ldpd\0"
+    "ldpq\0"
+    "stpw\0"
+    "stpx\0"
+    "stps\0"
+    "stpd\0"
+    "stpq\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "fdiv\0"
+    "fneg\0"
+    "fsqrt\0"
+    "fabs\0"
+    "frint\0"
+    "fcsel\0"
+    "fmadd\0"
+    "fcmp\0"
+    "fcvt\0"
+    "scvtf\0"
+    "ucvtf\0"
+    "fcvtzs\0"
+    "fcvtzu\0"
+    "fmov.fx\0"
+    "fmov.xf\0"
+    "b.cc\0"
+    "cbnz\0"
+    "cbz\0"
+    "svc\0"
+    "add.v\0"
+    "sub.v\0"
+    "mul.v\0"
+    "and.v\0"
+    "orr.v\0"
+    "eor.v\0"
+    "fadd.v\0"
+    "fsub.v\0"
+    "fmul.v\0"
+    "fdiv.v\0"
+    "fmax.v\0"
+    "fmin.v\0"
+    "faddp.v\0"
+    "fcmeq.v\0"
+    "fcmgt.v\0"
+    "fcmge.v\0"
+    "uqadd.v\0"
+    "abs.v\0"
+    "smin.v\0"
+    "smax.v\0"
+    "umin.v\0"
+    "umax.v\0"
+    "not.v\0"
+    "neg.v\0"
+    "fneg.v\0"
+    "fabs.v\0"
+    "fsqrt.v\0"
+    "fcvtzs.v\0"
+    "shl.v\0"
+    "ushr.v\0"
+    "sshr.v\0"
+    "sri.v\0"
+    "dup.v\0"
+    "dup.ve\0"
+    "zip1.v\0"
+    "rev64.v\0"
+    "ext.v\0"
+    "cmeq.v\0"
+    "uminv.v\0"
+    "umaxv.v\0"
+    "shrn.v\0"
+    "mla.v\0"
+    "mull.v\0"
+    "mlal.v\0"
+    "addl.v\0"
+    "addw.v\0"
+    "uqxtn.v\0"
+    "cnt.8b\0"
+    "addv.v\0"
+    "uaddlv.v\0"
+    "addp.d\0"
+    "umov\0"
+    "pmull\0"
+    "bsl.v\0"
+    "whilelt\0"
+    "ptrue\0"
+    "cntp\0"
+    "cnt.v\0"
+    "ld1\0"
+    "st1\0"
+    "ldr.z\0"
+    "str.z\0"
+    "addvl\0"
+    "add.z\0"
+    "sub.z\0"
+    "and.z\0"
+    "orr.z\0"
+    "eor.z\0"
+    "fadd.z\0"
+    "fsub.z\0"
+    "fmul.z\0"
+    "uqadd.z\0"
+    "abs.z\0"
+    "smin.z\0"
+    "smax.z\0"
+    "umin.z\0"
+    "umax.z\0"
+    "not.z\0"
+    "neg.z\0"
+    "fneg.z\0"
+    "fabs.z\0"
+    "mul.z\0"
+    "fdiv.z\0"
+    "movprfx\0"
+    "lsl.z\0"
+    "lsr.z\0"
+    "asr.z\0"
+    "dup.z\0"
+    "dup.ze\0"
+    "cmpeq.z\0"
+    "all.z\0"
+    "first.z\0"
+    "loaded.z\0"
+    "rdffr\0"
+    "test.z\0"
+    "firstc.z\0"
+    "setffr\0"
+    "ldff1\0"
+    "sri.z\0"
+    "xar.z\0"
+    "ldr.n\0"
+    "str.n\0"
+    "xtl.v\0"
+    "xtn.v\0"
+    "fcvtl.v\0"
+    "fcvtn.v\0"
+    "cmgt.v\0"
+    "cmhi.v\0"
+    "cmpgt.z\0"
+    "red.z\0"
+    "faddv.z\0"
+    "index.z\0"
+    "ldseg.v\0"
+    "stseg.v\0"
+    "ldsegl.v\0"
+    "stsegl.v\0"
+    "ldseg.z\0"
+    "stseg.z\0"
+    "unpk.z\0"
+    "uzp1.z\0"
+    "fmla.v\0"
+    "fmlal.v\0"
+    "fmla.z\0"
+    "tsti\0"
+    "tst\0"
+    "csinc\0"
+    "csinv\0"
+    "csneg\0"
+    "sbc\0"
+    "tbz\0"
+    "tbnz\0"
+    "fmovi\0"
+    "adr\0"
+    "br\0"
+    "prfm\0"
+    "mops.cpy\0"
+    "mops.set\0"
+    "blr\0"
+    "laf\0"
+    "mov\0"
+    "la\0"
+    "adrp\0"
+    "b\0"
+    "bl\0"
+    "ret\0"
+    "entry\0"
+    "fmov\0"
+    "tail\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 // R-form base opcodes, rd || rm << 16
 static const u32 rOps[] = {
@@ -1118,8 +1117,8 @@ void ARM::finalize(MFunc& f) {
         if (m.flags & MF_FRAME)
           m.imm += f.slots[m.sym].offset;
         else if (m.flags & MF_INARG) {
-          out.push(mI(ADDI, X15, SP, fr.F + m.imm));
-          out.push(mI(ADDVL, X15, X15, nVec));
+          pushI(out, ADDI, X15, SP, fr.F + m.imm);
+          pushI(out, ADDVL, X15, X15, nVec);
           m.r[isStore(m.op) ? 0 : 1] = X15;
           m.imm = 0;
         }
@@ -1213,20 +1212,20 @@ void ARM::finalize(MFunc& f) {
     return;
   }
   Vec<MInst> pro, epi;
-  pro.push(mI(ADDVL, SP, SP, -nVec));
+  pushI(pro, ADDVL, SP, SP, -nVec);
   if (fr.F)
-    pro.push(cfiDef(mI(SUBI, SP, SP, fr.F), fr.F));
+    markCfiDef(pushI(pro, SUBI, SP, SP, fr.F), fr.F);
   if (fr.raOff >= 0)
-    pro.push(cfiSave(mS(STRX, SP, X30, fr.raOff), dwarfReg(X30), fr.raOff - fr.F));
+    markCfiSave(pushS(pro, STRX, SP, X30, fr.raOff), dwarfReg(X30), fr.raOff - fr.F);
   for (auto& s : fr.saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - fr.F));
+    markCfiSave(pushS(pro, ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - fr.F);
   for (auto& s : fr.saved)
-    epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
+    markCfiRestore(pushI(epi, ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first));
   if (fr.raOff >= 0)
-    epi.push(cfiRestore(mI(LDRX, X30, SP, fr.raOff), dwarfReg(X30)));
+    markCfiRestore(pushI(epi, LDRX, X30, SP, fr.raOff), dwarfReg(X30));
   if (fr.F)
-    epi.push(cfiDef(mI(ADDI, SP, SP, fr.F), 0));
-  epi.push(mI(ADDVL, SP, SP, nVec));
+    markCfiDef(pushI(epi, ADDI, SP, SP, fr.F), 0);
+  pushI(epi, ADDVL, SP, SP, nVec);
   insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
@@ -2012,7 +2011,7 @@ void ARM::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off], a, 4, bigEndian);
 }
 
-const char* ARM::opName(u16 op) { return names[op]; }
+const char* ARM::opName(u16 op) { return nthStr(names, op); }
 
 const char* ARM::regName(u32 r, char* buf) {
   if (r == SP)

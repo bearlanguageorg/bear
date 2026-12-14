@@ -8,80 +8,79 @@
 
 namespace bfin {
 
-static const char* names[] = {
-    "add",
-    "sub",
-    "and",
-    "or",
-    "xor",
-    "padd",
-    "padd1",
-    "padd2",
-    "addi",
-    "mul",
-    "mul16",
-    "mulhu",
-    "mac",
-    "shl",
-    "shrl",
-    "shra",
-    "shli",
-    "shrli",
-    "shrai",
-    "psub",
-    "neg",
-    "not",
-    "sextb",
-    "zextb",
-    "sextw",
-    "zextw",
-    "signbits",
-    "li",
-    "la",
-    "laf",
-    "lab",
-    "lea",
-    "cmp",
-    "cmpi",
-    "cc2d",
-    "ccnot",
-    "ccmv",
-    "brcc",
-    "jmpx",
-    "call",
-    "callr",
-    "excpt",
-    "lc0.set",
-    "lc0.br",
-    "ld8u",
-    "ld8s",
-    "ld16u",
-    "ld16s",
-    "ld32",
-    "st8",
-    "st16",
-    "st32",
-    "push",
-    "pop",
-    "pushm",
-    "popm",
-    "link",
-    "unlink",
-    "spadd",
-    "vadd16",
-    "vsub16",
-    "vmin16",
-    "vmax16",
-    "vabs16",
-    "vpackll",
-    "mv",
-    "j",
-    "rts",
-    "entry",
-    "cfi",
-    "nop",
-};
-static_assert(countof(names) == OP_COUNT, "bfin op names");
+static constexpr char names[] =
+    "add\0"
+    "sub\0"
+    "and\0"
+    "or\0"
+    "xor\0"
+    "padd\0"
+    "padd1\0"
+    "padd2\0"
+    "addi\0"
+    "mul\0"
+    "mul16\0"
+    "mulhu\0"
+    "mac\0"
+    "shl\0"
+    "shrl\0"
+    "shra\0"
+    "shli\0"
+    "shrli\0"
+    "shrai\0"
+    "psub\0"
+    "neg\0"
+    "not\0"
+    "sextb\0"
+    "zextb\0"
+    "sextw\0"
+    "zextw\0"
+    "signbits\0"
+    "li\0"
+    "la\0"
+    "laf\0"
+    "lab\0"
+    "lea\0"
+    "cmp\0"
+    "cmpi\0"
+    "cc2d\0"
+    "ccnot\0"
+    "ccmv\0"
+    "brcc\0"
+    "jmpx\0"
+    "call\0"
+    "callr\0"
+    "excpt\0"
+    "lc0.set\0"
+    "lc0.br\0"
+    "ld8u\0"
+    "ld8s\0"
+    "ld16u\0"
+    "ld16s\0"
+    "ld32\0"
+    "st8\0"
+    "st16\0"
+    "st32\0"
+    "push\0"
+    "pop\0"
+    "pushm\0"
+    "popm\0"
+    "link\0"
+    "unlink\0"
+    "spadd\0"
+    "vadd16\0"
+    "vsub16\0"
+    "vmin16\0"
+    "vmax16\0"
+    "vabs16\0"
+    "vpackll\0"
+    "mv\0"
+    "j\0"
+    "rts\0"
+    "entry\0"
+    "cfi\0"
+    "nop\0";
+static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
 static bool fits7(i64 v) { return v >= -64 && v <= 63; }
 static bool fits16(i64 v) { return v >= -32768 && v <= 32767; }
@@ -333,32 +332,32 @@ void BFIN::finalize(MFunc& f) {
   Vec<MInst> pro, epi;
   i64 cfa = 0;
   if (f.hasCalls) {
-    MInst p = mP(PUSH);
+    MInst& p = pushP(pro, PUSH);
     p.aux = 0x27;  // RETS (grp=4, reg=7)
     cfa += 4;
-    pro.push(cfiDef(p, cfa));
-    pro.push(cfiSave(mP(P_CFI), DWARF_RETS, -cfa));
+    markCfiDef(p, cfa);
+    markCfiSave(pushP(pro, P_CFI), DWARF_RETS, -cfa);
   }
   for (u32 r : saved) {
-    MInst p = mP(PUSH);
+    MInst& p = pushP(pro, PUSH);
     p.aux = (isP(r) ? 8u : 0u) | (r & 7u);
     cfa += 4;
-    pro.push(cfiDef(p, cfa));
-    pro.push(cfiSave(mP(P_CFI), r, -cfa));
+    markCfiDef(p, cfa);
+    markCfiSave(pushP(pro, P_CFI), r, -cfa);
   }
   if (localSize > 0) {
-    MInst a = mP(SPADD);
+    MInst& a = pushP(pro, SPADD);
     a.imm = -localSize;
     cfa += localSize;
-    pro.push(cfiDef(a, cfa));
+    markCfiDef(a, cfa);
   }
 
   cfa = frameSize;
   if (localSize > 0) {
-    MInst a = mP(SPADD);
+    MInst& a = pushP(epi, SPADD);
     a.imm = localSize;
     cfa -= localSize;
-    epi.push(cfiDef(a, cfa));
+    markCfiDef(a, cfa);
   }
   for (i32 k = (i32)saved.n - 1; k >= 0; k--) {
     u32 r = saved[k];
@@ -1229,7 +1228,7 @@ void BFIN::elfRelocs(const Reloc& r, Vec<ElfReloc>& out) {
   }
 }
 
-const char* BFIN::opName(u16 op) { return op < OP_COUNT ? names[op] : "?"; }
+const char* BFIN::opName(u16 op) { return op < OP_COUNT ? nthStr(names, op) : "?"; }
 
 const char* BFIN::regName(u32 r, char* buf) {
   if (r < 8) {

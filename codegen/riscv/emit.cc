@@ -7,315 +7,623 @@
 
 namespace riscv {
 
+static constexpr char opNames[] =
+    "add\0"
+    "sub\0"
+    "sll\0"
+    "slt\0"
+    "sltu\0"
+    "xor\0"
+    "srl\0"
+    "sra\0"
+    "or\0"
+    "and\0"
+    "mul\0"
+    "mulh\0"
+    "mulhu\0"
+    "div\0"
+    "divu\0"
+    "rem\0"
+    "remu\0"
+    "addi\0"
+    "slti\0"
+    "sltiu\0"
+    "xori\0"
+    "ori\0"
+    "andi\0"
+    "addiw\0"
+    "slli\0"
+    "srli\0"
+    "srai\0"
+    "lb\0"
+    "lh\0"
+    "lw\0"
+    "ld\0"
+    "lbu\0"
+    "lhu\0"
+    "lwu\0"
+    "sb\0"
+    "sh\0"
+    "sw\0"
+    "sd\0"
+    "beq\0"
+    "bne\0"
+    "blt\0"
+    "bge\0"
+    "bltu\0"
+    "bgeu\0"
+    "lui\0"
+    "auipc\0"
+    "jal\0"
+    "jalr\0"
+    "ecall\0"
+    "prefetch\0"
+    "flw\0"
+    "fld\0"
+    "fsw\0"
+    "fsd\0"
+    "flh\0"
+    "fsh\0"
+    "fadd\0"
+    "fsub\0"
+    "fmul\0"
+    "fdiv\0"
+    "fsgnjn\0"
+    "fsqrt\0"
+    "fsgnjx\0"
+    "fmadd\0"
+    "feq\0"
+    "flt\0"
+    "fle\0"
+    "fcvt.f.f\0"
+    "fcvt.f.i\0"
+    "fcvt.i.f\0"
+    "fmv.f.x\0"
+    "fmv.x.f\0"
+    "fli\0"
+    "fround\0"
+    "addw\0"
+    "subw\0"
+    "mulw\0"
+    "slliw\0"
+    "srliw\0"
+    "sraiw\0"
+    "sllw\0"
+    "srlw\0"
+    "sraw\0"
+    "divw\0"
+    "divuw\0"
+    "remw\0"
+    "remuw\0"
+    "rol\0"
+    "ror\0"
+    "rori\0"
+    "rolw\0"
+    "rorw\0"
+    "roriw\0"
+    "andn\0"
+    "czero.eqz\0"
+    "czero.nez\0"
+    "orn\0"
+    "xnor\0"
+    "rev8\0"
+    "sext.b\0"
+    "sext.h\0"
+    "zext.h\0"
+    "clz\0"
+    "clzw\0"
+    "ctz\0"
+    "ctzw\0"
+    "cpop\0"
+    "cpopw\0"
+    "clmul\0"
+    "clmulh\0"
+    "min\0"
+    "minu\0"
+    "max\0"
+    "maxu\0"
+    "add.uw\0"
+    "sh1add\0"
+    "sh2add\0"
+    "sh3add\0"
+    "sh1add.uw\0"
+    "sh2add.uw\0"
+    "sh3add.uw\0"
+    "slli.uw\0"
+    "bset\0"
+    "bclr\0"
+    "binv\0"
+    "bext\0"
+    "bseti\0"
+    "bclri\0"
+    "binvi\0"
+    "bexti\0"
+    "vsetvli\0"
+    "vle8.v\0"
+    "vle16.v\0"
+    "vle32.v\0"
+    "vle64.v\0"
+    "vse8.v\0"
+    "vse16.v\0"
+    "vse32.v\0"
+    "vse64.v\0"
+    "vadd.vv\0"
+    "vsub.vv\0"
+    "vand.vv\0"
+    "vor.vv\0"
+    "vxor.vv\0"
+    "vmul.vv\0"
+    "vsaddu.vv\0"
+    "vmin.vv\0"
+    "vmax.vv\0"
+    "vminu.vv\0"
+    "vmaxu.vv\0"
+    "vadd.vx\0"
+    "vsub.vx\0"
+    "vrsub.vx\0"
+    "vand.vx\0"
+    "vor.vx\0"
+    "vxor.vx\0"
+    "vmul.vx\0"
+    "vsaddu.vx\0"
+    "vmin.vx\0"
+    "vmax.vx\0"
+    "vminu.vx\0"
+    "vmaxu.vx\0"
+    "vsll.vx\0"
+    "vsrl.vx\0"
+    "vsra.vx\0"
+    "vadd.vi\0"
+    "vand.vi\0"
+    "vor.vi\0"
+    "vxor.vi\0"
+    "vsaddu.vi\0"
+    "vrsub.vi\0"
+    "vsll.vi\0"
+    "vsrl.vi\0"
+    "vsra.vi\0"
+    "vror.vi\0"
+    "vfadd.vv\0"
+    "vfsub.vv\0"
+    "vfmul.vv\0"
+    "vfdiv.vv\0"
+    "vfmin.vv\0"
+    "vfmax.vv\0"
+    "vfsgnjn.vv\0"
+    "vfsgnjx.vv\0"
+    "vfsqrt.v\0"
+    "vfadd.vf\0"
+    "vfsub.vf\0"
+    "vfrsub.vf\0"
+    "vfmul.vf\0"
+    "vfdiv.vf\0"
+    "vfrdiv.vf\0"
+    "vfmin.vf\0"
+    "vfmax.vf\0"
+    "vfmacc.vv\0"
+    "vfmacc.vf\0"
+    "vfwmacc.vv\0"
+    "vfwmul.vv\0"
+    "vmacc.vv\0"
+    "vmacc.vx\0"
+    "vnmsac.vv\0"
+    "vnmsac.vx\0"
+    "vwaddu.vv\0"
+    "vwadd.vv\0"
+    "vwsubu.vv\0"
+    "vwsub.vv\0"
+    "vwmulu.vv\0"
+    "vwmulu.vx\0"
+    "vwmul.vv\0"
+    "vwmul.vx\0"
+    "vwmaccu.vv\0"
+    "vwmaccu.vx\0"
+    "vwmacc.vv\0"
+    "vwmacc.vx\0"
+    "vmv.v.x\0"
+    "vfmv.v.f\0"
+    "vmv1r.v\0"
+    "vmseq.vv\0"
+    "vmseq.vx\0"
+    "vmseq.vi\0"
+    "vmsne.vi\0"
+    "vmsne.vv\0"
+    "vmsne.vx\0"
+    "vmv.v.i\0"
+    "vmerge.vim\0"
+    "vadd.vi\0"
+    "vcpop.m\0"
+    "vmsbf.m\0"
+    "vid.v\0"
+    "vle8ff.v\0"
+    "vle16ff.v\0"
+    "vle32ff.v\0"
+    "vle64ff.v\0"
+    "csrr.vl\0"
+    "vzext.vf2\0"
+    "vzext.vf4\0"
+    "vzext.vf8\0"
+    "vsext.vf2\0"
+    "vsext.vf4\0"
+    "vsext.vf8\0"
+    "vfwcvt.f.f.v\0"
+    "vfncvt.f.f.w\0"
+    "vnsrl.wi\0"
+    "vnsrl.wx\0"
+    "vnclipu.wi\0"
+    "vmslt.vv\0"
+    "vmslt.vx\0"
+    "vmsltu.vv\0"
+    "vmsltu.vx\0"
+    "vmsle.vv\0"
+    "vmsle.vx\0"
+    "vmsle.vi\0"
+    "vmsleu.vv\0"
+    "vmsleu.vx\0"
+    "vmsleu.vi\0"
+    "vmsgt.vx\0"
+    "vmsgt.vi\0"
+    "vmsgtu.vx\0"
+    "vmsgtu.vi\0"
+    "vmfeq.vv\0"
+    "vmfeq.vf\0"
+    "vmfne.vv\0"
+    "vmfne.vf\0"
+    "vmflt.vv\0"
+    "vmflt.vf\0"
+    "vmfle.vv\0"
+    "vmfle.vf\0"
+    "vmfgt.vf\0"
+    "vmfge.vf\0"
+    "vfcvt.f.x.v\0"
+    "vfcvt.f.xu.v\0"
+    "vfcvt.rtz.x.f.v\0"
+    "vfcvt.rtz.xu.f.v\0"
+    "vredsum.vs\0"
+    "vredand.vs\0"
+    "vredor.vs\0"
+    "vredxor.vs\0"
+    "vwredsumu.vs\0"
+    "vmv.s.x\0"
+    "vmv.x.s\0"
+    "vfredusum.vs\0"
+    "vfredosum.vs\0"
+    "vfmv.s.f\0"
+    "vfmv.f.s\0"
+    "vslide1up.vx\0"
+    "vfslide1up.vf\0"
+    "vslidedown.vi\0"
+    "vlse8.v\0"
+    "vlse16.v\0"
+    "vlse32.v\0"
+    "vlse64.v\0"
+    "vsse8.v\0"
+    "vsse16.v\0"
+    "vsse32.v\0"
+    "vsse64.v\0"
+    "mv\0"
+    "la\0"
+    "j\0"
+    "call\0"
+    "ret\0"
+    "entry\0"
+    "fmv\0"
+    "lab\0"
+    "jr\0"
+    "callr\0"
+    "laf\0"
+    "tail\0";
+static_assert(countStrs(opNames) == OP_COUNT, "opNames out of sync");
+
 const OpInfo info[] = {
-    {"add", F_R, 0x33, 0, 0},
-    {"sub", F_R, 0x33, 0, 0x20},
-    {"sll", F_R, 0x33, 1, 0},
-    {"slt", F_R, 0x33, 2, 0},
-    {"sltu", F_R, 0x33, 3, 0},
-    {"xor", F_R, 0x33, 4, 0},
-    {"srl", F_R, 0x33, 5, 0},
-    {"sra", F_R, 0x33, 5, 0x20},
-    {"or", F_R, 0x33, 6, 0},
-    {"and", F_R, 0x33, 7, 0},
-    {"mul", F_R, 0x33, 0, 1},
-    {"mulh", F_R, 0x33, 1, 1},
-    {"mulhu", F_R, 0x33, 3, 1},
-    {"div", F_R, 0x33, 4, 1},
-    {"divu", F_R, 0x33, 5, 1},
-    {"rem", F_R, 0x33, 6, 1},
-    {"remu", F_R, 0x33, 7, 1},
-    {"addi", F_I, 0x13, 0, 0},
-    {"slti", F_I, 0x13, 2, 0},
-    {"sltiu", F_I, 0x13, 3, 0},
-    {"xori", F_I, 0x13, 4, 0},
-    {"ori", F_I, 0x13, 6, 0},
-    {"andi", F_I, 0x13, 7, 0},
-    {"addiw", F_I, 0x1b, 0, 0},
-    {"slli", F_SH, 0x13, 1, 0},
-    {"srli", F_SH, 0x13, 5, 0},
-    {"srai", F_SH, 0x13, 5, 0x10},
-    {"lb", F_LD, 0x03, 0, 0},
-    {"lh", F_LD, 0x03, 1, 0},
-    {"lw", F_LD, 0x03, 2, 0},
-    {"ld", F_LD, 0x03, 3, 0},
-    {"lbu", F_LD, 0x03, 4, 0},
-    {"lhu", F_LD, 0x03, 5, 0},
-    {"lwu", F_LD, 0x03, 6, 0},
-    {"sb", F_S, 0x23, 0, 0},
-    {"sh", F_S, 0x23, 1, 0},
-    {"sw", F_S, 0x23, 2, 0},
-    {"sd", F_S, 0x23, 3, 0},
-    {"beq", F_B, 0x63, 0, 0},
-    {"bne", F_B, 0x63, 1, 0},
-    {"blt", F_B, 0x63, 4, 0},
-    {"bge", F_B, 0x63, 5, 0},
-    {"bltu", F_B, 0x63, 6, 0},
-    {"bgeu", F_B, 0x63, 7, 0},
-    {"lui", F_U, 0x37, 0, 0},
-    {"auipc", F_U, 0x17, 0, 0},
-    {"jal", F_JAL, 0x6f, 0, 0},
-    {"jalr", F_JALR, 0x67, 0, 0},
-    {"ecall", F_SYS, 0x73, 0, 0},
-    {"prefetch", F_P, 0x13, 6, 0},
-    {"flw", F_LD, 0x07, 2, 0},
-    {"fld", F_LD, 0x07, 3, 0},
-    {"fsw", F_S, 0x27, 2, 0},
-    {"fsd", F_S, 0x27, 3, 0},
-    {"flh", F_LD, 0x07, 1, 0},
-    {"fsh", F_S, 0x27, 1, 0},
+    {F_R, 0x33, 0, 0},
+    {F_R, 0x33, 0, 0x20},
+    {F_R, 0x33, 1, 0},
+    {F_R, 0x33, 2, 0},
+    {F_R, 0x33, 3, 0},
+    {F_R, 0x33, 4, 0},
+    {F_R, 0x33, 5, 0},
+    {F_R, 0x33, 5, 0x20},
+    {F_R, 0x33, 6, 0},
+    {F_R, 0x33, 7, 0},
+    {F_R, 0x33, 0, 1},
+    {F_R, 0x33, 1, 1},
+    {F_R, 0x33, 3, 1},
+    {F_R, 0x33, 4, 1},
+    {F_R, 0x33, 5, 1},
+    {F_R, 0x33, 6, 1},
+    {F_R, 0x33, 7, 1},
+    {F_I, 0x13, 0, 0},
+    {F_I, 0x13, 2, 0},
+    {F_I, 0x13, 3, 0},
+    {F_I, 0x13, 4, 0},
+    {F_I, 0x13, 6, 0},
+    {F_I, 0x13, 7, 0},
+    {F_I, 0x1b, 0, 0},
+    {F_SH, 0x13, 1, 0},
+    {F_SH, 0x13, 5, 0},
+    {F_SH, 0x13, 5, 0x10},
+    {F_LD, 0x03, 0, 0},
+    {F_LD, 0x03, 1, 0},
+    {F_LD, 0x03, 2, 0},
+    {F_LD, 0x03, 3, 0},
+    {F_LD, 0x03, 4, 0},
+    {F_LD, 0x03, 5, 0},
+    {F_LD, 0x03, 6, 0},
+    {F_S, 0x23, 0, 0},
+    {F_S, 0x23, 1, 0},
+    {F_S, 0x23, 2, 0},
+    {F_S, 0x23, 3, 0},
+    {F_B, 0x63, 0, 0},
+    {F_B, 0x63, 1, 0},
+    {F_B, 0x63, 4, 0},
+    {F_B, 0x63, 5, 0},
+    {F_B, 0x63, 6, 0},
+    {F_B, 0x63, 7, 0},
+    {F_U, 0x37, 0, 0},
+    {F_U, 0x17, 0, 0},
+    {F_JAL, 0x6f, 0, 0},
+    {F_JALR, 0x67, 0, 0},
+    {F_SYS, 0x73, 0, 0},
+    {F_P, 0x13, 6, 0},
+    {F_LD, 0x07, 2, 0},
+    {F_LD, 0x07, 3, 0},
+    {F_S, 0x27, 2, 0},
+    {F_S, 0x27, 3, 0},
+    {F_LD, 0x07, 1, 0},
+    {F_S, 0x27, 1, 0},
     // OP-FP: f3 is the rounding mode or function, f7 the funct5 field
-    {"fadd", F_FP, 0x53, 7, 0x00},
-    {"fsub", F_FP, 0x53, 7, 0x01},
-    {"fmul", F_FP, 0x53, 7, 0x02},
-    {"fdiv", F_FP, 0x53, 7, 0x03},
-    {"fsgnjn", F_FP, 0x53, 1, 0x04},
-    {"fsqrt", F_FP, 0x53, 7, 0x0B},
-    {"fsgnjx", F_FP, 0x53, 2, 0x04},
-    {"fmadd", F_R4, 0x43, 7, 0},
-    {"feq", F_FP, 0x53, 2, 0x14},
-    {"flt", F_FP, 0x53, 1, 0x14},
-    {"fle", F_FP, 0x53, 0, 0x14},
-    {"fcvt.f.f", F_FP, 0x53, 7, 0x08},
-    {"fcvt.f.i", F_FP, 0x53, 7, 0x1A},
-    {"fcvt.i.f", F_FP, 0x53, 1, 0x18},
-    {"fmv.f.x", F_FP, 0x53, 0, 0x1E},
-    {"fmv.x.f", F_FP, 0x53, 0, 0x1C},
-    {"fli", F_FP, 0x53, 0, 0x1E},
-    {"fround", F_FP, 0x53, 0, 0x08},
-    {"addw", F_R, 0x3b, 0, 0},
-    {"subw", F_R, 0x3b, 0, 0x20},
-    {"mulw", F_R, 0x3b, 0, 1},
-    {"slliw", F_SH, 0x1b, 1, 0},
-    {"srliw", F_SH, 0x1b, 5, 0},
-    {"sraiw", F_SH, 0x1b, 5, 0x10},
-    {"sllw", F_R, 0x3b, 1, 0},
-    {"srlw", F_R, 0x3b, 5, 0},
-    {"sraw", F_R, 0x3b, 5, 0x20},
-    {"divw", F_R, 0x3b, 4, 1},
-    {"divuw", F_R, 0x3b, 5, 1},
-    {"remw", F_R, 0x3b, 6, 1},
-    {"remuw", F_R, 0x3b, 7, 1},
-    {"rol", F_R, 0x33, 1, 0x30},
-    {"ror", F_R, 0x33, 5, 0x30},
-    {"rori", F_SH, 0x13, 5, 0x18},
-    {"rolw", F_R, 0x3b, 1, 0x30},
-    {"rorw", F_R, 0x3b, 5, 0x30},
-    {"roriw", F_SH, 0x1b, 5, 0x18},
-    {"andn", F_R, 0x33, 7, 0x20},
-    {"czero.eqz", F_R, 0x33, 5, 0x07},
-    {"czero.nez", F_R, 0x33, 7, 0x07},
-    {"orn", F_R, 0x33, 6, 0x20},
-    {"xnor", F_R, 0x33, 4, 0x20},
-    {"rev8", F_R1, 0x13, 5, 0x35, 0x18},
-    {"sext.b", F_R1, 0x13, 1, 0x30, 0x04},
-    {"sext.h", F_R1, 0x13, 1, 0x30, 0x05},
-    {"zext.h", F_R1, 0x3b, 4, 0x04, 0},
-    {"clz", F_R1, 0x13, 1, 0x30, 0x00},
-    {"clzw", F_R1, 0x1b, 1, 0x30, 0x00},
-    {"ctz", F_R1, 0x13, 1, 0x30, 0x01},
-    {"ctzw", F_R1, 0x1b, 1, 0x30, 0x01},
-    {"cpop", F_R1, 0x13, 1, 0x30, 0x02},
-    {"cpopw", F_R1, 0x1b, 1, 0x30, 0x02},
-    {"clmul", F_R, 0x33, 1, 0x05},
-    {"clmulh", F_R, 0x33, 3, 0x05},
-    {"min", F_R, 0x33, 4, 0x05},
-    {"minu", F_R, 0x33, 5, 0x05},
-    {"max", F_R, 0x33, 6, 0x05},
-    {"maxu", F_R, 0x33, 7, 0x05},
-    {"add.uw", F_R, 0x3b, 0, 0x04},
-    {"sh1add", F_R, 0x33, 2, 0x10},
-    {"sh2add", F_R, 0x33, 4, 0x10},
-    {"sh3add", F_R, 0x33, 6, 0x10},
-    {"sh1add.uw", F_R, 0x3b, 2, 0x10},
-    {"sh2add.uw", F_R, 0x3b, 4, 0x10},
-    {"sh3add.uw", F_R, 0x3b, 6, 0x10},
-    {"slli.uw", F_SH, 0x1b, 1, 0x02},
+    {F_FP, 0x53, 7, 0x00},
+    {F_FP, 0x53, 7, 0x01},
+    {F_FP, 0x53, 7, 0x02},
+    {F_FP, 0x53, 7, 0x03},
+    {F_FP, 0x53, 1, 0x04},
+    {F_FP, 0x53, 7, 0x0B},
+    {F_FP, 0x53, 2, 0x04},
+    {F_R4, 0x43, 7, 0},
+    {F_FP, 0x53, 2, 0x14},
+    {F_FP, 0x53, 1, 0x14},
+    {F_FP, 0x53, 0, 0x14},
+    {F_FP, 0x53, 7, 0x08},
+    {F_FP, 0x53, 7, 0x1A},
+    {F_FP, 0x53, 1, 0x18},
+    {F_FP, 0x53, 0, 0x1E},
+    {F_FP, 0x53, 0, 0x1C},
+    {F_FP, 0x53, 0, 0x1E},
+    {F_FP, 0x53, 0, 0x08},
+    {F_R, 0x3b, 0, 0},
+    {F_R, 0x3b, 0, 0x20},
+    {F_R, 0x3b, 0, 1},
+    {F_SH, 0x1b, 1, 0},
+    {F_SH, 0x1b, 5, 0},
+    {F_SH, 0x1b, 5, 0x10},
+    {F_R, 0x3b, 1, 0},
+    {F_R, 0x3b, 5, 0},
+    {F_R, 0x3b, 5, 0x20},
+    {F_R, 0x3b, 4, 1},
+    {F_R, 0x3b, 5, 1},
+    {F_R, 0x3b, 6, 1},
+    {F_R, 0x3b, 7, 1},
+    {F_R, 0x33, 1, 0x30},
+    {F_R, 0x33, 5, 0x30},
+    {F_SH, 0x13, 5, 0x18},
+    {F_R, 0x3b, 1, 0x30},
+    {F_R, 0x3b, 5, 0x30},
+    {F_SH, 0x1b, 5, 0x18},
+    {F_R, 0x33, 7, 0x20},
+    {F_R, 0x33, 5, 0x07},
+    {F_R, 0x33, 7, 0x07},
+    {F_R, 0x33, 6, 0x20},
+    {F_R, 0x33, 4, 0x20},
+    {F_R1, 0x13, 5, 0x35, 0x18},
+    {F_R1, 0x13, 1, 0x30, 0x04},
+    {F_R1, 0x13, 1, 0x30, 0x05},
+    {F_R1, 0x3b, 4, 0x04, 0},
+    {F_R1, 0x13, 1, 0x30, 0x00},
+    {F_R1, 0x1b, 1, 0x30, 0x00},
+    {F_R1, 0x13, 1, 0x30, 0x01},
+    {F_R1, 0x1b, 1, 0x30, 0x01},
+    {F_R1, 0x13, 1, 0x30, 0x02},
+    {F_R1, 0x1b, 1, 0x30, 0x02},
+    {F_R, 0x33, 1, 0x05},
+    {F_R, 0x33, 3, 0x05},
+    {F_R, 0x33, 4, 0x05},
+    {F_R, 0x33, 5, 0x05},
+    {F_R, 0x33, 6, 0x05},
+    {F_R, 0x33, 7, 0x05},
+    {F_R, 0x3b, 0, 0x04},
+    {F_R, 0x33, 2, 0x10},
+    {F_R, 0x33, 4, 0x10},
+    {F_R, 0x33, 6, 0x10},
+    {F_R, 0x3b, 2, 0x10},
+    {F_R, 0x3b, 4, 0x10},
+    {F_R, 0x3b, 6, 0x10},
+    {F_SH, 0x1b, 1, 0x02},
     // Zbs (Bit-Manipulation ISA-extensions 1.0.0): f7 is funct6 in the immediate forms
-    {"bset", F_R, 0x33, 1, 0x14},
-    {"bclr", F_R, 0x33, 1, 0x24},
-    {"binv", F_R, 0x33, 1, 0x34},
-    {"bext", F_R, 0x33, 5, 0x24},
-    {"bseti", F_SH, 0x13, 1, 0x0a},
-    {"bclri", F_SH, 0x13, 1, 0x12},
-    {"binvi", F_SH, 0x13, 1, 0x1a},
-    {"bexti", F_SH, 0x13, 5, 0x12},
+    {F_R, 0x33, 1, 0x14},
+    {F_R, 0x33, 1, 0x24},
+    {F_R, 0x33, 1, 0x34},
+    {F_R, 0x33, 5, 0x24},
+    {F_SH, 0x13, 1, 0x0a},
+    {F_SH, 0x13, 1, 0x12},
+    {F_SH, 0x13, 1, 0x1a},
+    {F_SH, 0x13, 5, 0x12},
     // f3: the width of loads and stores, the OP-V category of arithmetic; f7: funct6
-    {"vsetvli", F_VSET, 0x57, 7, 0},
-    {"vle8.v", F_VL, 0x07, 0, 0},
-    {"vle16.v", F_VL, 0x07, 5, 0},
-    {"vle32.v", F_VL, 0x07, 6, 0},
-    {"vle64.v", F_VL, 0x07, 7, 0},
-    {"vse8.v", F_VS, 0x27, 0, 0},
-    {"vse16.v", F_VS, 0x27, 5, 0},
-    {"vse32.v", F_VS, 0x27, 6, 0},
-    {"vse64.v", F_VS, 0x27, 7, 0},
-    {"vadd.vv", F_V, 0x57, 0, 0x00},
-    {"vsub.vv", F_V, 0x57, 0, 0x02},
-    {"vand.vv", F_V, 0x57, 0, 0x09},
-    {"vor.vv", F_V, 0x57, 0, 0x0a},
-    {"vxor.vv", F_V, 0x57, 0, 0x0b},
-    {"vmul.vv", F_V, 0x57, 2, 0x25},
-    {"vsaddu.vv", F_V, 0x57, 0, 0x20},
-    {"vmin.vv", F_V, 0x57, 0, 0x05},
-    {"vmax.vv", F_V, 0x57, 0, 0x07},
-    {"vminu.vv", F_V, 0x57, 0, 0x04},
-    {"vmaxu.vv", F_V, 0x57, 0, 0x06},
-    {"vadd.vx", F_V, 0x57, 4, 0x00},
-    {"vsub.vx", F_V, 0x57, 4, 0x02},
-    {"vrsub.vx", F_V, 0x57, 4, 0x03},
-    {"vand.vx", F_V, 0x57, 4, 0x09},
-    {"vor.vx", F_V, 0x57, 4, 0x0a},
-    {"vxor.vx", F_V, 0x57, 4, 0x0b},
-    {"vmul.vx", F_V, 0x57, 6, 0x25},
-    {"vsaddu.vx", F_V, 0x57, 4, 0x20},
-    {"vmin.vx", F_V, 0x57, 4, 0x05},
-    {"vmax.vx", F_V, 0x57, 4, 0x07},
-    {"vminu.vx", F_V, 0x57, 4, 0x04},
-    {"vmaxu.vx", F_V, 0x57, 4, 0x06},
-    {"vsll.vx", F_V, 0x57, 4, 0x25},
-    {"vsrl.vx", F_V, 0x57, 4, 0x28},
-    {"vsra.vx", F_V, 0x57, 4, 0x29},
-    {"vadd.vi", F_V, 0x57, 3, 0x00},
-    {"vand.vi", F_V, 0x57, 3, 0x09},
-    {"vor.vi", F_V, 0x57, 3, 0x0a},
-    {"vxor.vi", F_V, 0x57, 3, 0x0b},
-    {"vsaddu.vi", F_V, 0x57, 3, 0x20},
-    {"vrsub.vi", F_V, 0x57, 3, 0x03},
-    {"vsll.vi", F_V, 0x57, 3, 0x25},
-    {"vsrl.vi", F_V, 0x57, 3, 0x28},
-    {"vsra.vi", F_V, 0x57, 3, 0x29},
-    {"vror.vi", F_V, 0x57, 3, 0x14},
-    {"vfadd.vv", F_V, 0x57, 1, 0x00},
-    {"vfsub.vv", F_V, 0x57, 1, 0x02},
-    {"vfmul.vv", F_V, 0x57, 1, 0x24},
-    {"vfdiv.vv", F_V, 0x57, 1, 0x20},
-    {"vfmin.vv", F_V, 0x57, 1, 0x04},
-    {"vfmax.vv", F_V, 0x57, 1, 0x06},
-    {"vfsgnjn.vv", F_V, 0x57, 1, 0x09},
-    {"vfsgnjx.vv", F_V, 0x57, 1, 0x0A},
-    {"vfsqrt.v", F_VM, 0x57, 1, 0x13, 0},
-    {"vfadd.vf", F_V, 0x57, 5, 0x00},
-    {"vfsub.vf", F_V, 0x57, 5, 0x02},
-    {"vfrsub.vf", F_V, 0x57, 5, 0x27},
-    {"vfmul.vf", F_V, 0x57, 5, 0x24},
-    {"vfdiv.vf", F_V, 0x57, 5, 0x20},
-    {"vfrdiv.vf", F_V, 0x57, 5, 0x21},
-    {"vfmin.vf", F_V, 0x57, 5, 0x04},
-    {"vfmax.vf", F_V, 0x57, 5, 0x06},
-    {"vfmacc.vv", F_V, 0x57, 1, 0x2C},
-    {"vfmacc.vf", F_V, 0x57, 5, 0x2C},
-    {"vfwmacc.vv", F_V, 0x57, 1, 0x3C},
-    {"vfwmul.vv", F_V, 0x57, 1, 0x38},
-    {"vmacc.vv", F_V, 0x57, 2, 0x2D},
-    {"vmacc.vx", F_V, 0x57, 6, 0x2D},
-    {"vnmsac.vv", F_V, 0x57, 2, 0x2F},
-    {"vnmsac.vx", F_V, 0x57, 6, 0x2F},
-    {"vwaddu.vv", F_V, 0x57, 2, 0x30},
-    {"vwadd.vv", F_V, 0x57, 2, 0x31},
-    {"vwsubu.vv", F_V, 0x57, 2, 0x32},
-    {"vwsub.vv", F_V, 0x57, 2, 0x33},
-    {"vwmulu.vv", F_V, 0x57, 2, 0x38},
-    {"vwmulu.vx", F_V, 0x57, 6, 0x38},
-    {"vwmul.vv", F_V, 0x57, 2, 0x3B},
-    {"vwmul.vx", F_V, 0x57, 6, 0x3B},
-    {"vwmaccu.vv", F_V, 0x57, 2, 0x3C},
-    {"vwmaccu.vx", F_V, 0x57, 6, 0x3C},
-    {"vwmacc.vv", F_V, 0x57, 2, 0x3D},
-    {"vwmacc.vx", F_V, 0x57, 6, 0x3D},
-    {"vmv.v.x", F_VU, 0x57, 4, 0x17},
-    {"vfmv.v.f", F_VU, 0x57, 5, 0x17},
-    {"vmv1r.v", F_V, 0x57, 3, 0x27},
-    {"vmseq.vv", F_V, 0x57, 0, 0x18},
-    {"vmseq.vx", F_V, 0x57, 4, 0x18},
-    {"vmseq.vi", F_V, 0x57, 3, 0x18},
-    {"vmsne.vi", F_V, 0x57, 3, 0x19},
-    {"vmsne.vv", F_V, 0x57, 0, 0x19},
-    {"vmsne.vx", F_V, 0x57, 4, 0x19},
-    {"vmv.v.i", F_V, 0x57, 3, 0x17},
-    {"vmerge.vim", F_V, 0x57, 3, 0x17},
-    {"vadd.vi", F_V, 0x57, 3, 0x00},
-    {"vcpop.m", F_VM, 0x57, 2, 0x10, 16},
-    {"vmsbf.m", F_VM, 0x57, 2, 0x14, 1},
-    {"vid.v", F_VM, 0x57, 2, 0x14, 17},
-    {"vle8ff.v", F_VL, 0x07, 0, 0, 16},
-    {"vle16ff.v", F_VL, 0x07, 5, 0, 16},
-    {"vle32ff.v", F_VL, 0x07, 6, 0, 16},
-    {"vle64ff.v", F_VL, 0x07, 7, 0, 16},
-    {"csrr.vl", F_I, 0x73, 2, 0},
-    {"vzext.vf2", F_VM, 0x57, 2, 0x12, 6},
-    {"vzext.vf4", F_VM, 0x57, 2, 0x12, 4},
-    {"vzext.vf8", F_VM, 0x57, 2, 0x12, 2},
-    {"vsext.vf2", F_VM, 0x57, 2, 0x12, 7},
-    {"vsext.vf4", F_VM, 0x57, 2, 0x12, 5},
-    {"vsext.vf8", F_VM, 0x57, 2, 0x12, 3},
-    {"vfwcvt.f.f.v", F_VM, 0x57, 1, 0x12, 12},
-    {"vfncvt.f.f.w", F_VM, 0x57, 1, 0x12, 20},
-    {"vnsrl.wi", F_V, 0x57, 3, 0x2C},
-    {"vnsrl.wx", F_V, 0x57, 4, 0x2C},
-    {"vnclipu.wi", F_V, 0x57, 3, 0x2E},
-    {"vmslt.vv", F_V, 0x57, 0, 0x1B},
-    {"vmslt.vx", F_V, 0x57, 4, 0x1B},
-    {"vmsltu.vv", F_V, 0x57, 0, 0x1A},
-    {"vmsltu.vx", F_V, 0x57, 4, 0x1A},
-    {"vmsle.vv", F_V, 0x57, 0, 0x1D},
-    {"vmsle.vx", F_V, 0x57, 4, 0x1D},
-    {"vmsle.vi", F_V, 0x57, 3, 0x1D},
-    {"vmsleu.vv", F_V, 0x57, 0, 0x1C},
-    {"vmsleu.vx", F_V, 0x57, 4, 0x1C},
-    {"vmsleu.vi", F_V, 0x57, 3, 0x1C},
-    {"vmsgt.vx", F_V, 0x57, 4, 0x1F},
-    {"vmsgt.vi", F_V, 0x57, 3, 0x1F},
-    {"vmsgtu.vx", F_V, 0x57, 4, 0x1E},
-    {"vmsgtu.vi", F_V, 0x57, 3, 0x1E},
-    {"vmfeq.vv", F_V, 0x57, 1, 0x18},
-    {"vmfeq.vf", F_V, 0x57, 5, 0x18},
-    {"vmfne.vv", F_V, 0x57, 1, 0x1C},
-    {"vmfne.vf", F_V, 0x57, 5, 0x1C},
-    {"vmflt.vv", F_V, 0x57, 1, 0x1B},
-    {"vmflt.vf", F_V, 0x57, 5, 0x1B},
-    {"vmfle.vv", F_V, 0x57, 1, 0x19},
-    {"vmfle.vf", F_V, 0x57, 5, 0x19},
-    {"vmfgt.vf", F_V, 0x57, 5, 0x1D},
-    {"vmfge.vf", F_V, 0x57, 5, 0x1F},
-    {"vfcvt.f.x.v", F_VM, 0x57, 1, 0x12, 3},
-    {"vfcvt.f.xu.v", F_VM, 0x57, 1, 0x12, 2},
-    {"vfcvt.rtz.x.f.v", F_VM, 0x57, 1, 0x12, 7},
-    {"vfcvt.rtz.xu.f.v", F_VM, 0x57, 1, 0x12, 6},
-    {"vredsum.vs", F_V, 0x57, 2, 0x00},
-    {"vredand.vs", F_V, 0x57, 2, 0x01},
-    {"vredor.vs", F_V, 0x57, 2, 0x02},
-    {"vredxor.vs", F_V, 0x57, 2, 0x03},
-    {"vwredsumu.vs", F_V, 0x57, 0, 0x30},
-    {"vmv.s.x", F_VU, 0x57, 6, 0x10},
-    {"vmv.x.s", F_VM, 0x57, 2, 0x10, 0},
-    {"vfredusum.vs", F_V, 0x57, 1, 0x01},
-    {"vfredosum.vs", F_V, 0x57, 1, 0x03},
-    {"vfmv.s.f", F_VU, 0x57, 5, 0x10},
-    {"vfmv.f.s", F_VM, 0x57, 1, 0x10, 0},
-    {"vslide1up.vx", F_V, 0x57, 6, 0x0E},
-    {"vfslide1up.vf", F_V, 0x57, 5, 0x0E},
-    {"vslidedown.vi", F_V, 0x57, 3, 0x0F},
-    {"vlse8.v", F_VLS, 0x07, 0, 0},
-    {"vlse16.v", F_VLS, 0x07, 5, 0},
-    {"vlse32.v", F_VLS, 0x07, 6, 0},
-    {"vlse64.v", F_VLS, 0x07, 7, 0},
-    {"vsse8.v", F_VSS, 0x27, 0, 0},
-    {"vsse16.v", F_VSS, 0x27, 5, 0},
-    {"vsse32.v", F_VSS, 0x27, 6, 0},
-    {"vsse64.v", F_VSS, 0x27, 7, 0},
-    {"mv", F_P, 0, 0, 0},
-    {"la", F_P, 0, 0, 0},
-    {"j", F_P, 0, 0, 0},
-    {"call", F_P, 0, 0, 0},
-    {"ret", F_P, 0, 0, 0},
-    {"entry", F_P, 0, 0, 0},
-    {"fmv", F_P, 0, 0, 0},
-    {"lab", F_P, 0, 0, 0},
-    {"jr", F_P, 0, 0, 0},
-    {"callr", F_P, 0, 0, 0},
-    {"laf", F_P, 0, 0, 0},
-    {"tail", F_P, 0, 0, 0},
+    {F_VSET, 0x57, 7, 0},
+    {F_VL, 0x07, 0, 0},
+    {F_VL, 0x07, 5, 0},
+    {F_VL, 0x07, 6, 0},
+    {F_VL, 0x07, 7, 0},
+    {F_VS, 0x27, 0, 0},
+    {F_VS, 0x27, 5, 0},
+    {F_VS, 0x27, 6, 0},
+    {F_VS, 0x27, 7, 0},
+    {F_V, 0x57, 0, 0x00},
+    {F_V, 0x57, 0, 0x02},
+    {F_V, 0x57, 0, 0x09},
+    {F_V, 0x57, 0, 0x0a},
+    {F_V, 0x57, 0, 0x0b},
+    {F_V, 0x57, 2, 0x25},
+    {F_V, 0x57, 0, 0x20},
+    {F_V, 0x57, 0, 0x05},
+    {F_V, 0x57, 0, 0x07},
+    {F_V, 0x57, 0, 0x04},
+    {F_V, 0x57, 0, 0x06},
+    {F_V, 0x57, 4, 0x00},
+    {F_V, 0x57, 4, 0x02},
+    {F_V, 0x57, 4, 0x03},
+    {F_V, 0x57, 4, 0x09},
+    {F_V, 0x57, 4, 0x0a},
+    {F_V, 0x57, 4, 0x0b},
+    {F_V, 0x57, 6, 0x25},
+    {F_V, 0x57, 4, 0x20},
+    {F_V, 0x57, 4, 0x05},
+    {F_V, 0x57, 4, 0x07},
+    {F_V, 0x57, 4, 0x04},
+    {F_V, 0x57, 4, 0x06},
+    {F_V, 0x57, 4, 0x25},
+    {F_V, 0x57, 4, 0x28},
+    {F_V, 0x57, 4, 0x29},
+    {F_V, 0x57, 3, 0x00},
+    {F_V, 0x57, 3, 0x09},
+    {F_V, 0x57, 3, 0x0a},
+    {F_V, 0x57, 3, 0x0b},
+    {F_V, 0x57, 3, 0x20},
+    {F_V, 0x57, 3, 0x03},
+    {F_V, 0x57, 3, 0x25},
+    {F_V, 0x57, 3, 0x28},
+    {F_V, 0x57, 3, 0x29},
+    {F_V, 0x57, 3, 0x14},
+    {F_V, 0x57, 1, 0x00},
+    {F_V, 0x57, 1, 0x02},
+    {F_V, 0x57, 1, 0x24},
+    {F_V, 0x57, 1, 0x20},
+    {F_V, 0x57, 1, 0x04},
+    {F_V, 0x57, 1, 0x06},
+    {F_V, 0x57, 1, 0x09},
+    {F_V, 0x57, 1, 0x0A},
+    {F_VM, 0x57, 1, 0x13, 0},
+    {F_V, 0x57, 5, 0x00},
+    {F_V, 0x57, 5, 0x02},
+    {F_V, 0x57, 5, 0x27},
+    {F_V, 0x57, 5, 0x24},
+    {F_V, 0x57, 5, 0x20},
+    {F_V, 0x57, 5, 0x21},
+    {F_V, 0x57, 5, 0x04},
+    {F_V, 0x57, 5, 0x06},
+    {F_V, 0x57, 1, 0x2C},
+    {F_V, 0x57, 5, 0x2C},
+    {F_V, 0x57, 1, 0x3C},
+    {F_V, 0x57, 1, 0x38},
+    {F_V, 0x57, 2, 0x2D},
+    {F_V, 0x57, 6, 0x2D},
+    {F_V, 0x57, 2, 0x2F},
+    {F_V, 0x57, 6, 0x2F},
+    {F_V, 0x57, 2, 0x30},
+    {F_V, 0x57, 2, 0x31},
+    {F_V, 0x57, 2, 0x32},
+    {F_V, 0x57, 2, 0x33},
+    {F_V, 0x57, 2, 0x38},
+    {F_V, 0x57, 6, 0x38},
+    {F_V, 0x57, 2, 0x3B},
+    {F_V, 0x57, 6, 0x3B},
+    {F_V, 0x57, 2, 0x3C},
+    {F_V, 0x57, 6, 0x3C},
+    {F_V, 0x57, 2, 0x3D},
+    {F_V, 0x57, 6, 0x3D},
+    {F_VU, 0x57, 4, 0x17},
+    {F_VU, 0x57, 5, 0x17},
+    {F_V, 0x57, 3, 0x27},
+    {F_V, 0x57, 0, 0x18},
+    {F_V, 0x57, 4, 0x18},
+    {F_V, 0x57, 3, 0x18},
+    {F_V, 0x57, 3, 0x19},
+    {F_V, 0x57, 0, 0x19},
+    {F_V, 0x57, 4, 0x19},
+    {F_V, 0x57, 3, 0x17},
+    {F_V, 0x57, 3, 0x17},
+    {F_V, 0x57, 3, 0x00},
+    {F_VM, 0x57, 2, 0x10, 16},
+    {F_VM, 0x57, 2, 0x14, 1},
+    {F_VM, 0x57, 2, 0x14, 17},
+    {F_VL, 0x07, 0, 0, 16},
+    {F_VL, 0x07, 5, 0, 16},
+    {F_VL, 0x07, 6, 0, 16},
+    {F_VL, 0x07, 7, 0, 16},
+    {F_I, 0x73, 2, 0},
+    {F_VM, 0x57, 2, 0x12, 6},
+    {F_VM, 0x57, 2, 0x12, 4},
+    {F_VM, 0x57, 2, 0x12, 2},
+    {F_VM, 0x57, 2, 0x12, 7},
+    {F_VM, 0x57, 2, 0x12, 5},
+    {F_VM, 0x57, 2, 0x12, 3},
+    {F_VM, 0x57, 1, 0x12, 12},
+    {F_VM, 0x57, 1, 0x12, 20},
+    {F_V, 0x57, 3, 0x2C},
+    {F_V, 0x57, 4, 0x2C},
+    {F_V, 0x57, 3, 0x2E},
+    {F_V, 0x57, 0, 0x1B},
+    {F_V, 0x57, 4, 0x1B},
+    {F_V, 0x57, 0, 0x1A},
+    {F_V, 0x57, 4, 0x1A},
+    {F_V, 0x57, 0, 0x1D},
+    {F_V, 0x57, 4, 0x1D},
+    {F_V, 0x57, 3, 0x1D},
+    {F_V, 0x57, 0, 0x1C},
+    {F_V, 0x57, 4, 0x1C},
+    {F_V, 0x57, 3, 0x1C},
+    {F_V, 0x57, 4, 0x1F},
+    {F_V, 0x57, 3, 0x1F},
+    {F_V, 0x57, 4, 0x1E},
+    {F_V, 0x57, 3, 0x1E},
+    {F_V, 0x57, 1, 0x18},
+    {F_V, 0x57, 5, 0x18},
+    {F_V, 0x57, 1, 0x1C},
+    {F_V, 0x57, 5, 0x1C},
+    {F_V, 0x57, 1, 0x1B},
+    {F_V, 0x57, 5, 0x1B},
+    {F_V, 0x57, 1, 0x19},
+    {F_V, 0x57, 5, 0x19},
+    {F_V, 0x57, 5, 0x1D},
+    {F_V, 0x57, 5, 0x1F},
+    {F_VM, 0x57, 1, 0x12, 3},
+    {F_VM, 0x57, 1, 0x12, 2},
+    {F_VM, 0x57, 1, 0x12, 7},
+    {F_VM, 0x57, 1, 0x12, 6},
+    {F_V, 0x57, 2, 0x00},
+    {F_V, 0x57, 2, 0x01},
+    {F_V, 0x57, 2, 0x02},
+    {F_V, 0x57, 2, 0x03},
+    {F_V, 0x57, 0, 0x30},
+    {F_VU, 0x57, 6, 0x10},
+    {F_VM, 0x57, 2, 0x10, 0},
+    {F_V, 0x57, 1, 0x01},
+    {F_V, 0x57, 1, 0x03},
+    {F_VU, 0x57, 5, 0x10},
+    {F_VM, 0x57, 1, 0x10, 0},
+    {F_V, 0x57, 6, 0x0E},
+    {F_V, 0x57, 5, 0x0E},
+    {F_V, 0x57, 3, 0x0F},
+    {F_VLS, 0x07, 0, 0},
+    {F_VLS, 0x07, 5, 0},
+    {F_VLS, 0x07, 6, 0},
+    {F_VLS, 0x07, 7, 0},
+    {F_VSS, 0x27, 0, 0},
+    {F_VSS, 0x27, 5, 0},
+    {F_VSS, 0x27, 6, 0},
+    {F_VSS, 0x27, 7, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
+    {F_P, 0, 0, 0},
 };
 static_assert(countof(info) == OP_COUNT, "a row per operation");
 
@@ -1258,7 +1566,7 @@ struct RvEmitter : Emitter {
     b32(encU(0x37, T2, hi));
     if (in.fmt == F_I) {
       if (m.op != ADDI)
-        fatal("internal: large immediate for '%s'", in.name);
+        fatal("internal: large immediate for '%s'", nthStr(opNames, m.op));
       b32(encI(0x13, 0, T2, T2, lo));
       b32(encR(info[ADD], m.r[0], m.r[1], T2));
     } else if (in.fmt == F_LD) {
@@ -1565,7 +1873,7 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
   setN(&o.text[r.off + 4], b, 4, bigEndian);
 }
 
-const char* RISCV::opName(u16 op) { return info[op].name; }
+const char* RISCV::opName(u16 op) { return nthStr(opNames, op); }
 
 const char* RISCV::regName(u32 r, char* buf) {
   if (r < countof(abiNames))

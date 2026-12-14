@@ -149,7 +149,7 @@ struct Lexer {
     }
   }
 
-  u8 escape() {
+  RIVR_NOINLINE u8 escape() {
     Loc l = loc(i);
     char c = s[i++];
     if (c != '\\')

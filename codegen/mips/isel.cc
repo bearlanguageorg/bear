@@ -8,23 +8,22 @@ namespace mips {
 
 // lui sign extends on 64-bit cores; wider constants are built 16 bits at
 // a time from their top, trailing zero chunks by one shift
-void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
+RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
   if (!w64)
     v = (i32)v;
   if (fits16(v)) {
-    out.push(mI(ADDIU, rd, ZERO, v));
+    pushI(out, ADDIU, rd, ZERO, v);
     return;
   }
   if (fitsU16(v)) {
-    out.push(mI(ORI, rd, ZERO, v));
+    pushI(out, ORI, rd, ZERO, v);
     return;
   }
   if (v >= INT32_MIN && v <= INT32_MAX) {
-    MInst m = mI(LUI, rd, 0, (v >> 16) & 0xffff);
+    MInst& m = pushI(out, LUI, rd, 0, (v >> 16) & 0xffff);
     m.nu = 0;
-    out.push(m);
     if (v & 0xffff)
-      out.push(mI(ORI, rd, rd, v & 0xffff));
+      pushI(out, ORI, rd, rd, v & 0xffff);
     return;
   }
   u32 s = 0;
@@ -34,12 +33,12 @@ void li(Vec<MInst>& out, u32 rd, i64 v, bool w64) {
   }
   if (s) {
     li(out, rd, v, true);
-    out.push(mI(SLL, rd, rd, s));
+    pushI(out, SLL, rd, rd, s);
     return;
   }
   li(out, rd, v >> 16, true);
-  out.push(mI(SLL, rd, rd, 16));
-  out.push(mI(ORI, rd, rd, v & 0xffff));
+  pushI(out, SLL, rd, rd, 16);
+  pushI(out, ORI, rd, rd, v & 0xffff);
 }
 
 namespace {
@@ -81,11 +80,10 @@ struct Sel : ISel {
     }
     return (u32)cvtSlot;
   }
-  MInst atSlot(MInst m, i64 off) {
+  void atSlot(MInst& m, i64 off) {
     m.flags = MF_FRAME;
     m.sym = slot();
     m.imm = off;
-    return m;
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
@@ -397,12 +395,12 @@ struct Sel : ISel {
   }
   void fcmp(Inst* c, bool& inv) {
     u32 ra = reg(c->args[0]), rb = reg(c->args[1]);
-    MInst m = mP(FCMP);
+    auto _h0 = fcond(c->op, inv) | (c->args[0]->ty == IT_F32 ? 0x10 : 0);
+    MInst& m = putP(FCMP);
     m.nu = 2;
     m.r[0] = ra;
     m.r[1] = rb;
-    m.imm = fcond(c->op, inv) | (c->args[0]->ty == IT_F32 ? 0x10 : 0);
-    put(m);
+    m.imm = _h0;
   }
 
   // MIPS IV / MIPS32r2 (FT_MADD): msub takes a negated addend, nmadd and nmsub
@@ -572,10 +570,9 @@ struct Sel : ISel {
   u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
   u32 abiReg(Inst* a) override { return reg(a); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool inarg) override {
-    MInst s = mS(stackOp(ty, false), SP, val, l.off);
+    MInst& s = putS(stackOp(ty, false), SP, val, l.off);
     if (inarg)
       s.flags = MF_INARG;
-    put(s);
   }
   void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
     u32 r = argReg(l);
@@ -666,11 +663,11 @@ struct Sel : ISel {
         u32 h = newV(), x = newV(RC_FP), c = newV(RC_FP), r = to == FMT_S ? newV(RC_FP) : v(i);
         MInst& hi = putI(LUI, h, 0, 0x4330);
         hi.nu = 0;
-        put(atSlot(mS(SW, SP, h, 0), be ? 0 : 4));
-        put(atSlot(mS(SW, SP, reg(a), 0), be ? 4 : 0));
-        put(atSlot(mI(LDC1, x, SP, 0), 0));
-        put(atSlot(mS(SW, SP, ZERO, 0), be ? 4 : 0));
-        put(atSlot(mI(LDC1, c, SP, 0), 0));
+        atSlot(putS(SW, SP, h, 0), be ? 0 : 4);
+        atSlot(putS(SW, SP, reg(a), 0), be ? 4 : 0);
+        atSlot(putI(LDC1, x, SP, 0), 0);
+        atSlot(putS(SW, SP, ZERO, 0), be ? 4 : 0);
+        atSlot(putI(LDC1, c, SP, 0), 0);
         putR(FSUB, r, x, c);
         if (to == FMT_S)
           putI(CVT, v(i), r, FMT_S | FMT_D << 8);
@@ -691,11 +688,10 @@ struct Sel : ISel {
         putI(CVT, cb2, fb, to | FMT_L << 8);
         putR(SLT, c, x, ZERO);
         putMov(v(i), cb2, to == FMT_S);
-        MInst m = mR(FMOVN, v(i), da, c);
+        MInst& m = putR(FMOVN, v(i), da, c);
         m.nu = 3;
         m.r[3] = v(i);
         m.imm = to == FMT_S;
-        put(m);
         break;
       }
       u32 t = newV(RC_FP);

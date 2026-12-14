@@ -76,7 +76,7 @@ enum {
 };
 
 // Self-contained SHA-256 (FIPS 180-4) for ad-hoc LC_CODE_SIGNATURE and LC_UUID
-void sha256(const u8* data, size_t len, u8 out[32]) {
+RIVR_NOINLINE void sha256(const u8* data, size_t len, u8 out[32]) {
   static const u32 K[64] = {
       0x428a2f98,
       0x71374491,
@@ -314,7 +314,7 @@ void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx)
     out.push((u8)0);
 }
 
-void putDylibCmd(Vec<u8>& b, u32 cmd, const char* name, u32 curVer, u32 compatVer) {
+RIVR_NOINLINE void putDylibCmd(Vec<u8>& b, u32 cmd, const char* name, u32 curVer, u32 compatVer) {
   u32 nlen = (u32)strlen(name) + 1;
   u32 sz = (u32)alignUp(24 + nlen, 8);
   put32le(b, cmd);
@@ -561,25 +561,13 @@ u32 codeSigSize(u32 codeLimit, const char* ident) {
   return 20 + 88 + identLen + nSlots * 32;
 }
 
-bool writeFile(const char* path, const Vec<u8>& img, bool exec) {
-  FILE* f = fopen(path, "wb");
-  if (!f)
-    return false;
-  bool ok = fwrite(img.p, 1, img.n, f) == img.n;
-  if (fclose(f) != 0)
-    ok = false;
-  if (ok && exec)
-    chmod(path, 0755);
-  return ok;
-}
-
 const char* baseName(const char* path) {
   const char* s = strrchr(path, '/');
   return s ? s + 1 : path;
 }
 
 // Shared builder for MH_EXECUTE (isExec = true) and MH_DYLIB (isExec = false)
-bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug) {
+RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool isExec, const char* soname, bool debug) {
   const bool x64 = T.elfMachine == 62;
   const u64 page = T.pageSize;  // 0x4000 (arm64) or 0x1000 (x86-64)
   const char* ident = baseName(path);

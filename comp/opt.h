@@ -576,7 +576,8 @@ struct Opt : OptEpochs {
   void deadStoresTo();
   void deadStores();
   static Inst* soleUser(Inst* i);
-  Inst* insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc);
+  Inst* insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc,
+                 Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr);
   static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op) || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol; }
   static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
   // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big

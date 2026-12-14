@@ -1336,11 +1336,6 @@ struct Sel : ISel {
     mf.slots.back().temp = true;
     return mf.slots.n - 1;
   }
-  MInst slotted(MInst m, u32 s) {
-    m.flags = MF_FRAME;
-    m.sym = s;
-    return m;
-  }
   RIVR_NOINLINE MInst& putSlotLd(u16 op, u32 d, u32 slot, i64 imm = 0, u32 aux = 0) {
     MInst& m = putFrame(op, d, RSP, slot, imm);
     m.aux = aux;
@@ -1426,15 +1421,15 @@ struct Sel : ISel {
   } pr;
   // i = condition cc of the flags, setcc zero extended
   void setFlag(Inst* i, u8 cc) {
-    MInst s = mP(SETCC);
+    auto _h0 = m32 ? byteReg(newV(), true) : v(i);
+    MInst& s = putP(SETCC);
     s.nd = 1;
-    s.r[0] = m32 ? byteReg(newV(), true) : v(i);
+    s.r[0] = _h0;
     s.imm = cc;
-    put(s);
     putRR(MOVZX8R, v(i), s.r[0]);
   }
   // zero fresh dst before the compare at pos, then setcc into its low byte
-  void setFlagZero(u32 d, u32 pos, u8 cc) {
+  RIVR_NOINLINE void setFlagZero(u32 d, u32 pos, u8 cc) {
     u32 dst = m32 ? byteReg(newV(), true) : d;
     MInst z = mP(MOVRI);
     z.nd = 1;
@@ -1443,18 +1438,17 @@ struct Sel : ISel {
     for (u32 k = cb->insts.n - 1; k > pos; k--)
       cb->insts[k] = cb->insts[k - 1];
     cb->insts[pos] = z;
-    MInst s = mP(SETCC);
+    MInst& s = putP(SETCC);
     s.nd = 1;
     s.nu = 1;
     s.r[0] = dst;
     s.r[1] = dst;
     s.imm = cc;
-    put(s);
     if (m32)
       putMv(d, dst);
   }
   static bool part(Inst* x, Inst* u) { return x->bb == u->bb && realUsers(x) == 1 && !x->imm; }
-  bool pairOf(Inst* c, Pair& p) {
+  RIVR_NOINLINE bool pairOf(Inst* c, Pair& p) {
     if (!m32 || c->op != ::Op::Or || c->ty != IT_W)
       return false;
     for (u32 k = 0; k < 2; k++) {
@@ -1688,11 +1682,11 @@ struct Sel : ISel {
     // of 32 bits the low half of y
     if (w32 && y->op == ::Op::ZExt && y->imm == 32 && inReg(y->args[0]))
       y = y->args[0];
-    MInst m = mRR(ANDN, v(i), reg(z));
+    auto _h0 = reg(y);
+    MInst& m = putI(ANDN, v(i), reg(z));
     m.nu = 2;
-    m.r[2] = reg(y);
+    m.r[2] = _h0;
     m.aux = w32;
-    put(m);
     return true;
   }
   // x & ((1 << n) - 1) by BMI2's bzhi for n below the word (from 64 on bzhi
@@ -1717,11 +1711,11 @@ struct Sel : ISel {
         continue;
       if (w32 && x->op == ::Op::ZExt && x->imm == 32 && inReg(x->args[0]))
         x = x->args[0];
-      MInst m = mRR(BZHI, v(i), reg(x));
+      auto _h0 = reg(n);
+      MInst& m = putI(BZHI, v(i), reg(x));
       m.nu = 2;
-      m.r[2] = reg(n);
+      m.r[2] = _h0;
       m.aux = w32;
-      put(m);
       return true;
     }
     return false;
@@ -1898,10 +1892,10 @@ struct Sel : ISel {
     // the lanes of a compare only this tests directly
     if (evex()) {
       if (isSignZero(x)) {
-        MInst k = mP(VPMOVB2M);
+        auto _h0 = reg(x->args[1]);
+        MInst& k = putP(VPMOVB2M);
         k.nu = 1;
-        k.r[0] = reg(x->args[1]);
-        put(k);
+        k.r[0] = _h0;
         putP(KORTESTQ);
         return CE;
       }
@@ -1912,10 +1906,10 @@ struct Sel : ISel {
         putP(KORTESTQ).imm = kl;
         return nx ? CE : CB;
       }
-      MInst k = mP(nx ? VPTESTMB : VPMOVB2M);
+      auto _h0 = reg(nx ? x->args[0] : x);
+      MInst& k = putP(nx ? VPTESTMB : VPMOVB2M);
       k.nu = 1;
-      k.r[0] = reg(nx ? x->args[0] : x);
-      put(k);
+      k.r[0] = _h0;
       putP(KORTESTQ);
       return nx ? CE : CB;
     }
@@ -1980,10 +1974,10 @@ struct Sel : ISel {
     } else if (folded[c->id]) {
       j.imm = cmp(c);
     } else {
-      MInst m = mP(TEST);
+      auto _h0 = reg(c);
+      MInst& m = putP(TEST);
       m.nu = 1;
-      m.r[0] = reg(c);
-      put(m);
+      m.r[0] = _h0;
       j.imm = CNE;
     }
     put(j);
@@ -2141,7 +2135,7 @@ struct Sel : ISel {
     putVm2i(op, d, n);
   }
   // a v32 value whose lanes lie in [0, 32767] (top 17 bits zero)
-  bool isU15(Inst* x, u32 depth = 0) const {
+  RIVR_NOINLINE bool isU15(Inst* x, u32 depth = 0) const {
     if (depth > 4)
       return false;
     switch (x->op) {
@@ -2249,7 +2243,7 @@ struct Sel : ISel {
     }
     put(m);
   }
-  static bool vecCommut(::Op op) {
+  RIVR_NOINLINE static bool vecCommut(::Op op) {
     switch (op) {
     case ::Op::Add:
     case ::Op::Mul:
@@ -2323,7 +2317,7 @@ struct Sel : ISel {
     }
     return true;
   }
-  void vecPut(MInst m, const VecForm& f, Inst* i) override {
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
     if (f.shape == VS_BIN && (memLoad(i->args[0]) || memLoad(i->args[1]))) {
       Inst* ld = memLoad(i->args[0]) ? i->args[0] : i->args[1];
       u32 other = ld == i->args[0] ? m.r[2] : m.r[1];
@@ -2443,7 +2437,7 @@ struct Sel : ISel {
     return isVecTy(x->ty) && (x->op == ::Op::And || x->op == ::Op::Or || x->op == ::Op::Xor || x->op == ::Op::Not);
   }
   // AVX-512 vpternlogd/q: match a 2-op bitwise vector tree in the same block
-  Inst* ternlogChildOf(Inst* i) {
+  RIVR_NOINLINE Inst* ternlogChildOf(Inst* i) {
     if (!evex() || !isVecBitOp(i) || tests(i) || (i->op == ::Op::Not && fusedEq(i->args[0])))
       return nullptr;
     if (i->op == ::Op::And && (andNot(i->args[0]) || andNot(i->args[1])))
@@ -3216,13 +3210,12 @@ struct Sel : ISel {
       u32 ra = reg(a), rb = reg(b);
       if (evex()) {
         u32 kr = kreg++ & 3;
-        MInst km = mP(KCMPF);
+        MInst& km = putP(KCMPF);
         km.nu = 2;
         km.r[0] = ra;
         km.r[1] = rb;
         km.imm = cc;
         km.aux = (f64 ? (u32)X_W : 0u) | (kr << X_KREG);
-        put(km);
         vpmovm2(v(i), kr, f64 ? 3 : 2);
         return;
       }
@@ -3282,10 +3275,10 @@ struct Sel : ISel {
       return;
     }
     if (evex()) {
-      MInst km = mP(VPMOVB2M);
+      auto _h0 = reg(y);
+      MInst& km = putP(VPMOVB2M);
       km.nu = 1;
-      km.r[0] = reg(y);
-      put(km);
+      km.r[0] = _h0;
       MInst& m = putP(KMOVQG);
       m.nd = 1;
       m.r[0] = g;
@@ -3364,8 +3357,7 @@ struct Sel : ISel {
       u32 s = newV(RC_VEC), ts = tmpSlot();
       vcopy(s, reg(a));
       putVm2(PFACC, s, s);
-      MInst st = mSt(MOVDQU_ST, RSP, s, 0);
-      put(slotted(vm(st), ts));
+      vm(putSlotSt(MOVDQU_ST, s, ts));
       putSlotLd(x87(v(i)) ? (u16)XLD : (u16)LDF, v(i), ts, 0, x87(v(i)) ? (u32)XK_F32 : fprec(IT_F32));
       return;
     }
@@ -3417,15 +3409,16 @@ struct Sel : ISel {
                                                          : PBLENDVB;
         u32 rev = reg(ev), rtv = reg(tv), rmk = reg(mk);
         if (vex()) {
-          MInst bm = mP(bop);
+          auto _h0 = v(i);
+          auto _h1 = vaux();
+          MInst& bm = putP(bop);
           bm.nd = 1;
           bm.nu = 3;
-          bm.r[0] = v(i);
+          bm.r[0] = _h0;
           bm.r[1] = rev;
           bm.r[2] = rtv;
           bm.r[3] = rmk;
-          bm.aux = vaux();
-          put(bm);
+          bm.aux = _h1;
         } else {
           vcopy(v(i), rev);
           vcopy(XMM0, rmk);
@@ -3730,7 +3723,7 @@ struct Sel : ISel {
     return found;
   }
   // (e & f) ^ (~e & g) or (e & f) | (~e & g) -> ((f ^ g) & e) ^ g (4 insns, 1 reg)
-  bool matchBitMux(Inst* i, Inst*& e, Inst*& f, Inst*& g, Inst*& notE) const {
+  RIVR_NOINLINE bool matchBitMux(Inst* i, Inst*& e, Inst*& f, Inst*& g, Inst*& notE) const {
     if (bmi() || (i->op != ::Op::Xor && i->op != ::Op::Or) || i->ty != IT_W)
       return false;
     Inst *a = i->args[0], *b = i->args[1];
@@ -3756,7 +3749,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  static bool isLaneMask(Inst* x, u32 depth = 0) {
+  RIVR_NOINLINE static bool isLaneMask(Inst* x, u32 depth = 0) {
     if (depth > 4)
       return false;
     if (isCmp(x->op) || isFCmp(x->op))
@@ -3772,7 +3765,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  bool matchVecBitMux(Inst* i, Inst*& tv, Inst*& ev, Inst*& m, Inst*& s0, Inst*& s1, Inst*& s2) const {
+  RIVR_NOINLINE bool matchVecBitMux(Inst* i, Inst*& tv, Inst*& ev, Inst*& m, Inst*& s0, Inst*& s1, Inst*& s2) const {
     if (evex() || !sse41() || !isVecTy(i->ty) || (i->op != ::Op::Xor && i->op != ::Op::Or))
       return false;
     Inst *a = i->args[0], *b = i->args[1];
@@ -3912,10 +3905,8 @@ struct Sel : ISel {
       if (m32 && (cls(a) == RC_X87 || cls(i) == RC_X87)) {
         u32 s = reg(a);
         u32 ts = tmpSlot();
-        MInst st = slotted(mSt(x87(s) ? (u16)XST : (u16)ST32, RSP, s, 0), ts), ld = slotted(mLd(x87(v(i)) ? (u16)XLD : (u16)LD32U, v(i), RSP, 0), ts);
-        st.aux = ld.aux = XK_F32;
-        put(st);
-        put(ld);
+        putSlotSt(x87(s) ? (u16)XST : (u16)ST32, s, ts, 0, XK_F32);
+        putSlotLd(x87(v(i)) ? (u16)XLD : (u16)LD32U, v(i), ts, 0, XK_F32);
         break;
       }
       if (isFloatTy(i->ty)) {
@@ -4070,10 +4061,10 @@ struct Sel : ISel {
         put2i((u16)(SHLI + k), v(i), b->imm & (M.wordBits - 1));
       } else if (bmi2()) {
         // BMI2: three operands, the count in any register
-        MInst m = mRR((u16)(SHLX + k), v(i), ra);
+        auto _h0 = reg(count(b));
+        MInst& m = putI((u16)(SHLX + k), v(i), ra);
         m.nu = 2;
-        m.r[2] = reg(count(b));
-        put(m);
+        m.r[2] = _h0;
       } else {
         u32 rb = reg(count(b));
         putMv(v(i), ra);
@@ -4347,10 +4338,10 @@ struct Sel : ISel {
             if (folded[a->id]) {
               cc = cmp(a, true);
             } else {
-              MInst m = mP(TEST);
+              auto _h0 = reg(a);
+              MInst& m = putP(TEST);
               m.nu = 1;
-              m.r[0] = reg(a);
-              put(m);
+              m.r[0] = _h0;
             }
             flagsSet(a, cc);
           }
@@ -4360,7 +4351,7 @@ struct Sel : ISel {
         if (vexScalar()) {
           u32 mask = newV(RC_FP);
           putRR(MOVQ_FX, mask, c);
-          MInst bl = mP(bop);
+          MInst& bl = putP(bop);
           bl.nd = 1;
           bl.nu = 3;
           bl.r[0] = v(i);
@@ -4368,7 +4359,6 @@ struct Sel : ISel {
           bl.r[2] = rx;
           bl.r[3] = mask;
           bl.aux = X_VEX | X_V128;
-          put(bl);
         } else if (sse41()) {
           putMov(v(i), ry);
           putRR(MOVQ_FX, XMM0, c);
@@ -4398,10 +4388,10 @@ struct Sel : ISel {
           if (folded[a->id]) {
             cc = cmp(a, true);
           } else {
-            MInst m = mP(TEST);
+            auto _h0 = reg(a);
+            MInst& m = putP(TEST);
             m.nu = 1;
-            m.r[0] = reg(a);
-            put(m);
+            m.r[0] = _h0;
           }
           flagsSet(a, cc);
         }
@@ -4434,10 +4424,10 @@ struct Sel : ISel {
         if (folded[a->id]) {
           cc = cmp(a, true);
         } else {
-          MInst m = mP(TEST);
+          auto _h0 = reg(a);
+          MInst& m = putP(TEST);
           m.nu = 1;
-          m.r[0] = reg(a);
-          put(m);
+          m.r[0] = _h0;
         }
         flagsSet(a, cc);
       }
@@ -4560,11 +4550,11 @@ struct Sel : ISel {
         u32 t = table(i->bb);
         for (MInst& m : mf.blocks[t].insts)
           m.imm = 1;
-        MInst j = mP(JMPT);
+        auto _h0 = reg(a);
+        MInst& j = putP(JMPT);
         j.nu = 1;
-        j.r[0] = reg(a);
+        j.r[0] = _h0;
         j.sym = t;
-        put(j);
         break;
       }
       u32 t = newV(), e = newV();
@@ -4577,13 +4567,13 @@ struct Sel : ISel {
         l.r[1] = pcb;
       }
       put(l);
-      MInst ld = mLd(LD32S, e, t, 0);
+      auto _h0 = reg(a);
+      MInst& ld = putI(LD32S, e, t, 0);
       ld.nu = 2;
-      ld.r[2] = reg(a);
+      ld.r[2] = _h0;
       ld.base = 1;
       ld.index = 2;
       ld.shift = 2;
-      put(ld);
       put2(ADD, e, t);
       MInst& j = putP(JMPR);
       j.nu = 1;
@@ -4620,10 +4610,9 @@ struct Sel : ISel {
     put(e);
     // the PC base, placed by placePcBase (unused, deadDefs removes it)
     if (m32 && T->pic) {
-      MInst p = mP(PCBASE);
+      MInst& p = putP(PCBASE);
       p.nd = 1;
       p.r[0] = pcb = newV();
-      put(p);
     }
     if (m32)
       entry32();
@@ -4712,11 +4701,11 @@ struct Sel : ISel {
       put(m);
       return;
     }
-    MInst m = mRR(XOP, d, a ? reg(a) : ra);
+    auto _h0 = b ? reg(b) : rb;
+    MInst& m = putI(XOP, d, a ? reg(a) : ra);
     m.nu = 2;
-    m.r[2] = b ? reg(b) : rb;
+    m.r[2] = _h0;
     m.aux = op;
-    put(m);
   }
   // only stores of its format read i, which round it themselves
   static bool stored(Inst* i) {
@@ -4731,11 +4720,9 @@ struct Sel : ISel {
       putMov(v(i), t);
       return;
     }
-    u32 ts = tmpSlot();
-    MInst st = slotted(mSt(XST, RSP, t, 0), ts), ld = slotted(mLd(XLD, v(i), RSP, 0), ts);
-    st.aux = ld.aux = i->ty == IT_F32 ? XK_F32 : XK_F64;
-    put(st);
-    put(ld);
+    u32 ts = tmpSlot(), k = i->ty == IT_F32 ? XK_F32 : XK_F64;
+    putSlotSt(XST, t, ts, 0, k);
+    putSlotLd(XLD, v(i), ts, 0, k);
   }
   // v(i) = t, an arithmetic result: rounded with -mieee
   void result(Inst* i, u32 t) {
@@ -4861,12 +4848,11 @@ struct Sel : ISel {
     putSlotLd(XLD, t, ts, 0, XK_I64);
     if (u) {
       u32 s = newV(RC_X87);
-      MInst m = slotted(mRR(XOPM, s, t), ts);
-      m.nu = 2;
-      m.r[2] = RSP;
+      MInst& m = putR(XOPM, s, t, RSP);
+      m.flags = MF_FRAME;
+      m.sym = ts;
       m.imm = 8;
       m.aux = XA_ADD | XK_F32 << 4;
-      put(m);
       t = s;
     }
     if (p64)
@@ -4958,7 +4944,7 @@ struct Sel : ISel {
     }
   }
   void ahop(u32 k, u32 mask) {
-    MInst m = mP(AHOP);
+    MInst& m = putP(AHOP);
     m.aux = k;
     m.imm = mask;
     m.nu = 1;
@@ -4968,15 +4954,15 @@ struct Sel : ISel {
       m.nu = 1;
       m.r[1] = RAX;
     }
-    put(m);
   }
   RIVR_NOINLINE void xcmp(Inst* x, Inst* y) {
-    MInst c = mP(XCMP);
+    auto _h0 = reg(x);
+    auto _h1 = reg(y);
+    MInst& c = putP(XCMP);
     c.nu = 2;
-    c.r[0] = reg(x);
-    c.r[1] = reg(y);
+    c.r[0] = _h0;
+    c.r[1] = _h1;
     c.aux = unit & EXT_CMOV ? 1 : 0;
-    put(c);
   }
   // i386 float operations the x87 or memory transfers do; false for those
   // of the SSE registers (fop)
@@ -5127,7 +5113,7 @@ struct Sel : ISel {
 // nearest common dominator of its uses, and from there up the dominator
 // tree to the latest block of the least loop depth (Click 1995, "Global
 // Code Motion / Global Value Numbering")
-static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
+RIVR_NOINLINE static void placePcBase(IRFunc& f, MFunc& mf, u32 pcb) {
   u32 nb = f.blocks.n;
   Vec<u32> id;
   for (Block* b : f.blocks)

@@ -5,7 +5,7 @@
 #include "codegen/target.h"
 
 // the result and parameter types of f, its parameters' variables
-void Sema::signature(Func* f) {
+RIVR_NOINLINE void Sema::signature(Func* f) {
   if (f->sigState == 2)
     return;
   if (f->sigState == 1) {
@@ -813,7 +813,7 @@ Type* Sema::index(Expr* e, Type* bt) {
   return t;
 }
 
-Type* Sema::expr(Expr* e, Type* ex) {
+RIVR_NOINLINE Type* Sema::expr(Expr* e, Type* ex) {
   Type* t = types.terr;
   switch (e->k) {
   case EK::Int: t = litType(e, ex); break;
@@ -1062,7 +1062,7 @@ Type* Sema::results(Expr* e, u32 n, Type* t) {
 }
 
 // assignment target: the variable or array written to is not read
-Type* Sema::lvalue(Expr* l) {
+RIVR_NOINLINE Type* Sema::lvalue(Expr* l) {
   if (l->k == EK::Name)
     if (int r = implicitField(l))
       return l->ty = r == 1 ? field(l, expr(l->a, nullptr)) : types.terr;
@@ -1121,7 +1121,7 @@ bool Sema::isMoveValStmt(Stmt* s) {
   }
 }
 
-bool Sema::isMoveVal(Expr* e) {
+RIVR_NOINLINE bool Sema::isMoveVal(Expr* e) {
   if (!e)
     return false;
   switch (e->k) {
@@ -1228,7 +1228,7 @@ int Sema::escapesThrough(Expr* l) {
   return 0;
 }
 
-void Sema::assignable(Expr* l) {
+RIVR_NOINLINE void Sema::assignable(Expr* l) {
   switch (l->k) {
   case EK::Name:
     if (l->var && !l->var->mut) {
@@ -1278,7 +1278,7 @@ Var* Sema::newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
 
 // control never reaches the statement following s (not taken so for an
 // inline switch's case, the others may continue)
-bool Sema::terminates(Stmt* s) {
+RIVR_NOINLINE bool Sema::terminates(Stmt* s) {
   switch (s->k) {
   case SK::Return:
   case SK::Throw:
@@ -1364,7 +1364,7 @@ Type* Sema::block(Stmt* s, bool val, Type* ex) {
 }
 
 // type of a valued Block, If or tail expression, null if it diverges
-Type* Sema::valueOf(Stmt* s, Type* ex) {
+RIVR_NOINLINE Type* Sema::valueOf(Stmt* s, Type* ex) {
   Type* t = types.terr;
   switch (s->k) {
   case SK::Expr:
@@ -1506,7 +1506,7 @@ RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& i
 }
 
 // move-state pass for deferred statements, run at scope exit in LIFO order
-void Sema::checkMovesExpr(Expr* e) {
+RIVR_NOINLINE void Sema::checkMovesExpr(Expr* e) {
   if (!e)
     return;
   switch (e->k) {
@@ -1571,7 +1571,7 @@ static bool hasWhile(const Vec<Sema::LoopState*>& bs) {
   return false;
 }
 
-void Sema::checkMovesStmt(Stmt* s) {
+RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
   if (!s)
     return;
   switch (s->k) {
@@ -1827,7 +1827,7 @@ void Sema::runDeferMoves(u32 to) {
   }
 }
 
-void Sema::stmt(Stmt* s) {
+RIVR_NOINLINE void Sema::stmt(Stmt* s) {
   switch (s->k) {
   // several from a call: each its result's type, or the one declared
   case SK::Let:
