@@ -6,17 +6,17 @@
 // asm-count: 1 cmpi
 // Compare once for selects using different conditions on the same operands.
 
-pub fn i64 score(i32 n, i64 x) {
-    if (n == 5) x + 3 else if (n > 5) x + 1 else x
+pub fn i64 score(i32 n, i64 a, i64 b, i64 c) {
+    if (n == 5) a else if (n > 5) b else c
 }
 
-pub fn i64 choose(i32 n, i32 m, i64 x) {
-    if (m == n) x + 3 else if (n > m) x + 1 else x
+pub fn i64 choose(i32 n, i32 m, i64 a, i64 b, i64 c) {
+    if (m == n) a else if (n > m) b else c
 }
 
 fn isize main() {
-    fn i64(i32, i64) s = score;
-    fn i64(i32, i32, i64) c = choose;
-    (s(4, 0) | (s(5, 0) ^ 3) | (s(6, 0) ^ 1) | c(-1, 0, 0) | (c(-1, -1, 0) ^ 3) |
-        (c(0, -1, 0) ^ 1)) as isize
+    fn i64(i32, i64, i64, i64) s = score;
+    fn i64(i32, i32, i64, i64, i64) c = choose;
+    (s(4, 3, 1, 0) | (s(5, 3, 1, 0) ^ 3) | (s(6, 3, 1, 0) ^ 1) | c(-1, 0, 3, 1, 0) |
+        (c(-1, -1, 3, 1, 0) ^ 3) | (c(0, -1, 3, 1, 0) ^ 1)) as isize
 }

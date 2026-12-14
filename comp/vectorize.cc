@@ -449,11 +449,11 @@ struct Vectorizer : VecBase {
   bool inVecLoop = false;
   Inst* repeatTail = nullptr;  // a full vector fits and its inputs are disjoint from the output
   Block* cleanup = nullptr;    // tail checks reached only when the unrolled loop leaves work
-  bool noAliasPair = false;  // distinct bases in guarded vector loop are disjoint across unrolled copies
-  Vec<Inst*> whole;          // by mem index: the unpacked load's whole vector of this step
-  u32 nld = 0;               // the alignment checks of loads that may realign, from here on
-  bool ral = false;          // the vector loops being emitted realign them
-  bool ralOk = false;        // registers for their streams
+  bool noAliasPair = false;    // distinct bases in guarded vector loop are disjoint across unrolled copies
+  Vec<Inst*> whole;            // by mem index: the unpacked load's whole vector of this step
+  u32 nld = 0;                 // the alignment checks of loads that may realign, from here on
+  bool ral = false;            // the vector loops being emitted realign them
+  bool ralOk = false;          // registers for their streams
   // realigned loads need no congruence (until registers for them lack); the
   // first ncarry streams carry their vector, the others load both each step
   bool ralFree = true;
@@ -2574,8 +2574,8 @@ struct Vectorizer : VecBase {
         // lanes also needs the start of the load range outside the store range.
         if (repeatTail) {
           Block* b = cleanup ? cleanup : G;
-          Inst* apart = make(b, Op::LtU, IT_W, span, make(b, Op::Sub, IT_W, pa, qa));
-          repeatTail = make(b, Op::And, IT_W, repeatTail, apart);
+          Inst* apart = mkW(b, Op::LtU, span, mkW(b, Op::Sub, pa, qa));
+          repeatTail = mkW(b, Op::And, repeatTail, apart);
         }
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa);
@@ -4031,9 +4031,9 @@ struct Vectorizer : VecBase {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, idx, whole ? lv : copies ? k(b, step)
-                                                     : adv      ? adv
-                                                                : vl);
+    Inst* vi1 = mkW(b, Op::Add, idx, whole ? lv : copies ? k(b, step)
+                                              : adv      ? adv
+                                                         : vl);
     if (counted)
       ki1 = mkW(b, Op::Add, ki, k(b, 1));
     // flushes: each accumulator's lanes added to its word, then the identity
@@ -4369,7 +4369,7 @@ struct Vectorizer : VecBase {
       }
       emitStep(unroll);
       if (cleanup) {
-        condbr(cur, make(cur, Op::Ne, IT_W, i, use(n, cur)), cleanup, X);
+        condbr(cur, mkW(cur, Op::Ne, i, use(n, cur)), cleanup, X);
         cur = cleanup;
       }
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)

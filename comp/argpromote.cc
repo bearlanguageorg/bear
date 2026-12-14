@@ -145,8 +145,7 @@ struct Promoter {
       if (site.c->args.n != g->nparams)
         return false;
     Vec<u32> map;
-    map.resize(g->nparams);
-    map.fill(~0u);
+    map.assign(g->nparams, ~0u);
     for (Block* b : g->blocks)
       for (Inst* i : b->insts)
         if (!i->dead && i->op == Op::Arg)

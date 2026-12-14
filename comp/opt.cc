@@ -1185,6 +1185,7 @@ bool Opt::foldSelectArms(Inst* i) {
       Inst* shift = insertAt(i->bb, indexOf(i->bb, i), v->op, v->ty, v->loc, x, count);
       shift->imm = v->imm;
       setArg(i, k, shift);
+      changed = true;
       return true;
     }
   }
@@ -6066,8 +6067,7 @@ void Opt::sinkFromLoops() {
   Vec<u32> depth;
   loopDepth(depth);
   Vec<u8> preheader;
-  preheader.resize(f->blocks.n);
-  preheader.fill(0);
+  preheader.assign(f->blocks.n, 0);
   for (Block* h : loopHeaders)
     for (Block* p : h->preds)
       if (p->preds.n == 1 && p->succs.n == 1 && !dominates(h, p))
