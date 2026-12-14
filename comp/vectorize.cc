@@ -426,8 +426,7 @@ struct Vectorizer : VecBase {
   // the copies of a step interleave by this factor (LLVM's interleave
   // count, by the registers): accumulators each, inductions as cur + j * step
   u32 inter = 1;
-  u32 rolled = 1;  // the copies of a step of a loop re-rolled (comp/reroll.cc)
-  bool nested = false;
+  u32 rolled = 1;     // the copies of a step of a loop re-rolled (comp/reroll.cc)
   u32 peel = ~0u;     // the access the scalar loop steps to an aligned address, ~0u none
   u32 nov = 0;        // the overlap checks, before the alignment checks
   bool unal = false;  // the vector loops of non-congruent arrays (alignOpt): unaligned accesses
@@ -4379,7 +4378,7 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
-      if (useHalf() && !nested && !pl && !knownTrips) {
+      if (useHalf() && !pl && !knownTrips) {
         u32 sm = ~0u;
         for (u32 j = 0; j < mem.n; j++)
           if (mem[j].op->op == Op::Store) {
@@ -5454,78 +5453,24 @@ bool vectorize(IRModule& m, IRFunc* f) {
       heads.push(b);
   if (!heads.n)
     return false;
-  Vec<u32> vis, headIdx;
-  Vec<Block*> stk;
-  Vec<u8> nested;
-  u32 visGen = 0;
-  nested.resize(heads.n);
-  auto computeNested = [&]() {
-    nested.fill(0);
-    if (heads.n < 2)
-      return;
-    if (vis.n < f->blocks.n) {
-      u32 old = vis.n;
-      vis.resize(f->blocks.n);
-      for (u32 i = old; i < vis.n; i++)
-        vis[i] = 0;
-    }
-    headIdx.assign(f->blocks.n, ~0u);
-    for (u32 hi = 0; hi < heads.n; hi++) {
-      Block* h = heads[hi];
-      if (h->id < headIdx.n && h->id < f->domOrder.n && f->domOrder[h->id] >= 0)
-        headIdx[h->id] = hi;
-    }
-    for (Block* o : heads) {
-      if (o->id >= f->domOrder.n || f->domOrder[o->id] < 0)
-        continue;
-      u32 gen = ++visGen;
-      stk.clear();
-      vis[o->id] = gen;
-      for (Block* p : o->preds)
-        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, o, p) && vis[p->id] != gen) {
-          vis[p->id] = gen;
-          stk.push(p);
-        }
-      while (stk.n) {
-        Block* x = stk.back();
-        stk.pop();
-        if (x->id < headIdx.n && headIdx[x->id] != ~0u && !nested[headIdx[x->id]] && irDominates(f->domIdom, o, x))
-          nested[headIdx[x->id]] = 1;
-        for (Block* p : x->preds)
-          if (p->id < vis.n && vis[p->id] != gen) {
-            vis[p->id] = gen;
-            stk.push(p);
-          }
-      }
-    }
-  };
-  computeNested();
-  bool any = false, dirty = false;
+  bool any = false;
   for (u32 hi = 0; hi < heads.n; hi++) {
     Block* h = heads[hi];
-    if (dirty) {
-      ensureDominators(f);
-      computeNested();
-      dirty = false;
-    }
     if (any && !hasBackEdge(h))
       continue;
-    bool nest = nested[hi] != 0;
     Vectorizer v(m, f);
-    v.nested = nest;
     if (v.analyze(h) && v.feasible() && v.profitable()) {
       v.transform();
-      any = dirty = true;
+      any = true;
       continue;
     }
     // a loop unrolled by hand, rolled up again for the vector loop
     Rerolled r;
     if (!reroll(m, f, h, r))
       continue;
-    any = dirty = true;
+    any = true;
     Vectorizer w(m, f);
     w.rolled = r.copies;
-    w.nested = nest;
     if (w.analyze(r.head) && w.feasible() && w.profitable())
       w.transform();
     else

@@ -1,0 +1,35 @@
+// exit: 0
+// flags: -fno-strict-aliasing
+// ir-count: 1 loadu16
+// addrRange: masked index (x & C) bounds its byte range to [off, off + (C << sh) + sz)
+struct Ring {
+    [16]u16 prev;
+    [16]u16 head;
+    u16 tag;
+}
+
+fn u16 disjoint(*Ring r, isize idx, u16 v) {
+    r.tag = 42;
+    r.prev[idx & 15] = v;
+    r.head[idx & 15] = v;
+    r.tag
+}
+
+fn u16 overlap(*Ring r, isize idx, u16 v) {
+    r.prev[7] = 11;
+    r.prev[idx & 15] = v;
+    r.prev[7]
+}
+
+fn isize main() {
+    Ring r;
+    fn u16(*Ring, isize, u16) fdis = disjoint;
+    fn u16(*Ring, isize, u16) fov = overlap;
+    if (fdis(&r, 7, 99) != 42)
+        return 1;
+    if (fov(&r, 23, 55) != 55)
+        return 2;
+    if (fov(&r, 18, 55) != 11)
+        return 3;
+    0
+}

@@ -796,12 +796,14 @@ struct Inliner {
           for (Inst* i : b->insts)
             if (!i->dead && i->op == Op::Call && (u64)i->imm < origN && (u32)i->imm != origins[fi - origN])
               nested |= candidates[(u32)i->imm].branches || candidates[(u32)i->imm].calls;
+        if (nested || leaf(f)) {
+          Opt opt(M, f);
+          opt.simplify();
+          opt.foldBranches();
+          irCleanup(f);
+        }
         if (!nested)
           continue;
-        Opt opt(M, f);
-        opt.simplify();
-        opt.foldBranches();
-        irCleanup(f);
       }
       for (Block* b : f->blocks) {
         if (b->term() && b->term()->op == Op::Ret && b->term()->imm == RET_NEVER)
@@ -879,27 +881,55 @@ struct Inliner {
     Vec<u32> comp;
     Vec<Vec<u32>> sccs;
     components(comp, sccs);
-    Vec<u8> rec;
+    Vec<u8> rec, isLeaf, inlineable, inLoop;
     rec.assign(origN, 0);
-    Vec<u32> internalCalls;
+    isLeaf.resize(origN);
+    inlineable.assign(origN, 0);
+    Vec<u32> internalCalls, gCost;
     internalCalls.assign(origN, 0);
+    gCost.resize(origN);
     for (u32 gi = 0; gi < origN; gi++) {
+      IRFunc* g = M.funcs[gi];
+      isLeaf[gi] = leaf(g);
+      gCost[gi] = cost(M, g);
       if (sccs[comp[gi]].n > 1)
         rec[gi] = 1;
-      for (Block* b : M.funcs[gi]->blocks)
+    }
+    for (u32 gi = 0; gi < origN; gi++) {
+      IRFunc* f = M.funcs[gi];
+      bool cyclicValid = false;
+      for (Block* b : f->blocks)
         for (Inst* i : b->insts)
           if (!i->dead && i->op == Op::Call) {
             u32 t = (u32)i->imm;
             if (t == gi)
               rec[gi] = 1;
-            else if (t < origN)
+            else if (t < origN) {
               internalCalls[t]++;
+              if (!inlineable[t] && gCost[t] > SMALL) {
+                u32 lim = SMALL;
+                if (isLeaf[t]) {
+                  if (M.level >= 3) {
+                    lim = 2 * SMALL;
+                  } else if (gCost[t] <= 8 * SMALL) {
+                    if (!cyclicValid) {
+                      cyclic(f, inLoop);
+                      cyclicValid = true;
+                    }
+                    if (inLoop[b->id])
+                      lim = 2 * SMALL;
+                  }
+                }
+                if (callCost(M.funcs[t], i, gCost[t]) <= lim)
+                  inlineable[t] = 1;
+              }
+            }
           }
     }
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
-      if (rec[gi] || !internalCalls[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) || g->sret || g->abi.pop ||
-          g->abi.retTy.n > 1 || g->blocks.n < 3 || cost(M, g) <= SMALL)
+      if (rec[gi] || !internalCalls[gi] || inlineable[gi] || g->inlineHint || (M.hasMain && gi == M.mainIdx) ||
+          g->sret || g->abi.pop || g->abi.retTy.n > 1 || g->blocks.n < 3 || gCost[gi] <= SMALL)
         continue;
       bool hasBsp = false;
       for (Block* b : g->blocks)

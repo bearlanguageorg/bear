@@ -1786,13 +1786,6 @@ void X86::finalize(MFunc& f) {
               return true;
         return false;
       };
-      auto wideUse = [](const MInst& m) {
-        if (m.op != VPBROADCAST && (m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
-          for (u32 j = m.nd; j < m.nd + m.nu; j++)
-            if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
-              return true;
-        return false;
-      };
       auto step = [&](const MInst& m, u8& d) {
         if (m.flags & MF_DBG)
           return;
@@ -1835,9 +1828,10 @@ void X86::finalize(MFunc& f) {
         blockPreds(f, preds);
         blockDominators(f, idom);
         naturalLoops(idom, preds, loops);
-        Vec<u8> inLoop, vis;
+        Vec<u8> inLoop;
+        Vec<u16> seenMask;
         inLoop.resize(nb);
-        vis.resize(nb);
+        seenMask.resize(nb);
         Vec<u32> pre, work;
         bool hoisted = false;
         for (const Vec<u32>& L : loops) {
@@ -1872,33 +1866,47 @@ void X86::finalize(MFunc& f) {
           }
           if (!ok || !pre.n)
             continue;
-          // ensure no wide use of XMM0..15 is reachable from h before a clear
-          vis.fill(0);
+          // ensure no pre-header upper bits of XMM0..15 are read before being cleared or overwritten
+          seenMask.fill(0);
           work.clear();
-          vis[h] = 1;
+          seenMask[h] = 0xffffu;
           work.push(h);
           while (work.n && ok) {
             u32 u = work.back();
             work.pop();
-            bool cleared = false;
+            u16 mask = seenMask[u];
             for (const MInst& m : f.blocks[u].insts) {
               if (m.flags & MF_DBG)
                 continue;
-              if (m.op == OP_ASM || wideUse(m)) {
+              if (m.op == OP_ASM) {
                 ok = false;
                 break;
               }
+              if (m.op != VPBROADCAST && (m.aux & (X_VEX | X_EVEX)) && !(m.aux & X_V128))
+                for (u32 j = m.nd; j < m.nd + m.nu; j++)
+                  if (m.r[j] >= XMM0 && m.r[j] <= XMM15 && (mask >> (m.r[j] - XMM0) & 1)) {
+                    ok = false;
+                    break;
+                  }
+              if (!ok)
+                break;
               if (m.op == VZEROUPPER || m.op == P_CALL || m.op == P_CALLR || m.op == WINCALL) {
-                cleared = true;
+                mask = 0;
                 break;
               }
+              if (wideDef(m))
+                for (u32 j = 0; j < m.nd; j++)
+                  if (m.r[j] >= XMM0 && m.r[j] <= XMM15)
+                    mask &= (u16) ~(1u << (m.r[j] - XMM0));
             }
-            if (ok && !cleared)
-              for (u32 s : f.blocks[u].succs)
-                if (!vis[s]) {
-                  vis[s] = 1;
+            if (ok && mask)
+              for (u32 s : f.blocks[u].succs) {
+                u16 nm = (u16)(seenMask[s] | mask);
+                if (nm != seenMask[s]) {
+                  seenMask[s] = nm;
                   work.push(s);
                 }
+              }
           }
           if (!ok)
             continue;

@@ -2718,51 +2718,6 @@ struct Sel : ISel {
         return nullptr;
       };
       Inst* sat = satSrc(b);
-      u32 pairLanes = 64u >> L;
-      if (!sat && !part && !i->vol && L == s + 1 && isC(i->args[2]) && i->args[2]->imm == pairLanes) {
-        Addr ai = address(a, 16);
-        Inst* pair = nullptr;
-        bool rev = false;
-        for (u32 p = at[i->id] + 1; p < i->bb->insts.n; p++) {
-          Inst* w = i->bb->insts[p];
-          if (w->dead || w->op == ::Op::DbgValue)
-            continue;
-          if (w->op == ::Op::VStore && w->aux != 4 && w->size == i->size && w->args[1]->ty == b->ty &&
-              isC(w->args[2]) && w->args[2]->imm == pairLanes && !w->vol && !blkDone[w->id] && !satSrc(w->args[1]) &&
-              (w->args[1]->bb != i->bb || at[w->args[1]->id] < at[i->id])) {
-            Addr aw = address(w->args[0], 16);
-            if (aw.base == ai.base && aw.slot == ai.slot && aw.index == ai.index && aw.shift == ai.shift &&
-                (aw.disp == ai.disp + 32 || aw.disp == ai.disp - 32)) {
-              pair = w;
-              rev = aw.disp < ai.disp;
-              break;
-            }
-          }
-          if (w->op == ::Op::Load || w->op == ::Op::VLoad || w->op == ::Op::Store || w->op == ::Op::VStore ||
-              w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
-            break;
-        }
-        if (pair) {
-          Addr base = ai;
-          if (rev)
-            base.disp -= 32;
-          if (dispOk(base.disp)) {
-            blkDone[pair->id] = 1;
-            Inst *loB = (rev ? pair : i)->args[1], *hiB = (rev ? i : pair)->args[1];
-            u16 op = s == 0 ? VPMOVWB : s == 1 ? VPMOVDW
-                                               : VPMOVQD;
-            u32 n0 = newV(RC_VEC), n1 = newV(RC_VEC), dst = newV(RC_VEC);
-            putVmRR(op, n0, reg(loB));
-            putVmRR(op, n1, reg(hiB));
-            vshuf2(VSHUFI32X4, dst, n0, n1, 0x44, X_EVEX);
-            MInst st = mSt(MOVDQU_ST, 0, dst, 0);
-            st.aux = X_EVEX;
-            setAddr(base, st, 0);
-            put(st);
-            return;
-          }
-        }
-      }
       u8 base = sat ? 0x10 : 0x30;
       Inst* src = sat ? sat : b;
       MInst& m = putAddrSt(VPMOVT, a, reg(src), 16, X_EVEX | (part ? (u32)X_MASK : 0u));
