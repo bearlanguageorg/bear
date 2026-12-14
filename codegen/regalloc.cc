@@ -3264,6 +3264,10 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       es.slotLen = exitSlots.n - es.slotOff;
     }
   };
+  auto isBranch = [&](const MInst& m) {
+    return m.op != OP_ASM && m.op != OP_TABLE && !(m.flags & MF_DBG) && T.symKind(m.op) == SYM_BLOCK &&
+           (!m.nd || T.branchDef(m));
+  };
   auto sweepDead = [&](Vec<MInst>& v, bool spills) {
     if (spills)
       over.fill(0);
@@ -3271,6 +3275,11 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
     u32 keep = v.n;
     for (u32 k = v.n; k-- > 0;) {
       const MInst& m = v[k];
+      if (isBranch(m)) {
+        if (spills)
+          over.fill(0);
+        dead = RegSet{};
+      }
       bool drop = false;
       if (spills) {
         i32 s = slotOf(f, m, first);
@@ -3344,10 +3353,14 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
         h.reset();
     }
     if (!hasSpills) {
-      bool dropped = false;
+      bool dropped = false, seenBr = false, midBr = false;
       u32 w = 0, ni = mb.insts.n;
       for (u32 idx = 0; idx < ni; idx++) {
         MInst m = mb.insts[idx];
+        if (isBranch(m))
+          seenBr = true;
+        else if (seenBr && !(m.flags & MF_DBG))
+          midBr = true;
         if (m.op == OP_ASM) {
           resetCopy();
           mb.insts[w++] = m;
@@ -3385,13 +3398,19 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       if (dropped)
         mb.insts.n = w;
-      saveExit(bi);
+      if (!midBr)
+        saveExit(bi);
       sweepDead(mb.insts, false);
       continue;
     }
     out.clear();
     out.reserve(mb.insts.n);
+    bool seenBr = false, midBr = false;
     for (MInst m : mb.insts) {
+      if (isBranch(m))
+        seenBr = true;
+      else if (seenBr && !(m.flags & MF_DBG))
+        midBr = true;
       if (m.op == OP_ASM) {
         h.reset();
         resetCopy();
@@ -3473,7 +3492,8 @@ static void redundantReloads(MFunc& f, Target& T, u32 first) {
       }
       out.push(m);
     }
-    saveExit(bi);
+    if (!midBr)
+      saveExit(bi);
     sweepDead(out, true);
     mb.insts.clear();
     for (u32 k = 0; k < out.n; k++)

@@ -502,6 +502,8 @@ bool addrRange(Inst* a, u32 sz, Inst*& base, i64& lo, i64& hi) {
     a = addrBase(a, d);
     off += d;
     if (a->op == Op::Add && a->ptr && a->aux && a->args.n == 2) {
+      if (off < 0 || off + (i64)sz > (i64)a->aux)
+        return false;
       Inst *x = a->args[0], *y = a->args[1];
       i64 dx = 0, dy = 0;
       Inst *bx = addrBase(x, dx), *by = addrBase(y, dy);
@@ -862,7 +864,8 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
       if (all) {
         for (Block* b : f->blocks)
           b->reachable = true;
-        if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId) {
+        if (f->cleanEpoch == irEpoch && f->cleanBlocks == f->blocks.n && f->cleanNext == f->nextId &&
+            (!cyclicDce || f->cleanCyclic)) {
           f->cleanCfgEpoch = f->cfgEpoch;
           return;
         }

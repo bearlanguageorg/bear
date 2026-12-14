@@ -433,10 +433,9 @@ struct Sel : ISel {
     m.nu = 1;
     m.r[0] = x;
     m.aux = CC_EQ;
-    m = mP(CC2D);
-    m.nd = 1;
-    m.r[0] = z;
-    put(m);
+    MInst& c2 = putP(CC2D);
+    c2.nd = 1;
+    c2.r[0] = z;
     putR(ADD, v(i), lo, z);
   }
 

@@ -163,7 +163,7 @@ struct Lower {
   }
   RIVR_NOINLINE Inst* vnEmit(Op op, Inst* a = nullptr, Inst* b = nullptr, u8 ty = IT_W, i64 imm = 0, u8 size = 0, bool sign = false, u32 aux = 0) {
     u32 nargs = (a ? 1u : 0u) + (b ? 1u : 0u);
-    bool useAux = op == Op::Crc32 || op == Op::FMA;
+    bool useAux = op == Op::Crc32 || op == Op::FMA || op == Op::Add;
     u64 h = (u64)op * 1000003u ^ (u64)ty * 7919u ^ (u64)imm * 31u ^ (u64)size << 8 ^ (u64)sign ^
             (useAux ? (u64)aux * 131u : 0);
     if (nargs) {
@@ -244,7 +244,7 @@ struct Lower {
   }
   static bool isC(Inst* i) { return i->op == Op::Const; }
 
-  RIVR_NOINLINE Inst* bin(Op op, Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* bin(Op op, Inst* a, Inst* b, u32 aux = 0) {
     Simplified s;
     if (simplifyBinary(op, a, b, M.wordBits, s))
       return s.value ? s.value : isCmp(op) ? cnst(s.k)
@@ -260,7 +260,7 @@ struct Lower {
       if (op == Op::Sub && isC(b))
         return bin(Op::Add, a, cnst((i64)(0 - (u64)b->imm)));
     }
-    return vnEmit(op, a, b, isCmp(op) ? (u8)IT_W : a->ty);
+    return vnEmit(op, a, b, isCmp(op) ? (u8)IT_W : a->ty, 0, 0, false, aux);
   }
   Inst* un(Op op, Inst* a) {
     i64 r;
@@ -1729,12 +1729,10 @@ struct Lower {
       idx = toWord(idx);
       Inst* sz = cnst((i64)e->ty->size());
       Inst* off = bin(Op::Mul, idx, sz);
-      Inst* p = bin(Op::Add, base, off);
-      if (p->op == Op::Add) {
+      u32 bound = arr && !isC(off) && e->a->ty->len > 1 && e->a->ty->size() <= UINT32_MAX ? (u32)e->a->ty->size() : 0;
+      Inst* p = bin(Op::Add, base, off, bound);
+      if (p->op == Op::Add)
         p->ptr = true;
-        if (arr && !p->users.n && e->a->ty->len > 1 && e->a->ty->size() <= UINT32_MAX)
-          p->aux = (u32)e->a->ty->size();
-      }
       return p;
     }
     // a struct literal in a temporary

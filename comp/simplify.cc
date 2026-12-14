@@ -332,9 +332,17 @@ static u64 argKey(Inst* a) {
   return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : (u64)(uintptr_t)a * 0xC2B2AE3D27D4EB4Full;
 }
 
+static u32 effAux(const Inst* i) {
+  if (i->op == Op::Crc32 || i->op == Op::FMA)
+    return i->aux;
+  if (i->op == Op::Add && i->args.n == 2 && !isC(i->args[0]) && !isC(i->args[1]))
+    return i->aux;
+  return 0;
+}
+
 u64 valueHash(Inst* i) {
   u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
-          (i->op == Op::Crc32 || i->op == Op::FMA ? (u64)i->aux * 131u : 0);
+          (u64)effAux(i) * 131u;
   if (!i->args.n)
     return h;
   if (i->args.n > 2) {
@@ -350,7 +358,7 @@ u64 valueHash(Inst* i) {
 
 bool valueEqual(Inst* x, Inst* y) {
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-      ((x->op == Op::Crc32 || x->op == Op::FMA) && x->aux != y->aux) || x->args.n != y->args.n)
+      effAux(x) != effAux(y) || x->args.n != y->args.n)
     return false;
   if (!x->args.n)
     return true;
