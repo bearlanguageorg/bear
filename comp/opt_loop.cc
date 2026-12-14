@@ -2167,6 +2167,59 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
   if (!ranges || to != P)
     return false;
   factsAt(P, fs);
+  // cl <=u n0 - a with a <= n0 and cl >= 1 implies a < n0 - (cl - 1)
+  if (g && g->imm == c->imm && g->op == Op::LeU && gt->tgt[0] == to && b->op == Op::Sub &&
+      ((g->args[1]->op == Op::Sub && g->args[1]->args[1] == a && b->args[0] == g->args[1]->args[0]) ||
+       (isK(a, 0) && g->args[1] == b->args[0]))) {
+    Inst *cl = g->args[0], *d = b->args[1];
+    bool dIsClM1 = (d->op == Op::Sub && d->args[0] == cl && isK(d->args[1], 1)) ||
+                   (d->op == Op::Add && d->args[0] == cl && isK(d->args[1], -1));
+    bool clPos = cl->op == Op::VLen ||
+                 (cl->op == Op::Add && cl->args[0]->op == Op::VLen && isC(cl->args[1]) && cl->args[1]->imm >= 0);
+    if (dIsClM1 && clPos && decides(fs, le, a, b->args[0], (u32)c->imm, v) && v)
+      return true;
+  }
+  // a + min_u(lim - a, span) with a < lim and span > 0 implies a < b
+  if (b->op == Op::Add && (b->args[0] == a || b->args[1] == a)) {
+    Inst* take = b->args[0] == a ? b->args[1] : b->args[0];
+    Inst *rem = nullptr, *span = nullptr;
+    if (take->op == Op::UMin) {
+      rem = take->args[0];
+      span = take->args[1];
+      if (span->op == Op::Sub && span->args[1] == a)
+        std::swap(rem, span);
+    } else if (take->op == Op::Select && take->args[0]->op == Op::LtU &&
+               take->args[0]->args[0] == take->args[1] && take->args[0]->args[1] == take->args[2]) {
+      rem = take->args[1];
+      span = take->args[2];
+    }
+    auto posSpan = [](Inst* s) {
+      if (isC(s) && s->imm > 0)
+        return true;
+      if (s->op == Op::VLen)
+        return true;
+      if (s->op == Op::Shl && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm < 16)
+        return true;
+      if ((s->op == Op::Sub || s->op == Op::Add) && s->args[0]->op == Op::Shl && s->args[0]->args[0]->op == Op::VLen &&
+          s->args[1] == s->args[0]->args[0] && isC(s->args[0]->args[1]) && s->args[0]->args[1]->imm > 0 && s->args[0]->args[1]->imm < 16)
+        return true;
+      return s->op == Op::Mul && s->args[0]->op == Op::VLen && isC(s->args[1]) && s->args[1]->imm > 0 && s->args[1]->imm <= 65536;
+    };
+    if (rem && rem->op == Op::Sub && rem->args[1] == a && posSpan(span)) {
+      Inst* lim = rem->args[0];
+      if (decides(fs, c->op, a, lim, (u32)c->imm, v) && v)
+        return true;
+      if (a->op == Op::Phi && a->bb == P && P->preds.n == 2) {
+        bool all = true;
+        for (u32 k = 0; k < P->preds.n && all; k++) {
+          Block* pr = P->preds[k];
+          all &= guarded(pr, c, a->args[k], lim, P, false) || guarded(pr, c, a->args[k], lim, nullptr, true);
+        }
+        if (all)
+          return true;
+      }
+    }
+  }
   for (const Fact& F : fs)
     if (F.c->op == le && !F.v && F.c->imm == c->imm && F.c->args.n == 2 && F.c->args[0] == b && F.c->args[1] == a)
       return true;
@@ -2478,7 +2531,7 @@ bool Opt::reduceIVs() {
       // uses of iv and x after the loop, phis of exit edges leaving the
       // loop or others, become (q - b) >> s of a pointer q = b + iv << s
       // of the loop, so iv may die
-      bool exitRw = !sr;
+      bool exitRw = !sr || posRegStep(sr);
       Inst* i0 = iv->args[L.pk];
       bool counted = cmp && !sr && !down && cmp->op != Op::Ne && countable(L);
       bool exitBound = cmp && cmp->op != Op::Ne && wordTest(cmp, i0, n) && guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
@@ -2505,6 +2558,8 @@ bool Opt::reduceIVs() {
             rwMode[k] = 1;
             continue;
           }
+          if (sr)
+            continue;
           u32 bits = M.wordBits - g.s;
           if (exitBound && (c == 1 || c == -1)) {
             if (fitsBits(i0, bits, false) && fitsBits(n, bits, false))
@@ -2779,7 +2834,14 @@ bool Opt::reduceIVs() {
                 Inst* sh = f->emitConstAt(E, j++, rwS, IT_W, loc);
                 d = op2(rwSign ? Op::ShrA : Op::ShrL, d, sh, E, j, loc);
               }
-              setArg(u, k, addK(d, (i64)((e ? (u64)c : 0) - (nx ? (u64)c : 0)), E, j, loc));
+              Inst* val = d;
+              if (sr) {
+                if (e != nx)
+                  val = op2(e ? Op::Add : Op::Sub, d, sr, E, j, loc);
+              } else {
+                val = addK(d, (i64)((e ? (u64)c : 0) - (nx ? (u64)c : 0)), E, j, loc);
+              }
+              setArg(u, k, val);
             }
         }
       }

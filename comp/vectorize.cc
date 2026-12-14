@@ -3884,6 +3884,7 @@ struct Vectorizer : VecBase {
     u32 step = copies * lanes;
     bool fixed = copies && U.bytes && !(step & (step - 1)) && step >= 2;
     bool counted = fixed && (M.features & FT_CLOOP);
+    bool fl = flushAt && copies;
     Inst* lv = whole ? vlen(cur) : nullptr;
     // A scalar tail or live-out counter needs the actual number of active lanes.
     Inst* adv = nullptr;
@@ -3892,7 +3893,8 @@ struct Vectorizer : VecBase {
       adv->imm = S;
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
-    Block *b = block(), *exit = block(), *pre = streams.n || fixed || whole ? block() : b;
+    Block *b = block(), *exit = block(), *pre = streams.n || fixed || whole || fl ? block() : b;
+    Block* outer = fl ? block() : nullptr;
 
     // With no lookahead the rounded end holds even for zero trips. Round
     // both full-vector loops from the same start so their bounds are invariant.
@@ -3921,10 +3923,27 @@ struct Vectorizer : VecBase {
     Inst* run = exactEnd ? mkW(cur, Op::Ne, i, end) : whole ? fitsV(cur, i, lv, true)
                                                             : fits(cur, i, step, true);
     condbr(cur, run, pre, exit);
-    Inst* wlim = nullptr;
+    Inst* wend = nullptr;
     if (whole) {
-      Inst* c = tail ? mkW(pre, Op::Add, lv, k(pre, tail)) : lv;
-      wlim = mkW(pre, Op::Sub, use(n, pre), c);
+      Inst* cl = tail ? mkW(pre, Op::Add, lv, k(pre, tail)) : lv;
+      wend = mkW(pre, Op::Sub, use(n, pre), mkW(pre, Op::Sub, cl, k(pre, 1)));
+    } else if (fl && !counted && !end) {
+      wend = mkW(pre, Op::Sub, use(n, pre), k(pre, step + tail - 1));
+    }
+    u32 c = copies >= inter ? inter : 1;
+    u32 flPer = fl ? (copies + c - 1) / c : 0;
+    bool flCombine = fl && c > 1 && flushAt >= 1024 && flushAt >= c * flPer * 16;
+    u32 steps = fl ? flushAt / (flCombine ? c * flPer : flPer) : 0;
+    if (fl && !steps)
+      steps = 1;
+    Inst* ovi = fl ? mkW(outer, Op::Phi) : nullptr;
+    Inst* oki = (fl && counted) ? mkW(outer, Op::Phi) : nullptr;
+    Vec<Inst*> owph, osphi, odph;
+    if (fl) {
+      for (u32 q = 0; q < reds.n; q++)
+        owph.push(mkW(outer, Op::Phi));
+      for (u32 q = 0; q < inds.n; q++)
+        odph.push(mkV(outer, Op::Phi));
     }
     Inst* vi = mkW(b, Op::Phi);
     Inst* idx = last ? make(b, Op::Select, IT_W, mkW(b, cmp->op, vi, last), vi, last) : vi;
@@ -3935,6 +3954,8 @@ struct Vectorizer : VecBase {
       s.at = nullptr;
       if (!s.live || !s.carry)
         continue;
+      if (fl)
+        osphi.push(make(outer, Op::Phi, s.ty));
       s.prev = s.phi = make(b, Op::Phi, s.ty);
       s.init = make(pre, Op::VLoad, s.ty, addr(pre, s.m, i), k(pre, vbytes() / laneBytes(s.ty)));
       s.init->size = (u8)laneBytes(s.ty);
@@ -3942,17 +3963,38 @@ struct Vectorizer : VecBase {
       if (s.m.op)
         s.init->tc = s.m.op->tc;
     }
-    if (pre != b)
+    Inst *ktrips = nullptr, *chunkK = nullptr, *chunkEnd = nullptr;
+    if (fl) {
+      Inst* chunkSpan = nullptr;
+      if (end)
+        chunkSpan = k(pre, (i64)((u64)steps * step));
+      else if (wend)
+        chunkSpan = mkW(pre, Op::Mul, whole ? lv : k(pre, step), k(pre, steps));
+      br(pre, outer);
+      if (counted) {
+        Inst* krem = mkW(outer, Op::Sub, trips, oki);
+        ktrips = make(outer, Op::Select, IT_W, mkW(outer, Op::LtU, krem, k(outer, steps)), krem, k(outer, steps));
+        chunkK = mkW(outer, Op::Add, oki, ktrips);
+      } else {
+        Inst* lim = end ? end : wend;
+        Inst* remE = mkW(outer, Op::Sub, lim, ovi);
+        Inst* take = make(outer, Op::Select, IT_W, mkW(outer, Op::LtU, remE, chunkSpan), remE, chunkSpan);
+        chunkEnd = mkW(outer, Op::Add, ovi, take);
+      }
+      br(outer, b);
+    } else if (pre != b) {
       br(pre, b);
+    }
     Inst* vl;
     // the accumulators through the loop and its exit, c per reduction:
     // copy j adds to accumulator j % c, those after the first start from
     // the identity
-    u32 c = copies >= inter ? inter : 1;
+    Inst* zeroVec = fl ? splatK(zeroSplat, 0) : nullptr;
     Vec<Inst*> in, ph, acc;
     for (Red& r : reds) {
       for (u32 j = 0; j < c; j++) {
-        in.push(j ? ident(r) : r.acc);
+        in.push(fl ? zeroVec : j ? ident(r)
+                                 : r.acc);
         ph.push(make(b, Op::Phi, isVecTy(r.acc->ty) ? lane : r.acc->ty));
         acc.push(ph.back());
       }
@@ -3967,18 +4009,6 @@ struct Vectorizer : VecBase {
       mul.push(d.step);
       for (u32 j = 2; j <= c; j++)
         mul.push(mkV(G, Op::VSplat, k(G, (i64)((u64)coef[d.x->id] * (lanes * j)))));
-    }
-    // narrow sums: the steps left until the lanes go to the words
-    bool fl = flushAt && copies;
-    u32 flPer = fl ? (copies + c - 1) / c : 0;
-    bool flCombine = fl && c > 1 && flushAt >= 1024 && flushAt >= c * flPer * 16;
-    Inst* cnt = nullptr;
-    u32 steps = fl ? flushAt / (flCombine ? c * flPer : flPer) : 0;
-    Vec<Inst*> wph;
-    if (fl) {
-      cnt = mkW(b, Op::Phi);
-      for (u32 q = 0; q < reds.n; q++)
-        wph.push(mkW(b, Op::Phi));
     }
     if (copies) {
       vl = whole ? vlen(b) : k(b, lanes);
@@ -4041,14 +4071,19 @@ struct Vectorizer : VecBase {
                                                          : vl);
     if (counted)
       ki1 = mkW(b, Op::Add, ki, k(b, 1));
-    // flushes: each accumulator's lanes added to its word, then the identity
-    Block* latch = b;
-    Vec<Inst*> wend;
+    // Strip-mined narrow sums: single-branch inner loop, flush once per outer chunk.
+    Vec<Inst*> wout;
+    bool wred = whole && !fl && hasDep();
     if (fl) {
-      Block *F = block(), *J = block();
-      Inst* c1 = mkW(b, Op::Sub, cnt, k(b, 1));
-      condbr(b, mkW(b, Op::Eq, c1, k(b, 0)), F, J);
-      Inst* zero = splatK(zeroSplat, 0);
+      Block* F = block();
+      if (counted) {
+        condbr(b, mkW(b, Op::LtU, ki1, ktrips), b, F);
+        addArg(ki, zero);
+        addArg(ki, ki1);
+      } else if (end)
+        condbr(b, mkW(b, Op::Ne, vi1, chunkEnd), b, F);
+      else
+        condbr(b, mkW(b, cmp->op, vi1, chunkEnd), b, F);
       auto flushAcc = [&](Block* fb, Inst* w, u32 q, Inst* vlen) {
         if (flCombine) {
           Vec<Inst*> ts;
@@ -4067,99 +4102,94 @@ struct Vectorizer : VecBase {
             rs[j] = mkW(fb, Op::Add, rs[j], rs[j + w2]);
         return mkW(fb, Op::Add, w, rs[0]);
       };
-      Vec<Inst*> wf;
-      for (u32 q = 0; q < reds.n; q++)
-        wf.push(flushAcc(F, wph[q], q, whole ? lv : vl));
-      br(F, J);
       for (u32 q = 0; q < reds.n; q++) {
-        for (u32 j = 0; j < c; j++)
-          acc[q * c + j] = mkV(J, Op::Phi, acc[q * c + j], zero);
-        wend.push(mkW(J, Op::Phi, wph[q], wf[q]));
-        addArg(wph[q], reds[q].wide);
-        addArg(wph[q], wend[q]);
+        Inst* wf = flushAcc(F, owph[q], q, whole ? lv : vl);
+        wout.push(wf);
+        addArg(owph[q], reds[q].wide);
+        addArg(owph[q], wf);
       }
-      addArg(cnt, k(G, steps));
-      addArg(cnt, mkW(J, Op::Phi, c1, k(G, steps)));
-      latch = J;
-    }
-    bool wred = whole && !fl && hasDep();
-    Block* lxit = (fl || wred) ? block() : exit;
-    if (counted) {
-      condbr(latch, mkW(latch, Op::LtU, ki1, trips), b, lxit);
-      addArg(ki, zero);
-      addArg(ki, ki1);
-    } else if (end)
-      condbr(latch, mkW(latch, Op::Ne, vi1, end), b, lxit);
-    else if (wlim)
-      condbr(latch, mkW(latch, cmp->op == Op::LtS ? Op::LeS : Op::LeU, vi1, wlim), b, lxit);
-    else
-      condbr(latch, fits(latch, vi1, step, true), b, lxit);
-    addArg(vi, i);
-    addArg(vi, vi1);
-    for (Stream& s : streams)
-      if (s.live && s.carry) {
-        addArg(s.phi, s.init);
-        addArg(s.phi, s.prev);
-      }
-    // flushed sums: reduce the accumulators on the loop-exit edge only
-    Vec<Inst*> wout;
-    if (fl) {
-      for (u32 q = 0; q < reds.n; q++) {
-        Inst* w = wend[q];
-        if (flCombine) {
-          Vec<Inst*> ts;
-          for (u32 j = 0; j < c; j++)
-            ts.push(acc[q * c + j]);
-          for (u32 w2 = 1; w2 < c; w2 *= 2)
-            for (u32 j = 0; j + w2 < c; j += 2 * w2)
-              ts[j] = mkV(lxit, Op::Add, ts[j], ts[j + w2]);
-          w = mkW(lxit, Op::Add, w, whole ? sum(lxit, ts[0], lv) : this->lanes(lxit, ts[0], Op::Add));
-        } else {
-          Vec<Inst*> rs;
-          for (u32 j = 0; j < c; j++)
-            rs.push(whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
-          for (u32 w2 = 1; w2 < c; w2 *= 2)
-            for (u32 j = 0; j + w2 < c; j += 2 * w2)
-              rs[j] = mkW(lxit, Op::Add, rs[j], rs[j + w2]);
-          w = mkW(lxit, Op::Add, w, rs[0]);
+      if (counted) {
+        condbr(F, mkW(F, Op::LtU, chunkK, trips), outer, exit);
+        addArg(oki, zero);
+        addArg(oki, chunkK);
+      } else if (end)
+        condbr(F, mkW(F, Op::Ne, vi1, end), outer, exit);
+      else
+        condbr(F, mkW(F, cmp->op, vi1, wend), outer, exit);
+      addArg(ovi, i);
+      addArg(ovi, vi1);
+      addArg(vi, ovi);
+      addArg(vi, vi1);
+      u32 si = 0;
+      for (Stream& s : streams)
+        if (s.live && s.carry) {
+          addArg(osphi[si], s.init);
+          addArg(osphi[si], s.prev);
+          addArg(s.phi, osphi[si]);
+          addArg(s.phi, s.prev);
+          si++;
         }
-        wout.push(w);
+    } else {
+      Block* lxit = wred ? block() : exit;
+      if (counted) {
+        condbr(b, mkW(b, Op::LtU, ki1, trips), b, lxit);
+        addArg(ki, zero);
+        addArg(ki, ki1);
+      } else if (end)
+        condbr(b, mkW(b, Op::Ne, vi1, end), b, lxit);
+      else if (wend)
+        condbr(b, mkW(b, cmp->op, vi1, wend), b, lxit);
+      else
+        condbr(b, fits(b, vi1, step, true), b, lxit);
+      addArg(vi, i);
+      addArg(vi, vi1);
+      for (Stream& s : streams)
+        if (s.live && s.carry) {
+          addArg(s.phi, s.init);
+          addArg(s.phi, s.prev);
+        }
+      if (wred) {
+        wout.resize(reds.n);
+        Inst* total = mkW(lxit, Op::Sub, vi1, i);
+        for (u32 q = 0; q < reds.n; q++) {
+          Red& r = reds[q];
+          if (r.dep == ~0u)
+            continue;
+          Inst* sp = mkW(lxit, Op::VRed, acc[q], lv);
+          sp->imm = (i64)Op::Add;
+          Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
+          Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
+          Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep], w), lv);
+          sw->imm = (i64)Op::Add;
+          Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
+          Inst* tp = mkW(lxit, Op::Mul, sp, lv);
+          wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
+        }
+        for (u32 q = 0; q < reds.n; q++) {
+          Red& r = reds[q];
+          if (r.dep != ~0u)
+            continue;
+          u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
+          Inst* s = make(lxit, Op::VRed, ty, acc[q], lv);
+          s->imm = (i64)comb(r);
+          if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
+            s = mkW(lxit, Op::And, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
+          wout[q] = make(lxit, comb(r), ty, r.wide, s);
+        }
+        br(lxit, exit);
       }
-      br(lxit, exit);
-    } else if (wred) {
-      wout.resize(reds.n);
-      Inst* total = mkW(lxit, Op::Sub, vi1, i);
-      for (u32 q = 0; q < reds.n; q++) {
-        Red& r = reds[q];
-        if (r.dep == ~0u)
-          continue;
-        Inst* sp = mkW(lxit, Op::VRed, acc[q], lv);
-        sp->imm = (i64)Op::Add;
-        Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
-        Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
-        Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep], w), lv);
-        sw->imm = (i64)Op::Add;
-        Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
-        Inst* tp = mkW(lxit, Op::Mul, sp, lv);
-        wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
-      }
-      for (u32 q = 0; q < reds.n; q++) {
-        Red& r = reds[q];
-        if (r.dep != ~0u)
-          continue;
-        u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
-        Inst* s = make(lxit, Op::VRed, ty, acc[q], lv);
-        s->imm = (i64)comb(r);
-        if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
-          s = mkW(lxit, Op::And, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
-        wout[q] = make(lxit, comb(r), ty, r.wide, s);
-      }
-      br(lxit, exit);
     }
     Inst* e = exactEnd ? end : mkW(exit, Op::Phi, i, vi1);
     for (u32 j = 0; j < inds.n; j++) {
-      addArg(dph[j], din[j]);
-      addArg(dph[j], inds[j].cur);
+      if (fl) {
+        addArg(odph[j], din[j]);
+        addArg(odph[j], inds[j].cur);
+        addArg(dph[j], odph[j]);
+        addArg(dph[j], inds[j].cur);
+      } else {
+        addArg(dph[j], din[j]);
+        addArg(dph[j], inds[j].cur);
+      }
       inds[j].cur = mkV(exit, Op::Phi, din[j], inds[j].cur);
     }
     // interleaved accumulators combined after the loop (its phis first), pairwise
@@ -5547,7 +5577,43 @@ struct SLP {
   Vec<u32> pos, seg;
   Vec<Inst*> segStart;
   u32 curSeg = 0;
-  bool domReady = false;
+  bool domReady = false, loopsReady = false;
+  Vec<Block*> loopHdr;
+  Block* curLoopHdr = nullptr;
+  Vec<u8> curLoopIn;
+
+  void ensureLoops() {
+    if (loopsReady)
+      return;
+    loopsReady = true;
+    if (!domReady) {
+      ensureDominators(f);
+      domReady = true;
+    }
+    loopHdr.assign(f->blocks.n, nullptr);
+    Vec<u8> in;
+    for (Block* h : f->blocks) {
+      if (h->preds.n < 2 || h->id >= f->domOrder.n || f->domOrder[h->id] < 0)
+        continue;
+      bool any = false;
+      for (Block* p : h->preds)
+        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, h, p)) {
+          if (!any) {
+            in.assign(f->blocks.n, 0);
+            any = true;
+          }
+          Vec<u8> sub;
+          irLoopBody(f, h, p, sub);
+          for (u32 k = 0; k < sub.n; k++)
+            in[k] |= sub[k];
+        }
+      if (!any)
+        continue;
+      for (Block* b : f->blocks)
+        if (in[b->id] && (!loopHdr[b->id] || irDominates(f->domIdom, loopHdr[b->id], h)))
+          loopHdr[b->id] = h;
+    }
+  }
 
   using Addr = ScaledAddr;
 
@@ -5922,10 +5988,14 @@ struct SLP {
         }
       }
     }
-    bool anyInB = false;
-    for (u32 k = 0; k < w; k++)
-      anyInB |= vs[k]->bb == B;
-    vc += w == 4 ? (anyInB ? 6 : 2) : (anyInB ? 1 : 0);
+    bool hoisted = curLoopHdr != nullptr;
+    for (u32 k = 0; k < w && hoisted; k++)
+      hoisted &= vs[k]->op == Op::Const || (vs[k]->bb->id < curLoopIn.n && !curLoopIn[vs[k]->bb->id]);
+    bool isInt = curScalarTy == IT_W;
+    vc += w == 4 ? (hoisted ? 2 : isInt ? 10
+                                        : 6)
+                 : (hoisted ? 0 : isInt ? 2
+                                        : 1);
     nodes.push(makeNode(N_PACK, vs, w));
     return (i32)nodes.n - 1;
   }
@@ -6367,6 +6437,19 @@ struct SLP {
   bool runBlock(Block* b) {
     if (M.vec.bytes && M.vec.bytes < 16)
       return false;
+    ensureLoops();
+    curLoopHdr = b->id < loopHdr.n ? loopHdr[b->id] : nullptr;
+    curLoopIn.clear();
+    if (curLoopHdr) {
+      curLoopIn.assign(f->blocks.n, 0);
+      for (Block* p : curLoopHdr->preds)
+        if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, curLoopHdr, p)) {
+          Vec<u8> sub;
+          irLoopBody(f, curLoopHdr, p, sub);
+          for (u32 k = 0; k < sub.n; k++)
+            curLoopIn[k] |= sub[k];
+        }
+    }
     bundleMap.clear();
     bool any = false;
     if ((M.vec.caps[IT_VF64 - IT_V8] & (VC_FADD | VC_FMUL)) == (VC_FADD | VC_FMUL))

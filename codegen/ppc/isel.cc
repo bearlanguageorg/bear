@@ -1524,18 +1524,42 @@ struct Sel : ISel {
       x = t;
     }
   }
+  struct UnpackKey {
+    u32 src, l, dst;
+    bool hi, sign;
+  };
+  u32 unpackBlock = ~0u;
+  Vec<UnpackKey> unpacks;
   // VUnpack: part j's elements of x, one half per level (big endian the
   // high one for a clear bit, little endian the low one)
   RIVR_NOINLINE void unpack(Inst* i, u32 x) {
+    u32 bid = (u32)(cb - &mf.blocks[0]);
+    if (unpackBlock != bid) {
+      unpacks.clear();
+      unpackBlock = bid;
+    }
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
     for (u32 l = s; l < L; l++) {
       bool bit = (u64)i->imm >> (L - 1 - l) & 1;
       bool hi = (be != bit) ^ (!be && !isa3() && (!swapLE || unswappedSrc(i->args[0])) && l == s);
+      if (l + 1 < L) {
+        bool hit = false;
+        for (const UnpackKey& u : unpacks)
+          if (u.src == x && u.l == l && u.hi == hi && u.sign == (bool)i->sign) {
+            x = u.dst;
+            hit = true;
+            break;
+          }
+        if (hit)
+          continue;
+      }
       u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
       if (i->sign)
         putI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0);
       else
         putR((u16)((hi ? VMRGHB : VMRGLB) + l), t, z, x);
+      if (l + 1 < L)
+        unpacks.push(UnpackKey{x, l, t, hi, (bool)i->sign});
       x = t;
     }
   }

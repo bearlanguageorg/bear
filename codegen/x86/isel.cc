@@ -2703,22 +2703,68 @@ struct Sel : ISel {
       return;
     u32 L0 = lane, L = lane, s = lgBytes(i->size);
     if (evex()) {
-      u8 base = 0x30;
-      Inst* src = b;
-      if (b->op == ::Op::UMin && b->bb == i->bb && realUsers(b) == 1) {
-        u64 lim = (1ull << (8u << s)) - 1;
-        u64 lmask = L == 3 ? ~0ull : (1ull << (8u << L)) - 1;
-        auto isLim = [&](Inst* y) {
-          return y->op == ::Op::VSplat && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim;
-        };
-        if (isLim(b->args[1])) {
-          src = b->args[0];
-          base = 0x10;
-        } else if (isLim(b->args[0])) {
-          src = b->args[1];
-          base = 0x10;
+      auto satSrc = [&](Inst* v) -> Inst* {
+        if (v->op == ::Op::UMin && v->bb == i->bb && realUsers(v) == 1) {
+          u64 lim = (1ull << (8u << s)) - 1;
+          u64 lmask = L == 3 ? ~0ull : (1ull << (8u << L)) - 1;
+          auto isLim = [&](Inst* y) {
+            return y->op == ::Op::VSplat && isC(y->args[0]) && ((u64)y->args[0]->imm & lmask) == lim;
+          };
+          if (isLim(v->args[1]))
+            return v->args[0];
+          if (isLim(v->args[0]))
+            return v->args[1];
+        }
+        return nullptr;
+      };
+      Inst* sat = satSrc(b);
+      u32 pairLanes = 64u >> L;
+      if (!sat && !part && !i->vol && L == s + 1 && isC(i->args[2]) && i->args[2]->imm == pairLanes) {
+        Addr ai = address(a, 16);
+        Inst* pair = nullptr;
+        bool rev = false;
+        for (u32 p = at[i->id] + 1; p < i->bb->insts.n; p++) {
+          Inst* w = i->bb->insts[p];
+          if (w->dead || w->op == ::Op::DbgValue)
+            continue;
+          if (w->op == ::Op::VStore && w->aux != 4 && w->size == i->size && w->args[1]->ty == b->ty &&
+              isC(w->args[2]) && w->args[2]->imm == pairLanes && !w->vol && !blkDone[w->id] && !satSrc(w->args[1]) &&
+              (w->args[1]->bb != i->bb || at[w->args[1]->id] < at[i->id])) {
+            Addr aw = address(w->args[0], 16);
+            if (aw.base == ai.base && aw.slot == ai.slot && aw.index == ai.index && aw.shift == ai.shift &&
+                (aw.disp == ai.disp + 32 || aw.disp == ai.disp - 32)) {
+              pair = w;
+              rev = aw.disp < ai.disp;
+              break;
+            }
+          }
+          if (w->op == ::Op::Load || w->op == ::Op::VLoad || w->op == ::Op::Store || w->op == ::Op::VStore ||
+              w->op == ::Op::Call || w->op == ::Op::CallInd || w->op == ::Op::Syscall || w->op == ::Op::Asm || isMemOp(w->op) || w->vol)
+            break;
+        }
+        if (pair) {
+          Addr base = ai;
+          if (rev)
+            base.disp -= 32;
+          if (dispOk(base.disp)) {
+            blkDone[pair->id] = 1;
+            Inst *loB = (rev ? pair : i)->args[1], *hiB = (rev ? i : pair)->args[1];
+            u16 op = s == 0 ? VPMOVWB : s == 1 ? VPMOVDW
+                                               : VPMOVQD;
+            u32 n0 = newV(RC_VEC), n1 = newV(RC_VEC), dst = newV(RC_VEC);
+            putVmRR(op, n0, reg(loB));
+            putVmRR(op, n1, reg(hiB));
+            vshuf2(VSHUFI32X4, dst, n0, n1, 0x44, X_EVEX);
+            MInst st = mSt(MOVDQU_ST, 0, dst, 0);
+            st.aux = X_EVEX;
+            setAddr(base, st, 0);
+            put(st);
+            return;
+          }
         }
       }
+      u8 base = sat ? 0x10 : 0x30;
+      Inst* src = sat ? sat : b;
       MInst& m = putAddrSt(VPMOVT, a, reg(src), 16, X_EVEX | (part ? (u32)X_MASK : 0u));
       m.msize = (u8)(base + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                      : 5));
@@ -3006,16 +3052,17 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE void v128add(u16 add, u32 d, u32 x, u32 y) {
     if (evex())
-      vbin(add, d, x, y);
+      vshuf2(add, d, x, y, 0, vaux() | X_V128);
     else
       vshuf2(add, d, x, y, 0, x128());
   }
   RIVR_NOINLINE u32 vfold128(u16 add, u32 cur, bool fl) {
     if (evex()) {
-      u16 sh = fl ? VSHUFF32X4 : VSHUFI32X4;
       u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
-      v128add(add, s1, cur, vshuf2(sh, newV(RC_VEC), cur, cur, 0xEE, X_EVEX));
-      v128add(add, s2, s1, vshuf2(sh, newV(RC_VEC), s1, s1, 0x55, X_EVEX));
+      u32 hi256 = vextract(VEXTRACTI64X4, cur, 1, X_EVEX);
+      vshuf2(add, s1, cur, hi256, 0, vaux() | X_V256);
+      u32 hi128 = vextract(VEXTRACTI128, s1, 1, X_EVEX | X_V256 | (fl ? (u32)X_FLT : 0u));
+      v128add(add, s2, s1, hi128);
       return s2;
     }
     if (avx() || (avx1() && fl)) {
@@ -3361,7 +3408,7 @@ struct Sel : ISel {
     u16 add = f64 ? ADDPD : ADDPS;
     bool sub128 = isC(i->args[1]) && (u64)i->args[1]->imm * laneBytes(a->ty) == 16;
     u32 cur = sub128 ? reg(a) : vfold128(add, reg(a), true);
-    u32 fshAux = evex() ? (u32)X_EVEX : x128();
+    u32 fshAux = x128();
     u32 out = x87(v(i)) ? newV(RC_VEC) : v(i);
     if (f64) {
       v128add(add, out, cur, vshuf2(SHUFPS, newV(RC_VEC), cur, cur, 0x0E, fshAux));
