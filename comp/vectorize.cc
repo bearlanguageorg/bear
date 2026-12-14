@@ -2893,7 +2893,7 @@ struct Vectorizer : VecBase {
     // interleaving c of the four copies: c - 1 more accumulators per
     // reduction and splats per step; of the inductions c copies live below
     // four, at four the first one through the body (the next step's base)
-    for (inter = U.bytes && !hasDep() ? 4 : 1; inter > 1; inter /= 2)
+    for (inter = U.bytes && !hasDep() ? 4 : (!U.bytes && U.exact && !hasDep() && !flushAt ? 2 : 1); inter > 1; inter /= 2)
       if (need + (inter - 1) * reds.n + steps * (inter - 1 + (inter < 4 ? inter - 1 : 1)) <= U.regs)
         break;
     if (need <= U.regs) {
@@ -3885,6 +3885,7 @@ struct Vectorizer : VecBase {
     bool counted = fixed && (M.features & FT_CLOOP);
     bool fl = flushAt && copies;
     Inst* lv = whole ? vlen(cur) : nullptr;
+    Inst* stepV = whole && copies > 1 ? (copies == 2 ? mkW(cur, Op::Add, lv, lv) : mkW(cur, Op::Shl, lv, k(cur, lg(copies)))) : lv;
     // A scalar tail or live-out counter needs the actual number of active lanes.
     Inst* adv = nullptr;
     if (!copies && U.exact && !tail && !ivOut) {
@@ -3919,12 +3920,12 @@ struct Vectorizer : VecBase {
       end = make(cur, Op::Select, IT_W, repeatTail, use(n, cur), end);
       last = mkW(cur, Op::Sub, end, k(cur, step));
     }
-    Inst* run = exactEnd ? mkW(cur, Op::Ne, i, end) : whole ? fitsV(cur, i, lv, true)
+    Inst* run = exactEnd ? mkW(cur, Op::Ne, i, end) : whole ? fitsV(cur, i, stepV, true)
                                                             : fits(cur, i, step, true);
     condbr(cur, run, pre, exit);
     Inst* wend = nullptr;
     if (whole) {
-      Inst* cl = tail ? mkW(pre, Op::Add, lv, k(pre, tail)) : lv;
+      Inst* cl = tail ? mkW(pre, Op::Add, stepV, k(pre, tail)) : stepV;
       wend = mkW(pre, Op::Sub, use(n, pre), mkW(pre, Op::Sub, cl, k(pre, 1)));
     } else if (fl && !counted && !end) {
       wend = mkW(pre, Op::Sub, use(n, pre), k(pre, step + tail - 1));
@@ -3968,7 +3969,7 @@ struct Vectorizer : VecBase {
       if (end)
         chunkSpan = k(pre, (i64)((u64)steps * step));
       else if (wend)
-        chunkSpan = mkW(pre, Op::Mul, whole ? lv : k(pre, step), k(pre, steps));
+        chunkSpan = mkW(pre, Op::Mul, whole ? stepV : k(pre, step), k(pre, steps));
       br(pre, outer);
       if (counted) {
         Inst* krem = mkW(outer, Op::Sub, trips, oki);
@@ -4041,7 +4042,8 @@ struct Vectorizer : VecBase {
         }
         for (u32 q = 0; q < reds.n; q++)
           reds[q].acc = acc[q * c + j % c];
-        body(b, idx, (i64)j * lanes, vl);
+        Inst* cidx = whole && j ? mkW(b, Op::Add, idx, j == 1 ? lv : mkW(b, Op::Mul, lv, k(b, j))) : idx;
+        body(b, cidx, whole ? 0 : (i64)j * lanes, vl);
         if (deferStores && (j + 1) % batch == 0) {
           for (Inst* st : deferredStores)
             b->insts.push(st);
@@ -4065,14 +4067,14 @@ struct Vectorizer : VecBase {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = mkW(b, Op::Add, idx, whole ? lv : copies ? k(b, step)
-                                              : adv      ? adv
-                                                         : vl);
+    Inst* vi1 = mkW(b, Op::Add, idx, whole ? stepV : copies ? k(b, step)
+                                                 : adv      ? adv
+                                                            : vl);
     if (counted)
       ki1 = mkW(b, Op::Add, ki, k(b, 1));
     // Strip-mined narrow sums: single-branch inner loop, flush once per outer chunk.
     Vec<Inst*> wout;
-    bool wred = whole && !fl && hasDep();
+    bool wred = whole && !fl && reds.n;
     if (fl) {
       Block* F = block();
       if (counted) {
@@ -4149,16 +4151,16 @@ struct Vectorizer : VecBase {
         }
       if (wred) {
         wout.resize(reds.n);
-        Inst* total = mkW(lxit, Op::Sub, vi1, i);
+        Inst* total = hasDep() ? mkW(lxit, Op::Sub, vi1, i) : nullptr;
         for (u32 q = 0; q < reds.n; q++) {
           Red& r = reds[q];
           if (r.dep == ~0u)
             continue;
-          Inst* sp = mkW(lxit, Op::VRed, acc[q], lv);
+          Inst* sp = mkW(lxit, Op::VRed, acc[q * c], lv);
           sp->imm = (i64)Op::Add;
           Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
           Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
-          Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep], w), lv);
+          Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep * c], w), lv);
           sw->imm = (i64)Op::Add;
           Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
           Inst* tp = mkW(lxit, Op::Mul, sp, lv);
@@ -4168,8 +4170,18 @@ struct Vectorizer : VecBase {
           Red& r = reds[q];
           if (r.dep != ~0u)
             continue;
+          if (!isVecTy(acc[q * c]->ty)) {
+            wout[q] = acc[q * c];
+            continue;
+          }
+          Vec<Inst*> ts;
+          for (u32 j = 0; j < c; j++)
+            ts.push(acc[q * c + j]);
+          for (u32 w = 1; w < c; w *= 2)
+            for (u32 j = 0; j + w < c; j += 2 * w)
+              ts[j] = make(lxit, comb(r), ts[j]->ty, ts[j], ts[j + w]);
           u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
-          Inst* s = make(lxit, Op::VRed, ty, acc[q], lv);
+          Inst* s = make(lxit, Op::VRed, ty, ts[0], lv);
           s->imm = (i64)comb(r);
           if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
             s = mkW(lxit, Op::And, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
@@ -4217,13 +4229,6 @@ struct Vectorizer : VecBase {
         for (u32 j = 0; j + w < c; j += 2 * w)
           xs[q * c + j] = make(exit, comb(r), xs[q * c + j]->ty, xs[q * c + j], xs[q * c + j + w]);
       r.acc = xs[q * c];
-      // scalable float sums: the whole vectors' lanes onto the sum, the
-      // partial vectors after it reduce per vector
-      if (whole && isFloat(r)) {
-        Inst* s = make(exit, Op::VRed, r.phi->ty, r.acc, lv);
-        s->imm = (i64)Op::FAdd;
-        r.acc = r.wide = make(exit, Op::FAdd, r.phi->ty, r.wide, s);
-      }
     }
     inVecLoop = false;
     cur = exit;
@@ -4285,22 +4290,24 @@ struct Vectorizer : VecBase {
   RIVR_NOINLINE Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
     Inst *i = pl ? iv : use(i0, G), *iStart = i;
     openStreams(i);
-    // accumulators: lanes from the identity (fixed width, narrow sums), or
-    // the initial word (scalable units, which reduce each vector)
-    bool dep = hasDep();
+    // accumulators: lanes from the identity (fixed width, whole scalable
+    // vectors), or the initial word (ordered float sums)
+    bool dep = hasDep(), vred = false, scalarRed = false;
     for (Red& r : reds) {
-      r.acc = U.bytes || flushAt || (isFloat(r) && M.assoc) || dep ? ident(r) : use(r.phi->args[1 - pb], G);
+      bool vr = U.bytes || flushAt || dep || !isFloat(r) || M.assoc;
+      vred |= vr;
+      scalarRed |= !vr;
+      r.acc = vr ? ident(r) : use(r.phi->args[1 - pb], G);
       r.wide = pl ? r.phi : use(r.phi->args[1 - pb], cur);
     }
     if (inds.n)
       inductions(i);
-    // scalable: partial vectors per step; fixed width: two (64B) or four
-    // vectors per step, then one, then a partial vector or the scalar loop
-    bool fsum = false;
-    for (Red& r : reds)
-      fsum |= isFloat(r) && M.assoc;
+    // scalable: whole vectors when accumulating in lanes or 2x unrolled on
+    // single-group units (SVE), then partial vectors for the tail
     if (!U.bytes) {
-      if (flushAt || fsum || dep)
+      if (U.exact && !M.size && M.level >= 2 && !flushAt && !dep && !scalarRed && regNeed + reds.n + 4 <= U.regs)
+        loop(cur, i, 2, i);
+      else if (flushAt || dep || vred)
         loop(cur, i, 1, i);
       loop(cur, i, 0, i);
     } else {
@@ -5171,14 +5178,27 @@ struct EarlyExit : VecBase {
         Inst* lt = mkW(cur, c->op, vi, nv);
         lt->imm = c->imm;
         check(lt);
-        Inst* rem = mkW(cur, Op::Sub, nv, vi);
-        Inst* ge = mkW(cur, Op::LeU, k(cur, step), rem);
-        ge->imm = c->imm;
-        check(ge);
+        if (step > 1) {
+          Inst* rem = mkW(cur, Op::Sub, nv, vi);
+          Inst* ge = mkW(cur, Op::LeU, k(cur, step), rem);
+          ge->imm = c->imm;
+          check(ge);
+        }
       }
+      auto beforeLaneCond = [&](Block* mb) {
+        for (Block* b : chain) {
+          if (b == mb)
+            return true;
+          Inst* t = b->term();
+          if (t->op == Op::CondBr && role[t->args[0]->id] != 4)
+            return false;
+        }
+        return false;
+      };
       for (u32 j = 0; j < mem.n; j++) {
-        // the first lane of a load in H is what the scalar loop loads next
-        if (ff && mem[j].op->bb == H)
+        // with ff, loads before any lane condition execute at lane 0 (bounds
+        // are already checked) and later lanes are first-faulting
+        if (ff && beforeLaneCond(mem[j].op->bb))
           continue;
         const Mem& a = mem[aligned ? (u32)al : j];
         bool seen = aligned && a.base == mem[j].base && mem[j].disp == a.disp;
@@ -5251,7 +5271,7 @@ struct EarlyExit : VecBase {
           curX = nxt;
         }
       } else {
-        Inst* at = mkW(VX, Op::Add, vi, make(VX, Op::VFirst, IT_W, ff || U.partial ? body(VX, vi, got) : all));
+        Inst* at = mkW(VX, Op::Add, vi, make(VX, Op::VFirst, IT_W, !ff && U.partial ? body(VX, vi, got) : all));
         br(VX, H);
         addArg(iv, at);
       }

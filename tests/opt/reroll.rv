@@ -9,7 +9,7 @@
 // ir-flags: --cpu rva23 -fassociative-math
 // ir-count: 36 vstore
 // ir-count: 8 :f64 = vred
-// ir-count: 9 = vred
+// ir-count: 10 = vred
 // modes: ext
 
 fn daxpy(isize n, f64 da, *f64 dx, *f64 dy) {

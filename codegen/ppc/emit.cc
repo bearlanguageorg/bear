@@ -821,7 +821,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.regs = 28;
   if (ext & EXT_VSX) {
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_SMIN | VC_UMIN | (k < 3 ? (u32)VC_USAT : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : (u32)VC_RED);
+      vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_SMIN | VC_UMIN | (k < 3 ? (u32)(VC_USAT | VC_RED) : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA;
     // vperm of 16 bytes, misaligned loads (lxvd2x) of the blocks
     vec.perm = 16;
@@ -831,7 +831,7 @@ bool PPC::enableExt(std::string_view name) {
   vec.align = 16;
   vec.realign = vec.unpack = true;
   for (u32 k = 0; k < 3; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_SMIN | VC_UMIN | (k ? (u32)(VC_MUL | VC_WIDEN) : (u32)VC_RED) | (k < 2 ? (u32)VC_NARROW : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | (k ? (u32)(VC_MUL | VC_WIDEN) : 0u) | (k < 2 ? (u32)VC_NARROW : 0u);
   vec.caps[4] = VC_FADD | VC_FMUL;
   return true;
 }

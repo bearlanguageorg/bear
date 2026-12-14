@@ -1828,10 +1828,59 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VRed: {
-      if (t != IT_V8 || i->imm != (i64)::Op::Add)
+      if ((t != IT_V8 && t != IT_V16 && t != IT_V32) || i->imm != (i64)::Op::Add)
         fatal("internal: unsupported VRed for PPC");
+      u32 ra = reg(a);
+      if (t == IT_V32) {
+        if (vsx()) {
+          if (i->aux) {
+            u32 z = vsplti(2, 0), h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), sw = newV(RC_VEC), s = newV(RC_VEC);
+            putR(VMRGHW, h, z, ra);
+            putR(VMRGLW, l, z, ra);
+            putR(VADDUDM, s1, h, l);
+            putRI(XXPERMDI, sw, s1, s1, 2);
+            putR(VADDUDM, s, s1, sw);
+            putI(MFVSRD, v(i), s, 0);
+          } else {
+            u32 t1 = newV(RC_VEC), s1 = newV(RC_VEC), t2 = newV(RC_VEC), s = newV(RC_VEC), tmp = newV();
+            putRI(XXPERMDI, t1, ra, ra, 2);
+            putR(VADDUWM, s1, ra, t1);
+            putI(VSPLTW, t2, s1, 1);
+            putR(VADDUWM, s, s1, t2);
+            putI(MFVSRD, tmp, s, 0);
+            putI(SRDI, v(i), tmp, 32);
+          }
+        } else if (i->aux && !w32) {
+          mf.slots.push(MSlot{16, 16, 0});
+          u32 sl = mf.slots.n - 1, addr = newV(), w0 = newV(), w1 = newV(), w2 = newV(), w3 = newV(), s0 = newV(), s1 = newV();
+          atSlot(putI(ADDI, addr, R1, 0), 0, sl);
+          putS(STVX, addr, ra, 0);
+          atSlot(putI(LWZ, w0, R1, 0), 0, sl);
+          atSlot(putI(LWZ, w1, R1, 4), 0, sl);
+          atSlot(putI(LWZ, w2, R1, 8), 0, sl);
+          atSlot(putI(LWZ, w3, R1, 12), 0, sl);
+          putR(ADD, s0, w0, w1);
+          putR(ADD, s1, w2, w3);
+          putR(ADD, v(i), s0, s1);
+        } else {
+          u32 h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), s2 = newV(RC_VEC), s = newV(RC_VEC), u = newV(RC_VEC), sl = cvtSlot(), addr = newV();
+          putR(VMRGHW, h, ra, ra);
+          putR(VMRGLW, l, ra, ra);
+          putR(VADDUWM, s1, h, l);
+          putR(VMRGLW, s2, s1, s1);
+          putR(VADDUWM, s, s1, s2);
+          putI(VSPLTW, u, s, 0);
+          atSlot(putI(ADDI, addr, R1, 0), 0, sl);
+          putS(STVEWX, addr, u, 0);
+          atSlot(putI(LWZ, v(i), R1, 0), 0, sl);
+        }
+        break;
+      }
       u32 z = vsplti(2, 0), q = newV(RC_VEC), s = newV(RC_VEC);
-      putR(VSUM4UBS, q, reg(a), z);
+      if (t == IT_V8)
+        putR(VSUM4UBS, q, ra, z);
+      else
+        putR3(VMSUMUHM, q, ra, vsplti(1, 1), z);
       putR(VSUMSWS, s, q, z);
       if (vsx()) {
         u32 u = newV(RC_VEC);
