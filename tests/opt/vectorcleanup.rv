@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// The unrolled loop can reach a shared exit before checking the remainder.
+// ir: vstore
+// ir: select
+// ir-count: 8 = ne %
+
+pub fn isize blend(*u16 dst, *u16 src, isize start, isize n) {
+    if (start < 0)
+        return 0;
+
+    for (isize i = start; i < n; i += 1)
+        dst[i] = src[i] + 1;
+    n
+}
+
+const isize N = 131;
+[N]u16 data;
+
+fn isize main() {
+    fn isize(*u16, *u16, isize, isize) run = blend;
+    if (run(&data[0], &data[0], -1, N) != 0)
+        return 1;
+    if (run(&data[0], &data[0], 2, N - 1) != N - 1 || data[N - 2] != 1 || data[N - 1] != 0)
+        return 2;
+    if (run(&data[0], &data[0], 2, N) != N || data[N - 2] != 2 || data[N - 1] != 1 || data[1] != 0)
+        return 3;
+    0
+}

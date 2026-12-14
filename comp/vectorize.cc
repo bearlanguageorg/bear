@@ -448,6 +448,7 @@ struct Vectorizer : VecBase {
   u32 curCopies = 0;  // the vectors per step of the loop being emitted
   bool inVecLoop = false;
   Inst* repeatTail = nullptr;  // a full vector fits and its inputs are disjoint from the output
+  Block* cleanup = nullptr;    // tail checks reached only when the unrolled loop leaves work
   bool noAliasPair = false;  // distinct bases in guarded vector loop are disjoint across unrolled copies
   Vec<Inst*> whole;          // by mem index: the unpacked load's whole vector of this step
   u32 nld = 0;               // the alignment checks of loads that may realign, from here on
@@ -2572,8 +2573,9 @@ struct Vectorizer : VecBase {
         // The forward guard allows in-place and backward overlap. Repeating
         // lanes also needs the start of the load range outside the store range.
         if (repeatTail) {
-          Inst* apart = make(G, Op::LtU, IT_W, span, make(G, Op::Sub, IT_W, pa, qa));
-          repeatTail = make(G, Op::And, IT_W, repeatTail, apart);
+          Block* b = cleanup ? cleanup : G;
+          Inst* apart = make(b, Op::LtU, IT_W, span, make(b, Op::Sub, IT_W, pa, qa));
+          repeatTail = make(b, Op::And, IT_W, repeatTail, apart);
         }
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa);
@@ -4368,6 +4370,10 @@ struct Vectorizer : VecBase {
         }
       }
       emitStep(unroll);
+      if (cleanup) {
+        condbr(cur, make(cur, Op::Ne, IT_W, i, use(n, cur)), cleanup, X);
+        cur = cleanup;
+      }
       if (!knownTrips && unroll == 2 && !reds.n && !streams.n && !inds.n && !tail)
         once(lanes);
       else
@@ -4457,12 +4463,15 @@ struct Vectorizer : VecBase {
     bmask.resize(R.n);
     emask.resize(eoff.back());
     sval.resize(mem.n);
-    // partial vectors (or exact-multiple half-width tails) leave directly to X
+    // Keep a shared exit when there are no runtime alias checks to bypass.
+    bool repeat = canRepeatTail();
+    if (repeat && nchecks && !ivOut)
+      cleanup = block();
     bool halfExact = !tail && useHalf() && rolled % (vbytes() / S / 2) == 0;
     bool phis = false;
     for (Inst* x : X->insts)
       phis |= !x->dead && x->op == Op::Phi;
-    if ((usePartial() || halfExact) && (X->preds.n != 1 || phis)) {
+    if ((cleanup || usePartial() || halfExact) && (X->preds.n != 1 || phis)) {
       Vec<u32> ks;
       for (u32 k = 0; k < X->preds.n; k++)
         if (X->preds[k] == H)
@@ -4491,13 +4500,14 @@ struct Vectorizer : VecBase {
     G = block();
     Vec<Inst*> unsafe;
     Inst* minEnd = nullptr;
-    if (canRepeatTail()) {
+    if (repeat) {
       // Test the first vector's last index in the entry guard when it cannot wrap.
       u32 lanes = vbytes() / S;
       i64 max = INT64_MAX >> (64 - M.wordBits);
-      if (cmp->op == Op::LtS && !cmp->imm && i0->op == Op::Const && i0->imm <= max - (lanes - 1))
+      if (nchecks && cmp->op == Op::LtS && !cmp->imm && i0->op == Op::Const && i0->imm <= max - (lanes - 1))
         minEnd = k(G, i0->imm + (lanes - 1));
-      repeatTail = minEnd ? k(G, 1) : fits(G, use(i0, G), lanes, true);
+      Block* b = cleanup ? cleanup : G;
+      repeatTail = minEnd ? k(b, 1) : fits(b, use(i0, b), lanes, true);
     }
     checks(true, unsafe);
     Block *cur = block(), *start = cur, *GC = G;
