@@ -1,0 +1,53 @@
+// exit: 42
+// closed-world single-target vtable devirtualization turns an unoverridden
+// virtual call through a base pointer into a direct call, while a polymorphic
+// method overridden by a subclass still dispatches through callind
+// ir-count: 1 callind
+// ir: call Base.closed
+// ir: call Base.poly
+// ir: call Sub.poly
+// modes: base pic obj jit
+struct Base {
+    i64 x;
+    virtual fn i64 closed() {
+        x + 10
+    }
+    virtual fn i64 poly() {
+        x + 1
+    }
+}
+
+struct Sub : Base {
+    fn i64 poly() {
+        x * 3
+    }
+}
+
+fn i64 callClosed(*Base p) {
+    p.closed()
+}
+
+fn i64 callPoly(*Base p) {
+    p.poly()
+}
+
+fn i64 callKnown(bool c) {
+    Base b;
+    Sub s;
+    b.x = 2;
+    s.x = 4;
+    *Base p = if (c) &b else &s;
+    p.closed()
+}
+
+fn isize main() {
+    Base b;
+    b.x = 3;
+    i64 r = callPoly(&b);
+    Sub s;
+    s.x = 4;
+    r += callPoly(&s);
+    r += callClosed(&b) + callKnown(false);
+    // 4 + 12 + 13 + 14 - 1 = 42
+    (r - 1) as isize
+}

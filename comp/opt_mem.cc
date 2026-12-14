@@ -21,182 +21,299 @@ void Opt::sroa() {
   if (sroaEpoch == irEpoch)
     return;
   u64 e0 = irEpoch;
-  u32 ns = f->slots.n;
-  if (!ns) {
-    sroaEpoch = e0;
-    return;
-  }
   struct Acc {
     Inst* u;
     i64 off;
   };
-  Vec<u8>& bad = scrByte;
-  bad.assign(ns, 0);
   static Vec<Vec<Acc>> acc;
-  if (acc.n < ns)
-    acc.resize(ns);
-  for (u32 s = 0; s < ns; s++)
-    acc[s].n = 0;
-  Vec<u8>& offset = scrByte2;  // an access through slot + constant
-  offset.assign(ns, 0);
   auto access = [&](Inst* u, Inst* a) {
     return (u->op == Op::Load || (u->op == Op::Store && u->args[1] != a)) && u->args[0] == a && u->size && !u->vol;
   };
-  auto walk = [&](auto& self, u32 s, Inst* p, i64 off, u32 depth) -> void {
-    for (Inst* u : p->users) {
-      if (u->op == Op::DbgValue)
-        continue;
-      if (access(u, p)) {
-        acc[s].push(Acc{u, off});
-        continue;
-      }
-      if (depth >= 8 || u->op != Op::Add || u->args[0] != p || !isC(u->args[1]) || u->args[1]->imm < 0 ||
-          (u64)off + (u64)u->args[1]->imm > (u64)INT64_MAX) {
-        bad[s] = 1;
-        return;
-      }
-      offset[s] = 1;
-      self(self, s, u, off + u->args[1]->imm, depth + 1);
-      if (bad[s])
-        return;
-    }
-  };
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts) {
-      if (i->dead || i->op != Op::Slot)
-        continue;
-      u32 s = (u32)i->imm;
-      if (!bad[s])
-        walk(walk, s, i, 0, 0);
-    }
   auto cstore = [&](Inst* u) { return u->op == Op::Store && isC(u->args[1]) && u->args[1]->ty == IT_W; };
-  for (u32 s = 0; s < ns; s++) {
-    if (bad[s] || !acc[s].n)
-      continue;
-    if (!offset[s]) {
-      u32 sz0 = acc[s][0].u->size;
-      bool uniform = true, hasNonCstore = false;
-      for (const Acc& x : acc[s]) {
-        if (x.u->size != sz0) {
-          uniform = false;
-          break;
-        }
-        hasNonCstore |= !cstore(x.u);
+  auto copyPair = [&](Inst* u, u32 s, Inst*& ld, Inst*& st) -> bool {
+    if (u->dead || u->vol || u->size <= 1)
+      return false;
+    if (u->op == Op::Load) {
+      if (u->ty != IT_W)
+        return false;
+      ld = u;
+      st = nullptr;
+      for (Inst* v : ld->users) {
+        if (v->dead || v->op == Op::DbgValue)
+          continue;
+        if (st)
+          return false;
+        st = v;
       }
-      if (uniform && hasNonCstore)
+      if (!st || st->op != Op::Store || st->vol || st->args[1] != ld || st->args[0] == ld || st->size != ld->size)
+        return false;
+    } else if (u->op == Op::Store) {
+      st = u;
+      ld = st->args[1];
+      if (!ld || ld->dead || ld->op != Op::Load || ld->vol || ld->ty != IT_W || ld->size != st->size || st->args[0] == ld)
+        return false;
+      for (Inst* v : ld->users)
+        if (!v->dead && v->op != Op::DbgValue && v != st)
+          return false;
+    } else
+      return false;
+    if (ld->bb != st->bb)
+      return false;
+    u32 atLd = indexOf(ld->bb, ld), atSt = indexOf(st->bb, st);
+    if (atLd >= atSt)
+      return false;
+    for (u32 k = atLd + 1; k < atSt; k++) {
+      Inst* mid = ld->bb->insts[k];
+      if (!mid->dead && !isPure(mid))
+        return false;
+    }
+    Inst* other = u == ld ? st : ld;
+    i64 ooff = 0;
+    Inst* ob = addrBase(other->args[0], ooff);
+    if (ob->op == Op::Slot && (u32)ob->imm == s)
+      return false;
+    return true;
+  };
+  for (u32 pass = 0; pass < 4; pass++) {
+    u32 ns = f->slots.n;
+    if (!ns)
+      break;
+    Vec<u8>& bad = scrByte;
+    bad.assign(ns, 0);
+    if (acc.n < ns)
+      acc.resize(ns);
+    for (u32 s = 0; s < ns; s++)
+      acc[s].n = 0;
+    Vec<u8>& offset = scrByte2;  // an access through slot + constant
+    offset.assign(ns, 0);
+    auto walk = [&](auto& self, u32 s, Inst* p, i64 off, u32 depth) -> void {
+      for (Inst* u : p->users) {
+        if (u->dead || u->op == Op::DbgValue)
+          continue;
+        if (access(u, p)) {
+          acc[s].push(Acc{u, off});
+          continue;
+        }
+        if (depth >= 8 || u->op != Op::Add || u->args[0] != p || !isC(u->args[1]) || u->args[1]->imm < 0 ||
+            (u64)off + (u64)u->args[1]->imm > (u64)INT64_MAX) {
+          bad[s] = 1;
+          return;
+        }
+        offset[s] = 1;
+        self(self, s, u, off + u->args[1]->imm, depth + 1);
+        if (bad[s])
+          return;
+      }
+    };
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if (i->dead || i->op != Op::Slot)
+          continue;
+        u32 s = (u32)i->imm;
+        if (!bad[s])
+          walk(walk, s, i, 0, 0);
+      }
+    bool rerun = false;
+    for (u32 s = 0; s < ns; s++) {
+      if (bad[s] || !acc[s].n)
         continue;
-    }
-    // constant stores spanning more than one field split at the fields
-    Vec<Acc> a, wide;
-    for (Acc& x : acc[s])
-      (cstore(x.u) ? wide : a).push(x);
-    for (Acc& w : wide) {
-      bool field = false;
-      for (Acc& x : a)
-        field |= x.off == w.off && x.u->size == w.u->size;
-      if (field)
-        a.push(w);
-    }
-    msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
-    // fields: one size per offset, inside the slot, apart from each other
-    u32 groups = 0;
-    bool ok = true;
-    for (u32 k = 0; k < a.n && ok; k++) {
-      if (a[k].off + a[k].u->size > (i64)f->slots[s].size)
-        ok = false;
-      if (!k || a[k].off != a[k - 1].off)
-        groups++;
-      else if (a[k].u->size != a[k - 1].u->size)
-        ok = false;
-      if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off)
-        ok = false;
-    }
-    // a wide store covers fields whole or not at all
-    Vec<Acc> split;
-    for (Acc& w : wide) {
-      bool field = false;
-      for (Acc& x : a)
-        field |= x.u == w.u;
-      if (field)
-        continue;
+      if (!offset[s]) {
+        u32 sz0 = acc[s][0].u->size;
+        bool uniform = true, hasNonCstore = false;
+        for (const Acc& x : acc[s]) {
+          if (x.u->size != sz0) {
+            uniform = false;
+            break;
+          }
+          hasNonCstore |= !cstore(x.u);
+        }
+        if (uniform && hasNonCstore)
+          continue;
+      }
+      // constant stores and chunked copy pairs spanning fields split at them
+      Vec<Acc> a, wide;
+      for (Acc& x : acc[s]) {
+        Inst *ld, *st;
+        (cstore(x.u) || copyPair(x.u, s, ld, st) ? wide : a).push(x);
+      }
+      for (Acc& w : wide) {
+        bool field = false, overlaps = false;
+        i64 wl = w.off, wh = wl + w.u->size;
+        for (Acc& x : a) {
+          if (x.off == w.off && x.u->size == w.u->size)
+            field = true;
+          if (x.off < wh && x.off + x.u->size > wl)
+            overlaps = true;
+        }
+        if (field || (!cstore(w.u) && !overlaps))
+          a.push(w);
+      }
+      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      // fields: one size per offset, inside the slot, apart from each other
+      u32 groups = 0;
+      bool ok = true;
       for (u32 k = 0; k < a.n && ok; k++) {
-        if (k && a[k].off == a[k - 1].off)
-          continue;
-        i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
-        if (hi <= wl || lo >= wh)
-          continue;
-        if (lo < wl || hi > wh)
+        if (a[k].off + a[k].u->size > (i64)f->slots[s].size)
+          ok = false;
+        if (!k || a[k].off != a[k - 1].off)
+          groups++;
+        else if (a[k].u->size != a[k - 1].u->size)
+          ok = false;
+        if (k && a[k].off != a[k - 1].off && a[k - 1].off + a[k - 1].u->size > a[k].off)
           ok = false;
       }
-      split.push(w);
-    }
-    if (!ok || (groups == 1 && !offset[s] && !split.n))
-      continue;
-    // each field a wide store covers gets the constant's bytes there
-    Vec<Acc> made;
-    for (Acc& w : split) {
-      u64 v = (u64)w.u->args[1]->imm;
-      u32 n = w.u->size;
-      for (u32 k = 0; k < a.n; k++) {
-        if (k && a[k].off == a[k - 1].off)
+      // a wide store or copy covers fields whole (and aligned for copies)
+      Vec<Acc> split;
+      for (Acc& w : wide) {
+        bool field = false;
+        for (Acc& x : a)
+          field |= x.u == w.u;
+        if (field)
           continue;
-        i64 lo = a[k].off;
-        u32 fs = a[k].u->size;
-        if (lo < w.off || lo + fs > w.off + n)
-          continue;
-        u64 fv = 0;
-        for (u32 j = 0; j < fs; j++) {
-          u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
-          u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
-          fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
+        bool isCs = cstore(w.u);
+        u32 covered = 0;
+        for (u32 k = 0; k < a.n && ok; k++) {
+          if (k && a[k].off == a[k - 1].off)
+            continue;
+          i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
+          if (hi <= wl || lo >= wh)
+            continue;
+          if (lo < wl || hi > wh)
+            ok = false;
+          if (!isCs && (u64)(lo - wl) % a[k].u->size != 0)
+            ok = false;
+          covered += a[k].u->size;
         }
-        // before the wide store; its address becomes the field's slot below
-        u32 at = 0;
-        while (w.u->bb->insts[at] != w.u)
-          at++;
-        u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
-        bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
-        for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
-          isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
-        Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
-        st->size = (u8)fs;
-        addArg(st, w.u->args[0]);
-        addArg(st, constBefore(st, isF ? (i64)fv : canonW((i64)fv, M.wordBits), isF ? ft : (u8)IT_W));
-        made.push(Acc{st, lo});
+        if (!isCs && (w.u->op == Op::Load ? covered != w.u->size : covered == 0))
+          ok = false;
+        split.push(w);
       }
-      kill(w.u);
-    }
-    for (Acc& x : made)
-      a.push(x);
-    msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
-    Block* entry = f->blocks[0];
-    Inst* ns2 = nullptr;
-    for (u32 k = 0; k < a.n; k++) {
-      if (!k || a[k].off != a[k - 1].off) {
-        u32 sz = a[k].u->size;
-        f->slots.push(Slot{sz, sz});
-        ns2 = insertAt(entry, 0, Op::Slot, IT_W, f->loc);
-        ns2->imm = f->slots.n - 1;
+      if (!ok || (groups == 1 && !offset[s] && !split.n))
+        continue;
+      // each field a wide store or copy covers gets its split access
+      Vec<Acc> made;
+      for (Acc& w : split) {
+        if (cstore(w.u)) {
+          u64 v = (u64)w.u->args[1]->imm;
+          u32 n = w.u->size;
+          for (u32 k = 0; k < a.n; k++) {
+            if (k && a[k].off == a[k - 1].off)
+              continue;
+            i64 lo = a[k].off;
+            u32 fs = a[k].u->size;
+            if (lo < w.off || lo + fs > w.off + n)
+              continue;
+            u64 fv = 0;
+            for (u32 j = 0; j < fs; j++) {
+              u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
+              u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
+              fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
+            }
+            // before the wide store; its address becomes the field's slot below
+            u32 at = indexOf(w.u->bb, w.u);
+            u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
+            bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
+            for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
+              isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
+            Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
+            st->size = (u8)fs;
+            addArg(st, w.u->args[0]);
+            addArg(st, constBefore(st, isF ? (i64)fv : canonW((i64)fv, M.wordBits), isF ? ft : (u8)IT_W));
+            made.push(Acc{st, lo});
+          }
+          kill(w.u);
+          continue;
+        }
+        Inst *ld = nullptr, *st = nullptr;
+        if (!copyPair(w.u, s, ld, st))
+          continue;
+        bool isSrc = w.u == ld;
+        Inst* other = isSrc ? st : ld;
+        Inst* otherBase = other->args[0];
+        u32 n = w.u->size;
+        struct SplitCopy {
+          Inst* nld;
+          Inst* dst;
+          u32 fs;
+          u8 tc;
+          i64 lo;
+        };
+        SmallVec<SplitCopy, 8> pend;
+        for (u32 k = 0; k < a.n; k++) {
+          if (k && a[k].off == a[k - 1].off)
+            continue;
+          i64 lo = a[k].off;
+          u32 fs = a[k].u->size;
+          if (lo < w.off || lo + fs > w.off + n)
+            continue;
+          u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
+          bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
+          for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
+            isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
+          i64 rel = lo - w.off;
+          Inst* oaddr = otherBase;
+          if (rel) {
+            Inst* krel = constBefore(st, rel, IT_W);
+            oaddr = insertAt(st->bb, indexOf(st->bb, st), Op::Add, IT_W, st->loc, otherBase);
+            addArg(oaddr, krel);
+          }
+          Inst* nld = insertAt(st->bb, indexOf(st->bb, st), Op::Load, isF ? ft : (u8)IT_W, ld->loc);
+          nld->size = (u8)fs;
+          nld->tc = isSrc ? a[k].u->tc : (u8)TC_ANY;
+          addArg(nld, isSrc ? w.u->args[0] : oaddr);
+          pend.push(SplitCopy{nld, isSrc ? oaddr : w.u->args[0], fs, isSrc ? (u8)TC_ANY : a[k].u->tc, lo});
+        }
+        for (const SplitCopy& p : pend) {
+          Inst* nst = insertAt(st->bb, indexOf(st->bb, st), Op::Store, IT_VOID, st->loc);
+          nst->size = (u8)p.fs;
+          nst->tc = p.tc;
+          addArg(nst, p.dst);
+          addArg(nst, p.nld);
+          made.push(Acc{isSrc ? p.nld : nst, p.lo});
+        }
+        kill(st);
+        kill(ld);
+        i64 ooff = 0;
+        Inst* ob = addrBase(otherBase, ooff);
+        if (ob->op == Op::Slot && (u32)ob->imm < ns) {
+          bad[(u32)ob->imm] = 1;
+          rerun = true;
+        }
       }
-      setArg(a[k].u, 0, ns2);
+      for (Acc& x : made)
+        a.push(x);
+      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      Block* entry = f->blocks[0];
+      Inst* ns2 = nullptr;
+      for (u32 k = 0; k < a.n; k++) {
+        if (!k || a[k].off != a[k - 1].off) {
+          u32 sz = a[k].u->size;
+          f->slots.push(Slot{sz, sz});
+          ns2 = insertAt(entry, 0, Op::Slot, IT_W, f->loc);
+          ns2->imm = f->slots.n - 1;
+        }
+        setArg(a[k].u, 0, ns2);
+      }
+      // markers of the old slot's address describe nothing now
+      if (M.debug) {
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && i->op == Op::DbgValue)
+              for (Inst* x : i->args)
+                if (x->op == Op::Slot && x->imm == (i64)s) {
+                  kill(i);
+                  break;
+                }
+        for (DbgVar& v : f->dbgVars)
+          if (v.slot == (i32)s)
+            v.slot = -1;
+      }
+      f->slots[s].size = 0;
+      f->slots[s].align = 1;
+      changed = true;
     }
-    // markers of the old slot's address describe nothing now
-    if (M.debug) {
-      for (Block* b : f->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::DbgValue)
-            for (Inst* x : i->args)
-              if (x->op == Op::Slot && x->imm == (i64)s) {
-                kill(i);
-                break;
-              }
-      for (DbgVar& v : f->dbgVars)
-        if (v.slot == (i32)s)
-          v.slot = -1;
-    }
-    f->slots[s].size = 0;
-    f->slots[s].align = 1;
-    changed = true;
+    if (!rerun)
+      break;
   }
   if (irEpoch == e0)
     sroaEpoch = e0;

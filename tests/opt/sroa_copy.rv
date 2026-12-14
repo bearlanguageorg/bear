@@ -1,0 +1,43 @@
+// exit: 42
+// struct-to-struct copies with chunked loads and stores split at the scalar
+// fields in SROA so local copied structs promote completely to registers
+// ir-count: 0 = slot
+// ir-not: load
+// ir-not: store
+// modes: base pic obj jit
+struct Pair {
+    i32 a;
+    i32 b;
+    i64 c;
+}
+
+struct Vec2 {
+    f32 x;
+    f32 y;
+    i64 tag;
+}
+
+fn i64 copyLocal(i32 x, i32 y, i64 z) {
+    Pair p;
+    p.a = x;
+    p.b = y;
+    p.c = z;
+    Pair q = p;
+    q.a += 1;
+    Pair r = q;
+    r.a as i64 + r.b as i64 + r.c
+}
+
+fn i64 copyFloat(f32 x, f32 y, i64 t) {
+    Vec2 u;
+    u.x = x;
+    u.y = y;
+    u.tag = t;
+    Vec2 v = u;
+    (v.x + v.y) as i64 + v.tag
+}
+
+fn isize main() {
+    // copyLocal(4, 5, 10) = 20, copyFloat(5.0, 7.0, 10) = 22 -> 42
+    (copyLocal(4, 5, 10) + copyFloat(5.0 as f32, 7.0 as f32, 10)) as isize
+}

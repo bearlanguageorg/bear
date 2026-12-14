@@ -141,6 +141,58 @@ RIVR_NOINLINE bool Opt::rodata(u32 g, i64 off, u32 n, u64& v) {
   return true;
 }
 
+// resolve a function pointer at constant offset off in read-only / relro data,
+// following Select and Phi when every incoming vtable/table agrees on the target
+RIVR_NOINLINE bool Opt::rodataFunc(Inst* b, i64 off, u32& fnIdx, u32 depth, Inst** seen, u32 nseen) {
+  if (depth > 4)
+    return false;
+  if (b->op == Op::Global) {
+    const Global& gl = M.globals[(u32)b->imm];
+    if (gl.sect == Global::RELRO || gl.sect == Global::RODATA)
+      for (const GlobalRef& r : gl.refs)
+        if (r.func && !r.addend && (i64)r.off == off) {
+          fnIdx = r.index;
+          return true;
+        }
+    return false;
+  }
+  if (b->op == Op::Select) {
+    u32 f1 = 0, f2 = 0;
+    if (!rodataFunc(b->args[1], off, f1, depth + 1, seen, nseen) ||
+        !rodataFunc(b->args[2], off, f2, depth + 1, seen, nseen) || f1 != f2)
+      return false;
+    fnIdx = f1;
+    return true;
+  }
+  if (b->op == Op::Phi && b->args.n && seen && nseen < 8) {
+    seen[nseen] = b;
+    bool have = false;
+    u32 res = 0;
+    for (Inst* a : b->args) {
+      bool cyc = false;
+      for (u32 k = 0; k <= nseen; k++)
+        if (seen[k] == a) {
+          cyc = true;
+          break;
+        }
+      if (cyc)
+        continue;
+      u32 fi = 0;
+      if (!rodataFunc(a, off, fi, depth + 1, seen, nseen + 1))
+        return false;
+      if (have && fi != res)
+        return false;
+      res = fi;
+      have = true;
+    }
+    if (!have)
+      return false;
+    fnIdx = res;
+    return true;
+  }
+  return false;
+}
+
 // a load of read-only data at a constant address is its value; of a
 // function's address in relocated read-only data (a vtable) the function
 RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
@@ -149,20 +201,19 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   i64 off;
   Inst* b = addrBase(i->args[0], off);
   u64 v;
-  if (b->op == Op::Global && i->ty == IT_W && i->size * 8u == M.wordBits) {
-    const Global& gl = M.globals[(u32)b->imm];
-    if (gl.sect == Global::RELRO || gl.sect == Global::RODATA)
-      for (const GlobalRef& r : gl.refs)
-        if (r.func && !r.addend && (i64)r.off == off) {
-          i->op = Op::Func;
-          i->imm = r.index;
-          for (Inst* a : i->args)
-            removeUser(a, i);
-          i->args.clear();
-          i->size = 0;
-          changed = true;
-          return true;
-        }
+  if (i->ty == IT_W && i->size * 8u == M.wordBits) {
+    u32 fnIdx = 0;
+    Inst* seen[8];
+    if (rodataFunc(b, off, fnIdx, 0, seen, 0)) {
+      i->op = Op::Func;
+      i->imm = fnIdx;
+      for (Inst* a : i->args)
+        removeUser(a, i);
+      i->args.clear();
+      i->size = 0;
+      changed = true;
+      return true;
+    }
   }
   if (b->op != Op::Global || !rodata((u32)b->imm, off, i->size, v))
     return false;
@@ -173,6 +224,73 @@ RIVR_NOINLINE bool Opt::foldLoad(Inst* i) {
   if (i->ty != IT_W)
     return false;
   toConst(i, extConst((i64)v, i->size * 8, i->sign), IT_W);
+  return true;
+}
+
+// Closed-world single-target vtable devirtualization (Rapid Type Analysis):
+// in a whole program (M.hasMain), a virtual call (CallInd of a TC_RO vtable
+// slot load) whose slot offset and signature match only one function across
+// all instantiated vtables in M becomes a direct Call.
+RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
+  if (!M.hasMain || i->args.n < 2 || (u32)i->imm >= M.sigs.n)
+    return false;
+  Inst* ld = i->args[0];
+  if (ld->op != Op::Load || ld->vol || ld->tc != TC_RO || ld->ty != IT_W || ld->size * 8u != M.wordBits)
+    return false;
+  i64 off = 0;
+  addrBase(ld->args[0], off);
+  if (off < 0 || (u64)off % (M.wordBits / 8) != 0)
+    return false;
+  const CallSig& sig = M.sigs[(u32)i->imm];
+  auto sameLoc = [](const ArgLoc& a, const ArgLoc& b) {
+    return a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.reg == b.reg && a.off == b.off;
+  };
+  auto sameSig = [&](const CallSig& a, const CallSig& b) {
+    if (a.argStack != b.argStack || a.pop != b.pop || a.locs.n != b.locs.n || a.rets.n != b.rets.n ||
+        a.retTy.n != b.retTy.n || a.locFirst.n != b.locFirst.n)
+      return false;
+    for (u32 k = 0; k < a.locs.n; k++)
+      if (!sameLoc(a.locs[k], b.locs[k]))
+        return false;
+    for (u32 k = 0; k < a.rets.n; k++)
+      if (!sameLoc(a.rets[k], b.rets[k]))
+        return false;
+    for (u32 k = 0; k < a.retTy.n; k++)
+      if (a.retTy[k] != b.retTy[k])
+        return false;
+    for (u32 k = 0; k < a.locFirst.n; k++)
+      if (a.locFirst[k] != b.locFirst[k])
+        return false;
+    return true;
+  };
+  u32 cand = ~0u;
+  for (u32 gi = 0; gi < M.globals.n; gi++) {
+    if (gi < M.escapes.n && !M.escapes[gi])
+      continue;
+    const Global& gl = M.globals[gi];
+    if (gl.sect != Global::RELRO && gl.sect != Global::RODATA)
+      continue;
+    std::string_view nm = S(gl.name);
+    if (nm.size() <= 7 || nm.substr(nm.size() - 7) != ".vtable")
+      continue;
+    for (const GlobalRef& r : gl.refs) {
+      if (!r.func || r.addend || (i64)r.off != off)
+        continue;
+      if (r.index >= M.funcs.n || !sameSig(M.funcs[r.index]->abi, sig))
+        continue;
+      if (cand == ~0u)
+        cand = r.index;
+      else if (cand != r.index)
+        return false;
+    }
+  }
+  if (cand == ~0u)
+    return false;
+  i->op = Op::Call;
+  i->imm = cand;
+  removeUser(ld, i);
+  i->args.erase(0);
+  changed = true;
   return true;
 }
 
@@ -1345,14 +1463,18 @@ bool Opt::simplifyInst(Inst* i) {
   if (i->op == Op::Load)
     return foldLoad(i);
   // a call of a known function is direct (the types match, so the convention)
-  if (i->op == Op::CallInd && i->args[0]->op == Op::Func) {
-    Inst* t = i->args[0];
-    i->op = Op::Call;
-    i->imm = t->imm;
-    removeUser(t, i);
-    i->args.erase(0);
-    changed = true;
-    return true;
+  if (i->op == Op::CallInd) {
+    if (i->args[0]->op == Op::Func) {
+      Inst* t = i->args[0];
+      i->op = Op::Call;
+      i->imm = t->imm;
+      removeUser(t, i);
+      i->args.erase(0);
+      changed = true;
+      return true;
+    }
+    if (devirtCall(i))
+      return true;
   }
   // lane masks are no scalar truth values
   if (isVecTy(i->ty) && (isCmp(i->op) || isFCmp(i->op)))
@@ -7171,12 +7293,12 @@ RIVR_NOINLINE void Opt::fixpoint(bool late) {
     cse();
     hoistCommon();
     sinkCommon();
-    loads();
     if (!late) {
       sroa();
       promote();
       deadSlots();
     }
+    loads();
     thread();
     clean();
     u64 c4 = f->cfgEpoch;

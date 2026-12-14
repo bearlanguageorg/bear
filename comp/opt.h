@@ -71,7 +71,9 @@ struct Opt : OptEpochs {
   static bool unary(Op o);
   static bool invert(Inst* c);
   bool rodata(u32 g, i64 off, u32 n, u64& v);
+  bool rodataFunc(Inst* b, i64 off, u32& fnIdx, u32 depth = 0, Inst** seen = nullptr, u32 nseen = 0);
   bool foldLoad(Inst* i);
+  bool devirtCall(Inst* i);
 
   // --- known bits / value bounds ---
   struct ValBounds {
