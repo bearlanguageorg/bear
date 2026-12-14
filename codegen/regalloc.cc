@@ -1363,29 +1363,42 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
   raw.resize(nv);
   for (u32 x = 0; x < nv; x++)
     raw[x] = weight[x];
+  u32 maxEnd[RC_COUNT] = {};
+  bool hasCls[RC_COUNT] = {};
+  for (u32 x = 0; x < nv; x++)
+    if (live[x].n) {
+      u32 c = f.vclass[x];
+      hasCls[c] = true;
+      u32 e = live[x].end();
+      if (e > maxEnd[c])
+        maxEnd[c] = e;
+    }
   Vec<u32>* starts = sc.starts;
-  for (u32 c = 0; c < RC_COUNT; c++)
-    starts[c].clear();
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    if (!hasCls[c])
+      continue;
+    starts[c].resize(maxEnd[c] + 1);
+    memset(starts[c].p, 0, (size_t)(maxEnd[c] + 1) * sizeof(u32));
+  }
   for (u32 x = 0; x < nv; x++)
     if (live[x].n)
-      starts[f.vclass[x]].push(live[x].start());
-  for (u32 c = 0; c < RC_COUNT; c++)
-    msort(starts[c], [](u32 a, u32 b) { return a < b; });
-  auto startsUpTo = [](const Vec<u32>& s, u32 p) {
-    u32 lo = 0, hi = s.n;
-    while (lo < hi) {
-      u32 mid = (lo + hi) / 2;
-      if (s[mid] <= p)
-        lo = mid + 1;
-      else
-        hi = mid;
-    }
-    return lo;
-  };
+      starts[f.vclass[x]].p[live[x].start()]++;
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    if (!hasCls[c])
+      continue;
+    u32* p = starts[c].p;
+    u32 n = maxEnd[c] + 1;
+    for (u32 i = 1; i < n; i++)
+      p[i] += p[i - 1];
+  }
   for (u32 x = 0; x < nv; x++) {
     const Ranges& ix = live[x];
     if (!ix.n)
       continue;
+    if (sp.temp[x] || pinned[x]) {
+      weight[x] = HUGE_VAL;
+      continue;
+    }
     u32 size = 0;
     const Range* rp = ix.data();
     for (u32 k = 0; k < ix.n; k++)
@@ -1393,8 +1406,8 @@ void Allocator::buildLiveRanges(const Vec<u64>* gen, const Vec<u64>* kill) {
     weight[x] /= size / 2.0 + bias;
     // no interval of the class starts inside: spilling it frees a register
     // for nobody (Chaitin 1982: infinite cost), evict others instead
-    const Vec<u32>& s = starts[f.vclass[x]];
-    if (startsUpTo(s, ix.end()) == startsUpTo(s, ix.start()) || sp.temp[x] || pinned[x])
+    const u32* p = starts[f.vclass[x]].p;
+    if (p[ix.end()] == p[ix.start()])
       weight[x] = HUGE_VAL;
   }
   for (auto [x, w] : sp.retry)

@@ -468,7 +468,7 @@ RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   irEpoch++;
   if (isMemOrAddrOp(user->op) || v->op == Op::Slot || v->op == Op::Global)
     memEpoch++;
-  for (u32 k = 0; k < v->users.n; k++)
+  for (u32 k = v->users.n; k-- > 0;)
     if (v->users[k] == user) {
       if (user->op == Op::DbgValue) {
         v->users.erase(k);
@@ -855,23 +855,25 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     };
     static Vec<Inst*> deadWl;
     deadWl.clear();
+    bool hasDbg = f->dbgVars.n != 0;
     bool deadAny = false, slotDead = false, hasSlotEnd = false;
     u32 alive = 0;
     auto killDead = [&](Inst* i) {
       if (i->op == Op::Slot)
         slotDead = true;
-      for (Inst* u : i->users)
-        if (u->op == Op::DbgValue) {
-          for (Inst* a : u->args)
-            if (a != i && !a->dead)
-              removeUser(a, u);
-          u->args.reset();
-        }
+      if (hasDbg)
+        for (Inst* u : i->users)
+          if (u->op == Op::DbgValue) {
+            for (Inst* a : u->args)
+              if (a != i && !a->dead)
+                removeUser(a, u);
+            u->args.reset();
+          }
       i->users.reset();
       for (Inst* a : i->args)
         if (!a->dead) {
           removeUser(a, i);
-          if (isPure(a->op) && !a->vol && a->op != Op::DbgValue && a->op != Op::SlotEnd && !hasRealUser(a))
+          if ((!hasDbg ? !a->users.n : !hasRealUser(a)) && isPure(a->op) && !a->vol)
             deadWl.push(a);
         }
       i->args.reset();
@@ -889,13 +891,17 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
           deadAny = true;
           continue;
         }
+        if (!hasDbg && i->users.n) {
+          alive++;
+          continue;
+        }
         Op op = i->op;
         if (op == Op::SlotEnd) {
           hasSlotEnd = true;
           alive++;
           continue;
         }
-        if (op != Op::DbgValue && isPure(op) && !i->vol && !hasRealUser(i))
+        if (op != Op::DbgValue && isPure(op) && !i->vol && (!hasDbg || !hasRealUser(i)))
           killDead(i);
         else
           alive++;
@@ -904,7 +910,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     while (deadWl.n) {
       Inst* i = deadWl.back();
       deadWl.pop();
-      if (!i->dead && isPure(i->op) && !i->vol && !hasRealUser(i)) {
+      if (!i->dead && (!hasDbg ? !i->users.n : !hasRealUser(i)) && isPure(i->op) && !i->vol) {
         killDead(i);
         alive--;
       }

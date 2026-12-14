@@ -1843,13 +1843,10 @@ bool Opt::loads(bool keepOut) {
     av.n = w;
     transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
   }
-  trimNestedVec(loadIn, 64, 1024);
-  if (!keepOut) {
-    trimNestedVec(loadOut, 64, 1024);
+  if (!keepOut)
     loadOutValid = false;
-  } else {
+  else
     loadOutValid = stable && memEpoch == m0 && f->cfgEpoch == c0;
-  }
   if (memEpoch == m0 && f->cfgEpoch == c0) {
     loadsEpoch = m0;
     loadsCfgEpoch = c0;

@@ -518,6 +518,25 @@ Opt::ValBounds Opt::bounds(Inst* x) {
   u8 W = (u8)M.wordBits;
   if (x->ty != IT_W)
     return ValBounds{W, W};
+  Op op = x->op;
+  if (op == Op::Const) {
+    u32 u = x->imm >= 0 ? (x->imm ? 64u - (u32)__builtin_clzll((u64)x->imm) : 0u) : W;
+    u64 av = x->imm < 0 ? ~(u64)x->imm : (u64)x->imm;
+    u32 s = av ? 65u - (u32)__builtin_clzll(av) : 1u;
+    if (u > W)
+      u = W;
+    if (u < W && u + 1 < s)
+      s = u + 1;
+    if (s > W)
+      s = W;
+    return ValBounds{(u8)u, (u8)s};
+  }
+  if (isCmp(op) || isFCmp(op))
+    return ValBounds{1, 2};
+  if (op == Op::Slot || op == Op::Global || op == Op::Func ||
+      op == Op::Call || op == Op::CallInd || op == Op::Syscall ||
+      ((op == Op::Load || op == Op::Arg) && (!x->size || x->size * 8u >= W)))
+    return ValBounds{W, W};
   if (wEpoch != irEpoch && !(wKeep && wEpoch))
     computeBounds();
   if (x->id < btab.n) {
@@ -853,10 +872,14 @@ bool Opt::knownBits(Inst* i) {
       return true;
     }
     if (a->ty == IT_W && isC(b)) {
-      u32 w = i->imm ? (u32)i->imm : M.wordBits, wa = width(a);
-      if (wa < w && ((u64)b->imm & lowMask(w)) > lowMask(wa)) {
-        toConst(i, i->op == Op::Ne ? 1 : 0, IT_W);
-        return true;
+      u32 w = i->imm ? (u32)i->imm : M.wordBits;
+      u64 bv = (u64)b->imm & lowMask(w);
+      if (bv) {
+        u32 wa = width(a);
+        if (wa < w && bv > lowMask(wa)) {
+          toConst(i, i->op == Op::Ne ? 1 : 0, IT_W);
+          return true;
+        }
       }
       if (a->op == Op::ShrL && isK(b, 0) && isC(a->args[1])) {
         u64 c = (u64)a->args[1]->imm;
@@ -3335,7 +3358,7 @@ void Opt::cseBlock(Block* b) {
         replace(i, found);
         continue;
       }
-      ents.push(Entry{h, i, heads[h & mask]});
+      ents.p[ents.n++] = Entry{h, i, heads[h & mask]};
       heads[h & mask] = (i32)ents.n - 1;
       continue;
     }
@@ -3353,7 +3376,7 @@ void Opt::cseBlock(Block* b) {
       replace(i, found);
       continue;
     }
-    ents.push(Entry{h, i, heads[h & mask]});
+    ents.p[ents.n++] = Entry{h, i, heads[h & mask]};
     heads[h & mask] = (i32)ents.n - 1;
   }
   for (i32 k = firstKid[b->id]; k >= 0; k = nextSib[k])
@@ -3381,6 +3404,7 @@ void Opt::cse() {
   heads.resize(n);
   heads.fill(-1);
   ents.clear();
+  ents.reserve(f->nextId);
   cseBlock(f->blocks[0]);
   if (irEpoch == e0 && f->cfgEpoch == c0) {
     cseEpoch = e0;

@@ -850,7 +850,7 @@ inline bool isPure(Op o) {
            b(Op::BuildError) | b(Op::SlotEnd) | b(Op::Bsp) | b(Op::MemCopy) |
            b(Op::MemSet) | b(Op::Asm);
   };
-  constexpr u64 IMPURE[2] = {m(0), m(1)};
+  static constexpr u64 IMPURE[2] = {m(0), m(1)};
   u32 v = (u32)o;
   return !(IMPURE[v >> 6] & (1ull << (v & 63)));
 }
