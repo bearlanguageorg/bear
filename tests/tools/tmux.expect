@@ -1,0 +1,58 @@
+== version and help
+tmux (rivr) 0.1
+-- exit 0
+Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]
+Prefix: Ctrl-b  c new  n/p/0-9 window  "/% split  o pane  x/& close  d detach
+-- exit 0
+== single pane command and scroll
+line3
+line4
+line5
+
+[dev] 0:run*
+-- exit 0
+== vt100 cup cursor erase sgr tab cr bs
+ACXX    Z
+   hi?
+keep
+  ok
+[vt] 0:term*
+-- exit 0
+== input forwarding and literal ctrl-b
+got:Bok
+
+
+[io] 0:sh*
+-- exit 0
+== vertical and horizontal splits
+              |
+              |
+              |---------------
+              |
+              |
+              |
+[work] 0:sh*
+-- exit 0
+== cycle pane and close pane
+
+
+
+
+[work] 0:sh*
+-- exit 0
+== windows create switch and close
+
+
+
+[win] 0:sh 1:sh* 2:sh
+-- exit 0
+
+
+
+[win] 0:sh*
+-- exit 0
+== errors
+-- exit 1
+tmux: invalid option '-Z'
+-- exit 1
+tmux: invalid dimension '2'

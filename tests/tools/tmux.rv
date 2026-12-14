@@ -1,0 +1,1164 @@
+// driver: tests/tools/tmux.sh
+// narrow: compile only (a narrow process's argv holds 32-bit pointers)
+// tmux: minimal terminal multiplexer with PTY panes, windows and VT100 screens
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sys;
+import std;
+import std.io;
+import std.fs;
+import std.sys;
+import std.string;
+import std.vector;
+import std.proc;
+import std.signal;
+import std.termios;
+import std.errno;
+
+const *u8 VERSION = "tmux (rivr) 0.1";
+
+const i64 O_NOCTTY = 0x100;
+
+// Linux PTY/winsize ioctl requests: generic (x86/arm/rv64) and PowerPC
+const u64 TIOCSCTTY_GEN = 0x540e;
+const u64 TIOCSWINSZ_GEN = 0x5414;
+const u64 TIOCGPTN_GEN = 0x80045430;
+const u64 TIOCSPTLCK_GEN = 0x40045431;
+
+const u64 TIOCSCTTY_PPC = 0x20007461;
+const u64 TIOCSWINSZ_PPC = 0x80087467;
+const u64 TIOCGPTN_PPC = 0x40045430;
+const u64 TIOCSPTLCK_PPC = 0x80045431;
+
+const u8 PREFIX_KEY = 0x02;  // Ctrl-b
+const isize DEF_COLS = 80, DEF_ROWS = 24;
+
+flags enum u8 Attr {
+    Bold = 1,
+    Underline = 2,
+    Reverse = 4,
+}
+
+enum u8 ParseState {
+    Normal = 0,
+    Esc = 1,
+    Csi = 2,
+    Osc = 3,
+    OscEsc = 4,
+    Charset = 5,
+}
+
+struct Cell {
+    u8 ch, fg, bg;
+    Attr attr;
+}
+
+struct Pane {
+    i64 pid, master_fd;
+    isize x, y, rows, cols, cx, cy, sx, sy;
+    *Cell cells;
+    u8 cur_fg, cur_bg;
+    Attr cur_attr;
+    ParseState state;
+    bool csi_priv, csi_has_num, alive;
+    [8]isize csi_params;
+    isize csi_nparams;
+}
+
+struct LayoutNode {
+    bool is_split, is_vert;
+    *Pane pane;
+    *LayoutNode a, b;
+    isize x, y, w, h;
+}
+
+struct Window {
+    *u8 name;
+    isize name_len;
+    *LayoutNode root;
+    **Pane panes;
+    isize npanes, cap_panes, active_pane;
+}
+
+struct Mux {
+    Vec<*Window> wins;
+    isize active_win, rows, cols;
+    bool fixed_size, tty_mode, prefix, running, dirty, snapshot_done;
+    String session, def_win_name;
+    **u8 envp, cmd_argv;
+    isize cmd_argc;
+    *Cell screen;
+    isize screen_rows, screen_cols;
+}
+
+fn i64 sys_setsid() {
+    if (NR_OPENAT == 257)
+        return syscall(112);  // x86-64
+    if (NR_OPENAT == 56)
+        return syscall(157);  // arm64, rv64 (asm-generic)
+    if (NR_OPENAT == 286 || NR_OPENAT == 295 || NR_OPENAT == 322)
+        return syscall(66);  // ppc, i386, arm
+    -1
+}
+
+fn bool set_winsize(i64 fd, isize rows, isize cols) {
+    Winsize ws = { .ws_row = rows as u16, .ws_col = cols as u16 };
+    if (ioctl(fd, TIOCSWINSZ_GEN, &ws as *u8) == 0)
+        return true;
+    ioctl(fd, TIOCSWINSZ_PPC, &ws as *u8) == 0
+}
+
+fn bool pty_open(*i64 master_out, *String slave_path) {
+    i64 mfd = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+    if (mfd < 0)
+        return false;
+    i32 unlock = 0;
+    if ioctl(mfd, TIOCSPTLCK_GEN, &unlock as *u8) < 0 &&
+            ioctl(mfd, TIOCSPTLCK_PPC, &unlock as *u8) < 0 {
+        close(mfd);
+        return false;
+    }
+    u32 ptn = 0;
+    if ioctl(mfd, TIOCGPTN_GEN, &ptn as *u8) < 0 && ioctl(mfd, TIOCGPTN_PPC, &ptn as *u8) < 0 {
+        close(mfd);
+        return false;
+    }
+    slave_path.clear();
+    slave_path.append("/dev/pts/");
+    slave_path.append(ptn as u64);
+    *master_out = mfd;
+    true
+}
+
+fn Cell blank_cell() {
+    Cell c = { .ch = ' ' };
+    c
+}
+
+fn fill_cells(*Cell cells, isize n, Cell v) {
+    for (isize i = 0; i < n; i += 1)
+        cells[i] = v;
+}
+
+fn pane_alloc_grid(*Pane p, isize rows, isize cols) {
+    isize r = max(1, rows), c = max(1, cols);
+    *Cell nc = alloc((r * c) as i64 * sizeof(Cell) as i64) as *Cell;
+    if (nc == null)
+        throw "tmux: out of memory";
+    fill_cells(nc, r * c, blank_cell());
+    if p.cells != null {
+        isize cr = min(p.rows, r), cc = min(p.cols, c);
+        for (isize y = 0; y < cr; y += 1)
+            for (isize x = 0; x < cc; x += 1)
+                nc[y * c + x] = p.cells[y * p.cols + x];
+        free(p.cells as *u8);
+    }
+    p.cells = nc;
+    p.rows = r;
+    p.cols = c;
+    p.cx = min(p.cx, c - 1);
+    p.cy = min(p.cy, r - 1);
+    p.sx = min(p.sx, c - 1);
+    p.sy = min(p.sy, r - 1);
+}
+
+fn pane_scroll_up(*Pane p) {
+    if (p.rows > 1)
+        mem_move(p.cells as *u8, &p.cells[p.cols] as *u8,
+            (p.rows - 1) * p.cols * sizeof(Cell) as isize);
+    fill_cells(&p.cells[(p.rows - 1) * p.cols], p.cols, blank_cell());
+}
+
+fn pane_newline(*Pane p) {
+    p.cy += 1;
+    if p.cy >= p.rows {
+        p.cy = p.rows - 1;
+        pane_scroll_up(p);
+    }
+}
+
+fn pane_put_char(*Pane p, u8 ch) {
+    if p.cx >= p.cols {
+        p.cx = 0;
+        pane_newline(p);
+    }
+    Cell c = { .ch = ch, .fg = p.cur_fg, .bg = p.cur_bg, .attr = p.cur_attr };
+    p.cells[p.cy * p.cols + p.cx] = c;
+    p.cx += 1;
+}
+
+fn isize csi_param(*Pane p, isize idx, isize def) {
+    if (idx < p.csi_nparams && p.csi_params[idx] > 0)
+        return p.csi_params[idx];
+    def
+}
+
+fn pane_sgr(*Pane p) {
+    if p.csi_nparams == 0 {
+        p.cur_fg = p.cur_bg = 0;
+        p.cur_attr = 0 as Attr;
+        return;
+    }
+    for (isize i = 0; i < p.csi_nparams; i += 1) {
+        isize v = p.csi_params[i];
+        if v == 0 {
+            p.cur_fg = p.cur_bg = 0;
+            p.cur_attr = 0 as Attr;
+        } else if v == 1 {
+            p.cur_attr |= Attr.Bold;
+        } else if v == 4 {
+            p.cur_attr |= Attr.Underline;
+        } else if v == 7 {
+            p.cur_attr |= Attr.Reverse;
+        } else if v == 22 {
+            p.cur_attr &= ~Attr.Bold;
+        } else if v == 24 {
+            p.cur_attr &= ~Attr.Underline;
+        } else if v == 27 {
+            p.cur_attr &= ~Attr.Reverse;
+        } else if v >= 30 && v <= 37 {
+            p.cur_fg = (v - 29) as u8;
+        } else if v == 39 {
+            p.cur_fg = 0;
+        } else if v >= 40 && v <= 47 {
+            p.cur_bg = (v - 39) as u8;
+        } else if v == 49 {
+            p.cur_bg = 0;
+        } else if v >= 90 && v <= 97 {
+            p.cur_fg = (v - 81) as u8;
+        } else if v >= 100 && v <= 107 {
+            p.cur_bg = (v - 91) as u8;
+        }
+    }
+}
+
+fn pane_csi_dispatch(*Pane p, u8 cmd) {
+    if (p.csi_priv)
+        return;
+    isize p0 = if (p.csi_nparams > 0) p.csi_params[0] else 0;
+    if cmd == 'H' || cmd == 'f' {
+        isize row = csi_param(p, 0, 1) - 1;
+        isize col = csi_param(p, 1, 1) - 1;
+        p.cy = max(0, min(row, p.rows - 1));
+        p.cx = max(0, min(col, p.cols - 1));
+    } else if cmd == 'A' {
+        p.cy = max(0, p.cy - csi_param(p, 0, 1));
+    } else if cmd == 'B' {
+        p.cy = min(p.rows - 1, p.cy + csi_param(p, 0, 1));
+    } else if cmd == 'C' {
+        p.cx = min(p.cols - 1, p.cx + csi_param(p, 0, 1));
+    } else if cmd == 'D' {
+        p.cx = max(0, p.cx - csi_param(p, 0, 1));
+    } else if cmd == 'G' {
+        p.cx = max(0, min(csi_param(p, 0, 1) - 1, p.cols - 1));
+    } else if cmd == 'd' {
+        p.cy = max(0, min(csi_param(p, 0, 1) - 1, p.rows - 1));
+    } else if cmd == 'J' {
+        Cell sp = blank_cell();
+        isize cur = p.cy * p.cols + min(p.cx, p.cols - 1);
+        isize total = p.rows * p.cols;
+        if (p0 == 0)
+            fill_cells(&p.cells[cur], total - cur, sp);
+        else if (p0 == 1)
+            fill_cells(p.cells, cur + 1, sp);
+        else if (p0 == 2 || p0 == 3)
+            fill_cells(p.cells, total, sp);
+    } else if cmd == 'K' {
+        Cell sp = blank_cell();
+        isize row_off = p.cy * p.cols;
+        isize cx = min(p.cx, p.cols - 1);
+        if (p0 == 0)
+            fill_cells(&p.cells[row_off + cx], p.cols - cx, sp);
+        else if (p0 == 1)
+            fill_cells(&p.cells[row_off], cx + 1, sp);
+        else if (p0 == 2)
+            fill_cells(&p.cells[row_off], p.cols, sp);
+    } else if cmd == 'm' {
+        pane_sgr(p);
+    } else if cmd == 's' {
+        p.sx = p.cx;
+        p.sy = p.cy;
+    } else if cmd == 'u' {
+        p.cx = max(0, min(p.sx, p.cols - 1));
+        p.cy = max(0, min(p.sy, p.rows - 1));
+    }
+}
+
+fn pane_feed_byte(*Pane p, u8 b) {
+    if p.state == ParseState.Normal {
+        if b == 0x1b {
+            p.state = ParseState.Esc;
+        } else if b == '\r' {
+            p.cx = 0;
+        } else if b == '\n' {
+            pane_newline(p);
+        } else if b == 0x08 {
+            if (p.cx > 0)
+                p.cx -= 1;
+        } else if b == '\t' {
+            isize next = ((p.cx / 8) + 1) * 8;
+            p.cx = min(next, p.cols - 1);
+        } else if b >= 0x20 && b <= 0x7e {
+            pane_put_char(p, b);
+        }
+        return;
+    }
+
+    if p.state == ParseState.Esc {
+        if b == '[' {
+            p.state = ParseState.Csi;
+            p.csi_priv = p.csi_has_num = false;
+            p.csi_nparams = 0;
+            for (isize i = 0; i < countof(p.csi_params); i += 1)
+                p.csi_params[i] = 0;
+        } else if b == ']' {
+            p.state = ParseState.Osc;
+        } else if b == '(' || b == ')' {
+            p.state = ParseState.Charset;
+        } else if b == '7' {
+            p.sx = p.cx;
+            p.sy = p.cy;
+            p.state = ParseState.Normal;
+        } else if b == '8' {
+            p.cx = max(0, min(p.sx, p.cols - 1));
+            p.cy = max(0, min(p.sy, p.rows - 1));
+            p.state = ParseState.Normal;
+        } else {
+            p.state = ParseState.Normal;
+        }
+        return;
+    }
+
+    if p.state == ParseState.Charset {
+        p.state = ParseState.Normal;
+        return;
+    }
+
+    if p.state == ParseState.Osc {
+        if (b == 0x07)
+            p.state = ParseState.Normal;
+        else if (b == 0x1b)
+            p.state = ParseState.OscEsc;
+        return;
+    }
+
+    if p.state == ParseState.OscEsc {
+        p.state = ParseState.Normal;
+        return;
+    }
+
+    // ParseState.Csi
+    if b == '?' || b == '>' {
+        p.csi_priv = true;
+    } else if b >= '0' && b <= '9' {
+        if p.csi_nparams < countof(p.csi_params) {
+            if (!p.csi_has_num)
+                p.csi_params[p.csi_nparams] = 0;
+            p.csi_params[p.csi_nparams] = p.csi_params[p.csi_nparams] * 10 + (b - '0') as isize;
+            p.csi_has_num = true;
+        }
+    } else if b == ';' {
+        if (p.csi_nparams < countof(p.csi_params))
+            p.csi_nparams += 1;
+        p.csi_has_num = false;
+    } else if b >= 0x40 && b <= 0x7e {
+        if (p.csi_has_num && p.csi_nparams < countof(p.csi_params))
+            p.csi_nparams += 1;
+        pane_csi_dispatch(p, b);
+        p.state = ParseState.Normal;
+    } else if b < 0x20 || b > 0x7e {
+        p.state = ParseState.Normal;
+    }
+}
+
+fn pane_feed(*Pane p, *u8 data, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        pane_feed_byte(p, data[i]);
+}
+
+fn pane_write(*Pane p, *u8 data, isize n) {
+    if (!p.alive || p.master_fd < 0)
+        return;
+    isize off = 0;
+    while off < n {
+        i64 r = write(p.master_fd, &data[off], (n - off) as i64);
+        if (r > 0)
+            off += r as isize;
+        else if (r != -EINTR)
+            break;
+    }
+}
+
+fn pane_close(*Pane p, bool send_hup) {
+    if (p == null)
+        return;
+    if p.master_fd >= 0 {
+        close(p.master_fd);
+        p.master_fd = -1;
+    }
+    if p.pid > 0 {
+        if (send_hup && p.alive)
+            kill(p.pid, SIGHUP);
+        i32 st = 0;
+        waitpid(p.pid, &st, WNOHANG);
+        p.pid = -1;
+    }
+    p.alive = false;
+    if p.cells != null {
+        free(p.cells as *u8);
+        p.cells = null;
+    }
+    free(p as *u8);
+}
+
+fn *Pane pane_spawn(*Mux m, isize rows, isize cols) {
+    i64 mfd = -1;
+    String spath;
+    if (!pty_open(&mfd, &spath))
+        return null;
+    isize r = max(1, rows), c = max(1, cols);
+    set_winsize(mfd, r, c);
+
+    i64 pid = fork();
+    if pid < 0 {
+        close(mfd);
+        return null;
+    }
+    if pid == 0 {
+        close(mfd);
+        sys_setsid();
+        i64 sfd = open(spath.c(), O_RDWR);
+        if (sfd < 0)
+            exit(127);
+        if (ioctl(sfd, TIOCSCTTY_GEN, null) < 0)
+            ioctl(sfd, TIOCSCTTY_PPC, null);
+        set_winsize(sfd, r, c);
+        dup2(sfd, stdin);
+        dup2(sfd, stdout);
+        dup2(sfd, stderr);
+        if (sfd > 2)
+            close(sfd);
+        signal_default(SIGPIPE);
+
+        if m.cmd_argc > 0 {
+            Vec<*u8> av;
+            for (isize i = 0; i < m.cmd_argc; i += 1)
+                av.push(m.cmd_argv[i]);
+            av.push(null);
+            execvp(av.data()[0], av.data(), m.envp);
+        } else {
+            *u8 sh = getenv(m.envp, "SHELL");
+            if (sh == null || sh[0] == 0)
+                sh = "/bin/sh";
+            [2]*u8 av;
+            av[0] = sh;
+            av[1] = null;
+            execvp(av[0], &av[0], m.envp);
+        }
+        exit(127);
+    }
+
+    set_nonblock(mfd, true);
+    *Pane p = alloc(sizeof(Pane) as i64) as *Pane;
+    if p == null {
+        close(mfd);
+        kill(pid, SIGHUP);
+        return null;
+    }
+    mem_set(p as *u8, 0, sizeof(Pane) as isize);
+    p.pid = pid;
+    p.master_fd = mfd;
+    p.alive = true;
+    pane_alloc_grid(p, r, c);
+    p
+}
+
+fn *LayoutNode node_leaf(*Pane p) {
+    *LayoutNode n = alloc(sizeof(LayoutNode) as i64) as *LayoutNode;
+    if (n == null)
+        throw "tmux: out of memory";
+    mem_set(n as *u8, 0, sizeof(LayoutNode) as isize);
+    n.pane = p;
+    n
+}
+
+fn *LayoutNode node_split(*LayoutNode node, *Pane target, *Pane np, bool vert) {
+    if (node == null)
+        return null;
+    if !node.is_split {
+        if (node.pane != target)
+            return node;
+        *LayoutNode par = alloc(sizeof(LayoutNode) as i64) as *LayoutNode;
+        if (par == null)
+            throw "tmux: out of memory";
+        mem_set(par as *u8, 0, sizeof(LayoutNode) as isize);
+        par.is_split = true;
+        par.is_vert = vert;
+        par.a = node;
+        par.b = node_leaf(np);
+        return par;
+    }
+    node.a = node_split(node.a, target, np, vert);
+    node.b = node_split(node.b, target, np, vert);
+    node
+}
+
+fn *LayoutNode node_remove(*LayoutNode node, *Pane target) {
+    if (node == null)
+        return null;
+    if !node.is_split {
+        if node.pane == target {
+            free(node as *u8);
+            return null;
+        }
+        return node;
+    }
+    if !node.a.is_split && node.a.pane == target {
+        *LayoutNode keep = node.b;
+        free(node.a as *u8);
+        free(node as *u8);
+        return keep;
+    }
+    if !node.b.is_split && node.b.pane == target {
+        *LayoutNode keep = node.a;
+        free(node.b as *u8);
+        free(node as *u8);
+        return keep;
+    }
+    node.a = node_remove(node.a, target);
+    node.b = node_remove(node.b, target);
+    node
+}
+
+fn node_free(*LayoutNode node) {
+    if (node == null)
+        return;
+    if node.is_split {
+        node_free(node.a);
+        node_free(node.b);
+    }
+    free(node as *u8);
+}
+
+fn node_layout(*LayoutNode node, isize x, isize y, isize w, isize h) {
+    if (node == null)
+        return;
+    node.x = x;
+    node.y = y;
+    node.w = w;
+    node.h = h;
+    if !node.is_split {
+        *Pane p = node.pane;
+        p.x = x;
+        p.y = y;
+        if p.rows != h || p.cols != w {
+            pane_alloc_grid(p, h, w);
+            if (p.master_fd >= 0)
+                set_winsize(p.master_fd, p.rows, p.cols);
+        }
+        return;
+    }
+    if node.is_vert {
+        isize lw = max(1, (w - 1) / 2);
+        isize rw = max(1, w - 1 - lw);
+        node_layout(node.a, x, y, lw, h);
+        node_layout(node.b, x + lw + 1, y, rw, h);
+    } else {
+        isize th = max(1, (h - 1) / 2);
+        isize bh = max(1, h - 1 - th);
+        node_layout(node.a, x, y, w, th);
+        node_layout(node.b, x, y + th + 1, w, bh);
+    }
+}
+
+fn win_push_pane(*Window w, *Pane p) {
+    if w.npanes == w.cap_panes {
+        isize nc = max(w.cap_panes * 2, 4);
+        **Pane np = alloc(nc as i64 * sizeof(*Pane) as i64) as **Pane;
+        if (np == null)
+            throw "tmux: out of memory";
+        if (w.npanes > 0)
+            mem_move(np as *u8, w.panes as *u8, w.npanes * sizeof(*Pane) as isize);
+        free(w.panes as *u8);
+        w.panes = np;
+        w.cap_panes = nc;
+    }
+    w.panes[w.npanes] = p;
+    w.npanes += 1;
+}
+
+fn win_layout(*Mux m, *Window w) {
+    isize ph = max(1, m.rows - 1);
+    node_layout(w.root, 0, 0, max(1, m.cols), ph);
+}
+
+fn win_free(*Window w, bool send_hup) {
+    if (w == null)
+        return;
+    for (isize i = 0; i < w.npanes; i += 1)
+        pane_close(w.panes[i], send_hup);
+    node_free(w.root);
+    free(w.panes as *u8);
+    free(w.name);
+    free(w as *u8);
+}
+
+fn *Window mux_new_window(*Mux m, Str name) {
+    isize ph = max(1, m.rows - 1);
+    *Pane p = pane_spawn(m, ph, max(1, m.cols));
+    if (p == null)
+        return null;
+    *Window w = alloc(sizeof(Window) as i64) as *Window;
+    if w == null {
+        pane_close(p, true);
+        return null;
+    }
+    mem_set(w as *u8, 0, sizeof(Window) as isize);
+    w.name = alloc((name.n + 1) as i64);
+    if w.name == null {
+        free(w as *u8);
+        pane_close(p, true);
+        return null;
+    }
+    mem_copy(w.name, name.p, name.n);
+    w.name[name.n] = 0;
+    w.name_len = name.n;
+    w.root = node_leaf(p);
+    win_push_pane(w, p);
+    w.active_pane = 0;
+    win_layout(m, w);
+    m.wins.push(w);
+    m.active_win = m.wins.len() - 1;
+    m.dirty = true;
+    w
+}
+
+fn mux_compose(*Mux m) {
+    if m.screen == null || m.screen_rows != m.rows || m.screen_cols != m.cols {
+        free(m.screen as *u8);
+        m.screen = alloc((m.rows * m.cols) as i64 * sizeof(Cell) as i64) as *Cell;
+        if (m.screen == null)
+            throw "tmux: out of memory";
+        m.screen_rows = m.rows;
+        m.screen_cols = m.cols;
+    }
+    fill_cells(m.screen, m.rows * m.cols, blank_cell());
+    if (m.wins.empty())
+        return;
+
+    *Window w = *m.wins.at(m.active_win);
+    node_draw(m, w.root);
+
+    // bottom status bar: [session] 0:name* 1:name ...
+    String bar;
+    bar.push('[');
+    bar.append(&m.session);
+    bar.push(']');
+    for (isize i = 0; i < m.wins.len(); i += 1) {
+        *Window wi = *m.wins.at(i);
+        bar.push(' ');
+        bar.append(i as i64);
+        bar.push(':');
+        bar.append(wi.name, wi.name_len);
+        if (i == m.active_win)
+            bar.push('*');
+    }
+    isize row_off = (m.rows - 1) * m.cols;
+    for (isize x = 0; x < m.cols; x += 1) {
+        u8 ch = if (x < bar.len()) bar.at(x) else ' ';
+        Cell c = { .ch = ch, .attr = Attr.Reverse };
+        m.screen[row_off + x] = c;
+    }
+}
+
+fn node_draw(*Mux m, *LayoutNode node) {
+    if (node == null)
+        return;
+    if !node.is_split {
+        *Pane p = node.pane;
+        isize max_r = min(p.rows, m.rows - 1 - p.y);
+        isize max_c = min(p.cols, m.cols - p.x);
+        for (isize r = 0; r < max_r; r += 1) {
+            isize dy = (p.y + r) * m.cols + p.x;
+            isize sy = r * p.cols;
+            for (isize c = 0; c < max_c; c += 1)
+                m.screen[dy + c] = p.cells[sy + c];
+        }
+        return;
+    }
+    node_draw(m, node.a);
+    node_draw(m, node.b);
+    if node.is_vert {
+        isize bx = node.x + max(1, (node.w - 1) / 2);
+        if bx < m.cols {
+            Cell v = { .ch = '|' };
+            for (isize r = node.y; r < node.y + node.h && r < m.rows - 1; r += 1)
+                m.screen[r * m.cols + bx] = v;
+        }
+    } else {
+        isize by = node.y + max(1, (node.h - 1) / 2);
+        if by < m.rows - 1 {
+            Cell h = { .ch = '-' };
+            for (isize c = node.x; c < node.x + node.w && c < m.cols; c += 1)
+                m.screen[by * m.cols + c] = h;
+        }
+    }
+}
+
+fn mux_render_tty(*Mux m) {
+    mux_compose(m);
+    String out;
+    out.append(TERM_CURSOR_HIDE);
+    out.append(TERM_HOME);
+    out.append(TERM_SGR_RESET);
+
+    u8 fg = 0, bg = 0;
+    Attr attr = 0 as Attr;
+    for (isize r = 0; r < m.rows; r += 1) {
+        if r > 0 {
+            out.append("\x1b[");
+            out.append((r + 1) as i64);
+            out.append(";1H");
+        }
+        for (isize c = 0; c < m.cols; c += 1) {
+            Cell cell = m.screen[r * m.cols + c];
+            if cell.fg != fg || cell.bg != bg || cell.attr != attr {
+                out.append("\x1b[0");
+                if (cell.attr & Attr.Bold)
+                    out.append(";1");
+                if (cell.attr & Attr.Underline)
+                    out.append(";4");
+                if (cell.attr & Attr.Reverse)
+                    out.append(";7");
+                if cell.fg >= 1 && cell.fg <= 8 {
+                    out.push(';');
+                    out.append((29 + cell.fg as i64));
+                } else if cell.fg >= 9 && cell.fg <= 16 {
+                    out.push(';');
+                    out.append((81 + cell.fg as i64));
+                }
+                if cell.bg >= 1 && cell.bg <= 8 {
+                    out.push(';');
+                    out.append((39 + cell.bg as i64));
+                } else if cell.bg >= 9 && cell.bg <= 16 {
+                    out.push(';');
+                    out.append((91 + cell.bg as i64));
+                }
+                out.push('m');
+                fg = cell.fg;
+                bg = cell.bg;
+                attr = cell.attr;
+            }
+            out.push(cell.ch);
+        }
+    }
+    out.append(TERM_SGR_RESET);
+    if !m.wins.empty() {
+        *Window w = *m.wins.at(m.active_win);
+        *Pane ap = w.panes[w.active_pane];
+        isize cy = min(ap.y + ap.cy, m.rows - 2) + 1;
+        isize cx = min(ap.x + ap.cx, m.cols - 1) + 1;
+        out.append("\x1b[");
+        out.append(cy as i64);
+        out.push(';');
+        out.append(cx as i64);
+        out.push('H');
+    }
+    out.append(TERM_CURSOR_SHOW);
+    write_all(stdout, out.c(), out.len());
+    m.dirty = false;
+}
+
+fn mux_render_plain(*Mux m) {
+    mux_compose(m);
+    String out;
+    for (isize r = 0; r < m.rows; r += 1) {
+        isize end = m.cols;
+        while (end > 0 && m.screen[r * m.cols + end - 1].ch == ' ')
+            end -= 1;
+        for (isize c = 0; c < end; c += 1)
+            out.push(m.screen[r * m.cols + c].ch);
+        out.push('\n');
+    }
+    write_all(stdout, out.c(), out.len());
+    m.snapshot_done = true;
+}
+
+fn mux_close_window(*Mux m, isize widx, bool send_hup) {
+    if (widx < 0 || widx >= m.wins.len())
+        return;
+    if (!m.tty_mode && !m.snapshot_done && m.wins.len() == 1)
+        mux_render_plain(m);
+    *Window w = *m.wins.at(widx);
+    win_free(w, send_hup);
+    for (isize i = widx; i + 1 < m.wins.len(); i += 1)
+        *m.wins.at(i) = *m.wins.at(i + 1);
+    m.wins.truncate(m.wins.len() - 1);
+    if (m.wins.empty())
+        m.running = false;
+    else if (m.active_win >= m.wins.len())
+        m.active_win = m.wins.len() - 1;
+    m.dirty = true;
+}
+
+fn mux_close_pane(*Mux m, isize widx, isize pidx, bool send_hup) {
+    *Window w = *m.wins.at(widx);
+    if w.npanes <= 1 {
+        mux_close_window(m, widx, send_hup);
+        return;
+    }
+    *Pane p = w.panes[pidx];
+    w.root = node_remove(w.root, p);
+    pane_close(p, send_hup);
+    for (isize i = pidx; i + 1 < w.npanes; i += 1)
+        w.panes[i] = w.panes[i + 1];
+    w.npanes -= 1;
+    if (w.active_pane >= w.npanes)
+        w.active_pane = w.npanes - 1;
+    win_layout(m, w);
+    m.dirty = true;
+}
+
+fn mux_split(*Mux m, bool vert) {
+    if (m.wins.empty())
+        return;
+    *Window w = *m.wins.at(m.active_win);
+    *Pane cur = w.panes[w.active_pane];
+    if (vert && cur.cols < 3)
+        return;
+    if (!vert && cur.rows < 3)
+        return;
+    isize nr = if (vert) cur.rows else max(1, (cur.rows - 1) / 2);
+    isize nc = if (vert) max(1, (cur.cols - 1) / 2) else cur.cols;
+    *Pane np = pane_spawn(m, nr, nc);
+    if (np == null)
+        return;
+    w.root = node_split(w.root, cur, np, vert);
+    win_push_pane(w, np);
+    w.active_pane = w.npanes - 1;
+    win_layout(m, w);
+    m.dirty = true;
+}
+
+fn mux_handle_key(*Mux m, u8 ch) {
+    if (m.wins.empty())
+        return;
+    *Window w = *m.wins.at(m.active_win);
+    *Pane ap = w.panes[w.active_pane];
+
+    if m.prefix {
+        m.prefix = false;
+        if ch == PREFIX_KEY {
+            pane_write(ap, &ch, 1);
+        } else if ch == 'c' {
+            mux_new_window(m, m.def_win_name.view());
+        } else if ch == 'n' {
+            m.active_win = (m.active_win + 1) % m.wins.len();
+            m.dirty = true;
+        } else if ch == 'p' {
+            m.active_win = (m.active_win + m.wins.len() - 1) % m.wins.len();
+            m.dirty = true;
+        } else if ch >= '0' && ch <= '9' {
+            isize idx = (ch - '0') as isize;
+            if idx < m.wins.len() {
+                m.active_win = idx;
+                m.dirty = true;
+            }
+        } else if ch == '%' {
+            mux_split(m, true);
+        } else if ch == '"' {
+            mux_split(m, false);
+        } else if ch == 'o' {
+            w.active_pane = (w.active_pane + 1) % w.npanes;
+            m.dirty = true;
+        } else if ch == 'x' {
+            mux_close_pane(m, m.active_win, w.active_pane, true);
+        } else if ch == '&' {
+            mux_close_window(m, m.active_win, true);
+        } else if ch == 'd' {
+            m.running = false;
+        }
+        return;
+    }
+
+    if ch == PREFIX_KEY {
+        m.prefix = true;
+        return;
+    }
+    pane_write(ap, &ch, 1);
+}
+
+fn mux_check_resize(*Mux m) {
+    if (m.fixed_size || !m.tty_mode)
+        return;
+    isize nr, nc;
+    nr, nc = term_size(stdout, m.rows, m.cols);
+    nr = max(2, nr);
+    nc = max(4, nc);
+    if nr != m.rows || nc != m.cols {
+        m.rows = nr;
+        m.cols = nc;
+        for (isize i = 0; i < m.wins.len(); i += 1)
+            win_layout(m, *m.wins.at(i));
+        m.dirty = true;
+    }
+}
+
+fn bool parse_dim(*u8 s, *isize out) {
+    if (s[0] < '0' || s[0] > '9')
+        return false;
+    isize v = 0;
+    for (isize i = 0; s[i] != 0; i += 1) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        v = v * 10 + (s[i] - '0') as isize;
+    }
+    *out = v;
+    true
+}
+
+fn print_help() {
+    printf("Usage: tmux [-V] [-h] [new|new-session] [-s session] [-n window] [-x cols] [-y rows] [cmd...]\n");
+    printf("Prefix: Ctrl-b  c new  n/p/0-9 window  \"/%% split  o pane  x/& close  d detach\n");
+}
+
+fn isize main(isize argc, **u8 argv) {
+    **u8 envp = &argv[argc + 1];
+    Mux m;
+    m.envp = envp;
+    m.session.append("0");
+    m.rows = DEF_ROWS;
+    m.cols = DEF_COLS;
+    String win_name;
+
+    isize i = 1;
+    while i < argc {
+        Str arg(argv[i]);
+        if arg.eq_c("--") {
+            i += 1;
+            break;
+        }
+        if i == 1 && (arg.eq_c("new") || arg.eq_c("new-session")) {
+            i += 1;
+            continue;
+        }
+        if arg.eq_c("-V") {
+            printf("%s\n", VERSION);
+            return 0;
+        }
+        if arg.eq_c("-h") || arg.eq_c("--help") {
+            print_help();
+            return 0;
+        }
+        if arg.eq_c("-s") {
+            i += 1;
+            if i >= argc {
+                fprintf(stderr, "tmux: option requires an argument -- 's'\n");
+                return 1;
+            }
+            m.session.clear();
+            m.session.append(argv[i]);
+            i += 1;
+            continue;
+        }
+        if arg.eq_c("-n") {
+            i += 1;
+            if i >= argc {
+                fprintf(stderr, "tmux: option requires an argument -- 'n'\n");
+                return 1;
+            }
+            win_name.clear();
+            win_name.append(argv[i]);
+            i += 1;
+            continue;
+        }
+        if arg.eq_c("-x") || arg.eq_c("-y") {
+            bool is_x = arg.eq_c("-x");
+            i += 1;
+            if i >= argc {
+                fprintf(stderr, "tmux: option requires an argument -- '%s'\n",
+                    if (is_x) "x" else "y");
+                return 1;
+            }
+            isize v = 0;
+            if !parse_dim(argv[i], &v) || v < (if (is_x) 4 else 2) {
+                fprintf(stderr, "tmux: invalid dimension '%s'\n", argv[i]);
+                return 1;
+            }
+            if (is_x)
+                m.cols = v;
+            else
+                m.rows = v;
+            m.fixed_size = true;
+            i += 1;
+            continue;
+        }
+        if arg.n > 1 && arg.p[0] == '-' {
+            fprintf(stderr, "tmux: invalid option '%s'\n", argv[i]);
+            return 1;
+        }
+        break;
+    }
+
+    if i < argc {
+        m.cmd_argv = &argv[i];
+        m.cmd_argc = argc - i;
+    }
+
+    if win_name.len() > 0 {
+        m.def_win_name.append(&win_name);
+    } else if m.cmd_argc > 0 {
+        m.def_win_name.append(base_name(Str(m.cmd_argv[0])));
+    } else {
+        *u8 sh = getenv(envp, "SHELL");
+        if (sh == null || sh[0] == 0)
+            sh = "/bin/sh";
+        m.def_win_name.append(base_name(Str(sh)));
+    }
+
+    signal_ignore(SIGPIPE);
+
+    Tty tty;
+    m.tty_mode = isatty(stdin) && isatty(stdout);
+    if m.tty_mode {
+        if !m.fixed_size {
+            isize nr, nc;
+            nr, nc = term_size(stdout, DEF_ROWS, DEF_COLS);
+            m.rows = max(2, nr);
+            m.cols = max(4, nc);
+        }
+        tty.enter_raw();
+        write_all(stdout, TERM_ALT_ON, strlen(TERM_ALT_ON) as isize);
+    }
+
+    if mux_new_window(&m, m.def_win_name.view()) == null {
+        if (m.tty_mode)
+            write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);
+        fprintf(stderr, "tmux: failed to open pty\n");
+        return 1;
+    }
+
+    m.running = true;
+    bool stdin_eof = false;
+    Vec<PollFd> pfds;
+    Vec<isize> map_w, map_p;
+    [4096]u8 buf;
+
+    while m.running && !m.wins.empty() {
+        mux_check_resize(&m);
+        if (m.tty_mode && m.dirty)
+            mux_render_tty(&m);
+
+        pfds.clear();
+        map_w.clear();
+        map_p.clear();
+        if !stdin_eof {
+            PollFd pfd = { .fd = stdin as i32, .events = POLLIN };
+            pfds.push(pfd);
+        }
+        for (isize wi = 0; wi < m.wins.len(); wi += 1) {
+            *Window w = *m.wins.at(wi);
+            for (isize pi = 0; pi < w.npanes; pi += 1) {
+                *Pane p = w.panes[pi];
+                if p.master_fd >= 0 {
+                    PollFd pfd = { .fd = p.master_fd as i32, .events = POLLIN };
+                    pfds.push(pfd);
+                    map_w.push(wi);
+                    map_p.push(pi);
+                }
+            }
+        }
+        if (pfds.empty())
+            break;
+
+        i64 timeout_ms = if (m.tty_mode) 100 else 50;
+        i64 pr = poll(pfds.data(), pfds.len(), timeout_ms);
+        if (pr <= 0)
+            continue;
+
+        isize pstart = 0;
+        if !stdin_eof {
+            i16 rev = pfds.at(0).revents;
+            pstart = 1;
+            if (rev & POLLIN) != 0 {
+                i64 r = read(stdin, &buf[0], sizeof(buf) as i64);
+                if (r > 0)
+                    for (isize k = 0; k < r as isize && m.running; k += 1)
+                        mux_handle_key(&m, buf[k]);
+                else if (r == 0 || (r < 0 && r != -EINTR && r != -EAGAIN))
+                    stdin_eof = true;
+            } else if (rev & (POLLHUP | POLLERR | POLLNVAL)) != 0 {
+                stdin_eof = true;
+            }
+        }
+        if (!m.running)
+            break;
+
+        // drain pane PTYs; record closed panes and remove after iteration
+        Vec<*Pane> dead;
+        for (isize idx = pstart; idx < pfds.len(); idx += 1) {
+            i16 rev = pfds.at(idx).revents;
+            if (rev == 0)
+                continue;
+            isize mi = idx - pstart;
+            isize wi = *map_w.at(mi), pi = *map_p.at(mi);
+            if (wi >= m.wins.len())
+                continue;
+            *Window w = *m.wins.at(wi);
+            if (pi >= w.npanes)
+                continue;
+            *Pane p = w.panes[pi];
+            if (p.master_fd != pfds.at(idx).fd as i64)
+                continue;
+
+            bool closed = false;
+            while true {
+                i64 r = read(p.master_fd, &buf[0], sizeof(buf) as i64);
+                if r > 0 {
+                    pane_feed(p, &buf[0], r as isize);
+                    if (wi == m.active_win)
+                        m.dirty = true;
+                } else if r == -EAGAIN || r == -EINTR {
+                    break;
+                } else {
+                    closed = true;
+                    break;
+                }
+            }
+            if (closed || (rev & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+                dead.push(p);
+        }
+
+        for (isize di = 0; di < dead.len(); di += 1) {
+            *Pane dp = *dead.at(di);
+            bool found = false;
+            for (isize wi = 0; wi < m.wins.len() && !found; wi += 1) {
+                *Window w = *m.wins.at(wi);
+                for (isize pi = 0; pi < w.npanes; pi += 1) {
+                    if w.panes[pi] == dp {
+                        mux_close_pane(&m, wi, pi, false);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        i32 wst = 0;
+        while waitpid(-1, &wst, WNOHANG) > 0 {}
+    }
+
+    if (!m.tty_mode && !m.snapshot_done && !m.wins.empty())
+        mux_render_plain(&m);
+
+    while (!m.wins.empty())
+        mux_close_window(&m, m.wins.len() - 1, true);
+    free(m.screen as *u8);
+
+    if m.tty_mode {
+        write_all(stdout, TERM_SGR_RESET, strlen(TERM_SGR_RESET) as isize);
+        write_all(stdout, TERM_CURSOR_SHOW, strlen(TERM_CURSOR_SHOW) as isize);
+        write_all(stdout, TERM_ALT_OFF, strlen(TERM_ALT_OFF) as isize);
+    }
+    0
+}
