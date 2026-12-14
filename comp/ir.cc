@@ -700,153 +700,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
   bool cfgSame = f->cleanCfgEpoch == f->cfgEpoch && f->cleanBlocks == f->blocks.n;
   if (cfgSame && f->cleanEpoch == irEpoch && f->cleanNext == f->nextId && (!cyclicDce || f->cleanCyclic))
     return;
-  if (cfgSame) {
-    bool hasPhi = false;
-    if (cyclicDce) {
-      for (Block* b : f->blocks) {
-        Inst** ip = b->insts.p;
-        u32 ni = b->insts.n;
-        for (u32 idx = 0; idx < ni; idx++) {
-          Inst* i = ip[idx];
-          if (i->dead)
-            continue;
-          if (i->op == Op::Phi)
-            hasPhi = true;
-          break;
-        }
-        if (hasPhi)
-          break;
-      }
-    }
-    if (!hasPhi || !cyclicDce) {
-      auto hasRealUser = [](Inst* i) {
-        Inst** up = i->users.p;
-        u32 nu = i->users.n;
-        for (u32 k = 0; k < nu; k++) {
-          Inst* u = up[k];
-          if (!u->dead && u->op != Op::DbgValue)
-            return true;
-        }
-        return false;
-      };
-      static Vec<Inst*> deadWl;
-      deadWl.clear();
-      bool deadAny = false, slotDead = false, hasSlotEnd = false;
-      u32 alive = 0;
-      auto killDead = [&](Inst* i) {
-        if (i->op == Op::Slot)
-          slotDead = true;
-        for (Inst* u : i->users)
-          if (u->op == Op::DbgValue) {
-            for (Inst* a : u->args)
-              if (a != i && !a->dead)
-                removeUser(a, u);
-            u->args.reset();
-          }
-        i->users.reset();
-        for (Inst* a : i->args)
-          if (!a->dead) {
-            removeUser(a, i);
-            if (isPure(a->op) && !a->vol && a->op != Op::DbgValue && a->op != Op::SlotEnd && !hasRealUser(a))
-              deadWl.push(a);
-          }
-        i->args.reset();
-        i->dead = true;
-        deadAny = true;
-      };
-      for (u32 bi = f->blocks.n; bi-- > 0;) {
-        Block* b = f->blocks[bi];
-        Inst** ip = b->insts.p;
-        for (u32 idx = b->insts.n; idx-- > 0;) {
-          Inst* i = ip[idx];
-          if (i->dead) {
-            if (i->op == Op::Slot)
-              slotDead = true;
-            deadAny = true;
-            continue;
-          }
-          Op op = i->op;
-          if (op == Op::SlotEnd) {
-            hasSlotEnd = true;
-            alive++;
-            continue;
-          }
-          if (op != Op::DbgValue && isPure(op) && !i->vol && !hasRealUser(i))
-            killDead(i);
-          else
-            alive++;
-        }
-      }
-      while (deadWl.n) {
-        Inst* i = deadWl.back();
-        deadWl.pop();
-        if (!i->dead && isPure(i->op) && !i->vol && !hasRealUser(i)) {
-          killDead(i);
-          alive--;
-        }
-      }
-      trimVec(deadWl, 65536);
-      if (hasSlotEnd && slotDead && f->slots.n) {
-        static Vec<u8> used;
-        if (used.n < f->slots.n)
-          used.resize(f->slots.n);
-        memset(used.p, 0, f->slots.n);
-        for (Block* b : f->blocks)
-          for (Inst* i : b->insts)
-            if (!i->dead && i->op == Op::Slot)
-              used.p[(u32)i->imm] = 1;
-        for (Block* b : f->blocks)
-          for (Inst* i : b->insts)
-            if (!i->dead && i->op == Op::SlotEnd && !used.p[(u32)i->imm]) {
-              i->args.reset();
-              i->users.reset();
-              i->dead = true;
-              deadAny = true;
-              alive--;
-            }
-        trimVec(used);
-      }
-      bool renumber = f->nextId > alive + 64;
-      bool renumbered = false;
-      if (deadAny || renumber) {
-        u32 nid = 0;
-        for (Block* b : f->blocks) {
-          Inst** ip = b->insts.p;
-          u32 ni = b->insts.n, k = 0;
-          for (u32 idx = 0; idx < ni; idx++) {
-            Inst* i = ip[idx];
-            if (i->dead) {
-              i->args.reset();
-              if (!i->users.n)
-                i->users.reset();
-              continue;
-            }
-            if (renumber) {
-              if (i->id != nid) {
-                i->id = nid;
-                renumbered = true;
-              }
-              nid++;
-            }
-            ip[k++] = i;
-          }
-          b->insts.n = k;
-        }
-        if (renumber && f->nextId != nid) {
-          f->nextId = nid;
-          renumbered = true;
-        }
-      }
-      if (renumbered)
-        irEpoch++;
-      f->cleanEpoch = irEpoch;
-      f->cleanCfgEpoch = f->cfgEpoch;
-      f->cleanBlocks = f->blocks.n;
-      f->cleanNext = f->nextId;
-      f->cleanCyclic = cyclicDce;
-      return;
-    }
-  }
+  bool hasPhi = false;
   if (!cfgSame) {
     if (f->blocks.n <= 1) {
       if (f->blocks.n) {
@@ -908,7 +762,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     phiBlocks.clear();
     bool phiChanged = false;
     auto simplifyBlockPhis = [&](Block* b) {
-      bool hasPhi = false;
+      bool bHasPhi = false;
       for (Inst* i : b->insts) {
         if (i->dead)
           continue;
@@ -926,14 +780,14 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
           same = a;
         }
         if (!trivial || !same) {
-          hasPhi = true;
+          bHasPhi = true;
           continue;
         }
         killInst(i);
         replaceAllUses(i, same);
         phiChanged = true;
       }
-      return hasPhi;
+      return bHasPhi;
     };
     for (Block* b : f->blocks) {
       if (!b->insts.n || (!b->insts[0]->dead && b->insts[0]->op != Op::Phi))
@@ -951,7 +805,156 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
       }
       phiBlocks.n = k;
     }
+    hasPhi = phiBlocks.n != 0;
     trimVec(phiBlocks);
+  } else if (cyclicDce) {
+    for (Block* b : f->blocks) {
+      Inst** ip = b->insts.p;
+      u32 ni = b->insts.n;
+      for (u32 idx = 0; idx < ni; idx++) {
+        Inst* i = ip[idx];
+        if (i->dead)
+          continue;
+        if (i->op == Op::Phi)
+          hasPhi = true;
+        break;
+      }
+      if (hasPhi)
+        break;
+    }
+  }
+
+  if (!hasPhi || !cyclicDce) {
+    auto hasRealUser = [](Inst* i) {
+      Inst** up = i->users.p;
+      u32 nu = i->users.n;
+      for (u32 k = 0; k < nu; k++) {
+        Inst* u = up[k];
+        if (!u->dead && u->op != Op::DbgValue)
+          return true;
+      }
+      return false;
+    };
+    static Vec<Inst*> deadWl;
+    deadWl.clear();
+    bool deadAny = false, slotDead = false, hasSlotEnd = false;
+    u32 alive = 0;
+    auto killDead = [&](Inst* i) {
+      if (i->op == Op::Slot)
+        slotDead = true;
+      for (Inst* u : i->users)
+        if (u->op == Op::DbgValue) {
+          for (Inst* a : u->args)
+            if (a != i && !a->dead)
+              removeUser(a, u);
+          u->args.reset();
+        }
+      i->users.reset();
+      for (Inst* a : i->args)
+        if (!a->dead) {
+          removeUser(a, i);
+          if (isPure(a->op) && !a->vol && a->op != Op::DbgValue && a->op != Op::SlotEnd && !hasRealUser(a))
+            deadWl.push(a);
+        }
+      i->args.reset();
+      i->dead = true;
+      deadAny = true;
+    };
+    for (u32 bi = f->blocks.n; bi-- > 0;) {
+      Block* b = f->blocks[bi];
+      Inst** ip = b->insts.p;
+      for (u32 idx = b->insts.n; idx-- > 0;) {
+        Inst* i = ip[idx];
+        if (i->dead) {
+          if (i->op == Op::Slot)
+            slotDead = true;
+          deadAny = true;
+          continue;
+        }
+        Op op = i->op;
+        if (op == Op::SlotEnd) {
+          hasSlotEnd = true;
+          alive++;
+          continue;
+        }
+        if (op != Op::DbgValue && isPure(op) && !i->vol && !hasRealUser(i))
+          killDead(i);
+        else
+          alive++;
+      }
+    }
+    while (deadWl.n) {
+      Inst* i = deadWl.back();
+      deadWl.pop();
+      if (!i->dead && isPure(i->op) && !i->vol && !hasRealUser(i)) {
+        killDead(i);
+        alive--;
+      }
+    }
+    trimVec(deadWl, 65536);
+    if (hasSlotEnd && slotDead && f->slots.n) {
+      static Vec<u8> used;
+      if (used.n < f->slots.n)
+        used.resize(f->slots.n);
+      memset(used.p, 0, f->slots.n);
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::Slot)
+            used.p[(u32)i->imm] = 1;
+      for (Block* b : f->blocks)
+        for (Inst* i : b->insts)
+          if (!i->dead && i->op == Op::SlotEnd && !used.p[(u32)i->imm]) {
+            i->args.reset();
+            i->users.reset();
+            i->dead = true;
+            deadAny = true;
+            alive--;
+          }
+      trimVec(used);
+    }
+    bool renumber = f->nextId > alive + 64;
+    bool renumbered = false;
+    if (deadAny || renumber || !cfgSame) {
+      u32 bid = 0, nid = 0;
+      for (Block* b : f->blocks) {
+        if (!cfgSame)
+          b->id = bid++;
+        if (deadAny || renumber) {
+          Inst** ip = b->insts.p;
+          u32 ni = b->insts.n, k = 0;
+          for (u32 idx = 0; idx < ni; idx++) {
+            Inst* i = ip[idx];
+            if (i->dead) {
+              i->args.reset();
+              if (!i->users.n)
+                i->users.reset();
+              continue;
+            }
+            if (renumber) {
+              if (i->id != nid) {
+                i->id = nid;
+                renumbered = true;
+              }
+              nid++;
+            }
+            ip[k++] = i;
+          }
+          b->insts.n = k;
+        }
+      }
+      if (renumber && f->nextId != nid) {
+        f->nextId = nid;
+        renumbered = true;
+      }
+    }
+    if (renumbered)
+      irEpoch++;
+    f->cleanEpoch = irEpoch;
+    f->cleanCfgEpoch = f->cfgEpoch;
+    f->cleanBlocks = f->blocks.n;
+    f->cleanNext = f->nextId;
+    f->cleanCyclic = cyclicDce;
+    return;
   }
 
   // dead code elimination: live is what effects and terminators read,
@@ -1446,103 +1449,128 @@ void ensureDominators(IRFunc* f) {
   bool domFresh = f->domEpoch == f->cfgEpoch && f->domBlocks == nb && f->domOrder.n == nb && f->domIdom.n == nb;
   if (domFresh && rpoFresh)
     return;
+  if (nb <= 1) {
+    f->rpo.resize(nb);
+    f->domOrder.resize(nb);
+    f->domIdom.resize(nb);
+    if (nb) {
+      Block* b0 = f->blocks[0];
+      b0->id = 0;
+      f->rpo[0] = b0;
+      f->domOrder[0] = 0;
+      f->domIdom[0] = 0;
+      f->domTree = b0->succs.n == 0;
+    } else {
+      f->domTree = true;
+    }
+    f->rpoEpoch = f->cfgEpoch;
+    f->rpoBlocks = nb;
+    f->domEpoch = f->cfgEpoch;
+    f->domBlocks = nb;
+    return;
+  }
   Block** bp = f->blocks.p;
   for (u32 k = 0; k < nb; k++)
     bp[k]->id = k;
   if (!domFresh) {
     f->domOrder.resize(nb);
     f->domIdom.resize(nb);
-    if (nb) {
-      memset(f->domOrder.p, -1, (size_t)nb * sizeof(i32));
-      memset(f->domIdom.p, -1, (size_t)nb * sizeof(i32));
-    }
+    memset(f->domOrder.p, -1, (size_t)nb * sizeof(i32));
+    memset(f->domIdom.p, -1, (size_t)nb * sizeof(i32));
     i32* orderP = f->domOrder.p;
     i32* idomP = f->domIdom.p;
-    if (nb) {
-      struct SemiNode {
-        u32 semi, anc, label, parent;
-      };
-      struct DfsFrame {
-        Block* b;
-        u32 next, dfn;
-      };
-      static Vec<u32> dfnum, vertex, path;
-      static Vec<SemiNode> sn;
-      static Vec<DfsFrame> stack;
-      static Vec<Block*> po;
-      dfnum.resize(nb);
-      memset(dfnum.p, 0, (size_t)nb * sizeof(u32));
-      u32 cap = nb + 1;
-      vertex.resize(cap);
-      sn.resize(cap);
-      stack.reserve(nb);
-      u32 *dfnumP = dfnum.p, *vertexP = vertex.p;
-      SemiNode* snP = sn.p;
-      DfsFrame* stP = stack.p;
-      u32 stN = 0;
-      snP[0] = SemiNode{0, 0, 0, 0};
-      u32 N = 1;
-      dfnumP[0] = 1;
-      vertexP[1] = 0;
-      snP[1] = SemiNode{1, 0, 1, 0};
-      Block** poP = nullptr;
-      u32 poN = 0;
-      if (!rpoFresh) {
-        po.reserve(nb);
-        poP = po.p;
-      }
-      Block* cur = bp[0];
-      u32 idx = 0, curD = 1;
-      for (;;) {
-        u32 ns = cur->succs.n;
-        Block** ss = cur->succs.p;
-        bool pushed = false;
-        while (idx < ns) {
-          Block* s = ss[idx++];
-          u32 sid = s->id;
-          if (!dfnumP[sid]) {
-            u32 d = ++N;
-            dfnumP[sid] = d;
-            vertexP[d] = sid;
-            snP[d] = SemiNode{d, 0, d, curD};
-            if (s->succs.n) {
-              stP[stN++] = DfsFrame{cur, idx, curD};
-              cur = s;
-              idx = 0;
-              curD = d;
-              pushed = true;
-              break;
-            }
-            if (poP)
-              poP[poN++] = s;
+    struct SemiNode {
+      u32 semi, anc, label, parent;
+    };
+    struct DfsFrame {
+      Block* b;
+      u32 next, dfn;
+    };
+    static Vec<u32> dfnum, vertex, path;
+    static Vec<SemiNode> sn;
+    static Vec<DfsFrame> stack;
+    static Vec<Block*> po;
+    dfnum.resize(nb);
+    memset(dfnum.p, 0, (size_t)nb * sizeof(u32));
+    u32 cap = nb + 1;
+    vertex.resize(cap);
+    sn.resize(cap);
+    stack.reserve(nb);
+    u32 *dfnumP = dfnum.p, *vertexP = vertex.p;
+    SemiNode* snP = sn.p;
+    DfsFrame* stP = stack.p;
+    u32 stN = 0;
+    snP[0] = SemiNode{0, 0, 0, 0};
+    u32 N = 1;
+    dfnumP[0] = 1;
+    vertexP[1] = 0;
+    snP[1] = SemiNode{1, 0, 1, 0};
+    Block** poP = nullptr;
+    u32 poN = 0;
+    if (!rpoFresh) {
+      po.reserve(nb);
+      poP = po.p;
+    }
+    bool hasJoin = false;
+    Block* cur = bp[0];
+    u32 idx = 0, curD = 1;
+    for (;;) {
+      u32 ns = cur->succs.n;
+      Block** ss = cur->succs.p;
+      bool pushed = false;
+      while (idx < ns) {
+        Block* s = ss[idx++];
+        u32 sid = s->id;
+        if (!dfnumP[sid]) {
+          u32 d = ++N;
+          dfnumP[sid] = d;
+          vertexP[d] = sid;
+          snP[d] = SemiNode{d, 0, d, curD};
+          if (s->succs.n) {
+            stP[stN++] = DfsFrame{cur, idx, curD};
+            cur = s;
+            idx = 0;
+            curD = d;
+            pushed = true;
+            break;
           }
+          if (poP)
+            poP[poN++] = s;
+        } else {
+          hasJoin = true;
         }
-        if (pushed)
-          continue;
-        if (poP)
-          poP[poN++] = cur;
-        if (!stN)
-          break;
-        DfsFrame top = stP[--stN];
-        cur = top.b;
-        idx = top.next;
-        curD = top.dfn;
       }
-      if (!rpoFresh) {
-        f->rpo.resize(poN);
-        Block** dst = f->rpo.p;
-        for (u32 k = 0; k < poN; k++)
-          dst[k] = poP[poN - 1 - k];
-        f->rpoEpoch = f->cfgEpoch;
-        f->rpoBlocks = nb;
-        rpoFresh = true;
-      }
-      Block** rpoP = f->rpo.p;
-      u32 rpoN = f->rpo.n;
-      for (u32 k = 0; k < rpoN; k++)
-        orderP[rpoP[k]->id] = (i32)k;
-      idomP[0] = 0;
-      if (N > 1) {
+      if (pushed)
+        continue;
+      if (poP)
+        poP[poN++] = cur;
+      if (!stN)
+        break;
+      DfsFrame top = stP[--stN];
+      cur = top.b;
+      idx = top.next;
+      curD = top.dfn;
+    }
+    if (!rpoFresh) {
+      f->rpo.resize(poN);
+      Block** dst = f->rpo.p;
+      for (u32 k = 0; k < poN; k++)
+        dst[k] = poP[poN - 1 - k];
+      f->rpoEpoch = f->cfgEpoch;
+      f->rpoBlocks = nb;
+      rpoFresh = true;
+    }
+    Block** rpoP = f->rpo.p;
+    u32 rpoN = f->rpo.n;
+    for (u32 k = 0; k < rpoN; k++)
+      orderP[rpoP[k]->id] = (i32)k;
+    idomP[0] = 0;
+    f->domTree = !hasJoin;
+    if (N > 1) {
+      if (!hasJoin) {
+        for (u32 w = 2; w <= N; w++)
+          idomP[vertexP[w]] = (i32)vertexP[snP[w].parent];
+      } else {
         auto compress = [&](u32 v) {
           if (!snP[snP[v].anc].anc)
             return;
@@ -1587,13 +1615,13 @@ void ensureDominators(IRFunc* f) {
           idomP[vertexP[w]] = (i32)vertexP[d];
         }
       }
-      trimVec(dfnum);
-      trimVec(vertex);
-      trimVec(path);
-      trimVec(sn);
-      trimVec(stack);
-      trimVec(po);
     }
+    trimVec(dfnum);
+    trimVec(vertex);
+    trimVec(path);
+    trimVec(sn);
+    trimVec(stack);
+    trimVec(po);
     f->domEpoch = f->cfgEpoch;
     f->domBlocks = nb;
   }

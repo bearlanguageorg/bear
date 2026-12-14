@@ -1196,8 +1196,16 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
         // a store of the exact value already held at the address is a no-op
         if (i->op == Op::Store) {
           bool red = false;
-          for (Inst* x : av)
-            if (covers(x, i) && sameAddr(x->args[0], i->args[0]) && x->size == i->size &&
+          for (Inst* x : av) {
+            if (x->size != i->size)
+              continue;
+            if (fresh) {
+              const MemOp& xm = all[idxMap[x->id]];
+              if (xm.off != im.off ||
+                  (xm.base != im.base && !(fixedAddr(xm.base) && xm.base->op == im.base->op && xm.base->imm == im.base->imm)))
+                continue;
+            }
+            if (covers(x, i) && sameAddr(x->args[0], i->args[0]) &&
                 ((x->op == Op::Store &&
                   (x->args[1] == i->args[1] ||
                    (isC(x->args[1]) && isC(i->args[1]) && x->args[1]->ty == i->args[1]->ty &&
@@ -1206,6 +1214,7 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
               red = true;
               break;
             }
+          }
           if (red) {
             if (apply)
               kill(i);
@@ -1306,7 +1315,16 @@ void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bo
         continue;
       Inst *same = nullptr, *st = nullptr, *wid = nullptr;
       for (Inst* a : av) {
-        if (a->dead || !covers(a, i))
+        if (a->dead)
+          continue;
+        if (fresh) {
+          const MemOp& am = all[idxMap[a->id]];
+          if (am.base != im.base && !(fixedAddr(am.base) && am.base->op == im.base->op && am.base->imm == im.base->imm))
+            continue;
+          if (am.off != im.off && (a->size <= i->size || !i->size || am.off > im.off || im.off + (i64)i->size > am.off + (i64)a->size))
+            continue;
+        }
+        if (!covers(a, i))
           continue;
         if (a->op == Op::Store || a->op == Op::VStore) {
           if (forwards(i, a)) {
@@ -1796,8 +1814,8 @@ void Opt::ensureBlkMem() {
   blkMemCfgEpoch = f->cfgEpoch;
 }
 
-bool Opt::loads() {
-  if (loadsEpoch == memEpoch && loadsCfgEpoch == f->cfgEpoch)
+bool Opt::loads(bool keepOut) {
+  if (loadsEpoch == memEpoch && loadsCfgEpoch == f->cfgEpoch && (!keepOut || !loadsStable || loadOutValid))
     return loadsStable;
   u64 e0 = irEpoch, m0 = memEpoch, c0 = f->cfgEpoch;
   bool haveSum = blkMemEpoch == e0 && blkMemCfgEpoch == c0;
@@ -1805,6 +1823,7 @@ bool Opt::loads() {
     loadsEpoch = m0;
     loadsCfgEpoch = c0;
     loadsStable = false;
+    loadOutValid = false;
     return false;
   }
   bool stable = availLoads(loadIn, loadOut);
@@ -1820,6 +1839,13 @@ bool Opt::loads() {
         av[w++] = x;
     av.n = w;
     transferLoads(b, scrMemOps.p + scrU32[b->id], cnt, av, true);
+  }
+  trimNestedVec(loadIn, 64, 1024);
+  if (!keepOut) {
+    trimNestedVec(loadOut, 64, 1024);
+    loadOutValid = false;
+  } else {
+    loadOutValid = stable && memEpoch == m0 && f->cfgEpoch == c0;
   }
   if (memEpoch == m0 && f->cfgEpoch == c0) {
     loadsEpoch = m0;
@@ -1988,13 +2014,16 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
       dirty[b->id] = 0;
       meet(b, false);
       if (u32 cnt = memCnt[b->id]) {
-        bool sameIn = done[b->id] && av.n == in[b->id].n;
-        for (u32 k = 0; sameIn && k < av.n; k++)
-          sameIn = av[k] == in[b->id][k];
-        if (sameIn)
-          continue;
-        copyInstVec(in[b->id], av);
-        if (av.n || (blkMem[b->id].flags & (BM_LOAD | BM_STORE)))
+        bool hasLS = (blkMem[b->id].flags & (BM_LOAD | BM_STORE)) != 0;
+        if (hasLS) {
+          bool sameIn = done[b->id] && av.n == in[b->id].n;
+          for (u32 k = 0; sameIn && k < av.n; k++)
+            sameIn = av[k] == in[b->id][k];
+          if (sameIn)
+            continue;
+          copyInstVec(in[b->id], av);
+        }
+        if (av.n || hasLS)
           transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
       }
       bool same = done[b->id] && av.n == out[b->id].n;
@@ -2014,7 +2043,8 @@ bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
     for (Block* b : rpo) {
       done[b->id] = 0;
       meet(b, true);
-      copyInstVec(in[b->id], av);
+      if (blkMem[b->id].flags & (BM_LOAD | BM_STORE))
+        copyInstVec(in[b->id], av);
       if (u32 cnt = memCnt[b->id])
         transferLoads(b, memOps.p + memOff[b->id], cnt, av, false);
       copyInstVec(out[b->id], av);

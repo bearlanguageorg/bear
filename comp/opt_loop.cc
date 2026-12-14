@@ -189,8 +189,7 @@ Inst* Opt::mulAt(Block* D, Inst* v, Inst* s, i64 c) {
 
 bool Opt::strengthReduce() {
   bool any = false;
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   Vec<u8>& body = scrByte;
   Vec<Block*>&work = scrBlocks, &latches = scrBlocks2;
@@ -1037,8 +1036,7 @@ bool Opt::unroll(Block* H) {
 }
 
 bool Opt::unrollLoops() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   Vec<Block*> heads;
@@ -1086,7 +1084,7 @@ bool Opt::unrollLoops() {
       break;
     simplify();
     foldBranches();
-    irCleanup(f);
+    irCleanup(f, false);
   }
   trimScratchVec(unrollEnv);
   return any;
@@ -1374,8 +1372,7 @@ bool Opt::separateNested(Block* H) {
 }
 
 bool Opt::rotateLoops() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   Vec<Block*> heads, orig;
   for (Block* b : loopHeaders)
@@ -1601,7 +1598,7 @@ u32 Opt::log2of(i64 m) {
 
 bool Opt::loopAt(Block* H, Loop& L) {
   L.H = H;
-  if (!irMatchLoopHeader(H, order, idom, L.P, L.pk, L.latches))
+  if (!irMatchLoopHeader(H, f->domOrder, f->domIdom, L.P, L.pk, L.latches))
     return false;
   if (L.in.n == f->blocks.n && L.cfgEpoch == f->cfgEpoch) {
     for (Block* b : L.blocks)
@@ -2356,8 +2353,7 @@ bool Opt::testMoves(const Loop& L, Block* T, Inst* x, i64 c, u32 mask, bool sc, 
 }
 
 bool Opt::reduceIVs() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   Vec<Block*> heads;
@@ -2773,8 +2769,7 @@ bool Opt::reduceIVs() {
 // Exact for k = 0; for k > 0 an access at q on every iteration keeps
 // its values in one object (fewer than 2^(w-k) steps; as LLVM's inbounds)
 bool Opt::lftr() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   Vec<Block*> heads;
@@ -3175,8 +3170,7 @@ void Opt::versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P
 // 1997, ch. 18): the outermost such loop of at most 64 operations (-O3
 // 128), the copies at most doubling the function (-O2).
 bool Opt::unswitchLoops(i32& budget, bool early) {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   u32 limit = M.level >= 3 ? 128 : 64;
   bool any = false;
@@ -3566,8 +3560,7 @@ bool Opt::promoteLoop(Loop& L) {
 }
 
 bool Opt::promoteLoops() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   Vec<Block*> heads;
   for (Block* b : loopHeaders)
@@ -3602,8 +3595,7 @@ bool Opt::promoteLoops() {
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
 bool Opt::sinkLoopStores() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   Vec<Block*> heads;
   for (Block* b : loopHeaders)
@@ -4105,8 +4097,7 @@ bool Opt::replaceRefs(Loop& L, const u32* budget) {
 }
 
 bool Opt::replaceArrayRefs() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   Vec<Block*> heads;
   for (Block* b : loopHeaders)
@@ -4236,8 +4227,7 @@ void Opt::moveAfter(Block* B, Inst* x, Inst* a) {
 }
 
 bool Opt::placeSteps() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   Loop L;
@@ -4359,8 +4349,7 @@ bool Opt::placeSteps() {
 // prefetchAhead bytes (at least a stride) beyond its leading access.
 // Strides below a quarter line would prefetch each line too often.
 bool Opt::prefetchLoops() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   u32 nb = f->blocks.n;
@@ -4478,8 +4467,7 @@ bool Opt::below(Inst* x, u32 b, u32 W) {
 }
 
 bool Opt::countedLoops() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool any = false;
   Loop lp;
@@ -5276,8 +5264,7 @@ static bool crcMatchPoly(Inst* x, u32 iters, bool can16, u32 mw, u32& p, bool& p
 }
 
 bool Opt::recognizeCrc32() {
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return false;
   bool hasShr1 = false, hasXor = false, hasCrc = false;
   for (Block* b : f->blocks)

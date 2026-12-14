@@ -51,6 +51,55 @@ struct LicmScratch {
   Vec<Ent> ents;
   Vec<u64> keys, kx;
   Vec<Scope> stack;
+
+  template <class T>
+  static inline void trimBuf(Vec<T>& vec, u32 maxBytes = 16384) {
+    if ((size_t)vec.cap * sizeof(T) > maxBytes)
+      vec.reset();
+  }
+  void trimScratch() {
+    trimBuf(idom);
+    trimBuf(place);
+    trimBuf(domIn);
+    trimBuf(domOut);
+    if (preds.cap > 64)
+      preds.reset();
+    else
+      for (u32 i = 0; i < preds.n; i++)
+        if ((size_t)preds[i].cap * sizeof(u32) > 4096)
+          preds[i].reset();
+        else
+          preds[i].clear();
+    trimBuf(us);
+    trimBuf(ds);
+    trimBuf(touched);
+    trimBuf(v);
+    trimBuf(in);
+    trimBuf(liveIn);
+    trimBuf(live);
+    trimBuf(inLoop);
+    trimBuf(gen);
+    trimBuf(kill);
+    trimBuf(cand);
+    trimBuf(order);
+    trimBuf(nd);
+    trimBuf(blk);
+    trimBuf(first);
+    trimBuf(last);
+    trimBuf(cost);
+    trimBuf(depth);
+    trimBuf(bad);
+    trimBuf(rd);
+    trimBuf(drop);
+    trimBuf(preUse);
+    trimBuf(firstKid);
+    trimBuf(nextSib);
+    trimBuf(heads);
+    trimBuf(ents);
+    trimBuf(keys);
+    trimBuf(kx);
+    trimBuf(stack);
+  }
 };
 
 struct Licm {
@@ -723,4 +772,5 @@ void hoistInvariants(MFunc& f, Target& T) {
   if (f.blocks.n > 1)
     licm.run();
   licm.cse();
+  sc.trimScratch();
 }

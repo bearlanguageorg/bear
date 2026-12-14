@@ -461,6 +461,7 @@ struct IRFunc {
   Vec<i32> domOrder, domIdom;
   u64 domEpoch = 0;
   u32 domBlocks = 0;
+  bool domTree = false;
   // -O1 layout: each block's successor edge frequencies (flat in edgeWeights)
   Vec<BlockWeight> blockWeights;
   Vec<double> edgeWeights;

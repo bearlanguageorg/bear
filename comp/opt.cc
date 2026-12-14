@@ -383,7 +383,7 @@ RIVR_NOINLINE Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn
   return boundsOfCore(W, x, [&](u32 k) { return argFn ? argFn(x->args[k], ctx) : Opt::ValBounds{(u8)W, (u8)W}; });
 }
 
-RIVR_NOINLINE Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
+static inline Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
   return boundsOfCore(W, x, [&](u32 k) {
     Inst* a = x->args[k];
     return a->ty == IT_W && a->id < n ? p[a->id] : Opt::ValBounds{(u8)W, (u8)W};
@@ -3216,19 +3216,29 @@ bool Opt::collapsePhiBlocks() {
 }
 
 void Opt::dominators() {
-  if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && firstKid.n == f->blocks.n)
+  if (domEpoch == f->cfgEpoch && rpo.n && idom.n == f->blocks.n && rpo.p == f->rpo.p && idom.p == f->domIdom.p &&
+      firstKid.n == f->blocks.n)
     return;
   ensureDominators(f);
   u32 nb = f->blocks.n;
-  u32 rpoN = f->rpo.n;
-  rpo.resize(rpoN);
-  if (rpoN)
-    memcpy(rpo.p, f->rpo.p, (size_t)rpoN * sizeof(Block*));
-  order.resize(nb);
-  idom.resize(nb);
-  if (nb) {
-    memcpy(order.p, f->domOrder.p, (size_t)nb * sizeof(i32));
-    memcpy(idom.p, f->domIdom.p, (size_t)nb * sizeof(i32));
+  rpo = Slice<Block*>{f->rpo.p, f->rpo.n};
+  order = Slice<i32>{f->domOrder.p, f->domOrder.n};
+  idom = Slice<i32>{f->domIdom.p, f->domIdom.n};
+  if (nb <= 1) {
+    firstKid.resize(nb);
+    nextSib.resize(nb);
+    domIn.resize(nb);
+    domOut.resize(nb);
+    if (nb) {
+      firstKid[0] = -1;
+      nextSib[0] = -1;
+      domIn[0] = 1;
+      domOut[0] = 2;
+    }
+    loopHeaders.clear();
+    loopHeadersEpoch = f->cfgEpoch;
+    domEpoch = f->cfgEpoch;
+    return;
   }
   firstKid.resize(nb);
   firstKid.fill(-1);
@@ -3268,14 +3278,23 @@ void Opt::dominators() {
     }
     trimScratchVec(stk);
   }
-  loopHeaders.clear();
-  for (Block* b : rpo)
-    for (Block* p : b->preds)
-      if (order[p->id] >= 0 && dominates(b, p)) {
-        loopHeaders.push(b);
-        break;
-      }
   domEpoch = f->cfgEpoch;
+}
+
+void Opt::ensureLoopHeaders() {
+  dominators();
+  if (loopHeadersEpoch == f->cfgEpoch)
+    return;
+  loopHeaders.clear();
+  if (!f->domTree) {
+    for (Block* b : rpo)
+      for (Block* p : b->preds)
+        if (order[p->id] >= 0 && dominates(b, p)) {
+          loopHeaders.push(b);
+          break;
+        }
+  }
+  loopHeadersEpoch = f->cfgEpoch;
 }
 
 bool Opt::samePhi(Inst* x, Inst* y) {
@@ -5186,6 +5205,7 @@ void Opt::narrow(bool setZero) {
   // loadExtends, so narrowLoads keeps their sign); its operands then feed
   // the extension's users: their demanded bits are propagated again
   if (needSign) {
+    bool boundsValid = wEpoch == irEpoch;
     // computeBounds used the scratch flags
     queued.resize(f->nextId);
     queuedP = queued.p;
@@ -5199,6 +5219,8 @@ void Opt::narrow(bool setZero) {
       replace(i, x);
       pushArg(x, demP[i->id]);
     }
+    if (boundsValid)
+      wEpoch = irEpoch;
     propagate();
   }
   for (Block* bb : f->blocks)
@@ -5787,8 +5809,7 @@ void Opt::branchProbs() {
 void Opt::sinkFromLoops() {
   if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
     return;
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return;
   Vec<u32> depth;
   loopDepth(depth);
@@ -5851,7 +5872,7 @@ void Opt::loopDepth(Vec<u32>& depth) {
   u32 nb = f->blocks.n;
   depth.resize(nb);
   depth.fill(0);
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return;
   Vec<u32> in;
   in.resize(nb);
@@ -5984,8 +6005,7 @@ void Opt::sinkCompares() {
 void Opt::preheaders() {
   if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
     return;
-  dominators();
-  if (!loopHeaders.n)
+  if (!hasLoops())
     return;
   Vec<Block*>& latches = scrBlocks;
   Vec<Block*>& outside = scrBlocks2;
@@ -6307,7 +6327,11 @@ void Opt::tidy() {
     bool any = false;
     auto clean = [&]() {
       if (changed) {
+        bool keepW = wEpoch == irEpoch;
+        u32 prevNext = f->nextId;
         irCleanup(f, false);
+        if (keepW && f->nextId == prevNext)
+          wEpoch = irEpoch;
         any = true;
         didAny = true;
         changed = false;
@@ -6820,7 +6844,11 @@ void Opt::fixpoint(bool late) {
     bool any = false;
     auto clean = [&](bool cyc = false) {
       if (changed) {
+        bool keepW = wEpoch == irEpoch;
+        u32 prevNext = f->nextId;
         irCleanup(f, cyc);
+        if (keepW && f->nextId == prevNext)
+          wEpoch = irEpoch;
         any = true;
         didAny = true;
         changed = false;
@@ -6834,13 +6862,13 @@ void Opt::fixpoint(bool late) {
       foldTableLookups(*this);
     foldBranches();
     if (f->cfgEpoch != c1) {
-      clean(true);
+      clean();
       c1 = f->cfgEpoch;
     }
     mergeBlocks();
     forward();
     if (f->cfgEpoch != c1)
-      clean(true);
+      clean();
     cse();
     hoistCommon();
     sinkCommon();
@@ -6857,7 +6885,7 @@ void Opt::fixpoint(bool late) {
     mergeConditions();
     ifConvert();
     if (f->cfgEpoch != c4)
-      clean(true);
+      clean();
     narrow(false);
     narrowLoads();
     clean();
@@ -7046,16 +7074,16 @@ void Opt::run() {
       fixpoint();
     }
     if (factorAddShifts())
-      irCleanup(f);
+      irCleanup(f, false);
     changed = false;
     for (Block* b : f->blocks) {
       combineLoads(b);
       combineStores(b);
     }
     if (changed)
-      irCleanup(f);
+      irCleanup(f, false);
     if (hoistInvariants(true)) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
   }
@@ -7071,7 +7099,7 @@ void Opt::run() {
     changed = false;
     ifConvert();
     if (changed) {
-      irCleanup(f);
+      irCleanup(f, false);
       dirty = true;
     }
   }
@@ -7102,7 +7130,7 @@ void Opt::run() {
       changed = false;
       loads();
       if (changed)
-        irCleanup(f);
+        irCleanup(f, false);
       tidy();
     }
     if (unswitchLoops(unswitchBudget, false)) {
@@ -7110,7 +7138,7 @@ void Opt::run() {
       fixpoint(true);
     }
     if (hoistInvariants()) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
     if (unrollRuntime(M, f)) {
@@ -7120,11 +7148,11 @@ void Opt::run() {
   }
   if (M.level >= 2) {
     if (strengthReduce()) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
     if (reassociateByRank()) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
   }
@@ -7145,11 +7173,11 @@ void Opt::run() {
   }
   if (M.level >= 2) {
     changed = false;
-    bool stable = loads();
+    bool stable = loads(true);
     if (changed)
-      irCleanup(f);
+      irCleanup(f, false);
     if (M.size < 2 && (changed || stable) && loadPRE(!changed)) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
     if (!lean() && sinkLoopStores()) {
@@ -7157,15 +7185,15 @@ void Opt::run() {
       changed = false;
       loads();
       if (changed)
-        irCleanup(f);
+        irCleanup(f, false);
       tidy();
     }
   }
   if (!lean() && replaceArrayRefs()) {
-    irCleanup(f);
+    irCleanup(f, false);
     tidy();
     if (reassociateByRank()) {
-      irCleanup(f);
+      irCleanup(f, false);
       tidy();
     }
   }
@@ -7173,6 +7201,7 @@ void Opt::run() {
   if (M.level >= 2) {
     loadIn.reset();
     loadOut.reset();
+    loadOutValid = false;
     deadStores();
     dseIn.reset();
   }
@@ -7182,30 +7211,33 @@ void Opt::run() {
     combineConstStores(b);
   }
   if (changed)
-    irCleanup(f);
+    irCleanup(f, false);
   if (M.level >= 2 && (narrowCompares() | narrowDivisions())) {
     narrow();
-    irCleanup(f);
+    irCleanup(f, false);
   }
   if ((M.features & FT_PREFETCH) && !M.size && M.level >= 3 && prefetchLoops())
-    irCleanup(f);
+    irCleanup(f, false);
   if (!lean() && slpVectorize(M, f))
-    irCleanup(f);
+    irCleanup(f, false);
   // as GCC, from -O2 on (its widening_mul pass)
   if (M.contract && M.level >= 2) {
     changed = false;
     contract();
     if (changed)
-      irCleanup(f);
+      irCleanup(f, false);
   }
   if (splitCritical())
-    irCleanup(f);
+    irCleanup(f, false);
+  if (!f->cleanCyclic)
+    irCleanup(f, true);
   setZeroAbove();
 }
 
 void Opt::trimScratch() {
   trimNestedVec(loadIn, 64, 1024);
   trimNestedVec(loadOut, 64, 1024);
+  loadOutValid = false;
   trimNestedVec(dseIn, 64, 1024);
   trimScratchVec(btab);
   trimScratchVec(simpWl);
@@ -7217,10 +7249,10 @@ void Opt::trimScratch() {
   trimScratchVec(height);
   trimScratchVec(fedMemo);
   trimScratchVec(outerLoop);
-  trimScratchVec(rpo);
+  rpo = {};
   trimScratchVec(loopHeaders);
-  trimScratchVec(order);
-  trimScratchVec(idom);
+  order = {};
+  idom = {};
   trimScratchVec(firstKid);
   trimScratchVec(nextSib);
   trimScratchVec(domIn);

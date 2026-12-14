@@ -145,6 +145,13 @@ struct Ranges {
     n = 0;
     ext.clear();
   }
+  void trim(u32 maxBytes = 4096) {
+    n = 0;
+    if ((size_t)ext.cap * sizeof(Range) > maxBytes)
+      ext.reset();
+    else
+      ext.clear();
+  }
   [[gnu::noinline]] void push(Range x) {
     if (!ext.n) {
       if (n < 2) {
@@ -887,6 +894,82 @@ struct AllocScratch {
   Vec<u32> active, inactHit, liveCur, liveEnd;
   Vec<Inact> inactive;
 };
+
+static AllocScratch asc;
+static Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges;
+static RegSet prevAllocSet;
+
+template <class T>
+static inline void trimScratchBuf(Vec<T>& v, u32 maxBytes = 16384) {
+  if ((size_t)v.cap * sizeof(T) > maxBytes)
+    v.reset();
+}
+
+static void trimRegallocScratch() {
+  trimScratchBuf(rsc.gen);
+  trimScratchBuf(rsc.kill);
+  trimScratchBuf(rsc.uses);
+  trimScratchBuf(rsc.us);
+  trimScratchBuf(rsc.ds);
+  trimScratchBuf(rsc.out);
+  trimScratchBuf(rsc.over);
+  trimScratchBuf(rsc.sp.home);
+  trimScratchBuf(rsc.sp.temp);
+  trimScratchBuf(rsc.sp.isHome);
+  trimScratchBuf(rsc.sp.within);
+  trimScratchBuf(rsc.sp.retry);
+  trimScratchBuf(asc.first);
+  trimScratchBuf(asc.uses);
+  trimScratchBuf(asc.defs);
+  trimScratchBuf(asc.depth);
+  trimScratchBuf(asc.ndefs);
+  trimScratchBuf(asc.openEnd);
+  trimScratchBuf(asc.opened);
+  trimScratchBuf(asc.lin);
+  trimScratchBuf(asc.lout);
+  trimScratchBuf(asc.bfreq);
+  trimScratchBuf(asc.weight);
+  trimScratchBuf(asc.useFreq);
+  trimScratchBuf(asc.defFreq);
+  trimScratchBuf(asc.raw);
+  trimScratchBuf(asc.hintW);
+  trimScratchBuf(asc.effWeight);
+  if ((size_t)asc.live.cap * sizeof(Ranges) > 16384)
+    asc.live.reset();
+  else
+    for (u32 i = 0; i < asc.live.n; i++)
+      asc.live[i].trim();
+  trimScratchBuf(asc.copies);
+  trimScratchBuf(asc.rdefIdx);
+  trimScratchBuf(asc.assign);
+  trimScratchBuf(asc.spill);
+  trimScratchBuf(asc.rematDefs);
+  trimScratchBuf(asc.pinned);
+  trimScratchBuf(asc.remat);
+  trimScratchBuf(asc.callSplit);
+  trimScratchBuf(asc.callSites);
+  for (u32 c = 0; c < RC_COUNT; c++) {
+    trimScratchBuf(asc.starts[c]);
+    trimScratchBuf(asc.ordS[c]);
+  }
+  trimScratchBuf(asc.hintAt);
+  trimScratchBuf(asc.hints);
+  trimScratchBuf(asc.fill);
+  trimScratchBuf(asc.order);
+  trimScratchBuf(asc.restricted);
+  trimScratchBuf(asc.active);
+  trimScratchBuf(asc.inactHit);
+  trimScratchBuf(asc.liveCur);
+  trimScratchBuf(asc.liveEnd);
+  trimScratchBuf(asc.inactive);
+  for (u32 w = 0; w < countof(prevAllocSet.w); w++)
+    for (u64 m = prevAllocSet.w[w]; m; m &= m - 1) {
+      u32 r = w * 64 + (u32)__builtin_ctzll(m);
+      fixedReg[r].trim();
+      fixedNoCallReg[r].trim();
+    }
+  callRanges.trim();
+}
 
 struct AddrCand {
   u32 x, b;
@@ -2748,10 +2831,8 @@ void Allocator::rewriteOperands() {
 
 // one linear scan; false after rewriting spilled vregs, to run again
 [[gnu::noinline]] bool allocate(MFunc& f, Target& T, Split& sp, const Vec<u64>* gen = nullptr, const Vec<u64>* kill = nullptr) {
-  static AllocScratch sc;
-  static Ranges fixed[NPHYS], fixedNoCall[NPHYS], calls;
-  static RegSet prevAlloc;
-  Allocator A(f, T, sp, sc, fixed, fixedNoCall, calls, prevAlloc);
+  AllocScratch& sc = asc;
+  Allocator A(f, T, sp, sc, fixedReg, fixedNoCallReg, callRanges, prevAllocSet);
   A.buildLiveRanges(gen, kill);
   A.linearScan();
   Vec<u8> split;
@@ -3771,4 +3852,5 @@ void regalloc(MFunc& f, Target& T) {
   coalesceSlots(f, T, first);
   redundantReloads(f, T, first);
   deadSpillStores(f, T, first);
+  trimRegallocScratch();
 }

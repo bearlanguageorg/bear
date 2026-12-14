@@ -21,7 +21,7 @@ struct OptEpochs {
   u64 simpEpoch = 0, simpCfgEpoch = 0;
   u64 cseEpoch = 0, cseCfgEpoch = 0, promoteEpoch = 0, deadSlotsEpoch = 0;
   u64 domCondEpoch = 0, domCondCfgEpoch = 0;
-  u64 domEpoch = 0;
+  u64 domEpoch = 0, loopHeadersEpoch = 0;
   u64 escEpoch = 0, escCfgEpoch = 0;
   u64 aoEpoch = 0;
   u64 memOpsEpoch = 0;
@@ -40,6 +40,7 @@ struct OptEpochs {
   u32 globalEscGen = 0;
   u32 slotReachW = 0;
   bool loadsStable = false;
+  bool loadOutValid = false;
 };
 
 struct Opt : OptEpochs {
@@ -48,7 +49,12 @@ struct Opt : OptEpochs {
 
   Opt(IRModule& m, IRFunc* fn);
   ~Opt();
-  void resetEpochs() { static_cast<OptEpochs&>(*this) = {}; }
+  void resetEpochs() {
+    static_cast<OptEpochs&>(*this) = {};
+    rpo = {};
+    order = {};
+    idom = {};
+  }
   // -Os and -O1: no transformations that copy code
   bool lean() const { return M.size || M.level < 2; }
 
@@ -178,12 +184,17 @@ struct Opt : OptEpochs {
 
   // --- dominator based common subexpression elimination ---
 
-  Vec<Block*> rpo;
+  Slice<Block*> rpo;
   Vec<Block*> loopHeaders;     // natural loop headers in rpo order
-  Vec<i32> order, idom;        // by block id
+  Slice<i32> order, idom;      // by block id
   Vec<i32> firstKid, nextSib;  // dominator tree children as intrusive sibling lists
   Vec<u32> domIn, domOut;      // Euler-tour timestamps on the dominator tree
   void dominators();
+  void ensureLoopHeaders();
+  bool hasLoops() {
+    ensureLoopHeaders();
+    return loopHeaders.n != 0;
+  }
 
   // chained hash table, scopes undo their insertions in LIFO order
   struct Entry {
@@ -510,7 +521,7 @@ struct Opt : OptEpochs {
   Vec<MemOp> scrMemOps;
   Vec<u32> memOpIdx;
   void transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<Inst*>& av, bool apply);
-  bool loads();
+  bool loads(bool keepOut = false);
   bool availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out);
   bool loadPRE(bool haveAvail = false);
 
