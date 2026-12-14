@@ -2041,7 +2041,7 @@ void X86::finalize(MFunc& f) {
   auto probe = [&](i64 n) {
     if (!pe || n + 2 * W <= (i64)pageSize)
       return;
-    if (n > 4 * (i64)pageSize && n <= 0x7fff0000) {
+    if (n > 4 * (i64)pageSize && n <= INT32_MAX - 0x1000) {
       MInst& p = pushP(pro, WINPROBE);
       p.imm = n;
       return;

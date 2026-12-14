@@ -294,6 +294,8 @@ void BFIN::finalize(MFunc& f) {
 
   i64 saveBytes = (i64)(saved.n + (f.hasCalls ? 1 : 0)) * 4;
   i64 frameSize = saveBytes + localSize;
+  if (frameSize > INT32_MAX - 0x1000)
+    fatal("stack frame of '%s' too large", S(f.name));
   f.frameSize = frameSize;
   f.cfaFromSP = frameSize;
 
@@ -821,6 +823,14 @@ struct BfinEmit : Emitter {
     return 0;
   }
 
+  void jumpL(i64 dist) {
+    i64 hw = dist >> 1;
+    if (buf == &o.text && (hw < -(1LL << 23) || hw >= (1LL << 23)))
+      fatal("branch out of range in '%s'", S(f.name));
+    u32 off24 = (u32)hw & 0xFFFFFF;
+    e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+  }
+
   void encode(const MInst& m, u8 st, i64 here) override {
     enum : u8 { EF_ALU3 = 1,
                 EF_ALU2,
@@ -1003,19 +1013,16 @@ struct BfinEmit : Emitter {
       } else {
         // IF !cond JUMP +6; JUMP.L target
         e16((u16)(0x1000 | ((T ^ 1) << 11) | (m.imm & UNLIKELY ? 0x400 : 0) | 3));
-        u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
-        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+        jumpL(dist - 2);
       }
       break;
     }
     case P_J: {
       i64 dist = dest(m) - here;
-      if (st == 0) {
+      if (st == 0)
         e16((u16)(0x2000 | (((u32)(dist >> 1)) & 0xFFF)));
-      } else {
-        u32 off24 = (u32)(dist >> 1) & 0xFFFFFF;
-        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
-      }
+      else
+        jumpL(dist);
       break;
     }
     case CALL:
@@ -1068,8 +1075,7 @@ struct BfinEmit : Emitter {
         e16((u16)(0x1000 | (m.imm & BP ? 0x400 : 0) | (((u32)(dist >> 1)) & 0x3FF)));  // IF !CC JUMP
       } else {
         e16((u16)(0x1800 | 3));  // IF CC JUMP +6
-        u32 off24 = (u32)((dist - 2) >> 1) & 0xFFFFFF;
-        e32((u16)(0xE200 | (off24 >> 16)), (u16)(off24 & 0xFFFF));
+        jumpL(dist - 2);
       }
       break;
     }

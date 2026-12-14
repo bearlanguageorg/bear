@@ -955,6 +955,8 @@ struct M68kEmitter : Emitter {
       u32 sz = m.op == LD8S ? 0x1000 : m.op == LD16S ? 0x3000
                                                      : 0x2000;
       if (isA(d)) {
+        if (m.op == LD8S)
+          fatal("internal: byte load to address register in '%s'", S(f.name));
         b16(sz | reg(d) << 9 | 1u << 6 | ea(x));
         ext(x);
         break;

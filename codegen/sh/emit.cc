@@ -173,6 +173,13 @@ SH4::SH4() {
       }
 }
 
+// an access without a displacement for r0: indexed, at @Rn or mov.l's
+static bool memDirect(const MInst& m) {
+  if (m.index || !m.imm)
+    return true;
+  return (m.op == LDL || m.op == STL) && m.imm > 0 && m.imm <= 60 && !(m.imm & 3);
+}
+
 // an odd single is half of its pair: written, the other half stays
 void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   clobber = false;
@@ -228,6 +235,52 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
   case P_LAF:
   case P_LAB:
     if (pic || (m.flags & MF_HERE))
+      defs.push(R0);
+    break;
+  // ops whose encoding uses r0 as a temporary
+  case ANDI:
+  case ORI:
+  case XORI:
+  case SHL:
+  case SHRL:
+  case SHRA:
+  case CMPEQI:
+  case SUBC:
+  case P_FLI:
+  case P_FPSCR:
+    defs.push(R0);
+    break;
+  case ADDI:
+    if (!fits8(m.imm))
+      defs.push(R0);
+    break;
+  case SHLI:
+  case SHRLI:
+  case SHRAI: {
+    u32 s = (u32)m.imm & 31;
+    u32 n = s / 16 + s % 16 / 8 + s % 8 / 2 + s % 2;
+    if ((m.op == SHRAI && s != 1) || n > 2)
+      defs.push(R0);
+    break;
+  }
+  case LDB:
+  case LDW:
+  case LDL:
+  case LDUB:
+  case LDUW:
+  case STB:
+  case STW:
+  case STL:
+  case FLDS:
+  case FSTS:
+    if (!(m.aux & AUX_UPD) && (m.index || (m.flags & (MF_FRAME | MF_INARG)) || !memDirect(m)))
+      defs.push(R0);
+    break;
+  case FLDD:
+  case FSTD:
+  case VLD:
+  case VST:
+    if (!(m.aux & AUX_UPD))
       defs.push(R0);
     break;
   default: break;
@@ -763,12 +816,6 @@ struct ShEmitter : Emitter {
   i64 target(const MInst& m) { return sizing ? here0 : dest(m); }
   bool final() { return buf == &o.text; }
 
-  // an access without a displacement for r0: indexed, at @Rn or mov.l's
-  RIVR_NOINLINE static bool memDirect(const MInst& m) {
-    if (m.index || !m.imm)
-      return true;
-    return (m.op == LDL || m.op == STL) && m.imm > 0 && m.imm <= 60 && !(m.imm & 3);
-  }
   // the literal an instruction loads, if any (mov.l or mova, its first
   // instruction)
   RIVR_NOINLINE static bool litOf(const MInst& m, Lit& l) {
