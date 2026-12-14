@@ -128,11 +128,6 @@ static constexpr char names[] =
     "cbcond\0"
     "popc\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
-// the opf of the VIS operations FPADD16 .. FZERO (the UltraSPARC
-// Architecture 2005's instruction definitions, as binutils' sparc-opc.c)
-static const u16 visOpf[] = {0x050, 0x052, 0x054, 0x056, 0x070, 0x07c, 0x06c, 0x064, 0x076, 0x072, 0x06a, 0x060};
-// those of VIS 3's FSLL16 .. UMULXHI (UltraSPARC Architecture 2011)
-static const u16 vis3Opf[] = {0x021, 0x023, 0x02b, 0x025, 0x027, 0x02f, 0x118, 0x119, 0x110, 0x111, 0x017, 0x016};
 
 const u32 NOP = 0x01000000;
 // a V8 call with an aggregate result (unimp after its slot)
@@ -929,7 +924,9 @@ struct SparcEmitter : Emitter {
                 EF_ST,
                 EF_FOP2,
                 EF_FOP1,
+                EF_FUNARY,
                 EF_VIS3,
+                EF_VIS1,
                 EF_VIS_G0 };
     static constexpr EncTable16<OP_COUNT> encTab = {
         {ADD, 0x00, EF_ALU},
@@ -964,6 +961,7 @@ struct SparcEmitter : Emitter {
         {LDX, 0x0b, EF_LD},
         {LDF, 0x20 | 0x100, EF_LD},
         {LDDF, 0x23 | 0x100, EF_LD},
+        {PREFETCH, 0x2d | 0x200, EF_LD},
         {STB, 0x05, EF_ST},
         {STH, 0x06, EF_ST},
         {STW, 0x04, EF_ST},
@@ -981,9 +979,34 @@ struct SparcEmitter : Emitter {
         {FTOX, 0x81 | 0x82 << 8, EF_FOP1},
         {FSTOD, 0xc9 | 0xc9 << 8, EF_FOP1},
         {FDTOS, 0xc6 | 0xc6 << 8, EF_FOP1},
+        {FNEG, 0x05, EF_FUNARY},
+        {FABS, 0x09, EF_FUNARY},
+        {FPADD16, 0x050, EF_VIS3},
+        {FPADD32, 0x052, EF_VIS3},
+        {FPSUB16, 0x054, EF_VIS3},
+        {FPSUB32, 0x056, EF_VIS3},
+        {FAND, 0x070, EF_VIS3},
+        {FOR, 0x07c, EF_VIS3},
+        {FXOR, 0x06c, EF_VIS3},
+        {FANDNOT2, 0x064, EF_VIS3},
+        {FORNOT2, 0x076, EF_VIS3},
+        {FXNOR, 0x072, EF_VIS3},
         {FALIGNDATA, 0x048, EF_VIS3},
         {FPMERGE, 0x04b, EF_VIS3},
         {BSHUFFLE, 0x04c, EF_VIS3},
+        {FSLL16, 0x021, EF_VIS3},
+        {FSRL16, 0x023, EF_VIS3},
+        {FSRA16, 0x02b, EF_VIS3},
+        {FSLL32, 0x025, EF_VIS3},
+        {FSRL32, 0x027, EF_VIS3},
+        {FSRA32, 0x02f, EF_VIS3},
+        {FNOT1, 0x06a | 0x200, EF_VIS3},
+        {UMULXHI, 0x016 | 0x400, EF_VIS3},
+        {MOVXTOD, 0x118 | 0x200, EF_VIS1},
+        {MOVWTOS, 0x119 | 0x200, EF_VIS1},
+        {MOVDTOX, 0x110 | 0x400, EF_VIS1},
+        {MOVSTOUW, 0x111 | 0x400, EF_VIS1},
+        {LZCNT, 0x017, EF_VIS1},
         {ALIGNADDR, 0x018, EF_VIS_G0},
         {BMASK, 0x019, EF_VIS_G0},
     };
@@ -991,11 +1014,20 @@ struct SparcEmitter : Emitter {
       u32 v = encTab.base[m.op];
       switch (encTab.fmt[m.op]) {
       case EF_ALU: alu((v & 0xff) | (m.op <= XNOR && (m.aux & 1) ? 0x10u : 0u), m, v & ~0xffu); break;
-      case EF_LD: ld(v & 0xff, m, (v >> 8) != 0); break;
+      case EF_LD:
+        if (v & 0x200)
+          mem(v & 0xff, m.aux, d, m);
+        else
+          ld(v & 0xff, m, (v >> 8) != 0);
+        break;
       case EF_ST: sto(v & 0xff, m, (v >> 8) != 0); break;
+      case EF_FUNARY: funary(v, m); break;
       case EF_FOP2: b32(fpop(0x34, v + !m.imm, fr(d), fr(a), fr(b))); break;
       case EF_FOP1: b32(fpop(0x34, m.imm ? v & 0xff : v >> 8, fr(d), 0, fr(a))); break;
-      case EF_VIS3: b32(fpop(0x36, v, fr(d), fr(a), fr(b))); break;
+      case EF_VIS3: b32(fpop(0x36, v & 0x1ff, v & 0x400 ? d : fr(d), v & 0x400 ? a : fr(a), v & 0x200 ? 0 : v & 0x400 ? b
+                                                                                                                      : fr(b)));
+          break;
+      case EF_VIS1: b32(fpop(0x36, v & 0x1ff, v & 0x200 ? fr(d) : d, 0, v & 0x400 ? fr(a) : a)); break;
       case EF_VIS_G0: b32(fpop(0x36, v, G0, d, G0)); break;
       }
       return;
@@ -1118,7 +1150,6 @@ struct SparcEmitter : Emitter {
       fmovcc(fd, c, fa, s);
       break;
     }
-    case PREFETCH: mem(0x2d, m.aux, m.r[0], m); break;
     // Oracle SPARC Architecture 2011, CBcond: c_hi (29), 1 (28), c_lo
     // (27:25), op2 3, cc2 (21: xcc), d10 (20:19, 12:5), rs1, i, rs2 or simm5
     case CBCOND: {
@@ -1176,8 +1207,6 @@ struct SparcEmitter : Emitter {
       b32(2u << 30 | fr(d) << 25 | 0x37u << 19 | fr(a) << 14 | fr(m.r[3]) << 9 | opf << 5 | fr(b));
       break;
     }
-    case FNEG: funary(0x05, m); break;
-    case FABS: funary(0x09, m); break;
     // V8 needs an instruction between fcmp and the branch on its result
     case FCMP:
       b32(fpop(0x35, m.imm ? 0x51 : 0x52, 0, fr(d), fr(a)));
@@ -1317,23 +1346,8 @@ struct SparcEmitter : Emitter {
     case WRGSR: b32(f3i(2, 19, 0x30, G0, m.imm)); break;
     case FEXPAND: b32(fpop(0x36, 0x04d, fr(d), 0, fr(a, m.imm != 0))); break;
     case FPACK16: b32(fpop(0x36, 0x03b, fr(d, m.imm != 0), 0, fr(a))); break;
-    case FSLL16:
-    case FSRL16:
-    case FSRA16:
-    case FSLL32:
-    case FSRL32:
-    case FSRA32: b32(fpop(0x36, vis3Opf[m.op - FSLL16], fr(d), fr(a), fr(b))); break;
-    case MOVXTOD:
-    case MOVWTOS: b32(fpop(0x36, vis3Opf[m.op - FSLL16], fr(d), 0, a)); break;
-    case MOVDTOX:
-    case MOVSTOUW: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, fr(a))); break;
-    case LZCNT: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, a)); break;
     case POPC: b32(2u << 30 | d << 25 | 0x2eu << 19 | a); break;
-    case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
     case FZERO: b32(fpop(0x36, 0x060 + (u32)m.imm, fr(d), 0, 0)); break;
-    default:
-      b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), fr(a), m.op >= FNOT1 ? 0 : fr(b)));
-      break;
     }
   }
 };

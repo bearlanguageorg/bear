@@ -1693,6 +1693,135 @@ struct Sel : ISel {
     put(m);
   }
 
+  RIVR_NOINLINE void spillVecWords(u32 vec, u32 sl, u16 stOp, u32* dst, u32 n) {
+    u32 addr = newV();
+    atSlot(putI(ADDI, addr, R1, 0), 0, sl);
+    putS(stOp, addr, vec, 0);
+    for (u32 j = 0; j < n; j++)
+      atSlot(putI(LWZ, dst[j], R1, j * 4), 0, sl);
+  }
+
+  RIVR_NOINLINE void vred(Inst* i, Inst* a, u8 t) {
+    if ((t != IT_V8 && t != IT_V16 && t != IT_V32) || i->imm != (i64)::Op::Add)
+      fatal("internal: unsupported VRed for PPC");
+    u32 ra = reg(a);
+    if (t == IT_V32) {
+      if (vsx()) {
+        if (i->aux) {
+          u32 z = vsplti(2, 0), h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), sw = newV(RC_VEC), s = newV(RC_VEC);
+          putR(VMRGHW, h, z, ra);
+          putR(VMRGLW, l, z, ra);
+          putR(VADDUDM, s1, h, l);
+          putRI(XXPERMDI, sw, s1, s1, 2);
+          putR(VADDUDM, s, s1, sw);
+          putI(MFVSRD, v(i), s, 0);
+        } else {
+          u32 t1 = newV(RC_VEC), s1 = newV(RC_VEC), t2 = newV(RC_VEC), s = newV(RC_VEC), tmp = newV();
+          putRI(XXPERMDI, t1, ra, ra, 2);
+          putR(VADDUWM, s1, ra, t1);
+          putI(VSPLTW, t2, s1, 1);
+          putR(VADDUWM, s, s1, t2);
+          putI(MFVSRD, tmp, s, 0);
+          putI(SRDI, v(i), tmp, 32);
+        }
+      } else if (i->aux && !w32) {
+        mf.slots.push(MSlot{16, 16, 0});
+        u32 w[4], s0 = newV(), s1 = newV();
+        for (u32 j = 0; j < 4; j++)
+          w[j] = newV();
+        spillVecWords(ra, mf.slots.n - 1, STVX, w, 4);
+        putR(ADD, s0, w[0], w[1]);
+        putR(ADD, s1, w[2], w[3]);
+        putR(ADD, v(i), s0, s1);
+      } else {
+        u32 h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), s2 = newV(RC_VEC), s = newV(RC_VEC), u = newV(RC_VEC), dst = v(i);
+        putR(VMRGHW, h, ra, ra);
+        putR(VMRGLW, l, ra, ra);
+        putR(VADDUWM, s1, h, l);
+        putR(VMRGLW, s2, s1, s1);
+        putR(VADDUWM, s, s1, s2);
+        putI(VSPLTW, u, s, 0);
+        spillVecWords(u, cvtSlot(), STVEWX, &dst, 1);
+      }
+      return;
+    }
+    u32 z = vsplti(2, 0), q = newV(RC_VEC), s = newV(RC_VEC);
+    if (t == IT_V8)
+      putR(VSUM4UBS, q, ra, z);
+    else
+      putR3(VMSUMUHM, q, ra, vsplti(1, 1), z);
+    putR(VSUMSWS, s, q, z);
+    if (vsx()) {
+      u32 u = newV(RC_VEC);
+      putRI(XXPERMDI, u, s, s, 3);
+      putI(MFVSRD, v(i), u, 0);
+    } else {
+      u32 u = newV(RC_VEC), dst = v(i);
+      putI(VSPLTW, u, s, 3);
+      spillVecWords(u, cvtSlot(), STVEWX, &dst, 1);
+    }
+  }
+
+  RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u8 t, u32 k) {
+    if (isC(a) && t != IT_VF32 && t != IT_VF64) {
+      i64 c = k == 0 ? (i8)a->imm : k == 1 ? (i16)a->imm
+                                : k == 2   ? (i32)a->imm
+                                           : a->imm;
+      if (k < 3 && c >= -16 && c <= 15) {
+        MInst& m = putI((u16)(VSPLTISB + k), v(i), 0, c);
+        m.nu = 0;
+        return;
+      }
+      if (k == 0 && isa3()) {
+        MInst& m = putI(XXSPLTIB, v(i), 0, c & 0xff);
+        m.nu = 0;
+        return;
+      }
+      if (k == 3 && (c == 0 || c == -1)) {
+        MInst& m = putI(VSPLTISW, v(i), 0, c);
+        m.nu = 0;
+        return;
+      }
+    }
+    if ((t == IT_VF32 || t == IT_VF64) && a->op == ::Op::Const && a->imm == 0) {
+      MInst& m = putI(VSPLTISW, v(i), 0, 0);
+      m.nu = 0;
+      return;
+    }
+    u32 x = reg(a), tv = newV(RC_VEC);
+    if (!vsx()) {
+      // AltiVec: through an aligned stack slot, the word or single in
+      // element 0 (little endian: lvx reverses the bytes, element 3)
+      mf.slots.push(MSlot{16, 16, 0});
+      u32 sa = newV();
+      atSlot(putI(ADDI, sa, R1, 0), 0, mf.slots.n - 1);
+      putS(t == IT_VF32 ? STFS : STW, sa, x, 0);
+      putI(LVX, tv, sa, 0);
+      u32 e = k == 0 ? 3 : k == 1 ? 1
+                                  : 0;
+      putI((u16)(VSPLTB + k), v(i), tv, be ? e : (16u >> k) - 1);
+      return;
+    }
+    if (t == IT_VF32) {
+      putI(XSCVDPSPN, tv, x, 0);
+      putI(XXSPLTW, v(i), tv, 0);
+      return;
+    }
+    if (t == IT_VF64) {
+      putR(XXPERMDI, v(i), x, x);
+      return;
+    }
+    if (k == 3) {
+      putI(MTVSRD, tv, x, 0);
+      putR(XXPERMDI, v(i), tv, tv);
+      return;
+    }
+    // the word lands in element 1 (big-endian numbering): its low byte, half or word
+    putI(MTVSRWZ, tv, x, 0);
+    putI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3
+                                                          : 1);
+  }
+
   RIVR_NOINLINE void vinst(Inst* i) {
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
@@ -1827,136 +1956,8 @@ struct Sel : ISel {
         putI(SRWI, v(i), e, k);
       break;
     }
-    case ::Op::VRed: {
-      if ((t != IT_V8 && t != IT_V16 && t != IT_V32) || i->imm != (i64)::Op::Add)
-        fatal("internal: unsupported VRed for PPC");
-      u32 ra = reg(a);
-      if (t == IT_V32) {
-        if (vsx()) {
-          if (i->aux) {
-            u32 z = vsplti(2, 0), h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), sw = newV(RC_VEC), s = newV(RC_VEC);
-            putR(VMRGHW, h, z, ra);
-            putR(VMRGLW, l, z, ra);
-            putR(VADDUDM, s1, h, l);
-            putRI(XXPERMDI, sw, s1, s1, 2);
-            putR(VADDUDM, s, s1, sw);
-            putI(MFVSRD, v(i), s, 0);
-          } else {
-            u32 t1 = newV(RC_VEC), s1 = newV(RC_VEC), t2 = newV(RC_VEC), s = newV(RC_VEC), tmp = newV();
-            putRI(XXPERMDI, t1, ra, ra, 2);
-            putR(VADDUWM, s1, ra, t1);
-            putI(VSPLTW, t2, s1, 1);
-            putR(VADDUWM, s, s1, t2);
-            putI(MFVSRD, tmp, s, 0);
-            putI(SRDI, v(i), tmp, 32);
-          }
-        } else if (i->aux && !w32) {
-          mf.slots.push(MSlot{16, 16, 0});
-          u32 sl = mf.slots.n - 1, addr = newV(), w0 = newV(), w1 = newV(), w2 = newV(), w3 = newV(), s0 = newV(), s1 = newV();
-          atSlot(putI(ADDI, addr, R1, 0), 0, sl);
-          putS(STVX, addr, ra, 0);
-          atSlot(putI(LWZ, w0, R1, 0), 0, sl);
-          atSlot(putI(LWZ, w1, R1, 4), 0, sl);
-          atSlot(putI(LWZ, w2, R1, 8), 0, sl);
-          atSlot(putI(LWZ, w3, R1, 12), 0, sl);
-          putR(ADD, s0, w0, w1);
-          putR(ADD, s1, w2, w3);
-          putR(ADD, v(i), s0, s1);
-        } else {
-          u32 h = newV(RC_VEC), l = newV(RC_VEC), s1 = newV(RC_VEC), s2 = newV(RC_VEC), s = newV(RC_VEC), u = newV(RC_VEC), sl = cvtSlot(), addr = newV();
-          putR(VMRGHW, h, ra, ra);
-          putR(VMRGLW, l, ra, ra);
-          putR(VADDUWM, s1, h, l);
-          putR(VMRGLW, s2, s1, s1);
-          putR(VADDUWM, s, s1, s2);
-          putI(VSPLTW, u, s, 0);
-          atSlot(putI(ADDI, addr, R1, 0), 0, sl);
-          putS(STVEWX, addr, u, 0);
-          atSlot(putI(LWZ, v(i), R1, 0), 0, sl);
-        }
-        break;
-      }
-      u32 z = vsplti(2, 0), q = newV(RC_VEC), s = newV(RC_VEC);
-      if (t == IT_V8)
-        putR(VSUM4UBS, q, ra, z);
-      else
-        putR3(VMSUMUHM, q, ra, vsplti(1, 1), z);
-      putR(VSUMSWS, s, q, z);
-      if (vsx()) {
-        u32 u = newV(RC_VEC);
-        putRI(XXPERMDI, u, s, s, 3);
-        putI(MFVSRD, v(i), u, 0);
-      } else {
-        u32 u = newV(RC_VEC), sl = cvtSlot(), addr = newV();
-        putI(VSPLTW, u, s, 3);
-        atSlot(putI(ADDI, addr, R1, 0), 0, sl);
-        putS(STVEWX, addr, u, 0);
-        atSlot(putI(LWZ, v(i), R1, 0), 0, sl);
-      }
-      break;
-    }
-    case ::Op::VSplat: {
-      if (isC(a) && t != IT_VF32 && t != IT_VF64) {
-        i64 c = k == 0 ? (i8)a->imm : k == 1 ? (i16)a->imm
-                                  : k == 2   ? (i32)a->imm
-                                             : a->imm;
-        if (k < 3 && c >= -16 && c <= 15) {
-          MInst& m = putI((u16)(VSPLTISB + k), v(i), 0, c);
-          m.nu = 0;
-          break;
-        }
-        if (k == 0 && isa3()) {
-          MInst& m = putI(XXSPLTIB, v(i), 0, c & 0xff);
-          m.nu = 0;
-          break;
-        }
-        if (k == 3 && (c == 0 || c == -1)) {
-          MInst& m = putI(VSPLTISW, v(i), 0, c);
-          m.nu = 0;
-          break;
-        }
-      }
-      if ((t == IT_VF32 || t == IT_VF64) && a->op == ::Op::Const && a->imm == 0) {
-        MInst& m = putI(VSPLTISW, v(i), 0, 0);
-        m.nu = 0;
-        break;
-      }
-      u32 x = reg(a), tv = newV(RC_VEC);
-      if (!vsx()) {
-        // AltiVec: through an aligned stack slot, the word or single in
-        // element 0 (little endian: lvx reverses the bytes, element 3)
-        mf.slots.push(MSlot{16, 16, 0});
-        u32 sa = newV();
-        MInst& ad = putI(ADDI, sa, R1, 0);
-        ad.flags = MF_FRAME;
-        ad.sym = mf.slots.n - 1;
-        putS(t == IT_VF32 ? STFS : STW, sa, x, 0);
-        putI(LVX, tv, sa, 0);
-        u32 e = k == 0 ? 3 : k == 1 ? 1
-                                    : 0;
-        putI((u16)(VSPLTB + k), v(i), tv, be ? e : (16u >> k) - 1);
-        break;
-      }
-      if (t == IT_VF32) {
-        putI(XSCVDPSPN, tv, x, 0);
-        putI(XXSPLTW, v(i), tv, 0);
-        break;
-      }
-      if (t == IT_VF64) {
-        putR(XXPERMDI, v(i), x, x);
-        break;
-      }
-      if (k == 3) {
-        putI(MTVSRD, tv, x, 0);
-        putR(XXPERMDI, v(i), tv, tv);
-        break;
-      }
-      // the word lands in element 1 (big-endian numbering): its low byte, half or word
-      putI(MTVSRWZ, tv, x, 0);
-      putI((u16)(VSPLTB + k), v(i), tv, k == 0 ? 7 : k == 1 ? 3
-                                                            : 1);
-      break;
-    }
+    case ::Op::VRed: vred(i, a, t); break;
+    case ::Op::VSplat: vsplat(i, a, t, k); break;
     case ::Op::VPack: {
       bool firstHi = be || (!isa3() && !swapLE);
       auto laneReg = [&](Inst* x) {

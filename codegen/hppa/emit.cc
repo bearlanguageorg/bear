@@ -234,8 +234,6 @@ static u32 bvel(u32 b) { return 0xe800f000u | b << 21; }  // bve,l (b),rp
 // halfword lanes (PA-RISC 2.0 Architecture 7-57 to 7-64, 7-107): modular
 // hadd and hsub (sat 3), permh of the digits c0 << 6 | c1 << 4 | c2 << 2 |
 // c3, shifts (hshr: se 3 signed, 2 unsigned)
-static u32 hadd(u32 r1, u32 r2, u32 t) { return 0x080003c0u | r2 << 21 | r1 << 16 | t; }
-static u32 hsub(u32 r1, u32 r2, u32 t) { return 0x080001c0u | r2 << 21 | r1 << 16 | t; }
 static u32 permh(u32 r, u32 c, u32 t) {
   return 0xf8000000u | r << 21 | r << 16 | (c >> 6 & 3) << 13 | (c >> 4 & 3) << 10 | (c >> 2 & 3) << 8 | (c & 3) << 6 | t;
 }
@@ -1085,21 +1083,62 @@ struct HppaEmitter : Emitter {
   }
 
   void encode(const MInst& m, u8 st, i64 here) override {
-    // fmt: 1=arith(ext, a, b, d), 2=fop0(sub, a, d)
+    enum : u8 { EF_ARITH = 1,
+                EF_FOP0,
+                EF_FOP3,
+                EF_IM11,
+                EF_SHI,
+                EF_EXTR,
+                EF_SETC,
+                EF_LD,
+                EF_ST,
+                EF_HSH,
+                EF_FMADD };
     static constexpr EncTable16<OP_COUNT> encTab = {
-        {SUB, X_SUB, 1},
-        {AND, X_AND, 1},
-        {OR, X_OR, 1},
-        {XOR, X_XOR, 1},
-        {ANDCM, X_ANDCM, 1},
-        {SH1ADD, X_SH1ADDL, 1},
-        {SH2ADD, X_SH1ADDL + 1, 1},
-        {SH3ADD, X_SH1ADDL + 2, 1},
-        {ADDC, X_ADDC, 1},
-        {SUBB, X_SUBB, 1},
-        {FABS, 3, 2},
-        {FSQRT, 4, 2},
-        {FNEG, 6, 2},
+        {ADD, X_ADDL | 0x200, EF_ARITH},
+        {SUB, X_SUB, EF_ARITH},
+        {AND, X_AND, EF_ARITH},
+        {OR, X_OR, EF_ARITH},
+        {XOR, X_XOR, EF_ARITH},
+        {ANDCM, X_ANDCM, EF_ARITH},
+        {SH1ADD, X_SH1ADDL, EF_ARITH},
+        {SH2ADD, X_SH1ADDL + 1, EF_ARITH},
+        {SH3ADD, X_SH1ADDL + 2, EF_ARITH},
+        {ADDC, X_ADDC, EF_ARITH},
+        {SUBB, X_SUBB, EF_ARITH},
+        {HADD, 0x0f, EF_ARITH},
+        {HSUB, 0x07, EF_ARITH},
+        {P_MV, X_OR | 0x100, EF_ARITH},
+        {FABS, 3, EF_FOP0},
+        {FSQRT, 4, EF_FOP0},
+        {FNEG, 6, EF_FOP0},
+        {P_FMV, 2 | 0x100, EF_FOP0},
+        {FADD, 0, EF_FOP3},
+        {FSUB, 1, EF_FOP3},
+        {FMPY, 2, EF_FOP3},
+        {FDIV, 3, EF_FOP3},
+        {SUBI, 0x94, EF_IM11},
+        {ADDI, 0xb4, EF_IM11},
+        {SHLI, 0, EF_SHI},
+        {SHRLI, 1, EF_SHI},
+        {SHRAI, 2, EF_SHI},
+        {EXTRU, 0, EF_EXTR},
+        {EXTRS, 1, EF_EXTR},
+        {SETC, 0, EF_SETC},
+        {SETCI, 1, EF_SETC},
+        {LDB, 0, EF_LD},
+        {LDH, 1, EF_LD},
+        {LDW, 2, EF_LD},
+        {LDD, 3, EF_LD},
+        {STB, 0, EF_ST},
+        {STH, 1, EF_ST},
+        {STW, 2, EF_ST},
+        {STD, 3, EF_ST},
+        {HSHL, 0, EF_HSH},
+        {HSHR, 1, EF_HSH},
+        {PERMH, 2, EF_HSH},
+        {FMPYFADD, 0, EF_FMADD},
+        {FMPYNFADD, 1, EF_FMADD},
     };
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     data = m.flags & MF_DATA ? &m : nullptr;
@@ -1107,14 +1146,54 @@ struct HppaEmitter : Emitter {
     bool sgl = w64 && !m.imm;  // a single in a right half (float operations)
     if (u8 ef = encTab.fmt[m.op]) {
       u32 v = encTab.base[m.op];
-      if (ef == 1)
-        b32(arith(v, a, b, d));
-      else
-        b32(sgl ? fop0r(v, a, d) : fop0(v, (u32)m.imm, a, d));
+      switch (ef) {
+      case EF_ARITH: b32(arith((v & 0x200) && (m.flags & MF_VOL) ? X_ADD : v & 0xff, a, v & 0x100 ? R0 : b, d)); break;
+      case EF_FOP0:
+        b32(v & 0x100 ? fop0(v & 0xff, 1, a, d) : sgl ? fop0r(v, a, d)
+                                                      : fop0(v, (u32)m.imm, a, d));
+        break;
+      case EF_FOP3: b32(sgl ? fop3r(v, a, b, d) : fop3(v, (u32)m.imm, a, b, d)); break;
+      case EF_IM11: b32(v << 24 | a << 21 | d << 16 | im11(m.imm)); break;
+      case EF_SHI: {
+        u32 w = w64 ? 64 : 32, p = w - 1 - (u32)m.imm, l = w - (u32)m.imm;
+        if (!v)
+          b32(w64 ? depd(false, a, d, p, l) : dep(false, a, d, p, l));
+        else
+          extract(v == 2, a, d, p, l);
+        break;
+      }
+      case EF_EXTR: extract(v != 0, a, d, pos, len); break;
+      case EF_SETC:
+        b32(v ? cmpiclr(commute(negate(m.aux)), m.imm, a, d) : arith(X_CMPCLR, a, b, d, cf(negate(m.aux))) | dbit(m.aux, 5));
+        b32(ldo(R0, d, 1));
+        break;
+      case EF_LD:
+        if (m.index)
+          b32(0x0c000000u | a << 21 | m.r[m.index] << 16 | (m.shift ? 1u : 0u) << 13 | v << 6 | d);
+        else if (m.aux)
+          b32(0x0c001020u | m.r[2] << 21 | im5(m.imm) << 16 | v << 6 | d);
+        else if (v == 3)
+          dwmem(false, false, a, d, m.imm);
+        else
+          imem(0x10 + v, a, d, m.imm);
+        break;
+      case EF_ST:
+        if (m.aux)
+          b32(0x0c001220u | a << 21 | b << 16 | v << 6 | im5(m.imm));
+        else if (v == 3)
+          dwmem(true, false, d, a, m.imm);
+        else
+          imem(0x18 + v, d, a, m.imm);
+        break;
+      case EF_HSH:
+        b32(v == 0 ? hshl(a, (u32)m.imm & 15, d) : v == 1 ? hshr(m.imm & 16, a, (u32)m.imm & 15, d)
+                                                          : permh(a, (u32)m.imm, d));
+        break;
+      case EF_FMADD: b32(fmpyfadd((u32)m.imm, v != 0, sgl, a, b, m.r[3], d)); break;
+      }
       return;
     }
     switch (m.op) {
-    case ADD: b32(arith(m.flags & MF_VOL ? X_ADD : X_ADDL, a, b, d)); break;
     case LDO:
       if (fits14(m.imm)) {
         b32(ldo(a, d, m.imm));
@@ -1124,23 +1203,6 @@ struct HppaEmitter : Emitter {
       b32(ldo(R1, d, rsel(m.imm)));
       break;
     case LI: li(d, m.imm); break;
-    case SUBI: b32(subi(m.imm, a, d)); break;
-    case ADDI: b32(0xb4000000u | a << 21 | d << 16 | im11(m.imm)); break;
-    case SHLI:
-      if (w64)
-        b32(depd(false, a, d, 63 - (u32)m.imm, 64 - (u32)m.imm));
-      else
-        b32(dep(false, a, d, 31 - (u32)m.imm, 32 - (u32)m.imm));
-      break;
-    case SHRLI:
-    case SHRAI:
-      if (w64)
-        b32(extrd(m.op == SHRAI, a, d, 63 - (u32)m.imm, 64 - (u32)m.imm));
-      else
-        b32(extr(m.op == SHRAI, a, d, 31 - (u32)m.imm, 32 - (u32)m.imm));
-      break;
-    case EXTRU:
-    case EXTRS: extract(m.op == EXTRS, a, d, pos, len); break;
     case DEPI0:
     case DEPI1:
       if (d != a)
@@ -1220,11 +1282,6 @@ struct HppaEmitter : Emitter {
       b32(hshr(false, R1, 8, R1));
       b32(arith(X_OR, d, R1, d));
       break;
-    case HADD: b32(hadd(a, b, d)); break;
-    case HSUB: b32(hsub(a, b, d)); break;
-    case HSHL: b32(hshl(a, (u32)m.imm & 15, d)); break;
-    case HSHR: b32(hshr(m.imm & 16, a, (u32)m.imm & 15, d)); break;
-    case PERMH: b32(permh(a, (u32)m.imm, d)); break;
     // hppa64: permh,3333; 32-bit (MAX-1 has no permh): the right halfword
     // deposited into the left one
     case HSPLAT:
@@ -1236,15 +1293,6 @@ struct HppaEmitter : Emitter {
         b32(copy(a, d));
       b32(dep(true, a, d, 15, 16));
       break;
-    // d = 0, the next instruction (d = 1) nullified unless the condition holds
-    case SETC:
-      b32(arith(X_CMPCLR, a, b, d, cf(negate(m.aux))) | dbit(m.aux, 5));
-      b32(ldo(R0, d, 1));
-      break;
-    case SETCI:
-      b32(cmpiclr(commute(negate(m.aux)), m.imm, a, d));
-      b32(ldo(R0, d, 1));
-      break;
     // select: cmpclr or cmpiclr nullifying the other arm (copy or ldi); a
     // zero arm clears d directly in the compare
     case SEL: encodeSel(m, d, a, b); break;
@@ -1255,32 +1303,6 @@ struct HppaEmitter : Emitter {
     case CMPB:
     case CMPIB:
     case ADDIB: encodeBranch(m, st, here, d, a); break;
-    // post-modify (,ma): the short displacement forms with m set; indexed
-    // ones scaled by the size with ,s
-    case LDB:
-    case LDH:
-    case LDW:
-    case LDD:
-      if (m.index)
-        b32(0x0c000000u | a << 21 | m.r[m.index] << 16 | (m.shift ? 1u : 0u) << 13 | (u32)(m.op - LDB) << 6 | d);
-      else if (m.aux)
-        b32(0x0c001020u | m.r[2] << 21 | im5(m.imm) << 16 | (u32)(m.op - LDB) << 6 | d);
-      else if (m.op == LDD)
-        dwmem(false, false, a, d, m.imm);
-      else
-        imem(0x10 + (m.op - LDB), a, d, m.imm);
-      break;
-    case STB:
-    case STH:
-    case STW:
-    case STD:
-      if (m.aux)
-        b32(0x0c001220u | a << 21 | b << 16 | (u32)(m.op - STB) << 6 | im5(m.imm));
-      else if (m.op == STD)
-        dwmem(true, false, d, a, m.imm);
-      else
-        imem(0x18 + (m.op - STB), d, a, m.imm);
-      break;
     // loads into r0 prefetch, for writes ldd, and never interrupt (PA-RISC
     // 2.0 Architecture, 6-11 and table 6-10)
     case PREFETCH:
@@ -1313,15 +1335,6 @@ struct HppaEmitter : Emitter {
       else
         fwmem2(true, d, a, m.imm);
       break;
-    case FADD:
-    case FSUB:
-    case FMPY:
-    case FDIV:
-      b32(sgl ? fop3r(m.op - FADD, a, b, d) : fop3(m.op - FADD, (u32)m.imm, a, b, d));
-      break;
-    case FMPYFADD:
-    case FMPYNFADD: b32(fmpyfadd((u32)m.imm, m.op == FMPYNFADD, sgl, a, b, m.r[3], d)); break;
-    case P_FMV: b32(fop0(2, 1, a, d)); break;
     case FCNV: {
       u32 sub = (u32)m.imm & 15, sf = (u32)m.imm >> 4 & 3, df = (u32)m.imm >> 6 & 3;
       if (!w64 || (sf && df)) {
@@ -1360,7 +1373,6 @@ struct HppaEmitter : Emitter {
       b32(FTEST);
       b32(bl(R0, dest(m) - (here + 16), true));
       break;
-    case P_MV: b32(copy(a, d)); break;
     case P_LA:
     case P_LAF:
       if (w64) {
