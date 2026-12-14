@@ -1471,19 +1471,23 @@ void formCarries(IRModule& m, IRFunc* f) {
   for (Block* bb : f->blocks)
     for (u32 j = 0; j < bb->insts.n; j++) {
       Inst *c = bb->insts[j], *s = nullptr;
-      if (c->dead || c->op != Op::LtU || c->imm || c->ty != IT_W)
+      bool eq0 = c->op == Op::Eq && c->args[1]->op == Op::Const && !c->args[1]->imm;
+      if (c->dead || (!eq0 && c->op != Op::LtU) || c->imm || c->ty != IT_W)
         continue;
       Inst *x = c->args[0], *y = c->args[1];
+      auto isY = [&](Inst* v) { return eq0 ? v->op == Op::Const && canonW(v->imm, W) == 1 : v == y; };
+      i64 yImm = eq0 ? 1 : (y->op == Op::Const ? canonW(y->imm, W) : 0);
+      bool yConst = eq0 || (y->op == Op::Const && yImm);
       bool sub = false, negK = false;
-      if (x->op == Op::Add && x->bb == bb && (x->args[0] == y || x->args[1] == y))
+      if (x->op == Op::Add && x->bb == bb && (isY(x->args[0]) || isY(x->args[1])))
         s = x;
       for (Inst* w : x->users)
-        if (!s && !w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && w->args[1] == y)
+        if (!s && !w->dead && w->op == Op::Sub && w->bb == bb && w->args[0] == x && isY(w->args[1]))
           s = w, sub = true;
       for (Inst* w : x->users) {
         Inst* k = w->op == Op::Add && w->args[0] == x ? w->args[1] : nullptr;
-        if (!s && !w->dead && k && w->bb == bb && k->op == Op::Const && y->op == Op::Const && canonW(y->imm, W) &&
-            canonW((i64)(0 - (u64)y->imm), W) == canonW(k->imm, W))
+        if (!s && !w->dead && k && w->bb == bb && k->op == Op::Const && yConst &&
+            canonW((i64)(0 - (u64)yImm), W) == canonW(k->imm, W))
           s = w, sub = negK = true;
       }
       u32 n;
@@ -1532,7 +1536,7 @@ void formCarries(IRModule& m, IRFunc* f) {
       if (!b)
         b = konst(0);
       if (negK) {
-        Inst* k = konst(canonW(y->imm, W));
+        Inst* k = konst(yImm);
         removeUser(s->args[1], s);
         s->op = Op::Sub;
         s->args[1] = k;

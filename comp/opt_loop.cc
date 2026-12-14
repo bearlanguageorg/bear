@@ -2205,7 +2205,8 @@ void Opt::accessesAt(Inst* a, i64 d, bool plain, Vec<Acc>& out) {
 // reg) in block X, the exit test in T (null: none)
 void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Group>& gs, Block* T) {
   const AddrModes& am = M.addr;
-  bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false;
+  bool indexed = M.features & FT_INDEXED, none = false, shift = false, disp = false, fitDisp = false;
+  u32 idxMiss = 0;
   for (Acc& a : g.acc) {
     // prefetches without an index form
     bool isSt = a.m->op == Op::Store || a.m->op == Op::VStore;
@@ -2218,9 +2219,14 @@ void Opt::costs(Group& g, const Loop& L, i64 c, bool reg, Block* X, const Vec<Gr
     else if (g.s >= 8 || !(sh >> g.s & 1))
       shift = true;
     disp |= a.d && !a.plain && !am.indexDisp;
+    if (!am.indexDisp && !am.dispFits(a.d, isFloatTy((isSt ? a.m->args[1] : a.m)->ty)))
+      idxMiss++;
+    else
+      fitDisp = true;
   }
-  // the invariant terms: one more sum
-  g.idx = (none || disp) + (g.sym.n > 0);
+  // the invariant terms: one more sum; without index+disp, each out-of-range
+  // displacement costs its own add (and shladd/add when unindexed)
+  g.idx = (fitDisp && (none || disp)) + idxMiss * (1 + (u32)none) + (g.sym.n > 0);
   // b + (i << s) in one instruction (shAdd) where the sum is needed; a
   // factor of no power of two is a multiplication
   g.shift = g.m != 1 && (none || shift) && !(g.idx && g.s < 64 && (M.shAdd >> g.s & 1));
@@ -2416,6 +2422,30 @@ bool Opt::reduceIVs() {
             break;
           }
         }
+      }
+      if (gs.n > 12 && !M.addr.dispLo && !M.addr.dispHi) {
+        u32 n = 0;
+        for (u32 k = 0; k < gs.n; k++) {
+          Group* dst = nullptr;
+          for (u32 e = 0; e < n; e++)
+            if (gs[e].b == gs[k].b && gs[e].m == gs[k].m && sameSym(gs[e].sym, gs[k].sym)) {
+              dst = &gs[e];
+              break;
+            }
+          if (dst) {
+            for (Inst* a : gs[k].uses)
+              dst->uses.push(a);
+            for (i64 d : gs[k].ks)
+              dst->ks.push(d);
+            for (const Acc& a : gs[k].acc)
+              dst->acc.push(a);
+          } else {
+            if (n != k)
+              gs[n] = std::move(gs[k]);
+            n++;
+          }
+        }
+        gs.resize(n);
       }
       if (!gs.n || gs.n > 12)
         continue;

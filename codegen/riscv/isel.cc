@@ -866,7 +866,8 @@ struct Sel : ISel {
   }
 
   // --- V: register groups of lmul registers (vtype code), vl from VLen ---
-  u32 lmul = 0;
+  u32 lmul = 0, vecNeed = 0;
+  u32 maskZeroPre = ~0u, maskZeroV = 0;
   MBlock* slpBlk = nullptr;
   i32 slpSew = -1;
   u32 slpVl = 0;
@@ -1396,6 +1397,54 @@ struct Sel : ISel {
     u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
                                                                                                                : i->ty;
     auto emitMaskVec = [&](Inst* dst) {
+      if (vecNeed < mf.order[RC_VEC].n) {
+        Block* bb = dst->bb;
+        u32 pre = ~0u;
+        bool hasBack = false, ok = true;
+        for (Block* p : bb->preds)
+          if (p == bb || (p->preds.n == 1 && p->preds[0] == bb && p->insts.n == 1 && p->term() && p->term()->op == ::Op::Br)) {
+            hasBack = true;
+          } else {
+            if (pre != ~0u || p->succs.n != 1 || !mf.blocks[p->id].insts.n)
+              ok = false;
+            pre = p->id;
+          }
+        if (ok && hasBack && pre != ~0u) {
+          bool sawVLen = false;
+          for (Inst* x : bb->insts) {
+            if (x->dead)
+              continue;
+            if (x->op == ::Op::Call || x->op == ::Op::CallInd || x->op == ::Op::Asm) {
+              ok = false;
+              break;
+            }
+            if (x->op == ::Op::VLen)
+              sawVLen = true;
+            else if (!sawVLen && (isVecTy(x->ty) || x->op == ::Op::VStore))
+              ok = false;
+            if (x == dst && !sawVLen)
+              ok = false;
+          }
+          if (ok && sawVLen) {
+            if (maskZeroPre != pre) {
+              MBlock& pb = mf.blocks[pre];
+              u32 at = pb.insts.n;
+              while (at && !(pb.insts[at - 1].flags & MF_DBG) && pb.insts[at - 1].op == P_J)
+                at--;
+              maskZeroV = newV(RC_VEC);
+              MInst vs = mI(VSETVLI, T1, ZERO, vtype(0, (i32)lmul));
+              MInst zv = mP(VMV_V_I);
+              zv.nd = 1;
+              zv.r[0] = maskZeroV;
+              pb.insts.insert(at, vs);
+              pb.insts.insert(at + 1, zv);
+              maskZeroPre = pre;
+            }
+            putI(VMERGE_VIM, v(dst), maskZeroV, -1);
+            return;
+          }
+        }
+      }
       MInst z = mP(VMV_V_I);
       z.nd = 1;
       z.r[0] = v(dst);
@@ -2434,6 +2483,7 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
     }
     l = cap;
     s.lmul = l;
+    s.vecNeed = need;
     s.wideSeg = wideSeg;
     u32 step = 1u << (l + (wideSeg ? 1u : 0u));
     for (u32 r = step; r < 32; r += step)

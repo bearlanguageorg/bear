@@ -4263,7 +4263,7 @@ struct Vectorizer : VecBase {
         i = e;
         cur = exit;
       };
-      u32 unroll = vbytes() >= 64 && !reds.n && S >= 4 ? 2 : 4;
+      u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
       if (useHalf() && !nested && !pl && !knownTrips) {
         u32 sm = ~0u;
         for (u32 j = 0; j < mem.n; j++)

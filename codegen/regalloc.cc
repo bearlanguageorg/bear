@@ -668,7 +668,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         return true;
     return false;
   };
-  Vec<std::pair<u32, u32>> tm;  // vreg, its temporary in this instruction
+  Vec<std::pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; promoted temps (temp, home)
   Vec<MInst> post;
   Vec<u32> lastT, lastP, lastG, us, ds;
   lastT.resize(nv);
@@ -713,9 +713,21 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
       else if (T.isCopy(m, cd, cs) && in(cd) && in(cs) && !remat[cs - VREG0] && sp.home[cd - VREG0] == sp.home[cs - VREG0])
         continue;
       else if (T.isCopy(m, cd, cs) && in(cd) != in(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
-        if (in(cd))
+        if (in(cd)) {
           lastG[cd - VREG0] = 0;
-        o.push(in(cs) ? load(cd, cs, m) : access(f, T, false, cs, (u32)sp.home[cd - VREG0], m, f.vregClass(cd)));
+          o.push(access(f, T, false, cs, (u32)sp.home[cd - VREG0], m, f.vregClass(cd)));
+        } else if (sp.rounds == 1 && !remat[cs - VREG0] && !sp.temp[cs - VREG0] && lastG[cs - VREG0] == gen &&
+                   pos - lastP[cs - VREG0] <= 16) {
+          u32 t = lastT[cs - VREG0];
+          sp.temp[t - VREG0] = 0;
+          promoted.push(std::make_pair(t - VREG0, (u32)sp.home[cs - VREG0]));
+          for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
+            if (m.r[j] == cs)
+              m.r[j] = t;
+          o.push(m);
+        } else {
+          o.push(load(cd, cs, m));
+        }
         pos++;
       } else {
         pos++;
@@ -799,6 +811,8 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
   }
   while (sp.home.n < f.nvregs - VREG0)
     sp.home.push(-1);
+  for (auto& p : promoted)
+    sp.home[p.first] = (i32)p.second;
   while (sp.temp.n < f.nvregs - VREG0)
     sp.temp.push((u8)0);
   while (sp.within.n < f.nvregs - VREG0)
