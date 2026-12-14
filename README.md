@@ -36,6 +36,9 @@ across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
 When deferring all stores in an unrolled vector loop would exceed the register
 budget, it can defer smaller batches so adjacent narrowing stores still pair.
+For independent fixed-width integer loops with one output, the cleanup loop
+can end with a full vector overlapping the preceding results. Short inputs
+and overlapping input and output ranges keep their scalar remainder.
 On x86, different conditional moves can share the same register comparison.
 On x86-64, a 32-bit operation can supply a zero-extended result even when
 other users also read the low bits.

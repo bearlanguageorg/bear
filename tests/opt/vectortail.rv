@@ -1,0 +1,39 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// The last vector may repeat lanes only when it reads unchanged inputs.
+// ir: vstore
+// ir: select
+
+pub fn filter(*u8 out, *u8 src, isize n) {
+    for (isize i = 1; i < n; i += 1)
+        out[i] = ((src[i - 1] as u32 + src[i] as u32 + 1) >> 1) as u8;
+}
+
+const isize N = 133;
+[3 * N]u8 data, expected;
+
+fn isize main() {
+    *volatile u8 ref = &expected[0];
+    [6]isize offsets = [0, N - 3, N - 2, N - 1, N, N + 1];
+    for (isize n = 0; n <= N; n += 1) {
+        for (isize k = 0; k < countof(offsets); k += 1) {
+            for (isize i = 0; i < countof(data); i += 1) {
+                data[i] = (i * 73 + n) as u8;
+                expected[i] = data[i];
+            }
+
+            isize dst = offsets[k];
+            filter(&data[dst], &data[N], n);
+            for (isize i = 1; i < n; i += 1)
+                ref[dst + i] = ((ref[N + i - 1] as u32 + ref[N + i] as u32 + 1) >> 1) as u8;
+            for (isize i = 0; i < countof(data); i += 1)
+                if (data[i] != expected[i])
+                    return 1;
+        }
+    }
+    0
+}

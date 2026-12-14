@@ -447,6 +447,7 @@ struct Vectorizer : VecBase {
   Vec<Stream> streams;
   u32 curCopies = 0;  // the vectors per step of the loop being emitted
   bool inVecLoop = false;
+  Inst* repeatTail = nullptr;  // a full vector fits and its inputs are disjoint from the output
   bool noAliasPair = false;  // distinct bases in guarded vector loop are disjoint across unrolled copies
   Vec<Inst*> whole;          // by mem index: the unpacked load's whole vector of this step
   u32 nld = 0;               // the alignment checks of loads that may realign, from here on
@@ -2568,6 +2569,12 @@ struct Vectorizer : VecBase {
         gp.disp = pLo;
         Inst* sp = pExtra ? mkW(G, Op::Add, span, k(G, pExtra)) : span;
         Inst *qa = addr(G, q, nullptr), *pa = addr(G, gp, nullptr);
+        // The forward guard allows in-place and backward overlap. Repeating
+        // lanes also needs the start of the load range outside the store range.
+        if (repeatTail) {
+          Inst* apart = make(G, Op::LtU, IT_W, span, make(G, Op::Sub, IT_W, pa, qa));
+          repeatTail = make(G, Op::And, IT_W, repeatTail, apart);
+        }
         for (u32 dir = 0; dir < (st || cls(o) ? 2u : 1u); dir++) {
           Inst* d = dir ? mkW(G, Op::Sub, pa, qa) : mkW(G, Op::Sub, qa, pa);
           unsafe.push(mkW(G, Op::LtU, make(G, Op::Sub, IT_W, d, k(G, 1)), sp));
@@ -3905,10 +3912,17 @@ struct Vectorizer : VecBase {
         end = mkW(limit, Op::Add, base, make(limit, Op::And, IT_W, rem, k(limit, -(i64)step)));
       }
     }
+    // Share the single-vector cleanup loop. Clamp its last start to end - step.
+    Inst* last = nullptr;
+    if (repeatTail && exactEnd && copies == 1) {
+      end = make(cur, Op::Select, IT_W, repeatTail, use(n, cur), end);
+      last = mkW(cur, Op::Sub, end, k(cur, step));
+    }
     Inst* run = exactEnd ? mkW(cur, Op::Ne, i, end) : whole ? fitsV(cur, i, lv, true)
                                                             : fits(cur, i, step, true);
     condbr(cur, run, pre, exit);
     Inst* vi = mkW(b, Op::Phi);
+    Inst* idx = last ? make(b, Op::Select, IT_W, mkW(b, cmp->op, vi, last), vi, last) : vi;
     curCopies = copies;
     inVecLoop = true;
     for (Stream& s : streams) {
@@ -3993,7 +4007,7 @@ struct Vectorizer : VecBase {
         }
         for (u32 q = 0; q < reds.n; q++)
           reds[q].acc = acc[q * c + j % c];
-        body(b, vi, (i64)j * lanes, vl);
+        body(b, idx, (i64)j * lanes, vl);
         if (deferStores && (j + 1) % batch == 0) {
           for (Inst* st : deferredStores)
             b->insts.push(st);
@@ -4017,9 +4031,9 @@ struct Vectorizer : VecBase {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? lv : copies ? k(b, step)
-                                                    : adv      ? adv
-                                                               : vl);
+    Inst* vi1 = make(b, Op::Add, IT_W, idx, whole ? lv : copies ? k(b, step)
+                                                     : adv      ? adv
+                                                                : vl);
     if (counted)
       ki1 = mkW(b, Op::Add, ki, k(b, 1));
     // flushes: each accumulator's lanes added to its word, then the identity
@@ -4185,6 +4199,31 @@ struct Vectorizer : VecBase {
       if (m.op->op == Op::Store)
         return true;
     return false;
+  }
+  // A single independent stream of outputs can overwrite its last lanes
+  // with the same values. Dynamic alias checks refine this in checks().
+  bool canRepeatTail() const {
+    if (!U.bytes || U.align || U.partial || U.unpack || reverse || tail || groups.n || inds.n || reds.n || ivLane ||
+        ralOk || mixed || isVecFloat(lane) || M.size || (M.features & FT_CLOOP) ||
+        (i0->op == Op::Const && n->op == Op::Const))
+      return false;
+    const Mem* store = nullptr;
+    for (const Mem& m : mem) {
+      if (m.st != 1 || m.rev)
+        return false;
+      if (m.op->op == Op::Store) {
+        if (store)
+          return false;
+        store = &m;
+      }
+    }
+    // Avoid the extra guards and index selection for plain fills and copies.
+    if (!store || mem.n == 1 || store->op->args[1]->op == Op::Load)
+      return false;
+    for (const Mem& m : mem)
+      if (m.op->op == Op::Load && sameBase(*store, m))
+        return false;
+    return true;
   }
   // masked 64-byte ZMM stores stall on short tails; keep masked partial tail
   // for read-only / scalable loops
@@ -4451,6 +4490,8 @@ struct Vectorizer : VecBase {
     }
     G = block();
     Vec<Inst*> unsafe;
+    if (canRepeatTail())
+      repeatTail = fits(G, use(i0, G), vbytes() / S, true);
     checks(true, unsafe);
     Block *cur = block(), *start = cur, *GC = G;
     // peeling: the vector loops start where H's counter reached an aligned
