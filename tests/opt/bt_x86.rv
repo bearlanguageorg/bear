@@ -11,7 +11,7 @@
 // asm: btsi	rax <- rax, 40
 // asm: btri	rax <- rax, 63
 // asm: btci	rax <- rax, 31
-// asm-count: 2 setcc	rax, 2
+// asm-count: 2 setcc	rax <- rax, 2
 // asm: mov32	rax <- rax
 // asm-count: 1 shr	r
 // asm-not: shl	r

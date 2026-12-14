@@ -2590,7 +2590,7 @@ struct X64Emitter : Emitter {
          (((m.op >= PADDB && m.op <= PSRLQ) || (m.op >= PMINSB && m.op <= PMAXUD) ||
            (m.op >= BLENDVPS && m.op <= PBLENDVB)) &&
           !(m.aux & (X_VEX | X_EVEX))) ||
-         m.op == CMOVCC || m.op == CMOVCCM || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
+         m.op == CMOVCC || m.op == CMOVCCM || (m.op == SETCC && m.nu) || m.op == PCLMULQDQ || m.op == VPTERNLOG || (m.op >= ADDM && m.op <= IMULM) || ((m.op >= FADDM && m.op <= FMAXM) && !vexAll) ||
          (m.op >= BTS && m.op <= BTCI)) &&
         r0 != r1)
       fatal("internal: two-address operands differ");

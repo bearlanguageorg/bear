@@ -65,6 +65,7 @@ static const char* names[OP_COUNT] = {
     "fpack",
     "setp",
     "sel",
+    "addp",
     "ld1",
     "ld2",
     "ld4",
@@ -1395,6 +1396,15 @@ struct IaEmitter : Emitter {
         mov(d, a, pb);
       if (d != b)
         mov(d, b, pb + 1);
+      break;
+    }
+    case ADDP: {
+      u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
+      Ins& x = add(U_A, adds(d, m.imm, a), pb);
+      x.r(a);
+      x.w(d);
+      if (d != a)
+        mov(d, a, pb + 1);
       break;
     }
     case LD1:
@@ -2758,6 +2768,7 @@ struct IaEmitter : Emitter {
     case FCMP:
     case SETP:
     case SEL:
+    case ADDP:
     case BRC:
     case CLOOP:
     case CTOP:
@@ -2815,7 +2826,7 @@ struct IaEmitter : Emitter {
           return false;
         defMask |= (u8)(1u << pr);
         usedMask |= (u8)(1u << pr);
-      } else if (m.op == SEL || m.op == SETP) {
+      } else if (m.op == SEL || m.op == SETP || m.op == ADDP) {
         u32 pr = (m.aux >> CMP_PAIR_SHIFT) & 7;
         if ((m.pred && !predDefined(m.pred)) || pr >= 5 || !((defMask >> pr) & 1))
           return false;
@@ -2875,7 +2886,7 @@ struct IaEmitter : Emitter {
             continue;
           if (m.pred >= 6 && m.pred < 16)
             aMask |= (u8)(1u << ((m.pred - 6) / 2));
-          if (m.op == CMP || m.op == FCMP || m.op == SEL || m.op == SETP) {
+          if (m.op == CMP || m.op == FCMP || m.op == SEL || m.op == SETP || m.op == ADDP) {
             u32 pr = (m.aux >> CMP_PAIR_SHIFT) & 7;
             if (pr < 5)
               aMask |= (u8)(1u << pr);
@@ -2908,7 +2919,7 @@ struct IaEmitter : Emitter {
                 u32 oldP = (m.aux >> CMP_PAIR_SHIFT) & 7;
                 m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | ((u32)map[oldP] << CMP_PAIR_SHIFT) | CMP_UNC;
                 m.pred = m.pred ? (u8)((6 + 2 * map[(m.pred - 6) / 2]) | (m.pred & 1)) : (u8)q;
-              } else if (m.op == SEL || m.op == SETP) {
+              } else if (m.op == SEL || m.op == SETP || m.op == ADDP) {
                 u32 oldP = (m.aux >> CMP_PAIR_SHIFT) & 7;
                 m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | ((u32)map[oldP] << CMP_PAIR_SHIFT);
                 m.pred = m.pred ? (u8)((6 + 2 * map[(m.pred - 6) / 2]) | (m.pred & 1)) : (u8)q;
@@ -3106,7 +3117,8 @@ struct IaEmitter : Emitter {
     case PSHRUI: return ((m.imm & 255) == 16 && (m.imm >> 8) == 2) ? 3 : 6;
     case CMP: return (m.aux & CMP_BIT) ? 6 : 5;
     case FCMP: return 4;
-    case SEL: return 5;
+    case SEL:
+    case ADDP: return 5;
     case PSPLAT: return (u32)m.imm < 2 ? 6 : 3;
     case UNPACKL:
     case UNPACKH:
@@ -3169,6 +3181,7 @@ struct IaEmitter : Emitter {
     case CMP: return !(m.aux & CMP_PAR);
     case FCMP: return true;
     case SEL: return m.r[0] == m.r[1] || m.r[0] == m.r[2];
+    case ADDP: return m.r[0] == m.r[1];
     case ADD:
     case SUB:
     case AND:
@@ -3422,7 +3435,7 @@ struct IaEmitter : Emitter {
           continue;
         if (m.pred == pe || m.pred == po)
           bad = true;
-        if (m.op == SETP || m.op == SEL)
+        if (m.op == SETP || m.op == SEL || m.op == ADDP)
           if (pair == 0)
             bad = true;
         if (m.op == CMP || m.op == FCMP) {
@@ -3962,7 +3975,7 @@ struct IaEmitter : Emitter {
           return false;
         cmpPair[j] = nPairs++;
         lastCmp = (i32)j;
-      } else if (m.op == SEL || m.pred) {
+      } else if (m.op == SEL || m.op == ADDP || m.pred) {
         if (lastCmp < 0)
           return false;
         predSrc[j] = lastCmp;
@@ -4477,7 +4490,7 @@ struct IaEmitter : Emitter {
       } else if (m.op == CMP || m.op == FCMP) {
         m.pred = (u8)(stageBase + stage(j));
         m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | ((u32)cmpPair[j] << CMP_PAIR_SHIFT) | CMP_UNC;
-      } else if (m.op == SEL) {
+      } else if (m.op == SEL || m.op == ADDP) {
         u32 cp = cmpPair[(u32)predSrc[j]];
         m.pred = 0;
         m.aux = (m.aux & ~(7u << CMP_PAIR_SHIFT)) | (cp << CMP_PAIR_SHIFT);

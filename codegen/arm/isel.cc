@@ -2150,6 +2150,11 @@ struct Sel : ISel {
       putVm(sve ? ZCMPGT : VCMGT, v(i), rb, ra, sz);
       break;
     }
+    case ::Op::LtU: {
+      u32 ra = reg(a), rb = reg(b);
+      putVm(VCMHI, v(i), rb, ra, sz);
+      break;
+    }
     case ::Op::FNe: {
       u32 ra = reg(a), rb = reg(b), eq = newV(RC_VEC);
       putVm(VFCMEQ, eq, ra, rb, fsz);

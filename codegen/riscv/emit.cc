@@ -256,11 +256,18 @@ const OpInfo info[] = {
     {"vnclipu.wi", F_V, 0x57, 3, 0x2E},
     {"vmslt.vv", F_V, 0x57, 0, 0x1B},
     {"vmslt.vx", F_V, 0x57, 4, 0x1B},
+    {"vmsltu.vv", F_V, 0x57, 0, 0x1A},
+    {"vmsltu.vx", F_V, 0x57, 4, 0x1A},
     {"vmsle.vv", F_V, 0x57, 0, 0x1D},
     {"vmsle.vx", F_V, 0x57, 4, 0x1D},
     {"vmsle.vi", F_V, 0x57, 3, 0x1D},
+    {"vmsleu.vv", F_V, 0x57, 0, 0x1C},
+    {"vmsleu.vx", F_V, 0x57, 4, 0x1C},
+    {"vmsleu.vi", F_V, 0x57, 3, 0x1C},
     {"vmsgt.vx", F_V, 0x57, 4, 0x1F},
     {"vmsgt.vi", F_V, 0x57, 3, 0x1F},
+    {"vmsgtu.vx", F_V, 0x57, 4, 0x1E},
+    {"vmsgtu.vi", F_V, 0x57, 3, 0x1E},
     {"vmfeq.vv", F_V, 0x57, 1, 0x18},
     {"vmfeq.vf", F_V, 0x57, 5, 0x18},
     {"vmfne.vv", F_V, 0x57, 1, 0x1C},
@@ -422,7 +429,7 @@ bool RISCV::enableExt(std::string_view name) {
     // X100, UTF-8 validation of mixed text best from 18 scalar steps on
     vec.xfer = 32;
     for (u32 k = 0; k < 4; k++)
-      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT |
                                 (ext & EXT_XTHEADVECTOR ? 0u : (u32)(VC_CVT | VC_OREDF));
   }
@@ -884,10 +891,67 @@ void RISCV::afterAlloc(MFunc& f) {
     }
   }
 
-  // forward per-block: drop vsetvli when vtype (and vl = VLMAX) already match
-  for (MBlock& b : f.blocks) {
-    bool known = false, vlmax = false;
-    i64 cur = 0;
+  // forward cross-block: drop vsetvli when vtype (and vl = VLMAX) already match
+  Vec<u8> vSt, vMax;
+  Vec<i64> vTyp;
+  vSt.resize(nb);
+  vMax.resize(nb);
+  vTyp.resize(nb);
+  vSt.fill(0);
+  vMax.fill(0);
+  vTyp.fill(0);
+  if (nb)
+    vSt[0] = 2;
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (u32 bi = 0; bi < nb; bi++) {
+      if (!vSt[bi])
+        continue;
+      u8 st = vSt[bi], vm = vMax[bi];
+      i64 vt = vTyp[bi];
+      for (MInst& m : f.blocks[bi].insts) {
+        if (m.flags & MF_DBG)
+          continue;
+        if (m.op == VSETVLI) {
+          if (m.r[0] == ZERO && m.r[1] == ZERO) {
+            vm = (st == 1 && vt == m.imm) ? vm : 0;
+            st = 1;
+            vt = m.imm;
+          } else {
+            st = 1;
+            vt = m.imm;
+            vm = m.r[1] == ZERO;
+          }
+        } else if (m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL || m.op == OP_ASM) {
+          st = 2;
+          vm = 0;
+        } else if (m.op >= VLE8FF && m.op <= VLE64FF) {
+          vm = 0;
+        }
+      }
+      for (u32 s : f.blocks[bi].succs) {
+        if (!vSt[s]) {
+          vSt[s] = st;
+          vTyp[s] = vt;
+          vMax[s] = vm;
+          ch = true;
+        } else if (vSt[s] == 1) {
+          if (st == 2 || vt != vTyp[s]) {
+            vSt[s] = 2;
+            vMax[s] = 0;
+            ch = true;
+          } else if (vMax[s] && !vm) {
+            vMax[s] = 0;
+            ch = true;
+          }
+        }
+      }
+    }
+  }
+  for (u32 bi = 0; bi < nb; bi++) {
+    MBlock& b = f.blocks[bi];
+    bool known = vSt[bi] == 1, vlmax = known && vMax[bi];
+    i64 cur = vTyp[bi];
     u32 k = 0;
     for (u32 j = 0; j < b.insts.n; j++) {
       MInst& m = b.insts[j];
@@ -899,9 +963,9 @@ void RISCV::afterAlloc(MFunc& f) {
         if (m.r[0] == ZERO && m.r[1] == ZERO) {
           if (known && cur == m.imm)
             continue;
+          vlmax = (known && cur == m.imm) ? vlmax : false;
           known = true;
           cur = m.imm;
-          vlmax = false;
         } else if (m.r[0] == T1 && m.r[1] == ZERO) {
           if (known && cur == m.imm && vlmax)
             continue;

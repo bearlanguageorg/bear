@@ -99,6 +99,7 @@ enum Op : u16 {
   FPACK,  // d, a / d, a, b
   SETP,   // d = p6 ? 1 : 0
   SEL,    // d, x, y: p6 ? x : y
+  ADDP,   // d, a, imm: p6 ? a + imm : a
   LD1,
   LD2,
   LD4,

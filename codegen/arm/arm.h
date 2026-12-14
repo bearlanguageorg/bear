@@ -239,6 +239,7 @@ enum Op : u16 {
   VFCVTL,
   VFCVTN,  // d, n: the low 4 halves to singles, singles to the low 4 halves
   VCMGT,
+  VCMHI,
   ZCMPGT,  // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
   ZRED,    // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
   ZFADDV,  // d, n: the float sum of n's lanes under p0 (any order)

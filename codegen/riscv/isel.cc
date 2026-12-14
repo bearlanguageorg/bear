@@ -142,7 +142,7 @@ static bool splatFolded(Inst* s) {
     if (!ok && isVecTy(u->ty) && !isVecFloat(u->ty) && !sfl) {
       if (u->op == ::Op::Eq) {
         ok = u->args[1] == s || (u->args[0] == s && !isSplat(u->args[1]));
-      } else if (u->op == ::Op::LtS) {
+      } else if (u->op == ::Op::LtS || u->op == ::Op::LtU) {
         if (u->args[0] == s && !isSplat(u->args[1])) {
           ok = true;
         } else if (u->args[1] == s) {
@@ -960,7 +960,7 @@ struct Sel : ISel {
     return true;
   }
   bool fusedMaskAcc(Inst* e) const {
-    if ((e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if ((e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     Inst* u = nullptr;
     u32 nu = 0;
@@ -982,21 +982,22 @@ struct Sel : ISel {
   }
   void emitCmpMask(Inst* e) {
     Inst *a = e->args[0], *b = e->args[1];
-    if (e->op == ::Op::LtS) {
+    if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
+      bool uns = e->op == ::Op::LtU;
       if (splat(b)) {
         Inst* s = b->args[0];
-        if (isC(s) && fits5(s->imm - 1))
-          putI(VMSLE_VI, V0, reg(a), s->imm - 1);
+        if (isC(s) && (uns ? (u64)s->imm >= 1 && (u64)s->imm <= 16 : fits5(s->imm - 1)))
+          putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(a), s->imm - 1);
         else
-          putR(VMSLT_VX, V0, reg(a), reg(s));
+          putR(uns ? VMSLTU_VX : VMSLT_VX, V0, reg(a), reg(s));
       } else if (splat(a)) {
         Inst* s = a->args[0];
-        if (isC(s) && fits5(s->imm))
-          putI(VMSGT_VI, V0, reg(b), s->imm);
+        if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
+          putI(uns ? VMSGTU_VI : VMSGT_VI, V0, reg(b), s->imm);
         else
-          putR(VMSGT_VX, V0, reg(b), reg(s));
+          putR(uns ? VMSGTU_VX : VMSGT_VX, V0, reg(b), reg(s));
       } else
-        putR(VMSLT_VV, V0, reg(a), reg(b));
+        putR(uns ? VMSLTU_VV : VMSLT_VV, V0, reg(a), reg(b));
     } else if (splat(b) || splat(a)) {
       Inst *x = splat(b) ? a : b, *s = (splat(b) ? b : a)->args[0];
       if (isC(s) && fits5(s->imm))
@@ -1011,7 +1012,7 @@ struct Sel : ISel {
     }
   }
   static bool fusedEq(Inst* e) {
-    if ((e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if ((e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -1026,30 +1027,31 @@ struct Sel : ISel {
     Inst* e = nx ? x->args[0] : x;
     if (fusedEq(e)) {
       Inst *a = e->args[0], *b = e->args[1];
-      if (e->op == ::Op::LtS) {
+      if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
+        bool uns = e->op == ::Op::LtU;
         if (nx) {
           if (splat(b)) {
             Inst* s = b->args[0];
-            if (isC(s) && fits5(s->imm - 1))
-              putI(VMSLE_VI, V0, reg(a), s->imm - 1);
+            if (isC(s) && (uns ? (u64)s->imm >= 1 && (u64)s->imm <= 16 : fits5(s->imm - 1)))
+              putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(a), s->imm - 1);
             else
-              putR(VMSLT_VX, V0, reg(a), reg(s));
+              putR(uns ? VMSLTU_VX : VMSLT_VX, V0, reg(a), reg(s));
           } else if (splat(a)) {
             Inst* s = a->args[0];
-            if (isC(s) && fits5(s->imm))
-              putI(VMSGT_VI, V0, reg(b), s->imm);
+            if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
+              putI(uns ? VMSGTU_VI : VMSGT_VI, V0, reg(b), s->imm);
             else
-              putR(VMSGT_VX, V0, reg(b), reg(s));
+              putR(uns ? VMSGTU_VX : VMSGT_VX, V0, reg(b), reg(s));
           } else
-            putR(VMSLT_VV, V0, reg(a), reg(b));
+            putR(uns ? VMSLTU_VV : VMSLT_VV, V0, reg(a), reg(b));
         } else if (splat(a)) {
           Inst* s = a->args[0];
-          if (isC(s) && fits5(s->imm))
-            putI(VMSLE_VI, V0, reg(b), s->imm);
+          if (isC(s) && (uns ? (u64)s->imm <= 15 : fits5(s->imm)))
+            putI(uns ? VMSLEU_VI : VMSLE_VI, V0, reg(b), s->imm);
           else
-            putR(VMSLE_VX, V0, reg(b), reg(s));
+            putR(uns ? VMSLEU_VX : VMSLE_VX, V0, reg(b), reg(s));
         } else {
-          putR(VMSLE_VV, V0, reg(b), reg(a));
+          putR(uns ? VMSLEU_VV : VMSLE_VV, V0, reg(b), reg(a));
         }
         return;
       }
@@ -1489,6 +1491,7 @@ struct Sel : ISel {
     }
     // the mask into v0, then all ones lanes where it is set
     case ::Op::LtS:
+    case ::Op::LtU:
     case ::Op::Eq: {
       if (fusedEq(i) || fusedMaskAcc(i))
         break;  // compared again by VAll, VFirst or masked vadd.vi
@@ -2154,7 +2157,7 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       return false;
     if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
       return false;
-    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
       return false;
     return true;
   };
@@ -2187,7 +2190,7 @@ static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       return;
     if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
       return;
-    if ((i->op == ::Op::Eq || i->op == ::Op::LtS) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
+    if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
       return;
     auto addArg = [&](Inst* a) {
       if (vid[a->id] >= 0)

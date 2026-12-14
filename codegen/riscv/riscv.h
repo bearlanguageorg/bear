@@ -288,11 +288,18 @@ enum Op : u16 {
   VNCLIPU_WI,
   VMSLT_VV,  // v0 = lanes vs2 < vs1 (signed)
   VMSLT_VX,
+  VMSLTU_VV,  // v0 = lanes vs2 < vs1 (unsigned)
+  VMSLTU_VX,
   VMSLE_VV,
   VMSLE_VX,
   VMSLE_VI,
+  VMSLEU_VV,
+  VMSLEU_VX,
+  VMSLEU_VI,
   VMSGT_VX,
   VMSGT_VI,
+  VMSGTU_VX,
+  VMSGTU_VI,
   VMFEQ_VV,
   VMFEQ_VF,
   VMFNE_VV,

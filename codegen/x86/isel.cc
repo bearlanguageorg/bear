@@ -209,6 +209,19 @@ struct Sel : ISel {
     putRR(MOVZX8R, t, dst);
     return t;
   }
+  // true when x has no later use in i's block and is not live out of it
+  bool diesHere(Inst* x, Inst* i) const {
+    if (x->bb != i->bb || !at.n)
+      return false;
+    u32 ik = at[i->id];
+    for (Inst* u : x->users) {
+      if (u->dead || u->op == ::Op::DbgValue || u == i)
+        continue;
+      if (u->bb != i->bb || u->op == ::Op::Phi || folded[u->id] || at[u->id] > ik)
+        return false;
+    }
+    return true;
+  }
 
   bool vexScalar() const { return !m32 && (T->ext & (EXT_AVX | EXT_AVX2 | EXT_AVX512)); }
   bool fpoolOk(Inst* c) const {
@@ -271,8 +284,8 @@ struct Sel : ISel {
       // commutative: the copy into the destination is of the operand that
       // dies here, so it coalesces away
       // (both dying: the loop-carried phi, so the recurrence keeps its register)
-      if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && realUsers(b) == 1 && b->bb == i->bb &&
-          (realUsers(a) > 1 || a->bb != i->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
+      if ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && diesHere(b, i) &&
+          (!diesHere(a, i) || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
         std::swap(a, b);
       if (memLoad(a) || ((i->op == ::Op::FAdd || i->op == ::Op::FMul) && fpoolOk(a) && !memLoad(b) && !fpoolOk(b)))
         std::swap(a, b);
@@ -522,8 +535,8 @@ struct Sel : ISel {
         flagsSet(d, CNE);
       return;
     }
-    if (commut && !isC(b) && realUsers(b) == 1 && b->bb == d->bb &&
-        (isC(a) || realUsers(a) > 1 || a->bb != d->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
+    if (commut && !isC(b) && diesHere(b, d) &&
+        (isC(a) || !diesHere(a, d) || (b->op == ::Op::Phi && a->op != ::Op::Phi)))
       std::swap(a, b);
     u32 ra = reg(a), rb = reg(b);
     putMv(v(d), ra);
@@ -1420,6 +1433,26 @@ struct Sel : ISel {
     put(s);
     putRR(MOVZX8R, v(i), s.r[0]);
   }
+  // zero fresh dst before the compare at pos, then setcc into its low byte
+  void setFlagZero(u32 d, u32 pos, u8 cc) {
+    u32 dst = m32 ? byteReg(newV(), true) : d;
+    MInst z = mP(MOVRI);
+    z.nd = 1;
+    z.r[0] = dst;
+    cb->insts.push(MInst{});
+    for (u32 k = cb->insts.n - 1; k > pos; k--)
+      cb->insts[k] = cb->insts[k - 1];
+    cb->insts[pos] = z;
+    MInst s = mP(SETCC);
+    s.nd = 1;
+    s.nu = 1;
+    s.r[0] = dst;
+    s.r[1] = dst;
+    s.imm = cc;
+    put(s);
+    if (m32)
+      putMv(d, dst);
+  }
   static bool part(Inst* x, Inst* u) { return x->bb == u->bb && realUsers(x) == 1 && !x->imm; }
   bool pairOf(Inst* c, Pair& p) {
     if (!m32 || c->op != ::Op::Or || c->ty != IT_W)
@@ -1787,7 +1820,9 @@ struct Sel : ISel {
       return;
     }
     if (r.kind == Bit::EXT || r.kind == Bit::TEST) {
-      setFlag(i, bitTest(r));
+      u32 pos = cb->insts.n;
+      u8 cc = bitTest(r);
+      setFlagZero(v(i), pos, cc);
       return;
     }
     u32 rx = reg(r.x), rn = r.n ? reg(r.n) : 0;
@@ -2327,8 +2362,7 @@ struct Sel : ISel {
     if (!vex() && !evex() && f.shape != VS_UN) {
       if (f.shape == VS_BIN && vecCommut(i->op)) {
         Inst *a = i->args[0], *b = i->args[1];
-        if (realUsers(b) == 1 && b->bb == i->bb &&
-            (realUsers(a) > 1 || a->bb != i->bb || (b->op == ::Op::Phi && a->op != ::Op::Phi))) {
+        if (diesHere(b, i) && (!diesHere(a, i) || (b->op == ::Op::Phi && a->op != ::Op::Phi))) {
           u32 t = m.r[1];
           m.r[1] = m.r[2];
           m.r[2] = t;
@@ -4408,8 +4442,8 @@ struct Sel : ISel {
         flagsSet(a, cc);
       }
       Inst* y = i->args[2];
-      if (!isC(b) && realUsers(b) == 1 && b->bb == i->bb &&
-          (isC(y) || realUsers(y) > 1 || y->bb != i->bb || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
+      if (!isC(b) && diesHere(b, i) &&
+          (isC(y) || !diesHere(y, i) || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
         std::swap(rx, ry);
         cc ^= 1;
       }
@@ -4425,9 +4459,13 @@ struct Sel : ISel {
     case ::Op::LtU:
     case ::Op::LeU:
       if (!folded[i->id]) {
+        u32 pos = cb->insts.n;
         u8 cc = cmp(i);
+        if (cb->insts.n > pos)
+          setFlagZero(v(i), pos, cc);
+        else
+          setFlag(i, cc);
         flagsSet(i, cc);
-        setFlag(i, cc);
       }
       break;
     case ::Op::SExt: ext(i, true); break;

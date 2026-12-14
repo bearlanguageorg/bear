@@ -1349,7 +1349,7 @@ struct Sel : ISel {
   }
   bool allFused(Inst* c) {
     Inst* u = realUser(c);
-    if ((c->op == ::Op::Eq || c->op == ::Op::LtS) && realUsers(c) == 1 && u->op == ::Op::VAll && u->bb == c->bb)
+    if ((c->op == ::Op::Eq || c->op == ::Op::LtS || c->op == ::Op::LtU) && realUsers(c) == 1 && u->op == ::Op::VAll && u->bb == c->bb)
       return true;
     if (!(c->op == ::Op::And || isNonNeg(c)))
       return false;
@@ -1377,6 +1377,9 @@ struct Sel : ISel {
       op = (u16)((ltU(c) ? VCMPGTUB : VCMPGTSB) + k);
       a = ltU(c) ? unflip(c->args[1]) : b;
       b = ltU(c) ? unflip(c->args[0]) : c->args[0];
+    } else if (c->op == ::Op::LtU) {
+      op = (u16)(VCMPGTUB + k);
+      std::swap(a, b);
     }
     MInst m = mR(op, d, reg(a), reg(b));
     m.aux = rec;
@@ -1712,7 +1715,8 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Eq:
-    case ::Op::LtS: vcmp(i, v(i), false); break;
+    case ::Op::LtS:
+    case ::Op::LtU: vcmp(i, v(i), false); break;
     case ::Op::VAll:
       if (!folded[i->id]) {
         MInst s = mP(SETCR);

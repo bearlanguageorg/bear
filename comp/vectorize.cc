@@ -3925,7 +3925,7 @@ struct Vectorizer : VecBase {
     // narrow sums: the steps left until the lanes go to the words
     bool fl = flushAt && copies;
     u32 flPer = fl ? (copies + c - 1) / c : 0;
-    bool flCombine = fl && c > 1 && flushAt >= c * flPer * 16;
+    bool flCombine = fl && c > 1 && flushAt >= 1024 && flushAt >= c * flPer * 16;
     Inst* cnt = nullptr;
     u32 steps = fl ? flushAt / (flCombine ? c * flPer : flPer) : 0;
     Vec<Inst*> wph;
@@ -3987,7 +3987,7 @@ struct Vectorizer : VecBase {
       for (u32 q = 0; q < reds.n; q++)
         acc[q] = reds[q].acc;
     }
-    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? vl : copies ? k(b, step)
+    Inst* vi1 = make(b, Op::Add, IT_W, vi, whole ? lv : copies ? k(b, step)
                                                     : adv      ? adv
                                                                : vl);
     if (counted)
@@ -4016,7 +4016,7 @@ struct Vectorizer : VecBase {
       };
       Vec<Inst*> wf;
       for (u32 q = 0; q < reds.n; q++)
-        wf.push(flushAcc(F, wph[q], q, vl));
+        wf.push(flushAcc(F, wph[q], q, whole ? lv : vl));
       br(F, J);
       for (u32 q = 0; q < reds.n; q++) {
         for (u32 j = 0; j < c; j++)
@@ -4038,7 +4038,7 @@ struct Vectorizer : VecBase {
     } else if (end)
       condbr(latch, make(latch, Op::Ne, IT_W, vi1, end), b, lxit);
     else
-      condbr(latch, whole ? fitsV(latch, vi1, vl, true) : fits(latch, vi1, step, true), b, lxit);
+      condbr(latch, whole ? fitsV(latch, vi1, lv, true) : fits(latch, vi1, step, true), b, lxit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams)

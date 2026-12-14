@@ -209,6 +209,7 @@ static const char* names[] = {
     "fcvtl.v",
     "fcvtn.v",
     "cmgt.v",
+    "cmhi.v",
     "cmpgt.z",
     "red.z",
     "faddv.z",
@@ -337,7 +338,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.slp = true;
   vec.earlyUnroll = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_ROT | VC_CMP | (k < 3 ? (u32)(VC_MUL | VC_SMIN | VC_UMIN) : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_RED | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
@@ -533,6 +534,7 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {VEXT, scOp(OC_VALU)},
       {VCMEQ, scOp(OC_VALU)},
       {VCMGT, scOp(OC_VALU)},
+      {VCMHI, scOp(OC_VALU)},
       {VUMINV, scOp(OC_VALU)},
       {VUMAXV, scOp(OC_VALU)},
       {VSHRN, scOp(OC_VALU)},
@@ -1149,7 +1151,7 @@ void ARM::finalize(MFunc& f) {
         out.push(a);
     }
     b.insts = std::move(out);
-    // fold ldp/stp [xN] + add/sub xN, xN, #imm into post-index ldp/stp [xN], #imm
+    // fold ldp/stp and single ldr/str [xN] + add/sub xN, xN, #imm into post-index
     out.clear();
     out.reserve(b.insts.n);
     consumed.resize(b.insts.n);
@@ -1159,10 +1161,14 @@ void ARM::finalize(MFunc& f) {
         continue;
       MInst p = b.insts[j];
       bool isLdp = p.op >= LDPW && p.op <= LDPQ, isStp = p.op >= STPW && p.op <= STPQ;
-      if ((isLdp || isStp) && !p.imm && !(p.aux & 3) && !p.cfi && !(p.flags & (MF_DATA | MF_VOL))) {
+      bool isSingle = p.op >= LDRB && p.op <= STRHF;
+      if ((isLdp || isStp || isSingle) && !p.imm && !(p.aux & 3) && !p.index && !p.cfi &&
+          !(p.flags & (MF_DATA | MF_VOL))) {
         static const i64 psz[] = {4, 8, 4, 8, 16};
-        i64 sz = psz[isLdp ? p.op - LDPW : p.op - STPW];
-        u32 ba = isStp ? p.r[0] : p.r[2], r1 = isStp ? p.r[1] : p.r[0], r2 = isStp ? p.r[2] : p.r[1];
+        bool isSt = isStp || (isSingle && isStore(p.op));
+        u32 ba = isSt ? p.r[0] : (isSingle ? p.r[1] : p.r[2]);
+        u32 r1 = isSt ? p.r[1] : p.r[0];
+        u32 r2 = isSingle ? ~0u : (isSt ? p.r[2] : p.r[1]);
         if (ba != r1 && ba != r2) {
           for (u32 k = j + 1; k < b.insts.n; k++) {
             if (consumed[k] || (b.insts[k].flags & MF_DBG))
@@ -1170,7 +1176,26 @@ void ARM::finalize(MFunc& f) {
             const MInst& c = b.insts[k];
             if ((c.op == ADDI || c.op == SUBI) && !c.aux && !c.cfi && !c.flags && c.r[0] == ba && c.r[1] == ba) {
               i64 step = c.op == SUBI ? -c.imm : c.imm;
-              if (step && !(step & (sz - 1)) && step >= -64 * sz && step <= 63 * sz) {
+              bool ok;
+              if (isSingle) {
+                ok = step && step >= -256 && step <= 255;
+              } else {
+                i64 sz = psz[isLdp ? p.op - LDPW : p.op - STPW];
+                ok = step && !(step & (sz - 1)) && step >= -64 * sz && step <= 63 * sz;
+              }
+              if (ok) {
+                if (isSingle) {
+                  if (isSt) {
+                    p.r[2] = p.r[1];
+                    p.r[1] = ba;
+                    p.nd = 1;
+                    p.nu = 2;
+                  } else {
+                    p.r[2] = ba;
+                    p.nd = 2;
+                    p.nu = 1;
+                  }
+                }
                 p.imm = step;
                 p.aux = 1;
                 consumed[k] = 1;
@@ -1392,6 +1417,7 @@ struct A64Emitter : Emitter {
         {VREV64, 0x4E200800, EF_RD_RN_SZ},
         {VCMEQ, 0x6E208C00, EF_RD_RN_RM_SZ},
         {VCMGT, 0x4E203400, EF_RD_RN_RM_SZ},
+        {VCMHI, 0x6E203400, EF_RD_RN_RM_SZ},
         {VUMINV, 0x6E31A800, EF_RD_RN},
         {VUMAXV, 0x6E30A800, EF_RD_RN_SZ},
         {CNTV, 0x0420E3E0, EF_RD_SZ},

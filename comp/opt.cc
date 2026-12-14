@@ -2194,8 +2194,53 @@ void Opt::foldBranches() {
     } else if (isC(c)) {
       keep = c->imm ? t->tgt[0] : t->tgt[1];
       drop = c->imm ? t->tgt[1] : t->tgt[0];
-    } else
-      continue;
+    } else {
+      auto emptyTgt = [](Block* x, Block*& pred) -> Block* {
+        for (u32 steps = 0; steps < 4; steps++) {
+          Inst* tr = x->term();
+          if (!tr || tr->op != Op::Br || tr->tgt[0] == x)
+            break;
+          bool empty = true;
+          for (Inst* i : x->insts)
+            if (!i->dead && i != tr && i->op != Op::DbgValue) {
+              empty = false;
+              break;
+            }
+          if (!empty)
+            break;
+          pred = x;
+          x = tr->tgt[0];
+        }
+        return x;
+      };
+      Block *p0 = b, *p1 = b;
+      Block *m0 = emptyTgt(t->tgt[0], p0), *m1 = emptyTgt(t->tgt[1], p1);
+      if (m0 != m1)
+        continue;
+      bool same = true;
+      if (p0 != p1) {
+        u32 i0 = ~0u, i1 = ~0u;
+        for (u32 k = 0; k < m0->preds.n; k++) {
+          if (m0->preds[k] == p0)
+            i0 = k;
+          if (m0->preds[k] == p1)
+            i1 = k;
+        }
+        if (i0 == ~0u || i1 == ~0u)
+          same = false;
+        for (Inst* p : m0->insts) {
+          if (!same || p->op != Op::Phi)
+            break;
+          if (!p->dead && p->args[i0] != p->args[i1])
+            same = false;
+        }
+      }
+      if (!same)
+        continue;
+      bool dir1 = t->tgt[1] == m1 && t->tgt[0] != m0;
+      keep = dir1 ? t->tgt[1] : t->tgt[0];
+      drop = dir1 ? t->tgt[0] : t->tgt[1];
+    }
     removeEdge(f, b, drop);
     removeUser(c, t);
     t->args.clear();

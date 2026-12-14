@@ -566,6 +566,10 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override {
     return isCmp(c->op) || isFCmp(c->op) || bitMask(c) || parTree(c, c->op, c->bb);
   }
+  bool hasFoldsUse() override { return true; }
+  bool foldsUse(Inst* c, Inst* u) override {
+    return u->op == ::Op::Add && (isCmp(c->op) || isFCmp(c->op) || bitMask(c));
+  }
 
   void branch(Inst* t) {
     cond(t->args[0]);
@@ -1329,6 +1333,14 @@ struct Sel : ISel {
         putI(a->ty == IT_F32 ? GETFS : GETFD, v(i), reg(a), 0);
       break;
     case ::Op::Add: {
+      if (folded[a->id] || folded[b->id]) {
+        Inst *c = folded[a->id] ? a : b, *x = c == a ? b : a;
+        u32 rx = reg(x), d = v(i);
+        putI(P_MV, d, rx, 0);
+        cond(c);
+        putI(ADDP, d, d, 1);
+        break;
+      }
       if (isC(a))
         std::swap(a, b);
       if (isC(b) && fits14(b->imm)) {
