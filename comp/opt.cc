@@ -242,27 +242,6 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
   if (off < 0 || (u64)off % (M.wordBits / 8) != 0)
     return false;
   const CallSig& sig = M.sigs[(u32)i->imm];
-  auto sameLoc = [](const ArgLoc& a, const ArgLoc& b) {
-    return a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte && a.reg == b.reg && a.off == b.off;
-  };
-  auto sameSig = [&](const CallSig& a, const CallSig& b) {
-    if (a.argStack != b.argStack || a.pop != b.pop || a.locs.n != b.locs.n || a.rets.n != b.rets.n ||
-        a.retTy.n != b.retTy.n || a.locFirst.n != b.locFirst.n)
-      return false;
-    for (u32 k = 0; k < a.locs.n; k++)
-      if (!sameLoc(a.locs[k], b.locs[k]))
-        return false;
-    for (u32 k = 0; k < a.rets.n; k++)
-      if (!sameLoc(a.rets[k], b.rets[k]))
-        return false;
-    for (u32 k = 0; k < a.retTy.n; k++)
-      if (a.retTy[k] != b.retTy[k])
-        return false;
-    for (u32 k = 0; k < a.locFirst.n; k++)
-      if (a.locFirst[k] != b.locFirst[k])
-        return false;
-    return true;
-  };
   u32 cand = ~0u;
   for (u32 gi = 0; gi < M.globals.n; gi++) {
     if (gi < M.escapes.n && !M.escapes[gi])
@@ -276,7 +255,7 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
     for (const GlobalRef& r : gl.refs) {
       if (!r.func || r.addend || (i64)r.off != off)
         continue;
-      if (r.index >= M.funcs.n || !sameSig(M.funcs[r.index]->abi, sig))
+      if (r.index >= M.funcs.n || !sameCallSig(M.funcs[r.index]->abi, sig))
         continue;
       if (cand == ~0u)
         cand = r.index;
@@ -295,8 +274,14 @@ RIVR_NOINLINE bool Opt::devirtCall(Inst* i) {
 }
 
 namespace {
-template <typename ArgFn>
-static inline Opt::ValBounds boundsOfCore(u32 W, Inst* x, ArgFn arg) {
+RIVR_NOINLINE static Opt::ValBounds boundsOfCore(u32 W, Inst* x, const Opt::ValBounds* tab, u32 ntab,
+                                                 Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
+  auto arg = [&](u32 k) -> Opt::ValBounds {
+    Inst* a = x->args[k];
+    if (tab)
+      return a->ty == IT_W && a->id < ntab ? tab[a->id] : Opt::ValBounds{(u8)W, (u8)W};
+    return argFn ? argFn(a, ctx) : Opt::ValBounds{(u8)W, (u8)W};
+  };
   auto bitsOf = [](u64 v) { return v ? 64u - (u32)__builtin_clzll(v) : 0u; };
   auto max2 = [](u32 a, u32 b) { return a > b ? a : b; };
   auto min2 = [](u32 a, u32 b) { return a < b ? a : b; };
@@ -496,23 +481,10 @@ static inline Opt::ValBounds boundsOfCore(u32 W, Inst* x, ArgFn arg) {
     s = W;
   return Opt::ValBounds{(u8)u, (u8)s};
 }
-
-RIVR_NOINLINE static Opt::ValBounds boundsOfImpl(u32 W, Inst* x, Opt::ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfCore(W, x, [&](u32 k) {
-    return argFn ? argFn(x->args[k], ctx) : Opt::ValBounds{(u8)W, (u8)W};
-  });
-}
-
-static Opt::ValBounds boundsOfTab(u32 W, Inst* x, const Opt::ValBounds* p, u32 n) {
-  return boundsOfCore(W, x, [&](u32 k) {
-    Inst* a = x->args[k];
-    return a->ty == IT_W && a->id < n ? p[a->id] : Opt::ValBounds{(u8)W, (u8)W};
-  });
-}
 }  // namespace
 
 Opt::ValBounds Opt::boundsOf(Inst* x, ValBounds (*argFn)(Inst*, void*), void* ctx) {
-  return boundsOfImpl(M.wordBits, x, argFn, ctx);
+  return boundsOfCore(M.wordBits, x, nullptr, 0, argFn, ctx);
 }
 
 void Opt::computeBounds() {
@@ -528,6 +500,9 @@ void Opt::computeBounds() {
   u8* byteP = scrByte.p;
   Vec<Inst*>& wl = scrWl;
   wl.clear();
+  wl.reserve(n);
+  Inst** wlP = wl.p;
+  u32 wlN = 0;
   u32 W = M.wordBits;
   ValBounds full{(u8)W, (u8)W};
   static Vec<u8> indW;
@@ -568,7 +543,7 @@ void Opt::computeBounds() {
         btabP[x->id] = full;
         continue;
       }
-      ValBounds v = boundsOfTab(W, x, btabP, n);
+      ValBounds v = boundsOfCore(W, x, btabP, n, nullptr, nullptr);
       if (op == Op::Phi) {
         bool back = false;
         for (Inst* a : x->args)
@@ -595,7 +570,7 @@ void Opt::computeBounds() {
           }
           byteP[x->id] = 2;
           btabP[x->id] = v;
-          wl.push(x);
+          wlP[wlN++] = x;
           continue;
         }
       }
@@ -607,10 +582,10 @@ void Opt::computeBounds() {
                     : v <= 32   ? 32
                                 : (u8)W;
   };
-  while (wl.n) {
-    Inst* x = wl.p[--wl.n];
+  while (wlN) {
+    Inst* x = wlP[--wlN];
     byteP[x->id] = 1;
-    ValBounds v = boundsOfTab(W, x, btabP, n);
+    ValBounds v = boundsOfCore(W, x, btabP, n, nullptr, nullptr);
     ValBounds prev = btabP[x->id];
     if (x->op == Op::Phi) {
       if (hasInd && indW.p[x->id]) {
@@ -633,7 +608,7 @@ void Opt::computeBounds() {
       for (Inst* u : x->users)
         if (!u->dead && u->ty == IT_W && u->id < n && byteP[u->id] == 1) {
           byteP[u->id] = 2;
-          wl.push(u);
+          wlP[wlN++] = u;
         }
     }
   }
@@ -693,8 +668,8 @@ Opt::ValBounds Opt::boundsTo(Inst* x, u32 depth) {
     Opt* o;
     u32 d;
   } ctx{this, depth - 1};
-  return boundsOfImpl(
-      W, x, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
+  return boundsOfCore(
+      W, x, nullptr, 0, [](Inst* a, void* c) { return ((Ctx*)c)->o->boundsTo(a, ((Ctx*)c)->d); }, &ctx);
 }
 
 // masked compare (x & m) == c (or !=) as a range compare when the matching
@@ -3169,6 +3144,11 @@ void Opt::mergeConditions() {
       continue;
     for (u32 bi = 0; bi < 2; bi++) {
       Block* O = ta->tgt[1 - bi];
+      Block* b0 = ta->tgt[bi];
+      Inst* tb0 = b0->term();
+      if (b0 == A || b0->preds.n != 1 || b0->preds[0] != A || !tb0 || tb0->op != Op::CondBr ||
+          tb0->tgt[0] == tb0->tgt[1] || (tb0->tgt[0] != O && tb0->tgt[1] != O))
+        continue;
       Inst* x;
       Ival p;
       if (!condSet(ta->args[0], x, p) || isC(x) || p.len == m)
@@ -3656,10 +3636,12 @@ void Opt::cseBlock(Block* b) {
   u32 mask = heads.n - 1;
   u32 callGen = 0;
   for (Inst* i : b->insts) {
-    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
+    if (i->dead)
+      continue;
+    if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)
       callGen++;
     // phis of one block with equal operands are one value
-    if (i->op == Op::Phi && !i->dead) {
+    if (i->op == Op::Phi) {
       u64 h = ((u64)(uintptr_t)b >> 3) * 0x9E3779B97F4A7C15ull;
       for (Inst* a : i->args)
         h = h * 31 + (isC(a) ? (u64)a->imm ^ a->ty : ((u64)(uintptr_t)a >> 3));
@@ -3675,7 +3657,7 @@ void Opt::cseBlock(Block* b) {
       heads[h & mask] = (i32)ents.n - 1;
       continue;
     }
-    bool vecConst = !i->dead && M.vec.bytes && (i->op == Op::VSplat || i->op == Op::VPack);
+    bool vecConst = M.vec.bytes && (i->op == Op::VSplat || i->op == Op::VPack);
     if (!numberable(i) && !vecConst)
       continue;
     u64 h = valueHash(i);
@@ -3716,9 +3698,10 @@ void Opt::cse() {
   u32 n = 64;
   while (n < f->nextId)
     n *= 2;
-  heads.clear();
-  heads.resize(n);
-  heads.fill(-1);
+  if (heads.n < n) {
+    heads.resize(n);
+    heads.fill(-1);
+  }
   ents.clear();
   ents.reserve(f->nextId);
   cseBlock(f->blocks[0]);

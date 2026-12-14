@@ -38,5 +38,32 @@ inline bool numberable(Inst* i) {
   return (o >= Op::Add && o <= Op::ZExt) || (o >= Op::FAdd && o <= Op::Bitcast) || o == Op::Ext64 ||
          o == Op::Trunc64 || o == Op::MulHU || o == Op::MulHS;
 }
-u64 valueHash(Inst* i);
+inline u64 valueArgKey(Inst* a) {
+  return a->op == Op::Const ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty
+                            : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
+}
+
+inline u32 valueEffAux(const Inst* i) {
+  if (i->op == Op::Crc32 || i->op == Op::FMA)
+    return i->aux;
+  if (i->op == Op::Add && i->args.n == 2 && i->args[0]->op != Op::Const && i->args[1]->op != Op::Const)
+    return i->aux;
+  return 0;
+}
+
+inline u64 valueHash(Inst* i) {
+  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
+          (u64)valueEffAux(i) * 131u;
+  if (!i->args.n)
+    return h;
+  if (i->args.n > 2) {
+    for (Inst* a : i->args)
+      h = h * 31 + valueArgKey(a);
+    return h;
+  }
+  u64 a0 = valueArgKey(i->args[0]), a1 = i->args.n > 1 ? valueArgKey(i->args[1]) : 0;
+  if (i->args.n > 1 && a1 < a0 && commutative(i->op))
+    std::swap(a0, a1);
+  return h ^ a0 ^ (a1 * 31);
+}
 bool valueEqual(Inst* x, Inst* y);

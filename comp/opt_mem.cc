@@ -131,24 +131,38 @@ void Opt::sroa() {
           continue;
       }
       // constant stores and chunked copy pairs spanning fields split at them
-      Vec<Acc> a, wide;
-      for (Acc& x : acc[s]) {
+      struct Wide {
+        Acc x;
         Inst *ld, *st;
-        (cstore(x.u) || copyPair(x.u, s, ld, st) ? wide : a).push(x);
+        bool isCs;
+      };
+      Vec<Acc> a;
+      Vec<Wide> wide;
+      for (Acc& x : acc[s]) {
+        if (cstore(x.u))
+          wide.push(Wide{x, nullptr, nullptr, true});
+        else {
+          Inst *ld, *st;
+          if (copyPair(x.u, s, ld, st))
+            wide.push(Wide{x, ld, st, false});
+          else
+            a.push(x);
+        }
       }
-      for (Acc& w : wide) {
+      for (Wide& w : wide) {
         bool field = false, overlaps = false;
-        i64 wl = w.off, wh = wl + w.u->size;
+        i64 wl = w.x.off, wh = wl + w.x.u->size;
         for (Acc& x : a) {
-          if (x.off == w.off && x.u->size == w.u->size)
+          if (x.off == w.x.off && x.u->size == w.x.u->size)
             field = true;
           if (x.off < wh && x.off + x.u->size > wl)
             overlaps = true;
         }
-        if (field || (!cstore(w.u) && !overlaps))
-          a.push(w);
+        if (field || (!w.isCs && !overlaps))
+          a.push(w.x);
       }
-      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      auto byOff = [](const Acc& x, const Acc& y) { return x.off < y.off; };
+      msort(a, byOff);
       // fields: one size per offset, inside the slot, apart from each other
       u32 groups = 0;
       bool ok = true;
@@ -163,74 +177,80 @@ void Opt::sroa() {
           ok = false;
       }
       // a wide store or copy covers fields whole (and aligned for copies)
-      Vec<Acc> split;
-      for (Acc& w : wide) {
+      Vec<Wide> split;
+      for (Wide& w : wide) {
         bool field = false;
         for (Acc& x : a)
-          field |= x.u == w.u;
+          field |= x.u == w.x.u;
         if (field)
           continue;
-        bool isCs = cstore(w.u);
         u32 covered = 0;
         for (u32 k = 0; k < a.n && ok; k++) {
           if (k && a[k].off == a[k - 1].off)
             continue;
-          i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.off, wh = wl + w.u->size;
+          i64 lo = a[k].off, hi = lo + a[k].u->size, wl = w.x.off, wh = wl + w.x.u->size;
           if (hi <= wl || lo >= wh)
             continue;
           if (lo < wl || hi > wh)
             ok = false;
-          if (!isCs && (u64)(lo - wl) % a[k].u->size != 0)
+          if (!w.isCs && (u64)(lo - wl) % a[k].u->size != 0)
             ok = false;
           covered += a[k].u->size;
         }
-        if (!isCs && (w.u->op == Op::Load ? covered != w.u->size : covered == 0))
+        if (!w.isCs && (w.x.u->op == Op::Load ? covered != w.x.u->size : covered == 0))
           ok = false;
         split.push(w);
       }
       if (!ok || (groups == 1 && !offset[s] && !split.n))
         continue;
+      auto fieldFloatTy = [&](u32 k, u32 fs) -> u8 {
+        i64 lo = a[k].off;
+        u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
+        if (!isFloatTy(ft) || floatBits(ft) != fs * 8)
+          return IT_W;
+        for (u32 j = k + 1; j < a.n && a[j].off == lo; j++)
+          if ((a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty != ft)
+            return IT_W;
+        return ft;
+      };
       // each field a wide store or copy covers gets its split access
       Vec<Acc> made;
-      for (Acc& w : split) {
-        if (cstore(w.u)) {
-          u64 v = (u64)w.u->args[1]->imm;
-          u32 n = w.u->size;
+      for (Wide& w : split) {
+        if (w.isCs) {
+          u64 v = (u64)w.x.u->args[1]->imm;
+          u32 n = w.x.u->size;
           for (u32 k = 0; k < a.n; k++) {
             if (k && a[k].off == a[k - 1].off)
               continue;
             i64 lo = a[k].off;
             u32 fs = a[k].u->size;
-            if (lo < w.off || lo + fs > w.off + n)
+            if (lo < w.x.off || lo + fs > w.x.off + n)
               continue;
             u64 fv = 0;
             for (u32 j = 0; j < fs; j++) {
-              u32 m = (u32)(lo - w.off) + (M.bigEndian ? j : fs - 1 - j);
+              u32 m = (u32)(lo - w.x.off) + (M.bigEndian ? j : fs - 1 - j);
               u32 sh = 8 * (M.bigEndian ? n - 1 - m : m);
               fv = fv << 8 | (sh < 64 ? v >> sh & 0xff : 0);
             }
             // before the wide store; its address becomes the field's slot below
-            u32 at = indexOf(w.u->bb, w.u);
-            u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
-            bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
-            for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
-              isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
-            Inst* st = insertAt(w.u->bb, at, Op::Store, IT_VOID, w.u->loc);
+            u32 at = indexOf(w.x.u->bb, w.x.u);
+            u8 ty = fieldFloatTy(k, fs);
+            Inst* st = insertAt(w.x.u->bb, at, Op::Store, IT_VOID, w.x.u->loc);
             st->size = (u8)fs;
-            addArg(st, w.u->args[0]);
-            addArg(st, constBefore(st, isF ? (i64)fv : canonW((i64)fv, M.wordBits), isF ? ft : (u8)IT_W));
+            addArg(st, w.x.u->args[0]);
+            addArg(st, constBefore(st, ty != IT_W ? (i64)fv : canonW((i64)fv, M.wordBits), ty));
             made.push(Acc{st, lo});
           }
-          kill(w.u);
+          kill(w.x.u);
           continue;
         }
-        Inst *ld = nullptr, *st = nullptr;
-        if (!copyPair(w.u, s, ld, st))
+        Inst *ld = w.ld, *st = w.st;
+        if (ld->dead || st->dead)
           continue;
-        bool isSrc = w.u == ld;
+        bool isSrc = w.x.u == ld;
         Inst* other = isSrc ? st : ld;
         Inst* otherBase = other->args[0];
-        u32 n = w.u->size;
+        u32 n = w.x.u->size;
         struct SplitCopy {
           Inst* nld;
           Inst* dst;
@@ -244,24 +264,27 @@ void Opt::sroa() {
             continue;
           i64 lo = a[k].off;
           u32 fs = a[k].u->size;
-          if (lo < w.off || lo + fs > w.off + n)
+          if (lo < w.x.off || lo + fs > w.x.off + n)
             continue;
-          u8 ft = (a[k].u->op == Op::Store ? a[k].u->args[1] : a[k].u)->ty;
-          bool isF = isFloatTy(ft) && floatBits(ft) == fs * 8;
-          for (u32 j = k + 1; isF && j < a.n && a[j].off == lo; j++)
-            isF = (a[j].u->op == Op::Store ? a[j].u->args[1] : a[j].u)->ty == ft;
-          i64 rel = lo - w.off;
+          u8 ty = fieldFloatTy(k, fs);
+          u8 ftc = a[k].u->tc;
+          for (u32 j = k + 1; j < a.n && a[j].off == lo; j++)
+            if (a[j].u->tc != ftc) {
+              ftc = TC_ANY;
+              break;
+            }
+          i64 rel = lo - w.x.off;
           Inst* oaddr = otherBase;
           if (rel) {
             Inst* krel = constBefore(st, rel, IT_W);
             oaddr = insertAt(st->bb, indexOf(st->bb, st), Op::Add, IT_W, st->loc, otherBase);
             addArg(oaddr, krel);
           }
-          Inst* nld = insertAt(st->bb, indexOf(st->bb, st), Op::Load, isF ? ft : (u8)IT_W, ld->loc);
+          Inst* nld = insertAt(st->bb, indexOf(st->bb, st), Op::Load, ty, ld->loc);
           nld->size = (u8)fs;
-          nld->tc = isSrc ? a[k].u->tc : (u8)TC_ANY;
-          addArg(nld, isSrc ? w.u->args[0] : oaddr);
-          pend.push(SplitCopy{nld, isSrc ? oaddr : w.u->args[0], fs, isSrc ? (u8)TC_ANY : a[k].u->tc, lo});
+          nld->tc = isSrc ? ftc : (u8)TC_ANY;
+          addArg(nld, isSrc ? w.x.u->args[0] : oaddr);
+          pend.push(SplitCopy{nld, isSrc ? oaddr : w.x.u->args[0], fs, isSrc ? (u8)TC_ANY : ftc, lo});
         }
         for (const SplitCopy& p : pend) {
           Inst* nst = insertAt(st->bb, indexOf(st->bb, st), Op::Store, IT_VOID, st->loc);
@@ -282,7 +305,7 @@ void Opt::sroa() {
       }
       for (Acc& x : made)
         a.push(x);
-      msort(a, [](const Acc& x, const Acc& y) { return x.off < y.off; });
+      msort(a, byOff);
       Block* entry = f->blocks[0];
       Inst* ns2 = nullptr;
       for (u32 k = 0; k < a.n; k++) {
@@ -1246,7 +1269,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
   const MemOp* all = scrMemOps.p;
   const u32* idxMap = memOpIdx.p;
 
-  auto applyLoadMatch = [&](Inst* i, Inst* st, Inst* same, Inst* wid) -> bool {
+  auto applyLoadMatch = [this, apply](Inst* i, Inst* st, Inst* same, Inst* wid) RIVR_NOINLINE -> bool {
     if (st) {
       if (apply) {
         if (usedInAddr(i) || st->args[1]->op == Op::Slot || st->args[1]->op == Op::Global)

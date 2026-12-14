@@ -312,37 +312,9 @@ static bool sameArg(Inst* a, Inst* b) {
     return true;
   return isC(a) && isC(b) && a->ty == b->ty && a->imm == b->imm;
 }
-static u64 argKey(Inst* a) {
-  return isC(a) ? ((u64)a->imm * 0x9E3779B97F4A7C15ull) ^ a->ty : ((u64)(uintptr_t)a >> 3) * 0xC2B2AE3D27D4EB4Full;
-}
-
-static u32 effAux(const Inst* i) {
-  if (i->op == Op::Crc32 || i->op == Op::FMA)
-    return i->aux;
-  if (i->op == Op::Add && i->args.n == 2 && !isC(i->args[0]) && !isC(i->args[1]))
-    return i->aux;
-  return 0;
-}
-
-u64 valueHash(Inst* i) {
-  u64 h = (u64)i->op * 1000003u ^ (u64)i->ty * 7919u ^ (u64)i->imm * 31u ^ (u64)i->size << 8 ^ (u64)i->sign ^
-          (u64)effAux(i) * 131u;
-  if (!i->args.n)
-    return h;
-  if (i->args.n > 2) {
-    for (Inst* a : i->args)
-      h = h * 31 + argKey(a);
-    return h;
-  }
-  u64 a0 = argKey(i->args[0]), a1 = i->args.n > 1 ? argKey(i->args[1]) : 0;
-  if (commutative(i->op) && a1 < a0)
-    std::swap(a0, a1);
-  return h ^ a0 ^ (a1 * 31);
-}
-
 bool valueEqual(Inst* x, Inst* y) {
   if (x->op != y->op || x->ty != y->ty || x->imm != y->imm || x->size != y->size || x->sign != y->sign ||
-      effAux(x) != effAux(y) || x->args.n != y->args.n)
+      valueEffAux(x) != valueEffAux(y) || x->args.n != y->args.n)
     return false;
   if (!x->args.n)
     return true;

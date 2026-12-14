@@ -398,6 +398,12 @@ struct CallSig {
   u32 argStack = 0;
   u32 pop = 0;
 };
+inline bool operator==(const ArgLoc& a, const ArgLoc& b) {
+  return a.stack == b.stack && a.fp == b.fp && a.single == b.single && a.ptr == b.ptr && a.byte == b.byte &&
+         a.reg == b.reg && a.off == b.off;
+}
+inline bool operator!=(const ArgLoc& a, const ArgLoc& b) { return !(a == b); }
+bool sameCallSig(const CallSig& a, const CallSig& b);
 enum CallConv : u8 { CC_SYSV_X64,
                      CC_AAPCS64,
                      CC_LP64D,
