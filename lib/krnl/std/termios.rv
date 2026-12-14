@@ -7,7 +7,7 @@ import std.io;
 
 pub const u32 TERM_ECHO = 0x0008;
 const u32 KRNL_ICANON = 0x0002;
-const u32 KRNL_ISIG   = 0x0001;
+const u32 KRNL_ISIG = 0x0001;
 
 pub const *u8 TERM_RIS = "\x1bc";
 pub const *u8 TERM_HOME = "\x1b[H";
@@ -69,11 +69,10 @@ pub fn i64 tcgetattr(i64 fd, *Termios t) {
 
 pub fn i64 tcsetattr(i64 fd, *Termios t) {
     g_cons_lflag = t.c_lflag;
-    if ((t.c_lflag & (KRNL_ICANON | TERM_ECHO)) == 0) {
+    if ((t.c_lflag & (KRNL_ICANON | TERM_ECHO)) == 0)
         krnl_writefile("/dev/consctl", "rawon", 5);
-    } else {
+    else
         krnl_writefile("/dev/consctl", "rawoff", 6);
-    }
     0
 }
 
@@ -105,33 +104,50 @@ pub fn isize, isize term_size(i64 fd, isize def_rows, isize def_cols) {
 
 pub fn i32 decode_esc(i32 k2, i32 k3, i32 k4) {
     if k2 == '[' || k2 == 'O' {
-        if (k3 == 'A') return KEY_UP;
-        if (k3 == 'B') return KEY_DOWN;
-        if (k3 == 'C') return KEY_RIGHT;
-        if (k3 == 'D') return KEY_LEFT;
-        if (k3 == 'H') return KEY_HOME;
-        if (k3 == 'F') return KEY_END;
+        if (k3 == 'A')
+            return KEY_UP;
+        if (k3 == 'B')
+            return KEY_DOWN;
+        if (k3 == 'C')
+            return KEY_RIGHT;
+        if (k3 == 'D')
+            return KEY_LEFT;
+        if (k3 == 'H')
+            return KEY_HOME;
+        if (k3 == 'F')
+            return KEY_END;
     }
     if k2 == '[' && k4 == '~' {
-        if (k3 == '1' || k3 == '7') return KEY_HOME;
-        if (k3 == '3') return KEY_DEL;
-        if (k3 == '4' || k3 == '8') return KEY_END;
-        if (k3 == '5') return KEY_PGUP;
-        if (k3 == '6') return KEY_PGDN;
+        if (k3 == '1' || k3 == '7')
+            return KEY_HOME;
+        if (k3 == '3')
+            return KEY_DEL;
+        if (k3 == '4' || k3 == '8')
+            return KEY_END;
+        if (k3 == '5')
+            return KEY_PGUP;
+        if (k3 == '6')
+            return KEY_PGDN;
     }
     0
 }
 
 pub fn i32 read_key_fd(i64 fd) {
     u8 ch = 0;
-    if (read(fd, &ch, 1) != 1) return KEY_EOF;
-    if (ch != KEY_ESC as u8) return ch as i32;
+    if (read(fd, &ch, 1) != 1)
+        return KEY_EOF;
+    if (ch != KEY_ESC as u8)
+        return ch as i32;
     u8 k2 = 0, k3 = 0, k4 = 0;
-    if (read(fd, &k2, 1) != 1) return KEY_ESC;
-    if (k2 != '[' && k2 != 'O') return KEY_ESC;
-    if (read(fd, &k3, 1) != 1) return KEY_ESC;
+    if (read(fd, &k2, 1) != 1)
+        return KEY_ESC;
+    if (k2 != '[' && k2 != 'O')
+        return KEY_ESC;
+    if (read(fd, &k3, 1) != 1)
+        return KEY_ESC;
     if (k2 == '[' && k3 >= '1' && k3 <= '8')
-        if (read(fd, &k4, 1) != 1) return KEY_ESC;
+        if (read(fd, &k4, 1) != 1)
+            return KEY_ESC;
     i32 key = decode_esc(k2 as i32, k3 as i32, k4 as i32);
     if (key != 0) key else KEY_ESC
 }
@@ -141,8 +157,12 @@ pub struct Tty {
     Termios orig;
     bool active, owned;
 
-    Tty() { fd = -1; }
-    ~Tty() { restore(); }
+    Tty() {
+        fd = -1;
+    }
+    ~Tty() {
+        restore();
+    }
 
     fn bool open_mode(bool raw) {
         if (!isatty(stdout))
@@ -152,8 +172,10 @@ pub struct Tty {
             return false;
         tcgetattr(fd, &orig);
         Termios mode = orig;
-        if (raw) cfmakeraw(&mode);
-        else cfmakecbreak(&mode);
+        if (raw)
+            cfmakeraw(&mode);
+        else
+            cfmakecbreak(&mode);
         tcsetattr(fd, &mode);
         active = true;
         true

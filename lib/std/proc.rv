@@ -82,10 +82,43 @@ pub fn i64 execvp(*u8 cmd, **u8 argv, **u8 envp) {
 
 // Return a child PID to callers that need to poll or collect resource usage.
 pub fn i64 start_command(*u8 cmd, **u8 argv, **u8 envp) {
+    [2]i32 errp;
+    bool has_pipe = pipe(&errp[0]) == 0;
+    if has_pipe {
+        fcntl(errp[0] as i64, F_SETFD, FD_CLOEXEC);
+        fcntl(errp[1] as i64, F_SETFD, FD_CLOEXEC);
+    }
     i64 pid = fork();
-    // On exec failure the child returns the error to the tool for diagnostics.
-    if (pid == 0)
-        return execvp(cmd, argv, envp);
+    if pid < 0 {
+        if has_pipe {
+            close(errp[0] as i64);
+            close(errp[1] as i64);
+        }
+        return pid;
+    }
+    if pid == 0 {
+        if (has_pipe)
+            close(errp[0] as i64);
+        i64 r = execvp(cmd, argv, envp);
+        if has_pipe {
+            write(errp[1] as i64, (&r) as *u8, sizeof(r) as i64);
+            close(errp[1] as i64);
+        }
+        exit(if (r == -2) 127 else 126);
+    }
+    if has_pipe {
+        close(errp[1] as i64);
+        i64 err = 0;
+        i64 n = -4;
+        while (n == -4)
+            n = read(errp[0] as i64, (&err) as *u8, sizeof(err) as i64);
+        close(errp[0] as i64);
+        if n == sizeof(err) as i64 {
+            i32 st = 0;
+            while waitpid(pid, &st, 0) == -4 {}
+            return err;
+        }
+    }
     pid
 }
 

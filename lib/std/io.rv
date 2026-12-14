@@ -82,8 +82,10 @@ pub const i64 SEEK_END = 2;
 pub fn i64 lseek(i64 fd, i64 off, i64 whence) return syscall(NR_LSEEK, fd, off, whence);
 
 pub const i64 F_DUPFD = 0;
+pub const i64 F_SETFD = 2;
 pub const i64 F_GETFL = 3;
 pub const i64 F_SETFL = 4;
+pub const i64 FD_CLOEXEC = 1;
 
 pub fn i64 pipe(*i32 fds) return syscall(NR_PIPE2, fds, 0);
 

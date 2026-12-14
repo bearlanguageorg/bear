@@ -86,13 +86,15 @@ fn isize main(isize argc, **u8 argv) {
 
     if posix_fmt {
         print_posix("real", real_s, real_us);
-        print_posix(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64, ru.utime_usec as i64);
+        print_posix(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64,
+            ru.utime_usec as i64);
         if (ru.stime_sec >= 0)
             print_posix("sys", ru.stime_sec as i64, ru.stime_usec as i64);
     } else {
         fprintf(stderr, "\n");
         print_default("real", real_s, real_us);
-        print_default(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64, ru.utime_usec as i64);
+        print_default(if (ru.stime_sec < 0) "cpu" else "user", ru.utime_sec as i64,
+            ru.utime_usec as i64);
         if (ru.stime_sec >= 0)
             print_default("sys", ru.stime_sec as i64, ru.stime_usec as i64);
     }

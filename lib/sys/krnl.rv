@@ -112,6 +112,8 @@ const i64 KRNL_HALF_PAGE = KRNL_SHM_BYTES / 2;
 [KRNL_FDS]u64 g_krnl_fd_off;
 [KRNL_FDS]bool g_krnl_pipe_reader;
 [KRNL_FDS]bool g_krnl_udp;
+[KRNL_FDS]u64 g_krnl_fd_size;
+[KRNL_FDS]bool g_krnl_fd_sized;
 
 pub fn bool krnl_is_udp(i64 fd) return fd >= 0 && fd < KRNL_FDS && g_krnl_udp[fd];
 
@@ -121,8 +123,6 @@ pub fn i64 krnl_udp_socket() {
         g_krnl_udp[fd] = true;
     fd
 }
-[KRNL_FDS]u64 g_krnl_fd_size;
-[KRNL_FDS]bool g_krnl_fd_sized;
 
 fn krnl_ring_ensure() {
     if !g_krnl_ring_init {
