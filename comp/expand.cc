@@ -1210,16 +1210,46 @@ struct Expander {
       return l;
     }
     // without selects: branch-free mask arithmetic; simplify when an arm is 0
+    // or a delta of the other, and use the sign bit directly for x <s 0
     case Op::Select: {
       if (i->ty != IT_W || has(FT_SELECT))
         return nullptr;
       Inst* c = isCmp(a->op) ? a : w(Op::Ne, a, k(0));
       Inst *t = i->args[1], *e = i->args[2];
+      bool sign = c->op == Op::LtS && c->args[1]->op == Op::Const && !c->args[1]->imm && (!c->imm || c->imm == 32);
+      auto mkMask = [&](bool inv) -> Inst* {
+        if (sign) {
+          Inst* x = c->args[0];
+          bool w32 = c->imm == 32 || (W > 32 && x->op == Op::SExt && x->imm == 32);
+          u32 sh = w32 ? 31 : W - 1;
+          if (w32 && W > 32 && (x->op != Op::SExt || x->imm != 32)) {
+            Inst* ext = raw(Op::SExt, x, nullptr);
+            ext->imm = 32;
+            x = ext;
+          }
+          Inst* m = w(Op::ShrA, x, k(sh));
+          return inv ? w(Op::Xor, m, k(-1)) : m;
+        }
+        return inv ? w(Op::Add, c, k(-1)) : w(Op::Neg, c);
+      };
       if (e->op == Op::Const && !e->imm)
-        return w(Op::And, t, w(Op::Neg, c));
+        return w(Op::And, t, mkMask(false));
       if (t->op == Op::Const && !t->imm)
-        return w(Op::And, e, w(Op::Add, c, k(-1)));
-      return w(Op::Xor, e, w(Op::And, w(Op::Xor, t, e), w(Op::Neg, c)));
+        return w(Op::And, e, mkMask(true));
+      auto deltaOp = [&](Inst* alt, Inst* base, bool inv) -> Inst* {
+        Op op = alt->op;
+        if (op != Op::Add && op != Op::Sub && op != Op::Or && op != Op::Xor)
+          return nullptr;
+        Inst* d = alt->args[0] == base                    ? alt->args[1]
+                  : op != Op::Sub && alt->args[1] == base ? alt->args[0]
+                                                          : nullptr;
+        return d ? w(op, base, w(Op::And, d, mkMask(inv))) : nullptr;
+      };
+      if (Inst* r = deltaOp(t, e, false))
+        return r;
+      if (Inst* r = deltaOp(e, t, true))
+        return r;
+      return w(Op::Xor, e, w(Op::And, w(Op::Xor, t, e), mkMask(false)));
     }
     case Op::MulHU:
       if (!has(FT_MUL | FT_MULSTEP) && !ownProduct())

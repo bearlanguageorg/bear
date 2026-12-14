@@ -2223,6 +2223,25 @@ struct Sel : ISel {
     bool f213 = ld && ld == c;
     if (ld == a)
       std::swap(a, b);
+    if (!ld) {
+      auto preferDst = [&](Inst* x) -> int {
+        for (Inst* u : i->users)
+          if (u->op == ::Op::Phi) {
+            if (u == x)
+              return 2;
+            for (Inst* arg : u->args)
+              if (arg == x)
+                return 2;
+          }
+        return x->bb == i->bb && x->users.n == 1 ? 1 : 0;
+      };
+      int sa = preferDst(a), sb = preferDst(b), sc = preferDst(c);
+      if (std::max(sa, sb) > sc) {
+        f213 = true;
+        if (sa > sb)
+          std::swap(a, b);
+      }
+    }
     u32 ra = reg(a), rd = reg(f213 ? b : c);
     if (isVecTy(i->ty))
       vcopy(v(i), rd);
@@ -2238,7 +2257,7 @@ struct Sel : ISel {
       m.aux |= X_MEM;
       addrMode(ld->args[0], m, 3, isVecTy(i->ty) ? 16 : ld->size);
     } else {
-      m.r[3] = reg(b);
+      m.r[3] = reg(f213 ? c : b);
     }
     put(m);
   }

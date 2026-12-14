@@ -596,9 +596,10 @@ struct Unroller {
     condbr(PE, enter, H0, RJ);
     // closed-form exit value of the counted IV after m unrolled iterations
     Inst* iExit = nullptr;
-    if (!down && !inc->imm) {
+    u32 sh = step > 1 ? log2u(K) + log2u((u64)step) : 0;
+    if (!down && !inc->imm && sh < M.wordBits) {
       Inst* delta = step == 1 ? make(R, Op::And, IT_W, tc, k(R, -(i64)K))
-                              : make(R, Op::Shl, IT_W, m, k(R, log2u(K) + log2u((u64)step)));
+                              : make(R, Op::Shl, IT_W, m, k(R, sh));
       iExit = make(R, Op::Add, IT_W, iv->args[pk], delta);
     }
     if (grd)

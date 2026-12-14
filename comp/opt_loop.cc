@@ -2151,6 +2151,13 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
       u64 thr = 1ull << (u64)b->args[1]->imm;
       u64 mask = ~0ull >> (64 - w);
       Inst* x = b->args[0];
+      if (g->args[0] != x && g->args[1] != x && x->op == Op::Add && isC(x->args[1]) && x->args[1]->imm < 0) {
+        u64 k = 0ull - (u64)x->args[1]->imm;
+        if (k <= mask - thr) {
+          x = x->args[0];
+          thr += k;
+        }
+      }
       if (gt->tgt[1] == to && g->args[0] == x && isC(g->args[1]) &&
           ((g->op == Op::LtU && ((u64)g->args[1]->imm & mask) >= thr) ||
            (g->op == Op::LeU && ((u64)g->args[1]->imm & mask) >= thr - 1)))

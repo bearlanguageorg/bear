@@ -96,6 +96,12 @@ struct Sel : ISel {
     switch (i->op) {
     case ::Op::Const: {
       if (isFloatTy(i->ty)) {
+        u64 bits = (u64)i->imm;
+        bool s = i->ty == IT_F32;
+        if (!bits)
+          return F0;
+        if (bits == (s ? 0x3f800000ull : 0x3ff0000000000000ull))
+          return F1;
         u32 d = newV(RC_FP);
         fconst(d, i);
         return d;
@@ -764,6 +770,13 @@ struct Sel : ISel {
       u32 t = newV(RC_FP);
       putI(SETFSIG, t, reg(a), 0);
       if (i->sign) {
+        bool exact = i->ty == IT_F64
+                         ? ((a->op == ::Op::SExt && a->imm <= 32) || (a->zeroAbove && a->zeroAbove <= 53))
+                         : ((a->op == ::Op::SExt && a->imm <= 16) || (a->zeroAbove && a->zeroAbove <= 24));
+        if (exact) {
+          putI(FCVTXF, v(i), t, 0);
+          break;
+        }
         u32 c = newV(RC_FP);
         putI(FCVTXF, c, t, 0);
         t = c;

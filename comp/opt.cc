@@ -7209,6 +7209,10 @@ void Opt::run() {
     }
     if (hoistInvariants()) {
       irCleanup(f, false);
+      changed = false;
+      loads();
+      if (changed)
+        irCleanup(f, false);
       tidy();
     }
     if (unrollRuntime(M, f)) {
