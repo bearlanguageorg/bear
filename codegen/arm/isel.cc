@@ -603,7 +603,8 @@ struct Sel : ISel {
     for (Block* b : f.blocks) {
       u32 vlenEpoch = 0;
       for (Inst* i : b->insts) {
-        if (i->op == ::Op::VLen)
+        if (i->op == ::Op::VLen || i->op == ::Op::Call || i->op == ::Op::CallInd || i->op == ::Op::Syscall ||
+            i->op == ::Op::Asm)
           vlenEpoch++;
         epoch[i->id] = vlenEpoch;
       }

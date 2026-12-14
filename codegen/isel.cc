@@ -479,7 +479,7 @@ ISel::Addr ISel::address(Inst* a, u32 size, bool self) {
     a = peelData(a, r.disp, a == top);
   r.base = a;
   u32 shifts = indexShifts(size);
-  if (!shifts || a->op != Op::Add || condUser(a) || (insAt.n && insAt[a->id]))
+  if (!shifts || a->op != Op::Add || condUser(a) || (insAt.n && insAt[a->id]) || (a != top && !onlyAddresses(a)))
     return r;
   // a sum with a constant left whole (needed elsewhere) is the base
   i64 nd;

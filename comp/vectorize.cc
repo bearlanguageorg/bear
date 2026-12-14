@@ -99,6 +99,27 @@ bool otherLoop(IRFunc* f, Block* p, Block* h) {
   return false;
 }
 
+// whether b lies inside any natural loop of f (dominator walk from b)
+RIVR_NOINLINE bool inAnyLoop(IRFunc* f, Block* b) {
+  ensureDominators(f);
+  if (b->id >= f->domOrder.n || f->domOrder[b->id] < 0)
+    return false;
+  Vec<u8> in;
+  for (Block* d = b;;) {
+    for (Block* p : d->preds)
+      if (p->id < f->domOrder.n && f->domOrder[p->id] >= 0 && irDominates(f->domIdom, d, p)) {
+        irLoopBody(f, d, p, in);
+        if (in[b->id])
+          return true;
+      }
+    i32 id = f->domIdom[d->id];
+    if (id < 0 || (u32)id == d->id)
+      break;
+    d = f->blocks[(u32)id];
+  }
+  return false;
+}
+
 // shared IR builder and lowering helpers for Vectorizer and EarlyExit
 struct VecBase {
   IRModule& M;
@@ -449,10 +470,11 @@ struct Vectorizer : VecBase {
   Inst* repeatTail = nullptr;  // a full vector fits and its inputs are disjoint from the output
   Block* cleanup = nullptr;    // tail checks reached only when the unrolled loop leaves work
   bool noAliasPair = false;    // distinct bases in guarded vector loop are disjoint across unrolled copies
-  Vec<Inst*> whole;            // by mem index: the unpacked load's whole vector of this step
-  u32 nld = 0;                 // the alignment checks of loads that may realign, from here on
-  bool ral = false;            // the vector loops being emitted realign them
-  bool ralOk = false;          // registers for their streams
+  bool halfPeelBaseInLoop = false;
+  Vec<Inst*> whole;    // by mem index: the unpacked load's whole vector of this step
+  u32 nld = 0;         // the alignment checks of loads that may realign, from here on
+  bool ral = false;    // the vector loops being emitted realign them
+  bool ralOk = false;  // registers for their streams
   // realigned loads need no congruence (until registers for them lack); the
   // first ncarry streams carry their vector, the others load both each step
   bool ralFree = true;
@@ -3877,6 +3899,67 @@ struct Vectorizer : VecBase {
   // per step (copies 0): cur tests the first step; afterwards cur is the
   // exit and i the index there. Scalable units: one whole vector (copies 1)
   // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
+  RIVR_NOINLINE Inst* pairTree(Block* b, Op op, Inst* const* v, u32 n) {
+    if (n <= 1)
+      return v[0];
+    Vec<Inst*> ts;
+    ts.reserve(n);
+    for (u32 j = 0; j < n; j++)
+      ts.push(v[j]);
+    for (u32 w = 1; w < n; w *= 2)
+      for (u32 j = 0; j + w < n; j += 2 * w)
+        ts[j] = make(b, op, ts[j]->ty, ts[j], ts[j + w]);
+    return ts[0];
+  }
+  RIVR_NOINLINE void latchBr(Block* from, Block* back, Block* out, bool counted, bool eqEnd, Inst* cPhi, Inst* cZero,
+                             Inst* cNext, Inst* cLim, Inst* vi1, Inst* vLim, u32 step) {
+    if (counted) {
+      condbr(from, mkW(from, Op::LtU, cNext, cLim), back, out);
+      addArg(cPhi, cZero);
+      addArg(cPhi, cNext);
+    } else if (eqEnd)
+      condbr(from, mkW(from, Op::Ne, vi1, vLim), back, out);
+    else if (vLim)
+      condbr(from, mkW(from, cmp->op, vi1, vLim), back, out);
+    else
+      condbr(from, fits(from, vi1, step, true), back, out);
+  }
+  RIVR_NOINLINE void emitWredEpilogue(Block* lxit, Block* exit, const Vec<Inst*>& acc, u32 c, Inst* lv, Inst* vi1,
+                                      Inst* i, Vec<Inst*>& wout) {
+    wout.resize(reds.n);
+    Inst* total = hasDep() ? mkW(lxit, Op::Sub, vi1, i) : nullptr;
+    for (u32 q = 0; q < reds.n; q++) {
+      Red& r = reds[q];
+      if (r.dep == ~0u)
+        continue;
+      Inst* sp = mkW(lxit, Op::VRed, acc[q * c], lv);
+      sp->imm = (i64)Op::Add;
+      Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
+      Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
+      Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep * c], w), lv);
+      sw->imm = (i64)Op::Add;
+      Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
+      Inst* tp = mkW(lxit, Op::Mul, sp, lv);
+      wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
+    }
+    for (u32 q = 0; q < reds.n; q++) {
+      Red& r = reds[q];
+      if (r.dep != ~0u)
+        continue;
+      if (!isVecTy(acc[q * c]->ty)) {
+        wout[q] = acc[q * c];
+        continue;
+      }
+      Inst* t0 = pairTree(lxit, comb(r), &acc[q * c], c);
+      u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
+      Inst* s = make(lxit, Op::VRed, ty, t0, lv);
+      s->imm = (i64)comb(r);
+      if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
+        s = mkW(lxit, Op::And, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
+      wout[q] = make(lxit, comb(r), ty, r.wide, s);
+    }
+    br(lxit, exit);
+  }
   RIVR_NOINLINE void loop(Block*& cur, Inst*& i, u32 copies, Inst* start) {
     u32 lanes = vbytes() / S;
     bool whole = copies && !U.bytes;
@@ -4077,31 +4160,16 @@ struct Vectorizer : VecBase {
     bool wred = whole && !fl && reds.n;
     if (fl) {
       Block* F = block();
-      if (counted) {
-        condbr(b, mkW(b, Op::LtU, ki1, ktrips), b, F);
-        addArg(ki, zero);
-        addArg(ki, ki1);
-      } else if (end)
-        condbr(b, mkW(b, Op::Ne, vi1, chunkEnd), b, F);
-      else
-        condbr(b, mkW(b, cmp->op, vi1, chunkEnd), b, F);
+      latchBr(b, b, F, counted, end != nullptr, ki, zero, ki1, ktrips, vi1, chunkEnd, step);
       auto flushAcc = [&](Block* fb, Inst* w, u32 q, Inst* vlen) {
         if (flCombine) {
-          Vec<Inst*> ts;
-          for (u32 j = 0; j < c; j++)
-            ts.push(acc[q * c + j]);
-          for (u32 w2 = 1; w2 < c; w2 *= 2)
-            for (u32 j = 0; j + w2 < c; j += 2 * w2)
-              ts[j] = mkV(fb, Op::Add, ts[j], ts[j + w2]);
-          return mkW(fb, Op::Add, w, whole ? sum(fb, ts[0], vlen) : this->lanes(fb, ts[0], Op::Add));
+          Inst* t0 = pairTree(fb, Op::Add, &acc[q * c], c);
+          return mkW(fb, Op::Add, w, whole ? sum(fb, t0, vlen) : this->lanes(fb, t0, Op::Add));
         }
         Vec<Inst*> rs;
         for (u32 j = 0; j < c; j++)
           rs.push(whole ? sum(fb, acc[q * c + j], vlen) : this->lanes(fb, acc[q * c + j], Op::Add));
-        for (u32 w2 = 1; w2 < c; w2 *= 2)
-          for (u32 j = 0; j + w2 < c; j += 2 * w2)
-            rs[j] = mkW(fb, Op::Add, rs[j], rs[j + w2]);
-        return mkW(fb, Op::Add, w, rs[0]);
+        return mkW(fb, Op::Add, w, pairTree(fb, Op::Add, rs.p, c));
       };
       for (u32 q = 0; q < reds.n; q++) {
         Inst* wf = flushAcc(F, owph[q], q, whole ? lv : vl);
@@ -4109,14 +4177,7 @@ struct Vectorizer : VecBase {
         addArg(owph[q], reds[q].wide);
         addArg(owph[q], wf);
       }
-      if (counted) {
-        condbr(F, mkW(F, Op::LtU, chunkK, trips), outer, exit);
-        addArg(oki, zero);
-        addArg(oki, chunkK);
-      } else if (end)
-        condbr(F, mkW(F, Op::Ne, vi1, end), outer, exit);
-      else
-        condbr(F, mkW(F, cmp->op, vi1, wend), outer, exit);
+      latchBr(F, outer, exit, counted, end != nullptr, oki, zero, chunkK, trips, vi1, end ? end : wend, step);
       addArg(ovi, i);
       addArg(ovi, vi1);
       addArg(vi, ovi);
@@ -4132,16 +4193,7 @@ struct Vectorizer : VecBase {
         }
     } else {
       Block* lxit = wred ? block() : exit;
-      if (counted) {
-        condbr(b, mkW(b, Op::LtU, ki1, trips), b, lxit);
-        addArg(ki, zero);
-        addArg(ki, ki1);
-      } else if (end)
-        condbr(b, mkW(b, Op::Ne, vi1, end), b, lxit);
-      else if (wend)
-        condbr(b, mkW(b, cmp->op, vi1, wend), b, lxit);
-      else
-        condbr(b, fits(b, vi1, step, true), b, lxit);
+      latchBr(b, b, lxit, counted, end != nullptr, ki, zero, ki1, trips, vi1, end ? end : wend, step);
       addArg(vi, i);
       addArg(vi, vi1);
       for (Stream& s : streams)
@@ -4149,46 +4201,8 @@ struct Vectorizer : VecBase {
           addArg(s.phi, s.init);
           addArg(s.phi, s.prev);
         }
-      if (wred) {
-        wout.resize(reds.n);
-        Inst* total = hasDep() ? mkW(lxit, Op::Sub, vi1, i) : nullptr;
-        for (u32 q = 0; q < reds.n; q++) {
-          Red& r = reds[q];
-          if (r.dep == ~0u)
-            continue;
-          Inst* sp = mkW(lxit, Op::VRed, acc[q * c], lv);
-          sp->imm = (i64)Op::Add;
-          Inst* w0 = r.pre ? mkW(lxit, Op::Sub, lv, k(lxit, 1)) : lv;
-          Inst* w = mkV(lxit, Op::Sub, make(lxit, Op::VSplat, lane, w0), make(lxit, Op::VIota, lane, k(lxit, 0), lv));
-          Inst* sw = mkW(lxit, Op::VRed, make(lxit, Op::Mul, lane, acc[r.dep * c], w), lv);
-          sw->imm = (i64)Op::Add;
-          Inst* ta = mkW(lxit, Op::Mul, total, reds[r.dep].wide);
-          Inst* tp = mkW(lxit, Op::Mul, sp, lv);
-          wout[q] = mkW(lxit, Op::Add, make(lxit, Op::Add, IT_W, r.wide, ta), make(lxit, Op::Add, IT_W, tp, sw));
-        }
-        for (u32 q = 0; q < reds.n; q++) {
-          Red& r = reds[q];
-          if (r.dep != ~0u)
-            continue;
-          if (!isVecTy(acc[q * c]->ty)) {
-            wout[q] = acc[q * c];
-            continue;
-          }
-          Vec<Inst*> ts;
-          for (u32 j = 0; j < c; j++)
-            ts.push(acc[q * c + j]);
-          for (u32 w = 1; w < c; w *= 2)
-            for (u32 j = 0; j + w < c; j += 2 * w)
-              ts[j] = make(lxit, comb(r), ts[j]->ty, ts[j], ts[j + w]);
-          u8 ty = isFloat(r) ? r.phi->ty : (u8)IT_W;
-          Inst* s = make(lxit, Op::VRed, ty, ts[0], lv);
-          s->imm = (i64)comb(r);
-          if (r.op->op != Op::Add && r.op->op != Op::Sub && !isFloat(r) && 8 * S < M.wordBits)
-            s = mkW(lxit, Op::And, s, k(lxit, (i64)((1ull << (8 * S)) - 1)));
-          wout[q] = make(lxit, comb(r), ty, r.wide, s);
-        }
-        br(lxit, exit);
-      }
+      if (wred)
+        emitWredEpilogue(lxit, exit, acc, c, lv, vi1, i, wout);
     }
     Inst* e = exactEnd ? end : mkW(exit, Op::Phi, i, vi1);
     for (u32 j = 0; j < inds.n; j++) {
@@ -4210,12 +4224,8 @@ struct Vectorizer : VecBase {
         Inst* o = acc[q * c + j];
         addArg(ph[q * c + j], in[q * c + j]);
         addArg(ph[q * c + j], o);
-        if (!fl && !wred) {
-          Inst* x = make(exit, Op::Phi, ph[q * c + j]->ty);
-          addArg(x, in[q * c + j]);
-          addArg(x, o);
-          xs.push(x);
-        }
+        if (!fl && !wred)
+          xs.push(make(exit, Op::Phi, ph[q * c + j]->ty, in[q * c + j], o));
       }
     for (u32 q = 0; (fl || wred) && q < reds.n; q++) {
       u8 ty = isFloat(reds[q]) ? reds[q].phi->ty : (u8)IT_W;
@@ -4223,13 +4233,8 @@ struct Vectorizer : VecBase {
       // the partial vectors after it reduce per vector onto the word
       reds[q].acc = whole ? reds[q].wide : splatK(zeroSplat, 0);
     }
-    for (u32 q = 0; !fl && !wred && q < reds.n; q++) {
-      Red& r = reds[q];
-      for (u32 w = 1; w < c; w *= 2)
-        for (u32 j = 0; j + w < c; j += 2 * w)
-          xs[q * c + j] = make(exit, comb(r), xs[q * c + j]->ty, xs[q * c + j], xs[q * c + j + w]);
-      r.acc = xs[q * c];
-    }
+    for (u32 q = 0; !fl && !wred && q < reds.n; q++)
+      reds[q].acc = pairTree(exit, comb(reds[q]), &xs[q * c], c);
     inVecLoop = false;
     cur = exit;
     i = e;
@@ -4357,12 +4362,8 @@ struct Vectorizer : VecBase {
               for (u32 q = 0; q < inds.n; q++)
                 inds[q].cur = mkV(cur, Op::Add, inds[q].cur, inds[q].step);
             }
-            for (u32 q = 0; q < reds.n; q++) {
-              for (u32 w = 1; w < c; w *= 2)
-                for (u32 j = 0; j + w < c; j += 2 * w)
-                  acc[q * c + j] = make(cur, comb(reds[q]), acc[q * c + j]->ty, acc[q * c + j], acc[q * c + j + w]);
-              reds[q].acc = acc[q * c];
-            }
+            for (u32 q = 0; q < reds.n; q++)
+              reds[q].acc = pairTree(cur, comb(reds[q]), &acc[q * c], c);
             i = mkW(cur, Op::Add, i, k(cur, step));
             remTrips -= step;
             return;
@@ -4385,7 +4386,7 @@ struct Vectorizer : VecBase {
         cur = exit;
       };
       u32 unroll = vbytes() >= 64 && !reds.n ? 2 : 4;
-      if (useHalf() && !pl && !knownTrips) {
+      if (useHalf() && !pl && !knownTrips && !halfPeelBaseInLoop) {
         u32 sm = ~0u;
         for (u32 j = 0; j < mem.n; j++)
           if (mem[j].op->op == Op::Store) {
@@ -4396,7 +4397,7 @@ struct Vectorizer : VecBase {
           Block *t = block(), *exit = block();
           Inst* a = addr(cur, mem[sm], i);
           Inst* half = mkW(cur, Op::Eq, make(cur, Op::And, IT_W, a, k(cur, vbytes() - 1)), k(cur, vbytes() / 2));
-          Inst* cond = mkW(cur, Op::And, fits(cur, i, lanes / 2, true), half);
+          Inst* cond = mkW(cur, Op::And, fits(cur, i, unroll * lanes + lanes / 2, true), half);
           condbr(cur, cond, t, exit);
           curCopies = 0;
           body(t, i, 0, k(t, lanes / 2));
@@ -4479,6 +4480,14 @@ struct Vectorizer : VecBase {
 
   RIVR_NOINLINE void transform() {
     loc = H->term()->loc;
+    if (useHalf()) {
+      for (u32 j = 0; j < mem.n; j++)
+        if (mem[j].op->op == Op::Store) {
+          if (mem[j].base->op == Op::Load)
+            halfPeelBaseInLoop = inAnyLoop(f, mem[j].base->bb);
+          break;
+        }
+    }
     preheader();
     pb = H->preds[0] == L ? 0 : 1;
     P = H->preds[1 - pb];
@@ -5103,6 +5112,143 @@ struct EarlyExit : VecBase {
     return m.disp ? mkW(b, Op::Add, a, k(b, m.disp)) : a;
   }
 
+  Inst* misalign(Block* b, i32 al, Inst* i, u32 bytes) { return mkW(b, Op::And, elem(b, mem[(u32)al], i), k(b, bytes - 1)); }
+  RIVR_NOINLINE Block* checkGuard(Block* cur, Inst* ok, Inst* vi) {
+    Block* next = blockAfter(cur);
+    condbr(cur, ok, next, H);
+    addArg(iv, vi);
+    return next;
+  }
+  // amortize vector-to-core transfers and loop checks across 4 vectors
+  u32 unrollOf(i32 al, bool aligned) const {
+    return (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
+  }
+  // the loop from block B at index vi, continuing to phi x of block back
+  RIVR_NOINLINE void emitLoop(Block* B, Inst* vi, bool aligned, Block* back, Inst* x, i32 al, u32 lanes,
+                              const Vec<Inst*>* lims = nullptr) {
+    u32 unroll = unrollOf(al, aligned);
+    u32 step = unroll * lanes;
+    // a branch per check: bounds i < n of all lanes, then every array's
+    // vector within the page of the previous element, else the scalar step
+    Block* cur = B;
+    auto check = [&](Inst* ok) { cur = checkGuard(cur, ok, vi); };
+    u32 bi = 0;
+    for (Block* b : chain) {
+      Inst* t = b->term();
+      if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
+        continue;
+      Inst* c = t->args[0];
+      if (!in[t->tgt[0]->id])
+        fatal("internal: early exit bound on false");
+      if (lims) {
+        Inst* le = mkW(cur, c->op == Op::LtS ? Op::LeS : Op::LeU, vi, (*lims)[bi++]);
+        le->imm = c->imm;
+        check(le);
+        continue;
+      }
+      Inst* nv = inv(c->args[1]);
+      Inst* lt = mkW(cur, c->op, vi, nv);
+      lt->imm = c->imm;
+      check(lt);
+      if (step > 1) {
+        Inst* rem = mkW(cur, Op::Sub, nv, vi);
+        Inst* ge = mkW(cur, Op::LeU, k(cur, step), rem);
+        ge->imm = c->imm;
+        check(ge);
+      }
+    }
+    auto beforeLaneCond = [&](Block* mb) {
+      for (Block* b : chain) {
+        if (b == mb)
+          return true;
+        Inst* t = b->term();
+        if (t->op == Op::CondBr && role[t->args[0]->id] != 4)
+          return false;
+      }
+      return false;
+    };
+    for (u32 j = 0; j < mem.n; j++) {
+      // with ff, loads before any lane condition execute at lane 0 (bounds
+      // are already checked) and later lanes are first-faulting
+      if (ff && beforeLaneCond(mem[j].op->bb))
+        continue;
+      const Mem& a = mem[aligned ? (u32)al : j];
+      bool seen = aligned && a.base == mem[j].base && mem[j].disp == a.disp;
+      for (u32 e = 0; e < j; e++)
+        seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
+      if (seen)
+        continue;
+      Inst* prev = mkW(cur, Op::Sub, vi, k(cur, 1));
+      Inst* low = mkW(cur, Op::And, elem(cur, mem[j], prev), k(cur, PAGE - 1));
+      check(mkW(cur, Op::LeU, low, k(cur, (i64)PAGE - (i64)(step + 1) * S)));
+    }
+    // the body continues in the last check's block
+    Block* VB = cur;
+    Inst* got = nullptr;
+    Inst* all = body(VB, vi, got);
+    if (unroll == 4) {
+      Inst* a1 = body(VB, mkW(VB, Op::Add, vi, k(VB, lanes)), got);
+      Inst* a2 = body(VB, mkW(VB, Op::Add, vi, k(VB, 2 * lanes)), got);
+      Inst* a3 = body(VB, mkW(VB, Op::Add, vi, k(VB, 3 * lanes)), got);
+      u64 half = 1ull << (8 * S - 1);
+      auto nonNeg = [&](Inst* m) -> Inst* {
+        if (m->op == Op::LtS && m->args[0]->op == Op::VSplat && m->args[0]->args[0]->op == Op::Const &&
+            m->args[0]->args[0]->imm == -1)
+          return m->args[1];
+        if (m->op == Op::LtU && m->args[1]->op == Op::VSplat && m->args[1]->args[0]->op == Op::Const &&
+            (u64)m->args[1]->args[0]->imm == half)
+          return m->args[0];
+        return nullptr;
+      };
+      Inst *v0 = nonNeg(all), *v1 = nonNeg(a1), *v2 = nonNeg(a2), *v3 = nonNeg(a3);
+      if (v0 && v1 && v2 && v3 && !all->users.n && !a1->users.n && !a2->users.n && !a3->users.n) {
+        Inst* neg1 = all->op == Op::LtS ? all->args[0] : mkV(P, Op::VSplat, k(P, -1));
+        Inst* o01 = mkV(VB, Op::Or, v0, v1);
+        Inst* o23 = mkV(VB, Op::Or, v2, v3);
+        all = mkV(VB, Op::LtS, neg1, make(VB, Op::Or, lane, o01, o23));
+      } else {
+        all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
+      }
+    }
+    Inst* go = mkW(VB, Op::VAll, all);
+    // down to the aligned index (at least one element on) only when continuing;
+    // in an aligned loop, a continuation block lets vn coalesce into vi
+    Block* VC = al >= 0 ? blockAfter(VB) : nullptr;
+    Block* VNext = VC ? VC : VB;
+    Inst* vn = mkW(VNext, Op::Add, vi, got ? got : k(VNext, step));
+    if (VC) {
+      if (!aligned) {
+        Inst* m = misalign(VC, al, vn, U.bytes);
+        vn = mkW(VC, Op::Sub, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, lg(S))));
+      }
+      br(VC, back);
+    }
+    addArg(x, vn);
+    // a lane that stops: the scalar step at its index leaves the loop, as
+    // every lane before it continues on all conditions (no stores)
+    Block* VX = blockAfter(VC ? VC : VB);
+    condbr(VB, go, VC ? VC : back, VX);
+    if (unroll > 1) {
+      Block* curX = VX;
+      for (u32 u = 0; u < unroll; u++) {
+        Inst* base = u ? mkW(curX, Op::Add, vi, k(curX, u * lanes)) : vi;
+        Inst* m = body(curX, base, got);
+        Block* hit = u + 1 < unroll ? blockAfter(curX) : curX;
+        Block* nxt = u + 1 < unroll ? blockAfter(hit) : nullptr;
+        if (nxt)
+          condbr(curX, mkW(curX, Op::VAll, m), nxt, hit);
+        Inst* at = mkW(hit, Op::Add, base, make(hit, Op::VFirst, IT_W, m));
+        br(hit, H);
+        addArg(iv, at);
+        curX = nxt;
+      }
+    } else {
+      Inst* at = mkW(VX, Op::Add, vi, make(VX, Op::VFirst, IT_W, !ff && U.partial ? body(VX, vi, got) : all));
+      br(VX, H);
+      addArg(iv, at);
+    }
+  }
+
   RIVR_NOINLINE void transform() {
     loc = H->term()->loc;
     // first-faulting units check one lane, the vector holds the lanes all loads read
@@ -5142,152 +5288,18 @@ struct EarlyExit : VecBase {
     edge(L, E);
     Inst* ei = mkW(E, Op::Phi);
     addArg(ei, inc);
-    auto misalign = [&](Block* b, Inst* i, u32 bytes) { return mkW(b, Op::And, elem(b, mem[(u32)al], i), k(b, bytes - 1)); };
-    // amortize vector-to-core transfers and loop checks across 4 vectors
-    auto unrollOf = [&](bool aligned) -> u32 {
-      return (U.xfer || U.earlyUnroll) && !ff && !M.size && M.level >= 2 && (al < 0 || aligned) ? 4 : 1;
-    };
-    // the loop from block B at index vi, continuing to phi x of block back
-    auto loop = [&](Block* B, Inst* vi, bool aligned, Block* back, Inst* x, const Vec<Inst*>* lims = nullptr) {
-      u32 unroll = unrollOf(aligned);
-      u32 step = unroll * lanes;
-      // a branch per check: bounds i < n of all lanes, then every array's
-      // vector within the page of the previous element, else the scalar step
-      Block* cur = B;
-      auto check = [&](Inst* ok) {
-        Block* next = blockAfter(cur);
-        condbr(cur, ok, next, H);
-        addArg(iv, vi);
-        cur = next;
-      };
-      u32 bi = 0;
-      for (Block* b : chain) {
-        Inst* t = b->term();
-        if (t->op != Op::CondBr || role[t->args[0]->id] != 4)
-          continue;
-        Inst* c = t->args[0];
-        if (!in[t->tgt[0]->id])
-          fatal("internal: early exit bound on false");
-        if (lims) {
-          Inst* le = mkW(cur, c->op == Op::LtS ? Op::LeS : Op::LeU, vi, (*lims)[bi++]);
-          le->imm = c->imm;
-          check(le);
-          continue;
-        }
-        Inst* nv = inv(c->args[1]);
-        Inst* lt = mkW(cur, c->op, vi, nv);
-        lt->imm = c->imm;
-        check(lt);
-        if (step > 1) {
-          Inst* rem = mkW(cur, Op::Sub, nv, vi);
-          Inst* ge = mkW(cur, Op::LeU, k(cur, step), rem);
-          ge->imm = c->imm;
-          check(ge);
-        }
-      }
-      auto beforeLaneCond = [&](Block* mb) {
-        for (Block* b : chain) {
-          if (b == mb)
-            return true;
-          Inst* t = b->term();
-          if (t->op == Op::CondBr && role[t->args[0]->id] != 4)
-            return false;
-        }
-        return false;
-      };
-      for (u32 j = 0; j < mem.n; j++) {
-        // with ff, loads before any lane condition execute at lane 0 (bounds
-        // are already checked) and later lanes are first-faulting
-        if (ff && beforeLaneCond(mem[j].op->bb))
-          continue;
-        const Mem& a = mem[aligned ? (u32)al : j];
-        bool seen = aligned && a.base == mem[j].base && mem[j].disp == a.disp;
-        for (u32 e = 0; e < j; e++)
-          seen |= mem[e].base == mem[j].base && mem[e].disp == mem[j].disp;
-        if (seen)
-          continue;
-        Inst* prev = mkW(cur, Op::Sub, vi, k(cur, 1));
-        Inst* low = mkW(cur, Op::And, elem(cur, mem[j], prev), k(cur, PAGE - 1));
-        check(mkW(cur, Op::LeU, low, k(cur, (i64)PAGE - (i64)(step + 1) * S)));
-      }
-      // the body continues in the last check's block
-      Block* VB = cur;
-      Inst* got = nullptr;
-      Inst* all = body(VB, vi, got);
-      if (unroll == 4) {
-        Inst* a1 = body(VB, mkW(VB, Op::Add, vi, k(VB, lanes)), got);
-        Inst* a2 = body(VB, mkW(VB, Op::Add, vi, k(VB, 2 * lanes)), got);
-        Inst* a3 = body(VB, mkW(VB, Op::Add, vi, k(VB, 3 * lanes)), got);
-        u64 half = 1ull << (8 * S - 1);
-        auto nonNeg = [&](Inst* m) -> Inst* {
-          if (m->op == Op::LtS && m->args[0]->op == Op::VSplat && m->args[0]->args[0]->op == Op::Const &&
-              m->args[0]->args[0]->imm == -1)
-            return m->args[1];
-          if (m->op == Op::LtU && m->args[1]->op == Op::VSplat && m->args[1]->args[0]->op == Op::Const &&
-              (u64)m->args[1]->args[0]->imm == half)
-            return m->args[0];
-          return nullptr;
-        };
-        Inst *v0 = nonNeg(all), *v1 = nonNeg(a1), *v2 = nonNeg(a2), *v3 = nonNeg(a3);
-        if (v0 && v1 && v2 && v3 && !all->users.n && !a1->users.n && !a2->users.n && !a3->users.n) {
-          Inst* neg1 = all->op == Op::LtS ? all->args[0] : mkV(P, Op::VSplat, k(P, -1));
-          Inst* o01 = mkV(VB, Op::Or, v0, v1);
-          Inst* o23 = mkV(VB, Op::Or, v2, v3);
-          all = mkV(VB, Op::LtS, neg1, make(VB, Op::Or, lane, o01, o23));
-        } else {
-          all = make(VB, Op::And, all->ty, make(VB, Op::And, all->ty, all, a1), make(VB, Op::And, all->ty, a2, a3));
-        }
-      }
-      Inst* go = mkW(VB, Op::VAll, all);
-      // down to the aligned index (at least one element on) only when continuing;
-      // in an aligned loop, a continuation block lets vn coalesce into vi
-      Block* VC = al >= 0 ? blockAfter(VB) : nullptr;
-      Block* VNext = VC ? VC : VB;
-      Inst* vn = mkW(VNext, Op::Add, vi, got ? got : k(VNext, step));
-      if (VC) {
-        if (!aligned) {
-          Inst* m = misalign(VC, vn, U.bytes);
-          vn = mkW(VC, Op::Sub, vn, S == 1 ? m : make(VC, Op::ShrL, IT_W, m, k(VC, lg(S))));
-        }
-        br(VC, back);
-      }
-      addArg(x, vn);
-      // a lane that stops: the scalar step at its index leaves the loop, as
-      // every lane before it continues on all conditions (no stores)
-      Block* VX = blockAfter(VC ? VC : VB);
-      condbr(VB, go, VC ? VC : back, VX);
-      if (unroll > 1) {
-        Block* curX = VX;
-        for (u32 u = 0; u < unroll; u++) {
-          Inst* base = u ? mkW(curX, Op::Add, vi, k(curX, u * lanes)) : vi;
-          Inst* m = body(curX, base, got);
-          Block* hit = u + 1 < unroll ? blockAfter(curX) : curX;
-          Block* nxt = u + 1 < unroll ? blockAfter(hit) : nullptr;
-          if (nxt)
-            condbr(curX, mkW(curX, Op::VAll, m), nxt, hit);
-          Inst* at = mkW(hit, Op::Add, base, make(hit, Op::VFirst, IT_W, m));
-          br(hit, H);
-          addArg(iv, at);
-          curX = nxt;
-        }
-      } else {
-        Inst* at = mkW(VX, Op::Add, vi, make(VX, Op::VFirst, IT_W, !ff && U.partial ? body(VX, vi, got) : all));
-        br(VX, H);
-        addArg(iv, at);
-      }
-    };
     if (al < 0) {
-      loop(E, ei, false, E, ei);
+      emitLoop(E, ei, false, E, ei, al, lanes);
       probe(E, ei, ff || U.xfer ? rent(0, 0) : 0);
       return;
     }
     Block *VAP = blockAfter(E), *VU = blockAfter(VAP);
-    u32 alignBytes = unrollOf(true) * U.bytes;
-    condbr(E, mkW(E, Op::Eq, misalign(E, ei, alignBytes), k(E, 0)), VAP, VU);
+    u32 alignBytes = unrollOf(al, true) * U.bytes;
+    condbr(E, mkW(E, Op::Eq, misalign(E, al, ei, alignBytes), k(E, 0)), VAP, VU);
     // check i < n and n - i >= step once before the aligned loop so its header
     // only compares vi against the hoisted limit lim = n - step
     Block* cur = VAP;
-    u32 stepA = unrollOf(true) * lanes;
+    u32 stepA = unrollOf(al, true) * lanes;
     Vec<Inst*> lims;
     for (Block* b : chain) {
       Inst* t = b->term();
@@ -5297,17 +5309,11 @@ struct EarlyExit : VecBase {
       Inst* nv = inv(c->args[1]);
       Inst* lt = mkW(cur, c->op, ei, nv);
       lt->imm = c->imm;
-      Block* next = blockAfter(cur);
-      condbr(cur, lt, next, H);
-      addArg(iv, ei);
-      cur = next;
+      cur = checkGuard(cur, lt, ei);
       Inst* rem = mkW(cur, Op::Sub, nv, ei);
       Inst* ge = mkW(cur, Op::LeU, k(cur, stepA), rem);
       ge->imm = c->imm;
-      Block* next2 = blockAfter(cur);
-      condbr(cur, ge, next2, H);
-      addArg(iv, ei);
-      cur = next2;
+      cur = checkGuard(cur, ge, ei);
       lims.push(mkW(cur, Op::Sub, nv, k(cur, stepA)));
     }
     Block* VA = cur;
@@ -5315,9 +5321,9 @@ struct EarlyExit : VecBase {
     addArg(vi, ei);
     // an attempt runs the unaligned loop's checks, not the aligned loop
     u32 a0 = made.n;
-    loop(VA, vi, true, VA, vi, &lims);
+    emitLoop(VA, vi, true, VA, vi, al, lanes, &lims);
     u32 a1 = made.n;
-    loop(VU, ei, false, E, ei);
+    emitLoop(VU, ei, false, E, ei, al, lanes);
     probe(E, ei, ff || U.xfer ? rent(a0, a1) : 0);
   }
 
