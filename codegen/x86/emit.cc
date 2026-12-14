@@ -3265,9 +3265,9 @@ struct X64Emitter : Emitter {
       else {
         tail = 1;
         if (m.op == VINSERTI128)
-          vxm(vxB(0x66, 3, 0x38), r0, r1, r2, true, m.imm);
+          vxm(vxB(0x66, 3, (m.aux & X_FLT) ? 0x18 : 0x38), r0, r1, r2, true, m.imm);
         else
-          vxm(vxB(0x66, 3, 0x39), r1, 0, r0, true, m.imm);
+          vxm(vxB(0x66, 3, (m.aux & X_FLT) ? 0x19 : 0x39), r1, 0, r0, true, m.imm);
       }
       evexN = 64;
       if (m.op != VBCASTI128)

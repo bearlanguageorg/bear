@@ -842,6 +842,7 @@ struct Sel : ISel {
       if (l->aux == 4 || l->size != laneBytes(l->ty) || !isC(l->args[1]) || l->args.n > 2 ||
           (!half && (u64)l->args[1]->imm * laneBytes(l->ty) < M.vec.width(l->ty)) ||
           (!vex() && !evex() && !mmx() && !(l->aux & 2)) ||
+          (avx1() && isVecFloat(l->ty) && !(l->aux & 2)) ||
           (u->op == ::Op::Mul && u->ty == IT_V32 && !sse41() && !evex() && !mmx()) ||
           (u->op == ::Op::And && (andNot(a) || andNot(b))) || isTernlogFolded(u) || ternlogChildOf(u) ||
           (muxFold.n && muxFold[u->id]))
@@ -3055,6 +3056,41 @@ struct Sel : ISel {
     bool sub256 = subBytes == 32 && evex();
     u32 al = (i->aux & 2 && !part && !evex() && !v256() && !mmx() ? (u32)X_ALIGN : 0u) |
              (fl && !mmx() ? (u32)X_FLT : 0u);
+    // AVX1 without AVX2 (Sandy/Ivy Bridge): 128-bit load/store paths stall on
+    // unaligned 256-bit cache-line splits; emit two 128-bit ops instead
+    if (avx1() && fl && !part && !sub128 && !(i->aux & 2)) {
+      Addr ad = address(a, 16);
+      if (fits32(ad.disp + 16)) {
+        u32 loAux = X_VEX | X_V128 | X_FLT | (lane << X_LANE);
+        if (st) {
+          MInst m0 = mSt(MOVDQU_ST, 0, reg(b), 0);
+          setAddr(ad, m0, 0);
+          m0.aux |= loAux;
+          MInst m1 = m0;
+          m1.op = VEXTRACTM;
+          m1.aux = (m0.aux & ~(u32)(X_V128 | (3u << X_LANE))) | (1u << X_BLK);
+          m1.imm += 16;
+          put(m0);
+          put(m1);
+        } else {
+          u32 d = v(i), lo = newV(RC_VEC);
+          MInst m0 = mLd(MOVDQU_LD, lo, 0, 0);
+          setAddr(ad, m0, 1);
+          m0.aux |= loAux;
+          put(m0);
+          MInst n = mP(VINSERTI128);
+          n.nd = 1;
+          n.nu = 2;
+          n.r[0] = d;
+          n.r[1] = lo;
+          setAddr(ad, n, 2);
+          n.imm += 16;
+          n.aux |= X_VEX | X_FLT | (1u << X_BLK);
+          put(n);
+        }
+        return;
+      }
+    }
     MInst& m = st ? putAddrSt(MOVDQU_ST, a, reg(b), 16) : putAddrLd(MOVDQU_LD, v(i), a, 16);
     vm(m);
     m.aux |= al;
