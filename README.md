@@ -43,6 +43,8 @@ For loops with runtime overlap checks and a constant signed start, the
 entry guard can also check that a full vector fits. When the unrolled
 loop covers the whole range and its counter is unused afterwards, it
 skips the cleanup loop and its additional overlap checks.
+Scalable vector loops advance a counter used after the loop by the
+number of active lanes, including in the final partial vector.
 On x86, different conditional moves can share the same register comparison.
 On x86-64, a 32-bit operation can supply a zero-extended result even when
 other users also read the low bits.

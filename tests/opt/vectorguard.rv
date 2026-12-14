@@ -21,11 +21,12 @@ const isize N = 130;
 [N]u16 src, dst;
 
 fn isize main() {
-    if (adjust(&dst[0], &src[0], -1) != 2 || dst[2] != 0)
+    fn isize(*u16, *u16, isize) run = adjust;
+    if (run(&dst[0], &src[0], -1) != 2 || dst[2] != 0)
         return 1;
-    if (adjust(&dst[0], &src[0], 3) != 3 || dst[2] != 1 || dst[3] != 0)
+    if (run(&dst[0], &src[0], 3) != 3 || dst[2] != 1 || dst[3] != 0)
         return 2;
-    if (adjust(&dst[0], &src[0], N) != N || dst[N - 1] != 1 || dst[1] != 0)
+    if (run(&dst[0], &src[0], N) != N || dst[N - 1] != 1 || dst[1] != 0)
         return 3;
     0
 }
