@@ -960,8 +960,9 @@ void compile(const Vec<const char*>& inputs, Target& T, const CompileOptions& op
         releaseBody(M.funcs[k]);
   }
   if (opt.optLevel) {
+    u32 firstNew = M.funcs.n;
     inlineCalls(M, !lib, !opt.dumpIr);
-    promoteArgs(M);
+    promoteArgs(M, firstNew);
     verifyIR(M, opt, "inline", opt.dumpIr ? nullptr : &live);
   }
   escapeAnalysis(M, !lib);

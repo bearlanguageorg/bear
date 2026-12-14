@@ -978,7 +978,7 @@ void optimize(IRModule& m, IRFunc* f, u32 level);
 // functions besides main, a function called once is inlined at any size
 void inlineCalls(IRModule& m, bool program, bool release = true);
 // in-out pointer parameters of private functions as values and results
-void promoteArgs(IRModule& m);
+void promoteArgs(IRModule& m, u32 firstNew);
 // the functions only marks (all without it)
 void irPrint(IRModule& m, FILE* out, const Vec<u8>* only = nullptr);
 // verifies SSA invariants on f (fatals on violation)

@@ -1147,6 +1147,21 @@ bool Opt::simplifyInst(Inst* i) {
   i64 r;
   if (knownBits(i))
     return true;
+  // A comparison of a select can be independent of the selected arm.
+  if (i->ty == IT_W && isCmp(i->op)) {
+    bool left = isC(i->args[0]);
+    Inst *k = i->args[left ? 0 : 1], *s = i->args[left ? 1 : 0];
+    if (isC(k) && s->op == Op::Select && isC(s->args[1]) && isC(s->args[2])) {
+      auto compare = [&](i64 x, i64& result) {
+        return foldBinary(i->op, s->ty, left ? k->imm : x, left ? x : k->imm, M.wordBits, result, (u32)i->imm);
+      };
+      i64 t, fval;
+      if (compare(s->args[1]->imm, t) && compare(s->args[2]->imm, fval) && t == fval) {
+        toConst(i, t, IT_W);
+        return true;
+      }
+    }
+  }
   // a select on a constant, or of one value, is that value
   if (i->op == Op::Select) {
     Inst* c = i->args[0];

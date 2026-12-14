@@ -1,0 +1,40 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-not: = eq32
+// ir-not: = ne32
+
+pub fn bool diagonal(bool side) {
+    i32 step = if (side) 8 else -8;
+    step == 9 || step == -7 || step == 7 || step == -9
+}
+
+pub fn bool outside(bool side) {
+    i32 n = if (side) -12 else 12;
+    4 != n && -13 < n && n <= 12
+}
+
+pub fn bool above(bool side) {
+    u32 n = if (side) 0x80000000 else 0xffffffff;
+    n > 0x7fffffff
+}
+
+pub fn bool mixed(bool side) {
+    i64 n = if (side) 0x100000001 else 1;
+    n == 1
+}
+
+volatile bool flag = true;
+
+fn isize main() {
+    if (diagonal(flag) || diagonal(!flag))
+        return 1;
+    if (!outside(flag) || !outside(!flag))
+        return 2;
+    if (!above(flag) || !above(!flag))
+        return 3;
+    if (mixed(flag) || !mixed(!flag))
+        return 4;
+    0
+}

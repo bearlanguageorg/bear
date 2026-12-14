@@ -1,0 +1,50 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir: call transform$s0 %9, %8, %16, %6, %5, %4, %3
+
+inline fn u64 step(u64 x, u64 k) {
+    ((x + k) * 17) >>> 7
+}
+
+fn u64 transform(u64 x, i32 mode, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    if mode == 1 {
+        x = step(x, a);
+        x = step(x, b);
+        x = step(x, c);
+        x = step(x, d);
+        x = step(x, e);
+        x = step(x, f);
+    } else {
+        x = step(x, f);
+        x = step(x, e);
+        x = step(x, d);
+        x = step(x, c);
+        x = step(x, b);
+        x = step(x, a);
+    }
+    x = step(x, mode as u64);
+    x = step(x, a ^ b);
+    x = step(x, c ^ d);
+    x = step(x, e ^ f);
+    x = step(x, a + d);
+    x = step(x, c + f);
+    x = step(x, e + b);
+    step(x, mode as u64)
+}
+
+pub fn u64 apply(u64 x, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
+    transform(x, 1, a, b, c, d, e, f)
+}
+
+volatile i32 mode = 1;
+
+fn isize main() {
+    u64 x = apply(10, 2, 3, 4, 5, 6, 7);
+    if (x != transform(10, mode, 2, 3, 4, 5, 6, 7))
+        return 1;
+    if (transform(x, 1, 9, 8, 7, 6, 5, 4) != transform(x, mode, 9, 8, 7, 6, 5, 4))
+        return 2;
+    0
+}

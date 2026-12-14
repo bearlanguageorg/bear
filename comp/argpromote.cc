@@ -89,7 +89,7 @@ struct Promoter {
     return true;
   }
 
-  bool run() {
+  bool run(u32 firstNew) {
     u32 nf = M.funcs.n;
     // functions whose address is taken: as values in code or data
     Vec<u8> taken;
@@ -117,7 +117,8 @@ struct Promoter {
     for (IRFunc* g : M.funcs) {
       if (g->exported || taken[g->index] || g->sret || !calls[g->index].n)
         continue;
-      if (promote(g, calls[g->index])) {
+      bool trimmed = g->index >= firstNew && trimArgs(g, calls[g->index]);
+      if (promote(g, calls[g->index]) || trimmed) {
         any = true;
         dirty[g->index] = 1;
         for (const Site& site : calls[g->index])
@@ -135,6 +136,59 @@ struct Promoter {
     Inst* c;
     IRFunc* f;
   };
+  // Specialization can leave holes in the parameter list. Reclassify
+  // the surviving IR pieces together, including any moved off the stack.
+  bool trimArgs(IRFunc* g, const Vec<Site>& cs) {
+    if (!g->blocks.n || !g->nparams || g->abi.pop)
+      return false;
+    for (const Site& site : cs)
+      if (site.c->args.n != g->nparams)
+        return false;
+    Vec<u32> map;
+    map.resize(g->nparams);
+    map.fill(~0u);
+    for (Block* b : g->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Arg)
+          map[(u32)i->imm] = 0;
+    Vec<AbiArg> ps;
+    for (u32 k = 0; k < g->nparams; k++)
+      if (map[k] != ~0u) {
+        map[k] = ps.n;
+        ps.add().ty = g->paramTy[k];
+      }
+    if (ps.n == g->nparams)
+      return false;
+    AbiSig sig;
+    abiSignature(M, ps, AbiArg{}, sig);
+    if (sig.sret || sig.pop || sig.params.n != ps.n)
+      return false;
+    for (u32 k = 0; k < ps.n; k++)
+      if (sig.params[k].pieces.n != 1 || sig.params[k].pieces[0].ty != ps[k].ty)
+        return false;
+    for (Block* b : g->blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == Op::Arg)
+          i->imm = map[(u32)i->imm];
+    for (const Site& site : cs) {
+      Inst* c = site.c;
+      for (u32 k = 0; k < map.n; k++)
+        if (map[k] == ~0u)
+          removeUser(c->args[k], c);
+        else
+          c->args[map[k]] = c->args[k];
+      c->args.resize(ps.n);
+    }
+    g->nparams = ps.n;
+    g->paramTy.resize(ps.n);
+    for (u32 k = 0; k < ps.n; k++)
+      g->paramTy[k] = ps[k].ty;
+    g->abi.locs = std::move(sig.locs);
+    g->abi.locFirst = std::move(sig.locFirst);
+    g->abi.argStack = sig.argStack;
+    return true;
+  }
+
   bool promote(IRFunc* g, const Vec<Site>& cs) {
     // the parameters and their accesses, the returns
     Vec<Inst*> args, rets;
@@ -316,7 +370,7 @@ struct Promoter {
 
 }  // namespace
 
-void promoteArgs(IRModule& m) {
+void promoteArgs(IRModule& m, u32 firstNew) {
   Promoter p(m);
-  p.run();
+  p.run(firstNew);
 }
