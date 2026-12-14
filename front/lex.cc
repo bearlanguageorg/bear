@@ -199,17 +199,17 @@ struct Lexer {
     if (!frac && !expAt(j))
       return false;
     u32 start = i;
-    std::string text;
-    auto digits = [&]() { while (i < n && (isDigit(s[i]) || s[i] == '_')) { if (s[i] != '_') text += s[i]; i++; } };
+    StrBuf text;
+    auto digits = [&]() { while (i < n && (isDigit(s[i]) || s[i] == '_')) { if (s[i] != '_') text.put(s[i]); i++; } };
     digits();
     if (frac) {
-      text += s[i++];
+      text.put(s[i++]);
       digits();
     }
     if (expAt(i)) {
-      text += s[i++];
+      text.put(s[i++]);
       if (s[i] == '+' || s[i] == '-')
-        text += s[i++];
+        text.put(s[i++]);
       digits();
     }
     if (i < n && (isIdStart(s[i]) || isDigit(s[i]) || s[i] == '.')) {
@@ -219,7 +219,7 @@ struct Lexer {
       t.bad = true;
     }
     t.k = T_FLOAT;
-    t.sym = strtab.intern(text);
+    t.sym = text.intern();
     t.len = i - start;
     return true;
   }

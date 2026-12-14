@@ -66,48 +66,57 @@ static void parseSource(Module& m, const char* name, const char* text, u32 len, 
 // 'import a.b;' loads a/b.rv from the importing file's directory, else
 // from the -I directories or the compiler's lib/ directory, each file once
 // by its real path; 'import sys;' resolves to sys/<target>.rv
-static std::string defaultLibDir() {
-  auto hasStd = [](const std::string& d) { return access((d + "/std.rv").c_str(), R_OK) == 0; };
-  std::string exe(256, '\0');
+static void defaultLibDir(StrBuf& out) {
+  StrBuf probe;
+  auto hasStd = [&](std::string_view d) {
+    probe.clear();
+    probe.put(d).put("/std.rv");
+    return access(probe.c_str(), R_OK) == 0;
+  };
+  auto tryDir = [&](std::string_view dir) {
+    out.clear();
+    out.put(dir).put("/../lib");
+    if (hasStd(out.sv()))
+      return true;
+    out.clear();
+    out.put(dir).put("/lib");
+    if (hasStd(out.sv()))
+      return true;
+    out.clear();
+    return false;
+  };
+  Vec<char> exe;
+  exe.resize(256);
 #ifdef __APPLE__
-  uint32_t sz = (uint32_t)exe.size();
-  if (_NSGetExecutablePath(exe.data(), &sz) != 0) {
+  uint32_t sz = exe.n;
+  if (_NSGetExecutablePath(exe.p, &sz) != 0) {
     exe.resize(sz);
-    if (_NSGetExecutablePath(exe.data(), &sz) != 0)
+    if (_NSGetExecutablePath(exe.p, &sz) != 0)
       exe.clear();
   }
-  if (!exe.empty()) {
-    exe.resize(strlen(exe.c_str()));
-    size_t s = exe.rfind('/');
-    if (s != std::string::npos) {
-      std::string dir = exe.substr(0, s);
-      if (hasStd(dir + "/../lib"))
-        return dir + "/../lib";
-      if (hasStd(dir + "/lib"))
-        return dir + "/lib";
-    }
+  if (exe.n) {
+    std::string_view sv(exe.p, strlen(exe.p));
+    size_t s = sv.rfind('/');
+    if (s != std::string_view::npos && tryDir(sv.substr(0, s)))
+      return;
   }
 #else
   for (;;) {
-    ssize_t n = readlink("/proc/self/exe", exe.data(), exe.size());
+    ssize_t n = readlink("/proc/self/exe", exe.p, exe.n);
     if (n < 0)
       break;
-    if ((size_t)n < exe.size()) {
-      exe.resize((size_t)n);
-      size_t s = exe.rfind('/');
-      if (s != std::string::npos) {
-        std::string dir = exe.substr(0, s);
-        if (hasStd(dir + "/../lib"))
-          return dir + "/../lib";
-        if (hasStd(dir + "/lib"))
-          return dir + "/lib";
-      }
+    if ((size_t)n < exe.n) {
+      std::string_view sv(exe.p, (size_t)n);
+      size_t s = sv.rfind('/');
+      if (s != std::string_view::npos && tryDir(sv.substr(0, s)))
+        return;
       break;
     }
-    exe.resize(exe.size() * 2);
+    exe.resize(exe.n * 2);
   }
 #endif
-  return hasStd("lib") ? "lib" : "";
+  if (hasStd("lib"))
+    out.put("lib");
 }
 static Vec<u8> loadedPath;  // by the interned real path
 static bool loadOnce(Module& m, const char* path, bool imported = false, bool fromLib = false) {
@@ -127,10 +136,11 @@ static bool loadOnce(Module& m, const char* path, bool imported = false, bool fr
   return true;
 }
 static void loadImports(Module& m, const CompileOptions& opt, const char* targetName) {
-  std::string libDir = defaultLibDir();
+  StrBuf libDir, rel, path;
+  defaultLibDir(libDir);
   std::string_view tn(targetName ? targetName : "");
   size_t dash = tn.rfind('-');
-  std::string os(dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1));
+  std::string_view os = dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1);
   bool osDir = !libDir.empty() && (os == "krnl" || os == "windows");
   Vec<u8> libModLoaded;  // Sym of import path -> already loaded from lib/
   Vec<Import> ims;
@@ -150,43 +160,62 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       if (inLib && cachedLib)
         continue;
       std::string_view p = S(im.path);
-      std::string rel = p == "sys" ? std::string("sys/") + targetName + ".rv" : std::string(p) + ".rv";
+      rel.clear();
+      if (p == "sys")
+        rel.put("sys/").put(targetName).put(".rv");
+      else
+        rel.put(p).put(".rv");
       bool found = false;
       // a system's own modules first: lib/krnl/, lib/windows/
-      if (osDir && loadOnce(m, (libDir + "/" + os + "/" + rel).c_str(), true, true)) {
-        found = true;
-        if (libModLoaded.n <= im.path)
-          libModLoaded.resize(im.path + 1);
-        libModLoaded[im.path] = 1;
-      }
-      if (!found)
-        found = loadOnce(m, (std::string(dir) + rel).c_str(), true, inLib);
-      for (u32 k = 0; k < opt.importDirs.n && !found; k++)
-        found = loadOnce(m, (std::string(opt.importDirs[k]) + "/" + rel).c_str(), true, false);
-      if (!found && !libDir.empty()) {
-        if (cachedLib) {
-          found = true;
-        } else if (loadOnce(m, (libDir + "/" + rel).c_str(), true, true)) {
+      if (osDir) {
+        path.clear();
+        path.put(libDir.sv()).put('/').put(os).put('/').put(rel.sv());
+        if (loadOnce(m, path.c_str(), true, true)) {
           found = true;
           if (libModLoaded.n <= im.path)
             libModLoaded.resize(im.path + 1);
           libModLoaded[im.path] = 1;
         }
       }
+      if (!found) {
+        path.clear();
+        path.put(dir).put(rel.sv());
+        found = loadOnce(m, path.c_str(), true, inLib);
+      }
+      for (u32 k = 0; k < opt.importDirs.n && !found; k++) {
+        path.clear();
+        path.put(opt.importDirs[k]).put('/').put(rel.sv());
+        found = loadOnce(m, path.c_str(), true, false);
+      }
+      if (!found && !libDir.empty()) {
+        if (cachedLib) {
+          found = true;
+        } else {
+          path.clear();
+          path.put(libDir.sv()).put('/').put(rel.sv());
+          if (loadOnce(m, path.c_str(), true, true)) {
+            found = true;
+            if (libModLoaded.n <= im.path)
+              libModLoaded.resize(im.path + 1);
+            libModLoaded[im.path] = 1;
+          }
+        }
+      }
       if (found)
         continue;
-      std::string name(p);
-      for (char& c : name)
-        if (c == '/')
-          c = '.';
-      errorAt(im.loc, "cannot find module '%s': no %s next to the importing file, in -I or in lib/", name.c_str(), rel.c_str());
+      path.clear();
+      path.put(p);
+      for (u32 k = 0; k < path.size(); k++)
+        if (path.buf[k] == '/')
+          path.buf[k] = '.';
+      errorAt(im.loc, "cannot find module '%s': no %s next to the importing file, in -I or in lib/", path.c_str(), rel.c_str());
     }
   }
 }
 
-std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div, bool recip);
-std::string preludeDiv64(bool recip);
-std::string preludeFloat(bool sqrt, bool fma, bool round);
+void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool recip);
+void preludeDiv64(StrBuf& s, bool recip);
+void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round);
 
 // every virtual register an instruction reads is defined somewhere in the
 // function: a read without one would take a physical register's old value
@@ -355,13 +384,23 @@ static i32 indirectExported(IRModule& M, bool got) {
   Vec<u32> word;  // by global: its address word + 1
   word.assign(M.globals.n, 0);
   u32 W = M.wordBits / 8, n = M.globals.n;
-  auto add = [&](const std::string& name) -> Global& {
+  StrBuf gname;
+  auto add = [&](std::string_view name) -> Global& {
     Global& s = M.globals.add();
     s.name = strtab.intern(name);
     s.sect = Global::RELRO;
     s.align = W;
     s.size = W;
     return s;
+  };
+  auto addGot = [&](u32 g) {
+    gname.clear();
+    gname.put(".got.").put(S(M.globals[g].name));
+    Global& s = add(gname.sv());
+    for (u32 j = 0; j < W; j++)
+      s.data.push((u8)0);
+    s.refs.push(GlobalRef{0, false, g, 0});
+    word[g] = M.globals.n;
   };
   i32 hdr = -1;
   if (got) {
@@ -372,13 +411,8 @@ static i32 indirectExported(IRModule& M, bool got) {
     h.data[W + (M.bigEndian ? 0 : W - 1)] = 0x80;
     hdr = (i32)M.globals.n - 1;
     for (u32 g = 0; g < n; g++)
-      if (M.globals[g].exported) {
-        Global& s = add(std::string(".got.") + S(M.globals[g].name));
-        for (u32 j = 0; j < W; j++)
-          s.data.push((u8)0);
-        s.refs.push(GlobalRef{0, false, g, 0});
-        word[g] = M.globals.n;
-      }
+      if (M.globals[g].exported)
+        addGot(g);
   }
   for (IRFunc* f : M.funcs)
     for (Block* b : f->blocks)
@@ -387,13 +421,8 @@ static i32 indirectExported(IRModule& M, bool got) {
         if (i->dead || i->op != Op::Global || !M.globals[(u32)i->imm].exported)
           continue;
         u32 g = (u32)i->imm;
-        if (!word[g]) {
-          Global& s = add(std::string(".got.") + S(M.globals[g].name));
-          for (u32 j = 0; j < W; j++)
-            s.data.push((u8)0);
-          s.refs.push(GlobalRef{0, false, g, 0});
-          word[g] = M.globals.n;
-        }
+        if (!word[g])
+          addGot(g);
         Inst* a = f->newInst(Op::Global, IT_W, b, i->loc);
         a->imm = word[g] - 1;
         b->insts.insert(k++, a);
@@ -421,33 +450,43 @@ RIVR_NOINLINE static void loadPreludes(Module& m, Target& T, u64 features, bool&
   u32 W = T.wordBits();
   bool recip = W == 32 && (features & FT_MUL);
   // targets of narrower words get the runtime helpers for 64-bit integers
-  std::string rt;
+  StrBuf rt, probe;
   if (W < 64) {
     extern const char *prelude32, *prelude32Float;
-    rt = preludeDiv64(recip) + prelude32 + (T.fpu ? prelude32Float : "");
+    preludeDiv64(rt, recip);
+    rt.put(prelude32);
+    if (T.fpu)
+      rt.put(prelude32Float);
   }
   // and targets without multiplication or division those for words, 16-bit
   // targets those for 32-bit division; the target's own helpers replace the
   // generic ones of their names
   const char* ownSrc = T.helpers();
   own = ownSrc != nullptr;
-  auto ownFn = [&](const std::string& n) { return own && std::string_view(ownSrc).find(" " + n + "(") != std::string_view::npos; };
-  std::string sfx = W == 64 ? "di" : W == 32 ? "si"
+  auto ownFn = [&](const char* pre, const char* sfx, const char* post) {
+    if (!own)
+      return false;
+    probe.clear();
+    probe.put(' ').put(pre).put(sfx).put(post).put('(');
+    return std::string_view(ownSrc).find(probe.sv()) != std::string_view::npos;
+  };
+  const char* sfx = W == 64 ? "di" : W == 32 ? "si"
                                              : "hi";
-  bool softMul = !(features & FT_MUL) && !ownFn("__mul" + sfx + "3");
-  bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !ownFn("__muldi3");
-  bool softDiv = !(features & FT_DIV) && !ownFn("__udiv" + sfx + "3");
+  bool softMul = !(features & FT_MUL) && !ownFn("__mul", sfx, "3");
+  bool softWide = W < 64 && (!(features & FT_MUL) || (features & FT_MULDIV64)) && !ownFn("__muldi3", "", "");
+  bool softDiv = !(features & FT_DIV) && !ownFn("__udiv", sfx, "3");
   if (softMul || softWide || softDiv || W < 32)
-    rt += preludeSoft(W, softMul, softWide, softDiv, recip);
+    preludeSoft(rt, W, softMul, softWide, softDiv, recip);
   if (rt.size())
-    parseSource(m, "<builtin>", dupStr(rt.c_str(), rt.size()), (u32)rt.size(), true);
+    parseSource(m, "<builtin>", dupStr(rt.c_str(), rt.size()), rt.size(), true);
   // and those without square root or fused multiply-add the float helpers
   if (own)
     parseSource(m, "<builtin>", ownSrc, (u32)std::string_view(ownSrc).size());
-  bool softSqrt = !(features & FT_FSQRT) && !ownFn("__rv_sqrt");
+  bool softSqrt = !(features & FT_FSQRT) && !ownFn("__rv_sqrt", "", "");
   if (T.fpu && (softSqrt || !(features & FT_FMA) || !(features & FT_FROUND) || T.froundModes != 0x1f)) {
-    std::string soft = preludeFloat(softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
-    parseSource(m, "<builtin>", dupStr(soft.c_str(), soft.size()), (u32)soft.size(), true);
+    StrBuf soft;
+    preludeFloat(soft, softSqrt, !(features & FT_FMA), !(features & FT_FROUND) || T.froundModes != 0x1f);
+    parseSource(m, "<builtin>", dupStr(soft.c_str(), soft.size()), soft.size(), true);
   }
   if (T.fpu && (!(features & (FT_F16 | FT_F16CVT)) || !T.halfFromDouble)) {
     extern const char* preludeHalf;

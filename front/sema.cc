@@ -139,7 +139,8 @@ Type* Types::multi(const Vec<Type*>& rs) {
   }
   StructDecl* d = A.make<StructDecl>();
   Vec<Field> fs;
-  std::string name = "(";
+  StrBuf name;
+  name.put('(');
   u64 off = 0;
   for (u32 k = 0; k < rs.n; k++) {
     Field f;
@@ -151,14 +152,15 @@ Type* Types::multi(const Vec<Type*>& rs) {
       d->align = rs[k]->align();
     fs.push(f);
     if (k)
-      name += ", ";
-    name += typeName(rs[k]);
+      name.put(", ");
+    name.put(typeName(rs[k]));
   }
+  name.put(')');
   d->fields = A.slice(fs);
   d->size = alignUp(off, d->align);
   d->state = 2;
   d->multi = true;
-  d->name = strtab.internf("%s)", name.c_str());
+  d->name = name.intern();
   Type* t = A.make<Type>();
   t->kind = Type::Struct;
   t->sd = d;
@@ -183,56 +185,46 @@ Type* Types::array(Type* e, u64 n) {
   return t;
 }
 
-static void appendU64(std::string& s, u64 v) {
-  char buf[32];
-  int n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
-  if (n > 0)
-    s.append(buf, (size_t)n);
-}
-
-RIVR_NOINLINE static void typeStr(Type* t, std::string& s) {
+RIVR_NOINLINE static void typeStr(Type* t, StrBuf& s) {
   if (t->vol)
-    s += "volatile ";
+    s.put("volatile ");
   switch (t->kind) {
-  case Type::Void: s += "void"; break;
-  case Type::Error: s += "<error>"; break;
-  case Type::Bool: s += "bool"; break;
+  case Type::Void: s.put("void"); break;
+  case Type::Error: s.put("<error>"); break;
+  case Type::Bool: s.put("bool"); break;
   case Type::Int:
     if (t->ed)
-      s += S(t->ed->name);
+      s.put(S(t->ed->name));
     else {
-      s += t->sign ? 'i' : 'u';
+      s.put(t->sign ? 'i' : 'u');
       if (t->word)
-        s += "size";
+        s.put("size");
       else
-        appendU64(s, t->bits);
+        s.putU64(t->bits);
     }
     break;
   case Type::Float:
-    s += 'f';
-    appendU64(s, t->bits);
+    s.put('f').putU64(t->bits);
     break;
-  case Type::Struct: s += S(t->sd->name); break;
+  case Type::Struct: s.put(S(t->sd->name)); break;
   case Type::Ptr:
-    s += '*';
+    s.put('*');
     typeStr(t->elem, s);
     break;
   case Type::Fn:
-    s += "fn";
+    s.put("fn");
     if (t->elem->kind != Type::Void) {
-      s += ' ';
+      s.put(' ');
       typeStr(t->elem, s);
     }
     for (u32 j = 0; j < t->params.n; j++) {
-      s += j ? ", " : "(";
+      s.put(j ? ", " : "(");
       typeStr(t->params[j], s);
     }
-    s += t->params.n ? ")" : "()";
+    s.put(t->params.n ? ")" : "()");
     break;
   case Type::Array:
-    s += '[';
-    appendU64(s, t->len);
-    s += ']';
+    s.put('[').putU64(t->len).put(']');
     typeStr(t->elem, s);
     break;
   }
@@ -240,9 +232,9 @@ RIVR_NOINLINE static void typeStr(Type* t, std::string& s) {
 
 // valid until as many later calls as one message may name types
 const char* typeName(Type* t) {
-  static std::string names[4];
+  static StrBuf names[4];
   static u32 k = 0;
-  std::string& s = names[k++ % countof(names)];
+  StrBuf& s = names[k++ % countof(names)];
   s.clear();
   typeStr(t, s);
   return s.c_str();
@@ -895,7 +887,8 @@ double Sema::halfMidpoint(std::string_view text, double d) {
   double ulp = ldexp(1.0, e - 11 < -24 ? -24 : e - 11);
   if (!(d < 65536.0) || fmod(d, ulp) != ulp / 2)
     return d;
-  std::string z(text);
+  StrBuf z;
+  z.put(text);
   std::fesetround(FE_DOWNWARD);
   double lo = strtod(z.c_str(), nullptr);
   std::fesetround(FE_UPWARD);
@@ -1292,71 +1285,65 @@ bool Sema::sameParams(Func* a, Func* b) {
   return true;
 }
 
-RIVR_NOINLINE void Sema::mangleType(Type* t, std::string& out) {
+RIVR_NOINLINE void Sema::mangleType(Type* t, StrBuf& out) {
   t = t->plain();
   switch (t->kind) {
-  case Type::Void: out += "void"; break;
-  case Type::Bool: out += "bool"; break;
+  case Type::Void: out.put("void"); break;
+  case Type::Bool: out.put("bool"); break;
   case Type::Int:
     if (t->ed) {
       std::string_view nm(S(t->ed->name));
-      appendU64(out, nm.size());
-      out += nm;
+      out.putU64(nm.size()).put(nm);
     } else if (t == types.tisize || t == types.tusize)
-      out += t->sign ? "isize" : "usize";
-    else {
-      out += t->sign ? 'i' : 'u';
-      appendU64(out, t->bits);
-    }
+      out.put(t->sign ? "isize" : "usize");
+    else
+      out.put(t->sign ? 'i' : 'u').putU64(t->bits);
     break;
   case Type::Float:
-    out += 'f';
-    appendU64(out, t->bits);
+    out.put('f').putU64(t->bits);
     break;
   case Type::Ptr:
-    out += 'p';
+    out.put('p');
     mangleType(t->elem, out);
     break;
   case Type::Array:
-    out += 'a';
-    appendU64(out, t->len);
-    out += '_';
+    out.put('a').putU64(t->len).put('_');
     mangleType(t->elem, out);
     break;
   case Type::Struct: {
     std::string_view nm(S(t->sd->name));
-    appendU64(out, nm.size());
-    out += nm;
+    out.putU64(nm.size()).put(nm);
     break;
   }
   case Type::Fn:
-    out += "fn";
+    out.put("fn");
     for (Type* p : t->params) {
-      out += '_';
+      out.put('_');
       mangleType(p, out);
     }
-    out += '_';
+    out.put('_');
     mangleType(t->elem, out);
     break;
-  default: out += "err"; break;
+  default: out.put("err"); break;
   }
 }
 
 void Sema::mangleOverloads(Vec<Func*>& group) {
   if (group.n <= 1)
     return;
+  StrBuf nm;
   for (Func* f : group) {
     u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
-    std::string nm(S(f->name));
-    nm += '$';
+    nm.clear();
+    nm.put(S(f->name)).put('$');
     if (f->params.n == self)
-      nm += "void";
+      nm.put("void");
     for (u32 k = self; k < f->params.n; k++) {
       if (k > self)
-        nm += '_';
+        nm.put('_');
       mangleType(f->params[k].var ? f->params[k].var->ty : types.terr, nm);
     }
-    f->name = strtab.intern(nm.c_str());
+    f->name = nm.intern();
   }
 }
 

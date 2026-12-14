@@ -79,13 +79,15 @@ fn u64 __udivmoddi4(u64 n, u64 d, *u64 rem) {
 }
 )RIVR";
 
-std::string preludeDiv64(bool recip) {
-  if (!recip)
-    return div64Bits;
-  std::string s = "const [512]u16 __rv_rtab = [";
+void preludeDiv64(StrBuf& s, bool recip) {
+  if (!recip) {
+    s.put(div64Bits);
+    return;
+  }
+  s.put("const [512]u16 __rv_rtab = [");
   for (u32 d9 = 512; d9 < 1024; d9++)
-    s += std::to_string(0xffc200u / d9) + (d9 < 1023 ? "," : "];\n");
-  return s + div64Recip;
+    s.putU64(0xffc200u / d9).put(d9 < 1023 ? "," : "];\n");
+  s.put(div64Recip);
 }
 
 const char* prelude32 = R"RIVR(
@@ -215,20 +217,19 @@ fn $I __mod$S3($I a, $I b) {
 }
 )RIVR";
 
-static void instantiate(std::string& out, const char* tmpl, u32 bits) {
-  std::string b = std::to_string(bits);
+static void instantiate(StrBuf& out, const char* tmpl, u32 bits) {
   for (const char* p = tmpl; *p; p++) {
     if (*p != '$') {
-      out += *p;
+      out.put(*p);
       continue;
     }
     switch (*++p) {
-    case 'U': out += "u" + b; break;
-    case 'I': out += "i" + b; break;
-    case 'B': out += b; break;
+    case 'U': out.put('u').putU64(bits); break;
+    case 'I': out.put('i').putU64(bits); break;
+    case 'B': out.putU64(bits); break;
     case 'S':
-      out += bits == 64 ? "di" : bits == 32 ? "si"
-                                            : "hi";
+      out.put(bits == 64 ? "di" : bits == 32 ? "si"
+                                             : "hi");
       break;
     default: fatal("internal: bad soft prelude template");
     }
@@ -288,12 +289,11 @@ fn i32 __modsi3(i32 a, i32 b) {
 }
 )RIVR";
 
-std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div, bool recip) {
-  std::string s;
+void preludeSoft(StrBuf& s, u32 wordBits, bool mul, bool wideMul, bool div, bool recip) {
   if (mul)
     instantiate(s, softMul, wordBits);
   if (div && (recip || (wordBits == 64 && !mul)))
-    s += recip ? recipDiv32 : recipDiv;
+    s.put(recip ? recipDiv32 : recipDiv);
   else if (div)
     instantiate(s, softDiv, wordBits);
   // wider products and 32-bit division of narrower words, called by legalization
@@ -302,7 +302,6 @@ std::string preludeSoft(u32 wordBits, bool mul, bool wideMul, bool div, bool rec
       instantiate(s, softMul, b);
   if (wordBits < 32)
     instantiate(s, softDiv, 32);
-  return s;
 }
 
 // targets without a square root instruction: fdlibm 5.3's __ieee754_sqrt
@@ -645,20 +644,18 @@ fn f32 __rv_rintf(f32 x) { __rv_fround(x as f64, 4) as f32 }
 
 // the float helpers a target without square root, fused multiply-add or
 // rounding instructions calls, sharing their bit cast helpers
-std::string preludeFloat(bool sqrt, bool fma, bool round) {
-  std::string s;
+void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
   if (round)
-    s += softRound;
+    s.put(softRound);
   if (fma)
-    s += softFma;
+    s.put(softFma);
   if (sqrt) {
-    std::string q = softSqrt;
+    std::string_view q = softSqrt;
     // the bit casts once
     if (fma)
       q = q.substr(q.find("fn f64 __rv_sqrt"));
-    s += q;
+    s.put(q);
   }
-  return s;
 }
 
 // IEEE 754-2019 binary16 conversions (libgcc's names) of targets without

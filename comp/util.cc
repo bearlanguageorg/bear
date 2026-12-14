@@ -299,6 +299,30 @@ void vecEraseRaw(VecRaw* v, u32 i, size_t sz) {
   v->n--;
 }
 
+void trimVecRaw(VecRaw* v, size_t sz, u32 maxBytes) {
+  if ((size_t)v->cap * sz > maxBytes)
+    vecResetRaw(v);
+}
+
+void trimNestedVecRaw(VecRaw* v, size_t innerSz, u32 maxOuter, u32 maxInnerBytes) {
+  if (v->cap > maxOuter) {
+    vecResetVecRaw(v);
+    return;
+  }
+  VecRaw* a = (VecRaw*)v->p;
+  for (u32 i = 0; i < v->n; i++)
+    if ((size_t)a[i].cap * innerSz > maxInnerBytes)
+      vecResetRaw(&a[i]);
+    else
+      a[i].n = 0;
+}
+
+void trimVecTable(void* base, const TrimSlot* slots, u32 n, u32 maxBytes) {
+  u8* p = (u8*)base;
+  for (u32 i = 0; i < n; i++)
+    trimVecRaw((VecRaw*)(p + slots[i].off), slots[i].sz, maxBytes);
+}
+
 void putN(Vec<u8>& b, u64 v, u32 bytes, bool be) {
   b.reserve(b.n + bytes);
   setN(b.p + b.n, v, bytes, be);
@@ -523,4 +547,50 @@ const char* nthStr(const char* pool, u32 idx) {
   for (u32 i = 0; i < idx; i++)
     p += strlen(p) + 1;
   return p;
+}
+
+StrBuf& StrBuf::put(std::string_view s) {
+  if (!s.empty()) {
+    u32 nn = buf.n + (u32)s.size();
+    if (nn + 1 > buf.cap)
+      buf.grow(nn + 1);
+    memcpy(buf.p + buf.n, s.data(), s.size());
+    buf.n = nn;
+    buf.p[nn] = 0;
+  }
+  return *this;
+}
+
+StrBuf& StrBuf::put(const char* s) {
+  return s ? put(std::string_view(s)) : *this;
+}
+
+StrBuf& StrBuf::put(char c) {
+  if (buf.n + 2 > buf.cap)
+    buf.grow(buf.n + 2);
+  buf.p[buf.n++] = c;
+  buf.p[buf.n] = 0;
+  return *this;
+}
+
+StrBuf& StrBuf::putU64(u64 v) {
+  char tmp[24];
+  u32 i = sizeof(tmp);
+  do {
+    tmp[--i] = (char)('0' + v % 10);
+    v /= 10;
+  } while (v);
+  return put(std::string_view(tmp + i, sizeof(tmp) - i));
+}
+
+StrBuf& StrBuf::putN(char c, u32 n) {
+  if (n) {
+    u32 nn = buf.n + n;
+    if (nn + 1 > buf.cap)
+      buf.grow(nn + 1);
+    memset(buf.p + buf.n, c, n);
+    buf.n = nn;
+    buf.p[nn] = 0;
+  }
+  return *this;
 }

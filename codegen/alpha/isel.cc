@@ -328,7 +328,10 @@ struct Sel : ISel {
       if (fix()) {
         u32 x = newV();
         putR(FTOIT, x, t, ZERO);
-        put(ne ? mI(CMPEQ, v(i), x, 0) : mI(SRL, v(i), x, 62));
+        if (ne)
+          putI(CMPEQ, v(i), x, 0);
+        else
+          putI(SRL, v(i), x, 62);
       } else {
         putI(P_FSET, v(i), t, ne ? 0 : 1);
       }
@@ -596,7 +599,10 @@ struct Sel : ISel {
         break;
       }
       u32 s = reg(a), t = newV();
-      put(sz == 1 ? mI(AND, t, s, 255) : mI(ZAPNOT, t, s, sz == 2 ? 3 : 15));
+      if (sz == 1)
+        putI(AND, t, s, 255);
+      else
+        putI(ZAPNOT, t, s, sz == 2 ? 3 : 15);
       if (sz == 1) {
         u32 u = newV(), w = newV();
         putI(SLL, u, t, 8);
@@ -806,7 +812,10 @@ struct Sel : ISel {
         break;
       }
       u32 z = newV(), c = newV();
-      put(n == 8 ? mI(AND, z, x, 255) : mI(ZAPNOT, z, x, n == 16 ? 3 : 15));
+      if (n == 8)
+        putI(AND, z, x, 255);
+      else
+        putI(ZAPNOT, z, x, n == 16 ? 3 : 15);
       putR(CTLZ, c, ZERO, z);
       putI(SUBQ, v(i), c, 64 - n);
       break;

@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
   Target* T = targetByName(target);
   if (!T)
     fatal("unknown target '%s'", target);
-  std::string why;
+  StrBuf why;
   std::string_view cpuName;
   // each --cpu: NAME up to the first + (or the first - after a model name:
   // x86-64-v3 contains one), then +EXT and -EXT in order
@@ -411,25 +411,26 @@ int main(int argc, char** argv) {
     return done((int)r);
   }
   if (object || shared) {
-    std::string path;
+    StrBuf path;
     if (out)
-      path = out;
+      path.put(out);
     else {
       std::string_view in = inputs[0];
       if (size_t sl = in.rfind('/'); sl != std::string_view::npos)
         in.remove_prefix(sl + 1);
       if (in.size() > 3 && in.substr(in.size() - 3) == ".rv")
         in.remove_suffix(3);
-      path = std::string(in) + (shared  ? (T->macho ? ".dylib" : T->pe ? ".dll"
-                                                                       : ".so")
-                                : T->pe ? ".obj"
-                                        : ".o");
+      path.put(in).put(shared  ? (T->macho ? ".dylib" : T->pe ? ".dll"
+                                                              : ".so")
+                       : T->pe ? ".obj"
+                               : ".o");
     }
-    std::string so = soname ? soname : path.substr(path.rfind('/') + 1);
-    bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so.c_str(), opt.debug)
+    size_t sl = path.sv().rfind('/');
+    const char* so = soname ? soname : (sl != std::string_view::npos ? path.c_str() + sl + 1 : path.c_str());
+    bool ok = T->macho ? (shared ? writeMachoShared(path.c_str(), o, *T, so, opt.debug)
                                  : writeMachoObject(path.c_str(), o, *T, opt.debug))
               : T->pe  ? (shared ? writePeShared(path.c_str(), o, *T, opt.debug) : writePeObject(path.c_str(), o, *T, opt.debug))
-                       : (shared ? writeElfShared(path.c_str(), o, *T, so.c_str(), opt.debug)
+                       : (shared ? writeElfShared(path.c_str(), o, *T, so, opt.debug)
                                  : writeElfObject(path.c_str(), o, *T, opt.debug));
     if (!ok)
       fatal("cannot write '%s'", path.c_str());

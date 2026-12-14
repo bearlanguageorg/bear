@@ -1621,7 +1621,7 @@ struct Vectorizer : VecBase {
     }
     if (gi == M.globals.n) {
       Global& o = M.globals.add();
-      o.name = strtab.intern(std::string(pfx) + std::to_string(gi));
+      o.name = strtab.internf("%.*s%u", (int)pfx.size(), pfx.data(), gi);
       o.align = align;
       o.size = data.n;
       o.data = std::move(data);

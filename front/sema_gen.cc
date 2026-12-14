@@ -495,8 +495,7 @@ RIVR_NOINLINE Func* Sema::implicitMember(StructDecl* d, u8 kind) {
   f->mpub = true;  // implicit members are public
   f->loc = d->loc;
   f->used = true;
-  std::string n = std::string(S(d->name)) + (kind == MK_DTOR ? ".~" + std::string(S(d->name)) : "." + std::string(S(d->name)) + ".0");
-  f->name = strtab.intern(n.c_str());
+  f->name = strtab.internf(kind == MK_DTOR ? "%s.~%s" : "%s.%s.0", S(d->name), S(d->name));
   Vec<Param> ps;
   Param p{};
   p.mut = false;
@@ -614,7 +613,7 @@ RIVR_NOINLINE void Sema::members(StructDecl* d) {
   bool poly = polymorphic(d), baseCtor = d->base && hasCtors(d->base);
   if (poly) {
     Var* v = m.A.make<Var>();
-    v->name = strtab.intern((std::string(S(d->name)) + ".vtable").c_str());
+    v->name = strtab.internf("%s.vtable", S(d->name));
     v->loc = d->loc;
     v->global = v->read = v->mem = true;
     v->state = 1;
@@ -721,15 +720,15 @@ RIVR_NOINLINE bool Sema::instance(Sym s, Slice<TypeExpr*> targs, const Loc& l, b
 }
 
 RIVR_NOINLINE Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
-  std::string n = S(g->name);
-  n += '<';
+  StrBuf n;
+  n.put(S(g->name)).put('<');
   for (u32 k = 0; k < args.n; k++) {
     if (k)
-      n += ", ";
-    n += typeName(args[k]);
+      n.put(", ");
+    n.put(typeName(args[k]));
   }
-  n += '>';
-  return strtab.intern(n);
+  n.put('>');
+  return n.intern();
 }
 
 bool Sema::tooDeep(Generic* g, const Loc& l) {

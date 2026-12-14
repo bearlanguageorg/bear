@@ -258,40 +258,12 @@ const OpInfo info[OP_COUNT] = {
     {F_P, 0, 0},
 };
 
-static const char* intNames[] = {
-    "v0",
-    "t0",
-    "t1",
-    "t2",
-    "t3",
-    "t4",
-    "t5",
-    "t6",
-    "t7",
-    "s0",
-    "s1",
-    "s2",
-    "s3",
-    "s4",
-    "s5",
-    "fp",
-    "a0",
-    "a1",
-    "a2",
-    "a3",
-    "a4",
-    "a5",
-    "t8",
-    "t9",
-    "t10",
-    "t11",
-    "ra",
-    "pv",
-    "at",
-    "gp",
-    "sp",
-    "zero",
-};
+static constexpr char intNames[] =
+    "v0\0t0\0t1\0t2\0t3\0t4\0t5\0t6\0"
+    "t7\0s0\0s1\0s2\0s3\0s4\0s5\0fp\0"
+    "a0\0a1\0a2\0a3\0a4\0a5\0t8\0t9\0"
+    "t10\0t11\0ra\0pv\0at\0gp\0sp\0zero\0";
+static_assert(countStrs(intNames) == 32, "intNames");
 
 bool Alpha::enableExt(std::string_view name) {
   // FIX: square root, moves between the register files; CIX: ctlz;
@@ -820,8 +792,8 @@ void Alpha::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* Alpha::opName(u16 op) { return nthStr(opNames, op); }
 
 const char* Alpha::regName(u32 r, char* buf) {
-  if (r < countof(intNames))
-    return intNames[r];
+  if (r < 32)
+    return nthStr(intNames, r);
   if (r < 64) {
     snprintf(buf, REG_NAME_SIZE, "$f%u", r - F0);
     return buf;

@@ -36,7 +36,7 @@ struct State {
     for (u32 i = 0; i < W_COUNT; i++)
       on[i] = warnInfo[i].on;
     const char* term = getenv("TERM");
-    color = isatty(2) && !getenv("NO_COLOR") && !(term && std::string(term) == "dumb");
+    color = isatty(2) && !getenv("NO_COLOR") && !(term && std::string_view(term) == "dumb");
   }
 } st;
 
@@ -100,7 +100,8 @@ bool warnEnabled(Warn w) {
 void warnAt(Warn w, const Loc& l, const char* fmt, ...) {
   if (!warnEnabled(w))
     return;
-  std::string flag = std::string(st.werror ? "-Werror,-W" : "-W") + warnInfo[w].name;
+  StrBuf flag;
+  flag.put(st.werror ? "-Werror,-W" : "-W").put(warnInfo[w].name);
   va_list ap;
   va_start(ap, fmt);
   if (st.werror) {

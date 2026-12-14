@@ -93,7 +93,7 @@ struct Sema {
   Func* findFn(Sym s) { return visible(fnBySym, s); }
   void visibleFns(Sym s, Vec<Func*>& out);
   static bool sameParams(Func* a, Func* b);
-  static void mangleType(Type* t, std::string& out);
+  static void mangleType(Type* t, StrBuf& out);
   void mangleOverloads(Vec<Func*>& group);
   void checkStructOverloads(StructDecl* d);
   void checkOverloads();

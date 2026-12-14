@@ -297,10 +297,7 @@ struct Sel : ISel {
     }
     case ::Op::FSqrt: {
       if (memLoad(a)) {
-        MInst m = mLd(FSQRTM, v(i), 0, 0);
-        m.aux = p;
-        memAt(m, a, 1);
-        put(m);
+        putMemLoad(FSQRTM, v(i), a, p);
         break;
       }
       u32 ra = reg(a);
@@ -366,10 +363,7 @@ struct Sel : ISel {
       u32 q = fprec(i->ty);
       if (i->sign) {
         if (memLoad(a)) {
-          MInst m = mLd(CVTSI2FM, v(i), 0, 0);
-          m.aux = q | (!m32 && a->size == 4 ? 2u : 0u);
-          memAt(m, a, 1);
-          put(m);
+          putMemLoad(CVTSI2FM, v(i), a, q | (!m32 && a->size == 4 ? 2u : 0u));
           break;
         }
         if (!m32 && a->op == ::Op::SExt && a->imm == 32 && inReg(a->args[0])) {
@@ -404,10 +398,7 @@ struct Sel : ISel {
     }
     case ::Op::FToI: {
       if (i->sign && memLoad(a)) {
-        MInst m = mLd(CVTTF2SIM, v(i), 0, 0);
-        m.aux = p;
-        memAt(m, a, 1);
-        put(m);
+        putMemLoad(CVTTF2SIM, v(i), a, p);
         break;
       }
       u32 s = reg(a);
@@ -433,10 +424,7 @@ struct Sel : ISel {
     // f16 through f32 (F16C); f64 to f16 is the soft __truncdfhf2's (no double rounding)
     case ::Op::FConv: {
       if (memLoad(a)) {
-        MInst m = mLd(CVTF2FM, v(i), 0, 0);
-        m.aux = p;
-        memAt(m, a, 1);
-        put(m);
+        putMemLoad(CVTF2FM, v(i), a, p);
         break;
       }
       u32 s = reg(a);
@@ -1016,6 +1004,24 @@ struct Sel : ISel {
       return;
     }
     addrMode(l->args[0], m, k, l->size);
+  }
+  RIVR_NOINLINE MInst& putMemLoad(u16 op, u32 d, Inst* l, u32 aux = 0) {
+    MInst m = mLd(op, d, 0, 0);
+    m.aux = aux;
+    memAt(m, l, 1);
+    return put(m);
+  }
+  RIVR_NOINLINE MInst& putAddrLd(u16 op, u32 d, Inst* a, u32 sz, u32 aux = 0) {
+    MInst m = mLd(op, d, 0, 0);
+    m.aux = aux;
+    addrMode(a, m, 1, sz);
+    return put(m);
+  }
+  RIVR_NOINLINE MInst& putAddrSt(u16 op, Inst* a, u32 val, u32 sz, u32 aux = 0) {
+    MInst m = mSt(op, 0, val, 0);
+    m.aux = aux;
+    addrMode(a, m, 0, sz);
+    return put(m);
   }
   // d = a op [m], b the folded load (after commuting), false without one
   RIVR_NOINLINE bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
@@ -2685,29 +2691,21 @@ struct Sel : ISel {
       }
     }
     if (sse41() || evex()) {
-      MInst m = mLd(PMOVX, d, 0, 0);
+      MInst& m = putAddrLd(PMOVX, d, a, 16);
       vm(m);
       m.msize = (u8)((i->sign ? 0x20 : 0x30) + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                                         : 5));
       if (part)
         m.aux |= X_MASK;
-      addrMode(a, m, 1, 16);
-      put(m);
       return;
     }
     u32 bytes = 16u >> (L - s);
     if (bytes == 2) {
       u32 g = newV();
-      MInst l = mLd(LD16U, g, 0, 0);
-      addrMode(a, l, 1, 2);
-      put(l);
+      putAddrLd(LD16U, g, a, 2);
       putRR(MOVQ_XG, d, g);
-    } else {
-      MInst l = mLd(LDF, d, 0, 0);
-      l.aux = (bytes == 8) | X_FLT;
-      addrMode(a, l, 1, bytes);
-      put(l);
-    }
+    } else
+      putAddrLd(LDF, d, a, bytes, (bytes == 8) | X_FLT);
     static const u16 unp[] = {PUNPCKLBW, PUNPCKLWD, PUNPCKLDQ};
     if (!i->sign) {
       u32 z = vconst(VZERO);
@@ -2750,12 +2748,9 @@ struct Sel : ISel {
           base = 0x10;
         }
       }
-      MInst m = mSt(VPMOVT, 0, reg(src), 0);
-      m.aux = X_EVEX | (part ? (u32)X_MASK : 0u);
+      MInst& m = putAddrSt(VPMOVT, a, reg(src), 16, X_EVEX | (part ? (u32)X_MASK : 0u));
       m.msize = (u8)(base + (s == 0 ? L - 1 : s == 1 ? L + 1
                                                      : 5));
-      addrMode(a, m, 0, 16);
-      put(m);
       return;
     }
     u32 x = reg(b);
@@ -2894,27 +2889,16 @@ struct Sel : ISel {
       }
     }
     u32 bytes = ((avx() ? 32u : 16u) >> L0) << s;
-    if (bytes == 16) {
-      MInst m = mSt(MOVDQU_ST, 0, lo, 0);
-      m.aux = x128();
-      addrMode(a, m, 0, 16);
-      put(m);
-    } else if (bytes == 8) {
-      MInst m = mSt(MOVQ_ST, 0, lo, 0);
-      addrMode(a, m, 0, 8);
-      put(m);
-    } else if (bytes >= 4) {
-      MInst m = mSt(STF, 0, lo, 0);
-      m.aux = 0;
-      addrMode(a, m, 0, bytes);
-      put(m);
-    } else {
+    if (bytes == 16)
+      putAddrSt(MOVDQU_ST, a, lo, 16, x128());
+    else if (bytes == 8)
+      putAddrSt(MOVQ_ST, a, lo, 8);
+    else if (bytes >= 4)
+      putAddrSt(STF, a, lo, bytes);
+    else {
       u32 g = newV();
-      MInst& mv = putRR(MOVQ_XF, g, lo);
-      mv.imm = 1;
-      MInst m = mSt(ST16, 0, g, 0);
-      addrMode(a, m, 0, 2);
-      put(m);
+      putRR(MOVQ_XF, g, lo).imm = 1;
+      putAddrSt(ST16, a, g, 2);
     }
   }
 
@@ -2986,10 +2970,7 @@ struct Sel : ISel {
         }
       }
     }
-    MInst m = mLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), 0, 0);
-    vm(m);
-    addrMode(a, m, 1, 16);
-    put(m);
+    vm(putAddrLd(blocks() > 1 ? VBCASTI128 : MOVDQU_LD, v(i), a, 16));
     for (u32 j = 1; j < blocks(); j++) {
       MInst n = mP(VINSERTI128);
       vm(n);
@@ -3008,12 +2989,10 @@ struct Sel : ISel {
     u32 x = reg(b), s = i->size;
     for (u32 j = 0; j < blocks(); j++) {
       if (s == 16) {
-        MInst m = mSt(blocks() > 1 ? VEXTRACTM : MOVDQU_ST, 0, x, 0);
+        MInst& m = putAddrSt(blocks() > 1 ? VEXTRACTM : MOVDQU_ST, a, x, 16);
         vm(m);
-        addrMode(a, m, 0, 16);
         m.imm += (i64)j * i->imm;
         m.aux |= j << X_BLK;
-        put(m);
         continue;
       }
       u32 t = j ? vextract(VEXTRACTI128, x, 0, X_VEX) : x;
@@ -3080,11 +3059,9 @@ struct Sel : ISel {
     Inst* cnt = i->args[st ? 2 : 1];
     bool part = !isC(cnt);
     if (fl && i->size == 2) {
-      MInst m = st ? mSt(VCVTPS2PH, 0, reg(b), 0) : mLd(VCVTPH2PS, v(i), 0, 0);
-      m.aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
+      u32 aux = (vaux() & ~(u32)X_W) | (part ? (u32)X_MASK : 0u);
+      MInst& m = st ? putAddrSt(VCVTPS2PH, a, reg(b), 16, aux) : putAddrLd(VCVTPH2PS, v(i), a, 16, aux);
       m.msize = 2;
-      addrMode(a, m, st ? 0 : 1, 16);
-      put(m);
       return;
     }
     if (i->aux == 4) {
@@ -3108,7 +3085,7 @@ struct Sel : ISel {
     bool sub256 = subBytes == 32 && evex();
     u32 al = (i->aux & 2 && !part && !evex() && !v256() && !mmx() ? (u32)X_ALIGN : 0u) |
              (fl && !mmx() ? (u32)X_FLT : 0u);
-    MInst m = st ? mSt(MOVDQU_ST, 0, reg(b), 0) : mLd(MOVDQU_LD, v(i), 0, 0);
+    MInst& m = st ? putAddrSt(MOVDQU_ST, a, reg(b), 16) : putAddrLd(MOVDQU_LD, v(i), a, 16);
     vm(m);
     m.aux |= al;
     if (sub128)
@@ -3117,8 +3094,6 @@ struct Sel : ISel {
       m.aux = X_EVEX | X_V256 | (lane << X_LANE) | (fl ? (u32)X_FLT : 0u);
     if (part)
       m.aux |= X_MASK;
-    addrMode(a, m, st ? 0 : 1, 16);
-    put(m);
   }
   RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
     if (a->op == ::Op::Const && splatZero(i)) {
@@ -3128,18 +3103,17 @@ struct Sel : ISel {
     if (sse2Legacy() && a->op == ::Op::Const) {
       if (onlySplatFold(i))
         return;
-      MInst m = mLd(MOVDQU_LD, v(i), 0, 0);
+      u32 sym = splatPool(i);
+      MInst& m = putLd(MOVDQU_LD, v(i), pcb, 0);
       vm(m);
       m.aux |= X_ALIGN;
-      m.sym = splatPool(i);
-      if (pcb) {
+      m.sym = sym;
+      if (pcb)
         m.flags = MF_PCREL;
-        m.r[1] = pcb;
-      } else {
+      else {
         m.nu = 0;
         m.flags = MF_DATA;
       }
-      put(m);
       return;
     }
     if (fl && mmx() && a->op == ::Op::Const) {
@@ -3362,11 +3336,10 @@ struct Sel : ISel {
         v128add(add, s, cur, hi);
         cur = s;
       }
-      MInst mv = mRR(MOVQ_XF, v(i), cur);
+      MInst& mv = putRR(MOVQ_XF, v(i), cur);
       mv.imm = ek < 3 ? 1 : 0;
       if (evex())
         mv.aux = X_EVEX | X_V128 | (ek < 3 ? 0u : (u32)X_W);
-      put(mv);
       return;
     }
     if (unit & EXT_3DNOW) {
@@ -3571,11 +3544,10 @@ struct Sel : ISel {
       auto laneReg = [&](Inst* x) {
         if (fl)
           return reg(x);
-        u32 t = newV(RC_VEC);
-        MInst mv = mRR(MOVQ_FX, t, reg(x));
+        u32 t = newV(RC_VEC), rx = reg(x);
+        MInst& mv = putRR(MOVQ_FX, t, rx);
         if (evex())
           mv.aux = X_EVEX | X_W | X_V128;
-        put(mv);
         return t;
       };
       if (i->args.n == 4) {
@@ -4020,11 +3992,10 @@ struct Sel : ISel {
         shuf.aux = x128();
         v128add(PADDQ, s, cur, sh);
         u32 g = base ? newV() : v(i);
-        MInst mv = mRR(MOVQ_XF, g, s);
+        MInst& mv = putRR(MOVQ_XF, g, s);
         mv.imm = 0;
         if (evex())
           mv.aux = X_EVEX | X_V128 | X_W;
-        put(mv);
         if (base) {
           putMv(v(i), reg(base));
           put2(ADD, v(i), g);
@@ -5096,10 +5067,9 @@ struct Sel : ISel {
     case ::Op::FSqrt: {
       bool sq = ieee && i->op == ::Op::FSqrt && f32;
       u32 ra = reg(a), t = sq ? newV(RC_X87) : v(i);
-      MInst m = mRR(XUN, t, ra);
+      MInst& m = putRR(XUN, t, ra);
       m.aux = i->op == ::Op::FNeg ? XU_CHS : i->op == ::Op::FSqrt ? XU_SQRT
                                                                   : XU_ABS;
-      put(m);
       if (sq)
         round(i, t);
       break;

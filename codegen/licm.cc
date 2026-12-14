@@ -52,53 +52,44 @@ struct LicmScratch {
   Vec<u64> keys, kx;
   Vec<Scope> stack;
 
-  template <class T>
-  static inline void trimBuf(Vec<T>& vec, u32 maxBytes = 16384) {
-    if ((size_t)vec.cap * sizeof(T) > maxBytes)
-      vec.reset();
-  }
   RIVR_NOINLINE void trimScratch() {
-    trimBuf(idom);
-    trimBuf(place);
-    trimBuf(domIn);
-    trimBuf(domOut);
-    if (preds.cap > 64)
-      preds.reset();
-    else
-      for (u32 i = 0; i < preds.n; i++)
-        if ((size_t)preds[i].cap * sizeof(u32) > 4096)
-          preds[i].reset();
-        else
-          preds[i].clear();
-    trimBuf(us);
-    trimBuf(ds);
-    trimBuf(touched);
-    trimBuf(v);
-    trimBuf(in);
-    trimBuf(liveIn);
-    trimBuf(live);
-    trimBuf(inLoop);
-    trimBuf(gen);
-    trimBuf(kill);
-    trimBuf(cand);
-    trimBuf(order);
-    trimBuf(nd);
-    trimBuf(blk);
-    trimBuf(first);
-    trimBuf(last);
-    trimBuf(cost);
-    trimBuf(depth);
-    trimBuf(bad);
-    trimBuf(rd);
-    trimBuf(drop);
-    trimBuf(preUse);
-    trimBuf(firstKid);
-    trimBuf(nextSib);
-    trimBuf(heads);
-    trimBuf(ents);
-    trimBuf(keys);
-    trimBuf(kx);
-    trimBuf(stack);
+    trimNestedVecRaw(preds.raw(), sizeof(u32), 64, 4096);
+    static constexpr TrimSlot slots[] = {
+        TRIM_SLOT(LicmScratch, idom),
+        TRIM_SLOT(LicmScratch, place),
+        TRIM_SLOT(LicmScratch, domIn),
+        TRIM_SLOT(LicmScratch, domOut),
+        TRIM_SLOT(LicmScratch, us),
+        TRIM_SLOT(LicmScratch, ds),
+        TRIM_SLOT(LicmScratch, touched),
+        TRIM_SLOT(LicmScratch, v),
+        TRIM_SLOT(LicmScratch, in),
+        TRIM_SLOT(LicmScratch, liveIn),
+        TRIM_SLOT(LicmScratch, live),
+        TRIM_SLOT(LicmScratch, inLoop),
+        TRIM_SLOT(LicmScratch, gen),
+        TRIM_SLOT(LicmScratch, kill),
+        TRIM_SLOT(LicmScratch, cand),
+        TRIM_SLOT(LicmScratch, order),
+        TRIM_SLOT(LicmScratch, nd),
+        TRIM_SLOT(LicmScratch, blk),
+        TRIM_SLOT(LicmScratch, first),
+        TRIM_SLOT(LicmScratch, last),
+        TRIM_SLOT(LicmScratch, cost),
+        TRIM_SLOT(LicmScratch, depth),
+        TRIM_SLOT(LicmScratch, bad),
+        TRIM_SLOT(LicmScratch, rd),
+        TRIM_SLOT(LicmScratch, drop),
+        TRIM_SLOT(LicmScratch, preUse),
+        TRIM_SLOT(LicmScratch, firstKid),
+        TRIM_SLOT(LicmScratch, nextSib),
+        TRIM_SLOT(LicmScratch, heads),
+        TRIM_SLOT(LicmScratch, ents),
+        TRIM_SLOT(LicmScratch, keys),
+        TRIM_SLOT(LicmScratch, kx),
+        TRIM_SLOT(LicmScratch, stack),
+    };
+    trimVecTable(this, slots, countof(slots));
   }
 };
 

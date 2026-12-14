@@ -10,7 +10,6 @@
 #include <new>
 #include <utility>
 #include <type_traits>
-#include <string>
 #include <string_view>
 #ifdef _MSC_VER
 #include "msvc/gnu.h"
@@ -96,6 +95,14 @@ void vecAssign4(VecRaw* v, u32 m, u32 val);
 void vecAssign8(VecRaw* v, u32 m, u64 val);
 void vecInsertRaw(VecRaw* v, u32 i, const void* elem, size_t sz);
 void vecEraseRaw(VecRaw* v, u32 i, size_t sz);
+void trimVecRaw(VecRaw* v, size_t sz, u32 maxBytes = 16384);
+void trimNestedVecRaw(VecRaw* v, size_t innerSz, u32 maxOuter = 64, u32 maxInnerBytes = 4096);
+struct TrimSlot {
+  u16 off, sz;
+};
+void trimVecTable(void* base, const TrimSlot* slots, u32 n, u32 maxBytes = 16384);
+#define TRIM_SLOT(S, f) \
+  TrimSlot { (u16) offsetof(S, f), (u16)sizeof(((S*)0)->f[0]) }
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
@@ -591,6 +598,41 @@ private:
 };
 extern StrTab strtab;
 inline const char* S(Sym s) { return strtab.str(s); }
+
+// out-of-line string builder (avoids inlined std::string concat/growth chains)
+struct StrBuf {
+  Vec<char> buf;
+  void clear() {
+    buf.n = 0;
+    if (buf.p)
+      buf.p[0] = 0;
+  }
+  bool empty() const { return buf.n == 0; }
+  u32 size() const { return buf.n; }
+  void reserve(u32 c) { buf.reserve(c + 1); }
+  void pop() {
+    if (buf.n)
+      buf.p[--buf.n] = 0;
+  }
+  void shrink(u32 n) {
+    if (n < buf.n) {
+      buf.n = n;
+      buf.p[n] = 0;
+    }
+  }
+  char back() const { return buf.n ? buf.p[buf.n - 1] : 0; }
+  const char* c_str() const { return buf.n ? buf.p : ""; }
+  std::string_view sv() const { return std::string_view(buf.p ? buf.p : "", buf.n); }
+  Sym intern() const { return strtab.intern(sv()); }
+  StrBuf& put(char c);
+  StrBuf& put(const char* s);
+  StrBuf& put(std::string_view s);
+  StrBuf& putU64(u64 v);
+  StrBuf& putN(char c, u32 n);
+  StrBuf& operator+=(char c) { return put(c); }
+  StrBuf& operator+=(const char* s) { return put(s); }
+  StrBuf& operator+=(std::string_view s) { return put(s); }
+};
 
 // site: the inline site of inlined code (IRFunc::sites, 1-based), 0 for none
 struct Loc {

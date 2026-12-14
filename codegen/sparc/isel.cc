@@ -272,10 +272,11 @@ struct Sel : ISel {
     if (commutes && isC(a) && !isC(b))
       std::swap(a, b);
     u32 ra = reg(a);
-    MInst m = isC(b) && fits13(b->imm) ? mI(op, d, ra, b->imm) : mR(op, d, ra, reg(b));
+    bool imm = isC(b) && fits13(b->imm);
+    u32 rb = imm ? 0 : reg(b);
+    MInst& m = imm ? putI(op, d, ra, b->imm) : putR(op, d, ra, rb);
     if (vol)
       m.flags |= MF_VOL;
-    put(m);
   }
 
   // the condition of a compare after its CMP or FCMP: Bicc/FBfcc code,
@@ -552,8 +553,8 @@ struct Sel : ISel {
     written |= bit;
     putI(P_FMV, d, r, fl);
   }
-  MInst fromFp(u32 d, const ArgLoc& l, u8 ty) {
-    return mI(P_FMV, d, fpReg(l), (ty == IT_F32 ? FMV_SINGLE : 0) | (l.reg & 1 ? FMV_ODDSRC : 0));
+  void putFromFp(u32 d, const ArgLoc& l, u8 ty) {
+    putI(P_FMV, d, fpReg(l), (ty == IT_F32 ? FMV_SINGLE : 0) | (l.reg & 1 ? FMV_ODDSRC : 0));
   }
 
   RIVR_NOINLINE void packArgs(Inst* i, u32 first, Vec<u32>& av, Vec<u8>& aty) {
@@ -648,7 +649,10 @@ struct Sel : ISel {
     mf.hasCalls = true;
     if (i->ty != IT_VOID && hasRealUser(i)) {
       const ArgLoc& r = g.rets[0];
-      put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));
+      if (r.fp)
+        putFromFp(v(i), r, i->ty);
+      else
+        putI(P_MV, v(i), O0 + r.reg, 0);
     }
   }
 
@@ -1325,7 +1329,10 @@ struct Sel : ISel {
     case ::Op::Arg: {
       const ArgLoc& l = paramLoc(i);
       if (!l.stack) {
-        put(l.fp ? fromFp(v(i), l, i->ty) : mI(P_MV, v(i), I0 + l.reg, 0));
+        if (l.fp)
+          putFromFp(v(i), l, i->ty);
+        else
+          putI(P_MV, v(i), I0 + l.reg, 0);
         break;
       }
       MInst& m = putI(stackOp(l, i->ty, true), v(i), FP, l.off);
@@ -1344,7 +1351,10 @@ struct Sel : ISel {
         break;
       }
       const ArgLoc& r = callSig(i->args[0]).rets[(u32)i->imm];
-      put(r.fp ? fromFp(v(i), r, i->ty) : mI(P_MV, v(i), O0 + r.reg, 0));
+      if (r.fp)
+        putFromFp(v(i), r, i->ty);
+      else
+        putI(P_MV, v(i), O0 + r.reg, 0);
       break;
     }
     case ::Op::FAdd:

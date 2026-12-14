@@ -1270,6 +1270,16 @@ struct Sel : ISel {
       m.r[baseIdx] = reg(a);
     }
   }
+  RIVR_NOINLINE MInst& putVMemLd(u16 op, u32 d, Inst* a) {
+    MInst m = mI(op, d, 0, 0);
+    vmem(m, a, 1);
+    return put(m);
+  }
+  RIVR_NOINLINE MInst& putVMemSt(u16 op, Inst* a, u32 val) {
+    MInst m = mS(op, 0, val, 0);
+    vmem(m, a, 0);
+    return put(m);
+  }
   // vspltis, once per block and value
   u32 splatBlock = ~0u;
   Vec<MInst> splats;
@@ -1543,14 +1553,13 @@ struct Sel : ISel {
     if (!(i->aux & 2))
       fatal("internal: AltiVec truncating store not aligned to its bytes");
     for (u32 o = 0; o < n; o += 4) {
-      MInst m = mS(STVEWX, ra, x, 0);
+      u32 c = o ? kreg(o) : 0;
+      MInst& m = putS(STVEWX, ra, x, 0);
       if (o) {
-        u32 c = kreg(o);
         m.nu = 3;
         m.r[2] = c;
         m.index = 2;
       }
-      put(m);
     }
   }
 
@@ -1647,23 +1656,20 @@ struct Sel : ISel {
       }
       // little endian: a permute control complemented (vperm of swapped operands)
       if (!be && permCtl(i)) {
-        u32 c = newV(RC_VEC);
-        MInst m = mI(isa3() ? LXV : LXVD2X, isa3() ? c : newV(RC_VEC), 0, 0);
-        vmem(m, a, 1);
-        put(m);
+        u32 c = newV(RC_VEC), ld = isa3() ? c : newV(RC_VEC);
+        putVMemLd(isa3() ? LXV : LXVD2X, ld, a);
         if (!isa3())
-          putRI(XXPERMDI, c, m.r[0], m.r[0], 2);
+          putRI(XXPERMDI, c, ld, ld, 2);
         putR(VNOR, v(i), c, c);
         break;
       }
       bool doSwap = swapLE && !unswappedVLoad(i);
-      MInst m = mI(!vsx() ? LVX : isa3() ? LXV
-                                         : LXVD2X,
-                   doSwap ? newV(RC_VEC) : v(i), 0, 0);
-      vmem(m, a, 1);
-      put(m);
+      u32 dst = doSwap ? newV(RC_VEC) : v(i);
+      putVMemLd(!vsx() ? LVX : isa3() ? LXV
+                                      : LXVD2X,
+                dst, a);
       if (doSwap)
-        putRI(XXPERMDI, v(i), m.r[0], m.r[0], 2);
+        putRI(XXPERMDI, v(i), dst, dst, 2);
       break;
     }
     case ::Op::VStore: {
@@ -1689,9 +1695,7 @@ struct Sel : ISel {
           putRI(XXPERMDI, sw, x, x, 2);
           x = sw;
         }
-        MInst m = mS(isa3() ? STXV : STXVD2X, 0, x, 0);
-        vmem(m, g.st0->args[0], 0);
-        put(m);
+        putVMemSt(isa3() ? STXV : STXVD2X, g.st0->args[0], x);
         break;
       }
       if (narrow(i)) {
@@ -1708,11 +1712,9 @@ struct Sel : ISel {
         putRI(XXPERMDI, s, x, x, 2);
         x = s;
       }
-      MInst m = mS(!vsx() ? STVX : isa3() ? STXV
-                                          : STXVD2X,
-                   0, x, 0);
-      vmem(m, a, 0);
-      put(m);
+      putVMemSt(!vsx() ? STVX : isa3() ? STXV
+                                       : STXVD2X,
+                a, x);
       break;
     }
     case ::Op::Eq:
@@ -2296,9 +2298,7 @@ struct Sel : ISel {
         putI(SLDI, h, be ? y : x, 32);
         putR(OR, v(i), h, be ? x : y);
       } else if (swapLoad(i)) {
-        MInst m = mI((u16)(LHBRX + k), v(i), 0, 0);
-        vmem(m, a->args[0], 1);
-        put(m);
+        putVMemLd((u16)(LHBRX + k), v(i), a->args[0]);
       } else if (!swapStores(i))
         fatal("internal: byte swap outside of a load or store");
       break;
@@ -2313,9 +2313,7 @@ struct Sel : ISel {
       } else if (b->op == ::Op::Bswap && !swapLoad(b) && swapStores(b)) {
         u32 k = i->size == 2 ? 0 : i->size == 4 ? 1
                                                 : 2;
-        MInst m = mS((u16)(STHBRX + k), 0, reg(b->args[0]), 0);
-        vmem(m, a, 0);
-        put(m);
+        putVMemSt((u16)(STHBRX + k), a, reg(b->args[0]));
       } else {
         store(i);
       }

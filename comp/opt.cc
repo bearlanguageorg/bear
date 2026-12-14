@@ -7313,64 +7313,67 @@ void Opt::trimScratch() {
   trimNestedVec(loadOut, 64, 1024);
   loadOutValid = false;
   trimNestedVec(dseIn, 64, 1024);
-  trimScratchVec(btab);
-  trimScratchVec(simpWl);
-  trimScratchVec(simpIn);
-  trimScratchVec(rank);
-  trimScratchVec(fedAt);
-  trimScratchVec(seenAt);
-  trimScratchVec(treeAt);
-  trimScratchVec(height);
-  trimScratchVec(fedMemo);
-  trimScratchVec(outerLoop);
   rpo = {};
-  trimScratchVec(loopHeaders);
   order = {};
   idom = {};
-  trimScratchVec(firstKid);
-  trimScratchVec(nextSib);
-  trimScratchVec(domIn);
-  trimScratchVec(domOut);
-  trimScratchVec(ents);
-  trimScratchVec(heads);
-  trimScratchVec(dfaMade);
-  trimScratchVec(slotEscapes);
-  trimScratchVec(slotReachBits);
-  trimScratchVec(slotBit);
-  trimScratchVec(aoVal);
+  static constexpr TrimSlot slots[] = {
+      TRIM_SLOT(Opt, btab),
+      TRIM_SLOT(Opt, simpWl),
+      TRIM_SLOT(Opt, simpIn),
+      TRIM_SLOT(Opt, rank),
+      TRIM_SLOT(Opt, fedAt),
+      TRIM_SLOT(Opt, seenAt),
+      TRIM_SLOT(Opt, treeAt),
+      TRIM_SLOT(Opt, height),
+      TRIM_SLOT(Opt, fedMemo),
+      TRIM_SLOT(Opt, outerLoop),
+      TRIM_SLOT(Opt, loopHeaders),
+      TRIM_SLOT(Opt, firstKid),
+      TRIM_SLOT(Opt, nextSib),
+      TRIM_SLOT(Opt, domIn),
+      TRIM_SLOT(Opt, domOut),
+      TRIM_SLOT(Opt, ents),
+      TRIM_SLOT(Opt, heads),
+      TRIM_SLOT(Opt, dfaMade),
+      TRIM_SLOT(Opt, slotEscapes),
+      TRIM_SLOT(Opt, slotReachBits),
+      TRIM_SLOT(Opt, slotBit),
+      TRIM_SLOT(Opt, aoVal),
+      TRIM_SLOT(Opt, blkMem),
+      TRIM_SLOT(Opt, scrMemOps),
+      TRIM_SLOT(Opt, memOpIdx),
+      TRIM_SLOT(Opt, scrDem),
+      TRIM_SLOT(Opt, scrByte),
+      TRIM_SLOT(Opt, scrByte2),
+      TRIM_SLOT(Opt, scrU32),
+      TRIM_SLOT(Opt, scrU32b),
+      TRIM_SLOT(Opt, scrI32),
+      TRIM_SLOT(Opt, scrI32b),
+      TRIM_SLOT(Opt, scrI16),
+      TRIM_SLOT(Opt, scrU64),
+      TRIM_SLOT(Opt, scrBlocks),
+      TRIM_SLOT(Opt, scrBlocks2),
+      TRIM_SLOT(Opt, scrInsts),
+      TRIM_SLOT(Opt, scrInsts2),
+      TRIM_SLOT(Opt, scrInsts3),
+      TRIM_SLOT(Opt, scrAv),
+      TRIM_SLOT(Opt, scrWl),
+      TRIM_SLOT(Opt, scrFacts),
+      TRIM_SLOT(Opt, scrHEnts),
+      TRIM_SLOT(Opt, scrBytes),
+      TRIM_SLOT(Opt, scrBytes2),
+      TRIM_SLOT(Opt, dseOps),
+      TRIM_SLOT(Opt, availSeen),
+      TRIM_SLOT(Opt, unrollEnv),
+      TRIM_SLOT(Opt, unrollSlotOf),
+      TRIM_SLOT(Opt, unrollMap),
+  };
+  trimVecTable(this, slots, countof(slots));
   if (!aoVal.n || (size_t)aoSeen.cap * sizeof(u32) > 16384) {
     aoVal.reset();
     aoSeen.reset();
     aoGen = 0;
   }
-  trimScratchVec(blkMem);
-  trimScratchVec(scrMemOps);
-  trimScratchVec(memOpIdx);
-  trimScratchVec(scrDem);
-  trimScratchVec(scrByte);
-  trimScratchVec(scrByte2);
-  trimScratchVec(scrU32);
-  trimScratchVec(scrU32b);
-  trimScratchVec(scrI32);
-  trimScratchVec(scrI32b);
-  trimScratchVec(scrI16);
-  trimScratchVec(scrU64);
-  trimScratchVec(scrBlocks);
-  trimScratchVec(scrBlocks2);
-  trimScratchVec(scrInsts);
-  trimScratchVec(scrInsts2);
-  trimScratchVec(scrInsts3);
-  trimScratchVec(scrAv);
-  trimScratchVec(scrWl);
-  trimScratchVec(scrFacts);
-  trimScratchVec(scrHEnts);
-  trimScratchVec(scrBytes);
-  trimScratchVec(scrBytes2);
-  trimScratchVec(dseOps);
-  trimScratchVec(availSeen);
-  trimScratchVec(unrollEnv);
-  trimScratchVec(unrollSlotOf);
-  trimScratchVec(unrollMap);
   if (!fedAt.n && !seenAt.n)
     stamp = 0;
   if (!treeAt.n)

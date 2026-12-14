@@ -165,17 +165,18 @@ static constexpr char names[] =
     "cfi\0";
 static_assert(countStrs(names) == OP_COUNT, "names out of sync");
 
-// data processing opcodes of the register and immediate forms
-static const u8 dpOp[] = {0, 1, 2, 3, 4, 12, 14};
-// adds, subs, adc, sbc
-static const u8 carryOp[] = {4, 2, 5, 6};
 enum : u32 { DP_AND = 0,
+             DP_EOR = 1,
              DP_SUB = 2,
              DP_RSB = 3,
              DP_ADD = 4,
+             DP_ADC = 5,
+             DP_SBC = 6,
              DP_CMP = 10,
              DP_CMN = 11,
+             DP_ORR = 12,
              DP_MOV = 13,
+             DP_BIC = 14,
              DP_MVN = 15 };
 
 ARM32::ARM32() {
@@ -1303,7 +1304,19 @@ struct A32Emitter : Emitter {
                 EF_NQ_SZ,
                 EF_NQ1,
                 EF_NQ1_SZ,
-                EF_NWIDE };
+                EF_NWIDE,
+                EF_DPR,
+                EF_DPI,
+                EF_SHI,
+                EF_SHR,
+                EF_MLA,
+                EF_BFX,
+                EF_MEMW,
+                EF_MEMH,
+                EF_SS,
+                EF_NQ_N,
+                EF_CARRYR,
+                EF_CARRYI };
     static constexpr EncTable<OP_COUNT> encTab = {
         {MUL, 0x00000090, EF_MUL},
         {SDIV, 0x0710F010, EF_MUL},
@@ -1359,6 +1372,50 @@ struct A32Emitter : Emitter {
         {NADDW, 0xF2800100, EF_NWIDE},
         {NSUBL, 0xF2800200, EF_NWIDE},
         {NSUBW, 0xF2800300, EF_NWIDE},
+        {ANDR, DP_AND, EF_DPR},
+        {EORR, DP_EOR, EF_DPR},
+        {SUBR, DP_SUB, EF_DPR},
+        {RSBR, DP_RSB, EF_DPR},
+        {ADDR, DP_ADD, EF_DPR},
+        {ORRR, DP_ORR, EF_DPR},
+        {BICR, DP_BIC, EF_DPR},
+        {ANDI, DP_AND, EF_DPI},
+        {EORI, DP_EOR, EF_DPI},
+        {RSBI, DP_RSB, EF_DPI},
+        {ORRI, DP_ORR, EF_DPI},
+        {BICI, DP_BIC, EF_DPI},
+        {LSLI, 0, EF_SHI},
+        {LSRI, 1, EF_SHI},
+        {ASRI, 2, EF_SHI},
+        {RORI, 3, EF_SHI},
+        {LSLR, 0, EF_SHR},
+        {LSRR, 1, EF_SHR},
+        {ASRR, 2, EF_SHR},
+        {RORR, 3, EF_SHR},
+        {MLA, 0x00200090, EF_MLA},
+        {MLS, 0x00600090, EF_MLA},
+        {UBFX, 0x07E00050, EF_BFX},
+        {SBFX, 0x07A00050, EF_BFX},
+        {LDR, 1u << 20, EF_MEMW},
+        {LDRB, 1u << 22 | 1u << 20, EF_MEMW},
+        {STR, 0, EF_MEMW},
+        {STRB, 1u << 22, EF_MEMW},
+        {LDRH, 1u << 20 | 1u << 5, EF_MEMH},
+        {LDRSB, 1u << 20 | 2u << 5, EF_MEMH},
+        {LDRSH, 1u << 20 | 3u << 5, EF_MEMH},
+        {STRH, 1u << 5, EF_MEMH},
+        {VCVTSH, 0x0EB20A40, EF_SS},
+        {VCVTHS, 0x0EB30A40, EF_SS},
+        {NMOVN, 0xF3B20200, EF_NQ_N},
+        {NQMOVUN, 0xF3B20240, EF_NQ_N},
+        {ADDSR, DP_ADD | 16, EF_CARRYR},
+        {SUBSR, DP_SUB | 16, EF_CARRYR},
+        {ADCR, DP_ADC, EF_CARRYR},
+        {SBCR, DP_SBC, EF_CARRYR},
+        {ADDSI, DP_ADD | 16, EF_CARRYI},
+        {SUBSI, DP_SUB | 16, EF_CARRYI},
+        {ADCI, DP_ADC, EF_CARRYI},
+        {SBCI, DP_SBC, EF_CARRYI},
     };
     if (m.op < OP_COUNT && encTab.fmt[m.op]) {
       u32 base = encTab.base[m.op];
@@ -1374,44 +1431,38 @@ struct A32Emitter : Emitter {
       case EF_NWIDE:
         b32(base | ((u32)m.imm >> 2 & 1) << 24 | ((u32)m.imm & 3) << 20 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(b)));
         break;
+      case EF_DPR: dpr(base, d, a, b, (u32)m.imm, cc); break;
+      case EF_DPI: dpi(base, d, a, (u32)armImm((u32)m.imm), cc); break;
+      case EF_SHI: dpr(DP_MOV, d, 0, a, base | (u32)m.imm << 2, cc); break;
+      case EF_SHR: w(cc, DP_MOV << 21 | d << 12 | b << 8 | base << 5 | 1u << 4 | a); break;
+      case EF_MLA: w(cc, base | d << 16 | m.r[3] << 12 | b << 8 | a); break;
+      case EF_BFX: w(cc, base | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
+      case EF_MEMW: {
+        bool st = !(base & (1u << 20));
+        memW(base, st ? a : d, st ? d : a, m, cc);
+        break;
+      }
+      case EF_MEMH: {
+        bool st = !(base & (1u << 20));
+        memH(base, st ? a : d, st ? d : a, m, cc);
+        break;
+      }
+      case EF_SS: w(cc, base | sd(d) | sm(a)); break;
+      case EF_NQ_N: b32(base | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
+      case EF_CARRYR: dpr(base & 15, d, a, b, (u32)m.imm, AL, base >> 4); break;
+      case EF_CARRYI: dpi(base & 15, d, a, (u32)armImm((u32)m.imm), AL, base >> 4); break;
       }
       return;
     }
     switch (m.op) {
-    case ANDR:
-    case EORR:
-    case SUBR:
-    case RSBR:
-    case ADDR:
-    case ORRR:
-    case BICR:
-      dpr(dpOp[m.op - ANDR], d, a, b, (u32)m.imm, cc);
-      break;
     case ADDI:
     case SUBI: addImm(m.op == ADDI ? DP_ADD : DP_SUB, d, a, (u32)m.imm, cc); break;
-    case ANDI:
-    case EORI:
-    case RSBI:
-    case ORRI:
-    case BICI: dpi(dpOp[m.op - ANDI], d, a, (u32)armImm((u32)m.imm), cc); break;
     case MVNR: dpr(DP_MVN, d, 0, a, (u32)m.imm, cc); break;
-    case LSLI:
-    case LSRI:
-    case ASRI:
-    case RORI: dpr(DP_MOV, d, 0, a, (u32)(m.op - LSLI) | (u32)m.imm << 2, cc); break;
-    case LSLR:
-    case LSRR:
-    case ASRR:
-    case RORR: w(cc, DP_MOV << 21 | d << 12 | b << 8 | (u32)(m.op - LSLR) << 5 | 1u << 4 | a); break;
     case CMPR: dpr(DP_CMP, 0, d, a, (u32)m.imm, AL, 1); break;
     case CMPI: dpi(DP_CMP, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
     case CMNI: dpi(DP_CMN, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
     // umull into a scratch low word: r12, else lr (r12 is the result only as spill scratch, in a frame)
     case MULHU: w(cc, 0x00800090 | d << 16 | (d == R12 ? LR : R12) << 12 | b << 8 | a); break;
-    case MLA:
-    case MLS: w(cc, (m.op == MLA ? 0x00200090 : 0x00600090) | d << 16 | m.r[3] << 12 | b << 8 | a); break;
-    case UBFX:
-    case SBFX: w(cc, (m.op == UBFX ? 0x07E00050 : 0x07A00050) | (((u32)m.imm - 1) & 31) << 16 | ((u32)m.imm >> 8 & 31) << 7 | d << 12 | a); break;
     // msb = lsb + width - 1; bfc is bfi from r15
     case BFI:
     case BFC: {
@@ -1419,14 +1470,6 @@ struct A32Emitter : Emitter {
       w(cc, 0x07C00010 | msb << 16 | d << 12 | lsb << 7 | (m.op == BFC ? 15 : b));
       break;
     }
-    case LDR: memW(1u << 20, d, a, m, cc); break;
-    case LDRB: memW(1u << 22 | 1u << 20, d, a, m, cc); break;
-    case STR: memW(0, a, d, m, cc); break;
-    case STRB: memW(1u << 22, a, d, m, cc); break;
-    case LDRH: memH(1u << 20 | 1u << 5, d, a, m, cc); break;
-    case LDRSB: memH(1u << 20 | 2u << 5, d, a, m, cc); break;
-    case LDRSH: memH(1u << 20 | 3u << 5, d, a, m, cc); break;
-    case STRH: memH(1u << 5, a, d, m, cc); break;
     case VLDRS: memV(m, 1u << 20 | sd(d), a, m.imm, cc); break;
     case VLDRD:
       if (isQ(d)) {
@@ -1447,8 +1490,6 @@ struct A32Emitter : Emitter {
       vdp(0x0EB40A40, m.imm, d, D0, a);
       w(AL, 0x0EF1FA10);  // vmrs APSR_nzcv, fpscr
       break;
-    case VCVTSH: w(cc, 0x0EB20A40 | sd(d) | sm(a)); break;
-    case VCVTHS: w(cc, 0x0EB30A40 | sd(d) | sm(a)); break;
     case VCVTDS: w(cc, 0x0EB70AC0 | dd(d) | sm(a)); break;
     case VCVTSD: w(cc, 0x0EB70BC0 | sd(d) | dm(a)); break;
     // to float from a signed (bit 7) or unsigned integer in a single
@@ -1497,8 +1538,6 @@ struct A32Emitter : Emitter {
     case NMOVL:
       b32(((m.aux & 1) ? 0xF2800A10 : 0xF3800A10) | ((8u << (u32)m.imm) | (m.aux >> 1)) << 16 | dd(qLow(d)) | dm(qLow(a)));
       break;
-    case NMOVN: b32(0xF3B20200 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
-    case NQMOVUN: b32(0xF3B20240 | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
     case NSHRN: {
       u32 es = m.aux & 63, imm6 = 2 * es - (u32)m.imm;
@@ -1545,14 +1584,6 @@ struct A32Emitter : Emitter {
     case POP: w(cc, 0x08BD0000 | (u32)m.imm); break;
     case VPUSH: w(AL, 0x0D2D0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
     case VPOP: w(AL, 0x0CBD0B00 | dd(D0 + ((u32)m.imm & 0xff)) | 2 * ((u32)m.imm >> 8)); break;
-    case ADDSR:
-    case SUBSR:
-    case ADCR:
-    case SBCR: dpr(carryOp[m.op - ADDSR], d, a, b, (u32)m.imm, AL, m.op <= SUBSR); break;
-    case ADDSI:
-    case SUBSI:
-    case ADCI:
-    case SBCI: dpi(carryOp[m.op - ADDSI], d, a, (u32)armImm((u32)m.imm), AL, m.op <= SUBSI); break;
     case P_MV:
       // a copy of q registers (the generic copies of vector values): vorr d, a, a
       if (isQ(d))

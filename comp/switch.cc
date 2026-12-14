@@ -213,7 +213,7 @@ struct Lower {
     }
     u32 gi = M.globals.n;
     Global& g = M.globals.add();
-    g.name = strtab.intern(".Lswt." + std::to_string(gi));
+    g.name = strtab.internf(".Lswt.%u", gi);
     g.sect = Global::RODATA;
     g.align = elemSize;
     for (i64 raw : vals) {

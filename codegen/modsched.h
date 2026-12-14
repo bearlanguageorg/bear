@@ -12,59 +12,27 @@
 // whose row (time mod II) the target's resources allow: fits(row, node)
 // asks, take(row, node) books it. False for a recurrence beyond II or a
 // node without a time; else t holds the times.
+struct ModDep {
+  u32 from, to;
+  i32 lat;
+  u32 dist;
+};
+
+bool moduloScheduleRaw(u32 n, const void* deps, u32 ndeps, size_t stride, u32 II,
+                       bool (*fits)(u32, u32, void*), void (*take)(u32, u32, void*),
+                       void* ctx, Vec<i64>& t);
+
 template <class Dep, class Fits, class Take>
 bool moduloSchedule(u32 n, const Vec<Dep>& deps, u32 II, Fits fits, Take take, Vec<i64>& t) {
-  if (!II)
-    return false;
-  Vec<i64> est;
-  est.resize(n);
-  est.fill(0);
-  for (u32 it = 0;; it++) {
-    bool ch = false;
-    for (const Dep& d : deps) {
-      i64 x = est[d.from] + d.lat - (i64)II * d.dist;
-      if (x > est[d.to]) {
-        est[d.to] = x;
-        ch = true;
-      }
-    }
-    if (!ch)
-      break;
-    if (it >= n)
-      return false;
-  }
-  Vec<u32> order;
-  for (u32 j = 0; j < n; j++)
-    order.push(j);
-  msort(order, [&](u32 a, u32 b) { return est[a] < est[b] || (est[a] == est[b] && a < b); });
-  const i64 NONE = INT64_MIN;
-  t.resize(n);
-  t.fill(NONE);
-  for (u32 u : order) {
-    i64 lo = est[u], hi = INT64_MAX;
-    for (const Dep& d : deps) {
-      if (d.to == u && t[d.from] != NONE) {
-        i64 v = t[d.from] + d.lat - (i64)II * d.dist;
-        if (v > lo)
-          lo = v;
-      }
-      if (d.from == u && t[d.to] != NONE) {
-        i64 v = t[d.to] - d.lat + (i64)II * d.dist;
-        if (v < hi)
-          hi = v;
-      }
-    }
-    bool placed = false;
-    for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {
-      u32 row = (u32)(((x % (i64)II) + II) % II);
-      if (!fits(row, u))
-        continue;
-      take(row, u);
-      t[u] = x;
-      placed = true;
-    }
-    if (!placed)
-      return false;
-  }
-  return true;
+  static_assert(offsetof(Dep, from) == offsetof(ModDep, from) && offsetof(Dep, to) == offsetof(ModDep, to) &&
+                    offsetof(Dep, lat) == offsetof(ModDep, lat) && offsetof(Dep, dist) == offsetof(ModDep, dist),
+                "Dep layout must match ModDep prefix");
+  struct Ctx {
+    Fits& fits;
+    Take& take;
+  } ctx{fits, take};
+  return moduloScheduleRaw(
+      n, deps.p, deps.n, sizeof(Dep), II,
+      [](u32 r, u32 u, void* p) -> bool { return ((Ctx*)p)->fits(r, u); },
+      [](u32 r, u32 u, void* p) { ((Ctx*)p)->take(r, u); }, &ctx, t);
 }

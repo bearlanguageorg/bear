@@ -1066,3 +1066,65 @@ void shareTempSlots(MFunc& f) {
       f.slots[s].align = 1;
     }
 }
+
+#include "modsched.h"
+
+bool moduloScheduleRaw(u32 n, const void* deps, u32 ndeps, size_t stride, u32 II,
+                       bool (*fits)(u32, u32, void*), void (*take)(u32, u32, void*),
+                       void* ctx, Vec<i64>& t) {
+  if (!II)
+    return false;
+  auto dep = [&](u32 k) -> const ModDep& { return *(const ModDep*)((const u8*)deps + (size_t)k * stride); };
+  Vec<i64> est;
+  est.assign(n, 0);
+  for (u32 it = 0;; it++) {
+    bool ch = false;
+    for (u32 k = 0; k < ndeps; k++) {
+      const ModDep& d = dep(k);
+      i64 x = est[d.from] + d.lat - (i64)II * d.dist;
+      if (x > est[d.to]) {
+        est[d.to] = x;
+        ch = true;
+      }
+    }
+    if (!ch)
+      break;
+    if (it >= n)
+      return false;
+  }
+  Vec<u32> order;
+  order.reserve(n);
+  for (u32 j = 0; j < n; j++)
+    order.push(j);
+  msort(order, [&](u32 a, u32 b) { return est[a] < est[b] || (est[a] == est[b] && a < b); });
+  const i64 NONE = INT64_MIN;
+  t.assign(n, NONE);
+  for (u32 u : order) {
+    i64 lo = est[u], hi = INT64_MAX;
+    for (u32 k = 0; k < ndeps; k++) {
+      const ModDep& d = dep(k);
+      if (d.to == u && t[d.from] != NONE) {
+        i64 v = t[d.from] + d.lat - (i64)II * d.dist;
+        if (v > lo)
+          lo = v;
+      }
+      if (d.from == u && t[d.to] != NONE) {
+        i64 v = t[d.to] - d.lat + (i64)II * d.dist;
+        if (v < hi)
+          hi = v;
+      }
+    }
+    bool placed = false;
+    for (i64 x = lo; x < lo + (i64)II && x <= hi && !placed; x++) {
+      u32 row = (u32)(((x % (i64)II) + II) % II);
+      if (!fits(row, u, ctx))
+        continue;
+      take(row, u, ctx);
+      t[u] = x;
+      placed = true;
+    }
+    if (!placed)
+      return false;
+  }
+  return true;
+}

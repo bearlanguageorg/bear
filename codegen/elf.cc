@@ -409,7 +409,8 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
     T.elfRelocs(o.relocs[i], perReloc[i]);
     for (ElfReloc& x : perReloc[i])
       if (x.atLabel && !label[i]) {
-        std::string name = ".Lpcrel_hi" + std::to_string(i);
+        StrBuf name;
+        name.put(".Lpcrel_hi").putU64(i);
         label[i] = e.local(name.c_str(), STT_NOTYPE, textIdx, o.relocs[i].off, 0);
       }
   }
@@ -429,7 +430,9 @@ void buildElfObject(Vec<u8>& out, Obj& o, ObjTarget& T, bool debug) {
   auto relaSec = [&](const char* sfx, u16 target, Vec<u8>& data) {
     if (!data.n)
       return;
-    u16 s = e.section((std::string(rel) + sfx).c_str(), T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
+    StrBuf name;
+    name.put(rel).put(sfx);
+    u16 s = e.section(name.c_str(), T.elfRel ? SHT_REL : SHT_RELA, SHF_INFO_LINK, 0, data.n, e.is64 ? 8 : 4, &data);
     e.secs[s].info = target;
     e.secs[s].entsize = (e.is64 ? 8 : 4) * (T.elfRel ? 2 : 3);
   };

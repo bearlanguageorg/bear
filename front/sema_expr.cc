@@ -2504,7 +2504,7 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     }
   }
   s->exhaustive = def != nullptr;
-  std::string missing;
+  StrBuf missing;
   u32 nmiss = 0;
   if (!def && !bad(t) && !strSw) {
     auto covered = [&](i64 v) {

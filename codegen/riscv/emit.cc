@@ -627,75 +627,19 @@ const OpInfo info[] = {
 };
 static_assert(countof(info) == OP_COUNT, "a row per operation");
 
-static const char* fpNames[] = {
-    "ft0",
-    "ft1",
-    "ft2",
-    "ft3",
-    "ft4",
-    "ft5",
-    "ft6",
-    "ft7",
-    "fs0",
-    "fs1",
-    "fa0",
-    "fa1",
-    "fa2",
-    "fa3",
-    "fa4",
-    "fa5",
-    "fa6",
-    "fa7",
-    "fs2",
-    "fs3",
-    "fs4",
-    "fs5",
-    "fs6",
-    "fs7",
-    "fs8",
-    "fs9",
-    "fs10",
-    "fs11",
-    "ft8",
-    "ft9",
-    "ft10",
-    "ft11",
-};
+static constexpr char fpNames[] =
+    "ft0\0ft1\0ft2\0ft3\0ft4\0ft5\0ft6\0ft7\0"
+    "fs0\0fs1\0fa0\0fa1\0fa2\0fa3\0fa4\0fa5\0"
+    "fa6\0fa7\0fs2\0fs3\0fs4\0fs5\0fs6\0fs7\0"
+    "fs8\0fs9\0fs10\0fs11\0ft8\0ft9\0ft10\0ft11\0";
+static_assert(countStrs(fpNames) == 32, "fpNames");
 
-static const char* abiNames[] = {
-    "zero",
-    "ra",
-    "sp",
-    "gp",
-    "tp",
-    "t0",
-    "t1",
-    "t2",
-    "s0",
-    "s1",
-    "a0",
-    "a1",
-    "a2",
-    "a3",
-    "a4",
-    "a5",
-    "a6",
-    "a7",
-    "s2",
-    "s3",
-    "s4",
-    "s5",
-    "s6",
-    "s7",
-    "s8",
-    "s9",
-    "s10",
-    "s11",
-    "t3",
-    "t4",
-    "t5",
-    "t6",
-};
+static constexpr char abiNames[] =
+    "zero\0ra\0sp\0gp\0tp\0t0\0t1\0t2\0"
+    "s0\0s1\0a0\0a1\0a2\0a3\0a4\0a5\0"
+    "a6\0a7\0s2\0s3\0s4\0s5\0s6\0s7\0"
+    "s8\0s9\0s10\0s11\0t3\0t4\0t5\0t6\0";
+static_assert(countStrs(abiNames) == 32, "abiNames");
 
 bool RISCV::enableExt(std::string_view name) {
   static const ExtEntry exts[] = {
@@ -1870,10 +1814,10 @@ void RISCV::applyReloc(Obj& o, const Reloc& r, u64 P, u64 S) {
 const char* RISCV::opName(u16 op) { return nthStr(opNames, op); }
 
 const char* RISCV::regName(u32 r, char* buf) {
-  if (r < countof(abiNames))
-    return abiNames[r];
-  if (r >= F0 && r < F0 + countof(fpNames))
-    return fpNames[r - F0];
+  if (r < 32)
+    return nthStr(abiNames, r);
+  if (r >= F0 && r < F0 + 32)
+    return nthStr(fpNames, r - F0);
   if (r >= V0 && r < V0 + 32) {
     snprintf(buf, REG_NAME_SIZE, "v%u", r - V0);
     return buf;

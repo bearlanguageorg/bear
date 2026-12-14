@@ -1159,18 +1159,22 @@ static bool inList(std::string_view list, std::string_view w) {
   return false;
 }
 
-const CpuModel* cpuModel(std::string_view name, std::string_view target, std::string& why) {
-  std::string fits;
+const CpuModel* cpuModel(std::string_view name, std::string_view target, StrBuf& why) {
+  StrBuf fits;
   for (const CpuModel& c : models) {
     if (name != c.name)
       continue;
     if (inList(c.targets, target))
       return &c;
-    fits += fits.empty() ? "" : " ";
-    fits += c.targets;
+    if (!fits.empty())
+      fits.put(' ');
+    fits.put(c.targets);
   }
-  why = fits.empty() ? "unknown CPU '" + std::string(name) + "'"
-                     : "CPU '" + std::string(name) + "' does not fit target '" + std::string(target) + "' (only " + fits + ")";
+  why.clear();
+  if (fits.empty())
+    why.put("unknown CPU '").put(name).put('\'');
+  else
+    why.put("CPU '").put(name).put("' does not fit target '").put(target).put("' (only ").put(fits.sv()).put(')');
   return nullptr;
 }
 

@@ -82,13 +82,13 @@ struct Fmt {
     u32 ind, c0, c1, t0, t1;
   };
   Vec<Line> lines;
-  std::string cb, tb;
+  StrBuf cb, tb;
   // the line being built, its breaks (after an operator or ',') with their
   // bracket depth
   struct Brk {
     u32 pos, level;
   };
-  std::string cur;
+  StrBuf cur;
   Vec<Brk> brk;
   u32 curInd = 0, depth = 0, ind = 0;
   // list: in a literal over lines (continued at its level), lineList: the
@@ -282,7 +282,7 @@ struct Fmt {
   // the last at the lowest level (bracket depth, then operator precedence),
   // else the last that fits (or the first)
   RIVR_NOINLINE void flush(std::string_view cmt = {}) {
-    std::string_view c = cur;
+    std::string_view c = cur.sv();
     u32 start = 0, lind = curInd;
     while (lind + width(c.substr(start)) > COLS) {
       int best = -1, last = -1;
@@ -834,27 +834,25 @@ struct Fmt {
   }
 
   // the lines, trailing comments of consecutive lines aligned
-  std::string output() {
-    std::string o;
+  void output(StrBuf& o) {
     for (u32 i = 0; i < lines.n;) {
       u32 j = i, w = 0;
       for (; j < lines.n && lines[j].t1 > lines[j].t0; j++)
-        w = std::max(w, lines[j].ind + width(std::string_view(cb).substr(lines[j].c0, lines[j].c1 - lines[j].c0)));
+        w = std::max(w, lines[j].ind + width(cb.sv().substr(lines[j].c0, lines[j].c1 - lines[j].c0)));
       for (u32 k = i; k < std::max(j, i + 1); k++) {
         Line& l = lines[k];
-        std::string_view c = std::string_view(cb).substr(l.c0, l.c1 - l.c0);
+        std::string_view c = cb.sv().substr(l.c0, l.c1 - l.c0);
         if (!c.empty() || l.t1 > l.t0)
-          o.append(l.ind, ' ');
-        o += c;
+          o.putN(' ', l.ind);
+        o.put(c);
         if (l.t1 > l.t0) {
-          o.append(w + 2 - l.ind - width(c), ' ');
-          o += std::string_view(tb).substr(l.t0, l.t1 - l.t0);
+          o.putN(' ', w + 2 - l.ind - width(c));
+          o.put(tb.sv().substr(l.t0, l.t1 - l.t0));
         }
-        o += '\n';
+        o.put('\n');
       }
       i = std::max(j, i + 1);
     }
-    return o;
   }
 };
 }  // namespace
@@ -911,18 +909,20 @@ int formatMain(int argc, char** argv) {
     Fmt F(toks[i], sf.text, sf.len);
     F.scan();
     F.file();
-    std::string o = F.output();
+    StrBuf o;
+    F.output(o);
     if (check) {
-      if (o != std::string_view(sf.text, sf.len)) {
+      if (o.sv() != std::string_view(sf.text, sf.len)) {
         printf("%s\n", files[i]);
         rc = 1;
       }
     } else if (write) {
-      if (o == std::string_view(sf.text, sf.len))
+      if (o.sv() == std::string_view(sf.text, sf.len))
         continue;
-      std::string tmp = std::string(files[i]) + ".tmp." + std::to_string(getpid());
+      StrBuf tmp;
+      tmp.put(files[i]).put(".tmp.").putU64((u64)getpid());
       FILE* f = fopen(tmp.c_str(), "wb");
-      bool ok = f && fwrite(o.data(), 1, o.size(), f) == o.size();
+      bool ok = f && fwrite(o.c_str(), 1, o.size(), f) == o.size();
       if (f && fclose(f))
         ok = false;
       if (!ok || rename(tmp.c_str(), files[i])) {
@@ -931,7 +931,7 @@ int formatMain(int argc, char** argv) {
         rc = 1;
       }
     } else
-      fwrite(o.data(), 1, o.size(), stdout);
+      fwrite(o.c_str(), 1, o.size(), stdout);
   }
   return rc;
 }

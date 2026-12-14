@@ -616,7 +616,7 @@ struct Inliner {
   // and direct CallInds on those parameters devirtualized to Op::Call
   RIVR_NOINLINE IRFunc* cloneFunc(IRFunc* g, const Vec<std::pair<u32, u32>>& spec, u32 id) {
     IRFunc* nf = M.A.make<IRFunc>();
-    nf->name = strtab.intern(std::string(strtab.str(g->name)) + "$s" + std::to_string(id));
+    nf->name = strtab.internf("%s$s%u", strtab.str(g->name), id);
     nf->loc = g->loc;
     nf->index = M.funcs.n;
     nf->nparams = g->nparams;
@@ -976,7 +976,7 @@ struct Inliner {
         continue;
 
       IRFunc* cold = M.A.make<IRFunc>();
-      cold->name = strtab.intern(std::string(strtab.str(g->name)) + ".cold");
+      cold->name = strtab.internf("%s.cold", strtab.str(g->name));
       cold->loc = g->loc;
       cold->index = M.funcs.n;
       cold->nparams = coldParams.n;

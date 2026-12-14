@@ -917,69 +917,69 @@ static AllocScratch asc;
 static Ranges fixedReg[NPHYS], fixedNoCallReg[NPHYS], callRanges;
 static RegSet prevAllocSet;
 
-template <class T>
-static inline void trimScratchBuf(Vec<T>& v, u32 maxBytes = 16384) {
-  if ((size_t)v.cap * sizeof(T) > maxBytes)
-    v.reset();
-}
-
 static RIVR_NOINLINE void trimRegallocScratch() {
-  trimScratchBuf(rsc.gen);
-  trimScratchBuf(rsc.kill);
-  trimScratchBuf(rsc.uses);
-  trimScratchBuf(rsc.us);
-  trimScratchBuf(rsc.ds);
-  trimScratchBuf(rsc.out);
-  trimScratchBuf(rsc.over);
-  trimScratchBuf(rsc.sp.home);
-  trimScratchBuf(rsc.sp.temp);
-  trimScratchBuf(rsc.sp.isHome);
-  trimScratchBuf(rsc.sp.within);
-  trimScratchBuf(rsc.sp.retry);
-  trimScratchBuf(asc.first);
-  trimScratchBuf(asc.uses);
-  trimScratchBuf(asc.defs);
-  trimScratchBuf(asc.depth);
-  trimScratchBuf(asc.ndefs);
-  trimScratchBuf(asc.openEnd);
-  trimScratchBuf(asc.opened);
-  trimScratchBuf(asc.lin);
-  trimScratchBuf(asc.lout);
-  trimScratchBuf(asc.bfreq);
-  trimScratchBuf(asc.weight);
-  trimScratchBuf(asc.useFreq);
-  trimScratchBuf(asc.defFreq);
-  trimScratchBuf(asc.raw);
-  trimScratchBuf(asc.hintW);
-  trimScratchBuf(asc.effWeight);
+  static constexpr TrimSlot rSlots[] = {
+      TRIM_SLOT(RegallocScratch, gen),
+      TRIM_SLOT(RegallocScratch, kill),
+      TRIM_SLOT(RegallocScratch, uses),
+      TRIM_SLOT(RegallocScratch, us),
+      TRIM_SLOT(RegallocScratch, ds),
+      TRIM_SLOT(RegallocScratch, out),
+      TRIM_SLOT(RegallocScratch, over),
+      TRIM_SLOT(RegallocScratch, sp.home),
+      TRIM_SLOT(RegallocScratch, sp.temp),
+      TRIM_SLOT(RegallocScratch, sp.isHome),
+      TRIM_SLOT(RegallocScratch, sp.within),
+      TRIM_SLOT(RegallocScratch, sp.retry),
+  };
+  static constexpr TrimSlot aSlots[] = {
+      TRIM_SLOT(AllocScratch, first),
+      TRIM_SLOT(AllocScratch, uses),
+      TRIM_SLOT(AllocScratch, defs),
+      TRIM_SLOT(AllocScratch, depth),
+      TRIM_SLOT(AllocScratch, ndefs),
+      TRIM_SLOT(AllocScratch, openEnd),
+      TRIM_SLOT(AllocScratch, opened),
+      TRIM_SLOT(AllocScratch, lin),
+      TRIM_SLOT(AllocScratch, lout),
+      TRIM_SLOT(AllocScratch, bfreq),
+      TRIM_SLOT(AllocScratch, weight),
+      TRIM_SLOT(AllocScratch, useFreq),
+      TRIM_SLOT(AllocScratch, defFreq),
+      TRIM_SLOT(AllocScratch, raw),
+      TRIM_SLOT(AllocScratch, hintW),
+      TRIM_SLOT(AllocScratch, effWeight),
+      TRIM_SLOT(AllocScratch, copies),
+      TRIM_SLOT(AllocScratch, rdefIdx),
+      TRIM_SLOT(AllocScratch, assign),
+      TRIM_SLOT(AllocScratch, spill),
+      TRIM_SLOT(AllocScratch, rematDefs),
+      TRIM_SLOT(AllocScratch, pinned),
+      TRIM_SLOT(AllocScratch, remat),
+      TRIM_SLOT(AllocScratch, callSplit),
+      TRIM_SLOT(AllocScratch, callSites),
+      TRIM_SLOT(AllocScratch, hintAt),
+      TRIM_SLOT(AllocScratch, hints),
+      TRIM_SLOT(AllocScratch, fill),
+      TRIM_SLOT(AllocScratch, order),
+      TRIM_SLOT(AllocScratch, restricted),
+      TRIM_SLOT(AllocScratch, active),
+      TRIM_SLOT(AllocScratch, inactHit),
+      TRIM_SLOT(AllocScratch, liveCur),
+      TRIM_SLOT(AllocScratch, liveEnd),
+      TRIM_SLOT(AllocScratch, inactive),
+  };
+  trimVecTable(&rsc, rSlots, countof(rSlots));
+  trimVecTable(&asc, aSlots, countof(aSlots));
   if ((size_t)asc.live.cap * sizeof(Ranges) > 16384)
     asc.live.reset();
   else
     for (u32 i = 0; i < asc.live.n; i++)
       asc.live[i].trim();
-  trimScratchBuf(asc.copies);
-  trimScratchBuf(asc.rdefIdx);
-  trimScratchBuf(asc.assign);
-  trimScratchBuf(asc.spill);
-  trimScratchBuf(asc.rematDefs);
-  trimScratchBuf(asc.pinned);
-  trimScratchBuf(asc.remat);
-  trimScratchBuf(asc.callSplit);
-  trimScratchBuf(asc.callSites);
   for (u32 c = 0; c < RC_COUNT; c++) {
-    trimScratchBuf(asc.starts[c]);
-    trimScratchBuf(asc.ordS[c]);
+    trimVecRaw(asc.starts[c].raw(), sizeof(u32));
+    trimVecRaw(asc.ordS[c].raw(), sizeof(u32));
   }
-  trimScratchBuf(asc.hintAt);
-  trimScratchBuf(asc.hints);
-  trimScratchBuf(asc.fill);
-  trimScratchBuf(asc.order);
-  trimScratchBuf(asc.restricted);
-  trimScratchBuf(asc.active);
-  trimScratchBuf(asc.inactHit);
-  trimScratchBuf(asc.liveCur);
-  trimScratchBuf(asc.liveEnd);
-  trimScratchBuf(asc.inactive);
   for (u32 w = 0; w < countof(prevAllocSet.w); w++)
     for (u64 m = prevAllocSet.w[w]; m; m &= m - 1) {
       u32 r = w * 64 + (u32)__builtin_ctzll(m);

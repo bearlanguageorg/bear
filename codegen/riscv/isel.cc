@@ -18,7 +18,7 @@ RIVR_NOINLINE static void liSeq(Vec<MInst>& out, u32 rd, i64 v, bool zbs, bool z
   }
   if (v >= INT32_MIN && v <= INT32_MAX) {
     i64 hi = (v + 0x800) >> 12, lo = v - (hi << 12);
-    out.push(mU(LUI, rd, hi & 0xfffff));
+    pushU(out, LUI, rd, hi & 0xfffff);
     if (lo)
       pushI(out, ADDIW, rd, rd, lo);
     return;
@@ -771,7 +771,10 @@ struct Sel : ISel {
       u32 rx = reg(x), rn = n ? count(n) : 0;
       if (!d)
         d = newV();
-      put(n ? mR(BEXT, d, rx, rn) : mI(BEXTI, d, rx, bit));
+      if (n)
+        putR(BEXT, d, rx, rn);
+      else
+        putI(BEXTI, d, rx, bit);
       return d;
     }
     return 0;
@@ -1714,7 +1717,10 @@ struct Sel : ISel {
         for (u32 w = L; w > s; w--) {
           putI(VSETVLI, ZERO, ZERO, vtype(w - 1, (i32)lmul - (i32)(L - w + 1)));
           u32 t = newV(RC_VEC);
-          put(isVecFloat(b->ty) ? mI(VFNCVT_F_F, t, rv, 0) : mI(clip ? VNCLIPU_WI : VNSRL_WI, t, rv, w == L ? sh : 0));
+          if (isVecFloat(b->ty))
+            putI(VFNCVT_F_F, t, rv, 0);
+          else
+            putI(clip ? VNCLIPU_WI : VNSRL_WI, t, rv, w == L ? sh : 0);
           rv = t;
         }
       }
@@ -2066,7 +2072,10 @@ struct Sel : ISel {
         u32 t = ra, c = newV();
         if (!a->zeroAbove || a->zeroAbove > n) {
           t = newV();
-          put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+          if (n == 8)
+            putI(ANDI, t, ra, 255);
+          else
+            putI(ZEXTH, t, ra, 0);
         }
         putI(CLZW, c, t, 0);
         putI(ADDI, v(i), c, -(i64)(32 - n));

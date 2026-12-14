@@ -16,190 +16,36 @@ void X86::init32() {
   dwarfSP = 4;
   dwarfRA = 8;
   cfaEntry = 4;
-  raOnStack = true;
   elfMachine = 3;  // EM_386
-  shAdd = 0xe;     // lea
   // the x87 converts 64-bit integers (fild, fistp m64) on every level
   features = FT_MUL | FT_DIV | FT_REM | FT_ROT32 | FT_BSWAP | FT_MISALIGNED | FT_FSQRT | FT_FDIV | FT_INDEXED | FT_CARRY |
              FT_CLZ | FT_FCVT64 | FT_UADDSAT | FT_MULHS | FT_REP_MEM;
-  addr.index(15);
-  addr.indexDisp = true;
-  addr.dispLo = INT32_MIN;
-  addr.dispHi = INT32_MAX;
   cc = CC_I386;
-  abiExt = ABI_EXT_NONE;
   elfAbs32 = elfAbsWord = 1;  // R_386_32
   elfRel = true;              // the psABI's REL relocations, GNU ld needs them
-  elfRelative = 8;            // R_386_RELATIVE, with pic
   baseAddr = krnl ? 0x10000000u : 0x8048000u;
   // i386 psABI: doubles and long longs 4-byte aligned; Microsoft's compiler: 8
   maxAlign = pe ? 0 : 4;
   excessFloat = true;
 
-  static const u32 order[] = {RCX, RDX, RAX, RBX, RBP};
-  for (u32 r : order) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
+  static const u8 order[] = {RCX, RDX, RAX, RBX, RBP};
+  initRegs(RC_INT, order, countof(order), 0, RSI, RDI, 3);
   for (u32 r : {RAX, RCX, RDX})
     ri.callerSaved.set(r);
   for (u32 r : {RBX, RSI, RDI, RBP})
     ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = RSI;
-  ri.scratch[RC_INT][1] = RDI;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_X87] = ri.scratchFree[RC_FP] = 3;
   for (u32 r : {RAX, RCX, RDX, RBX})
     ri.sub[1].set(r);  // byte registers, for setcc and byte stores
-  for (u32 r = 0; r < NFP; r++) {
-    ri.cls[FP0 + r] = RC_X87;
-    ri.callerSaved.set(FP0 + r);
-    if (r < 5)
-      ri.allocatable.set(FP0 + r);
-  }
-  for (u32 r = 1; r < 5; r++)
-    ri.order[RC_X87].push(FP0 + r);
-  ri.order[RC_X87].push(FP0);
-  ri.scratch[RC_X87][0] = FP0 + 5;
-  ri.scratch[RC_X87][1] = FP0 + 6;
-  for (u32 r = 0; r < 8; r++) {
-    ri.cls[XMM0 + r] = RC_FP;
-    ri.callerSaved.set(XMM0 + r);
-    if (r < 6) {
-      ri.allocatable.set(XMM0 + r);
-      ri.order[RC_FP].push(XMM0 + r);
-    }
-    ri.cls[MM0 + r] = RC_VEC;
-    ri.callerSaved.set(MM0 + r);
-    ri.allocatable.set(MM0 + r);
-  }
-  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM0 + 6;
-  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM0 + 7;
-  ri.scratchFree[RC_VEC] = 3;
-}
-
-void X86::operands32(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
-  switch (m.op) {
-  case P_ENTRY:
-    for (u32 k = 0; k < countof(retRegs32); k++)
-      if (m.aux >> k & 1)
-        defs.push(retRegs32[k]);
-    break;
-  case P_TAIL:
-  case P_CALL:
-  case P_CALLR:
-  case WINCALL:
-    for (u32 k = 0; k < countof(retRegs32); k++)
-      if (m.aux >> k & 1)
-        uses.push(retRegs32[k]);
-    // Windows: ebx holds esp over a call through a pointer or of an imported function
-    if (pe && (m.op == P_CALLR || m.op == WINCALL))
-      uses.push(RBX);
-    if (m.op == P_TAIL)
-      break;
-    for (u32 r : retRegs32)
-      defs.push(r);
-    if (m.aux & RET_X87)
-      defs.push(FP0);
-    clobber = true;
-    break;
-  case P_RET:
-    for (u32 k = 0; k < countof(retRegs32); k++)
-      if (m.aux >> k & 1)
-        uses.push(retRegs32[k]);
-    if (m.aux & RET_X87)
-      uses.push(FP0);
-    break;
-  case INT80: {
-    uses.push(RAX);
-    for (u32 k = 0; k < m.aux; k++)
-      uses.push(sysRegs32[k]);
-    defs.push(RAX);
-    break;
-  }
-  case SHL:
-  case SHR:
-  case SAR:
-  case ROL:
-  case ROR: uses.push(RCX); break;
-  case BLENDVPS:
-  case BLENDVPD:
-  case PBLENDVB:
-    if (!(m.aux & X_VEX))
-      uses.push(XMM0);
-    break;
-  case CQO:
-    uses.push(RAX);
-    defs.push(RDX);
-    break;
-  case IDIV:
-  case DIV:
-    uses.push(RAX);
-    uses.push(RDX);
-    defs.push(RAX);
-    defs.push(RDX);
-    break;
-  case MULW:
-  case IMULW:
-    uses.push(RAX);
-    defs.push(RAX);
-    defs.push(RDX);
-    break;
-  case REPMOVSB:
-  case REPMOVSW:
-    uses.push(RDI);
-    uses.push(RSI);
-    uses.push(RCX);
-    defs.push(RDI);
-    defs.push(RSI);
-    defs.push(RCX);
-    break;
-  case REPSTOSB:
-  case REPSTOSW:
-    uses.push(RDI);
-    uses.push(RAX);
-    uses.push(RCX);
-    defs.push(RDI);
-    defs.push(RCX);
-    break;
-  // fnstsw ax
-  case XCMP:
-    if (!m.aux)
-      defs.push(RAX);
-    break;
-  case PUSH:
-  case POP:
-    uses.push(RSP);
-    defs.push(RSP);
-    break;
-  default: break;
-  }
-  // MMX instructions take the x87 registers: no x87 value lives across them
-  if ((m.flags & MF_TGT) || m.op == EMMS || m.op == FEMMS)
-    for (u32 r = 0; r < NFP; r++)
-      defs.push(FP0 + r);
-  // x87 instructions share the MMX registers: no MMX value lives across them
-  if (ext & (EXT_MMX | EXT_3DNOW))
-    switch (m.op) {
-    case XLD:
-    case XST:
-    case XOP:
-    case XOPM:
-    case XUN:
-    case XCMP:
-    case XCONST:
-    case P_XMV:
-    case XLDCW:
-    case XSTCW:
-      for (u32 r = 0; r < NMM; r++)
-        defs.push(MM0 + r);
-      break;
-    default: break;
-    }
+  addRange(RC_X87, FP0 + 1, FP0 + 4, true, true, 1);
+  addRange(RC_X87, FP0, FP0, true, true, 1);
+  addRange(RC_X87, FP0 + 5, FP0 + NFP - 1, false, false, 1);
+  setScratch(RC_X87, FP0 + 5, FP0 + 6, 3);
+  addRange(RC_FP, XMM0, XMM0 + 5, true, true, 1);
+  addRange(RC_FP, XMM0 + 6, XMM0 + 7, false, false, 1);
+  setScratch(RC_FP, XMM0 + 6, XMM0 + 7, 3);
+  setScratch(RC_VEC, XMM0 + 6, XMM0 + 7, 3);
+  addRange(RC_VEC, MM0, MM0 + 7, false, false, 1);
+  setRange(ri.allocatable, MM0, MM0 + 7);
 }
 
 // cmov (P6): word selects and fucomi. The vector units of the CPUs that had

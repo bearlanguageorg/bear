@@ -1342,7 +1342,7 @@ struct Lower {
       strGlobal.resize(s + 1);
     if (!strGlobal[s]) {
       Global& g = M.globals.add();
-      g.name = strtab.intern(".Lstr" + std::to_string(M.globals.n - 1));
+      g.name = strtab.internf(".Lstr%u", M.globals.n - 1);
       const char* str = strtab.str(s);
       for (u32 k = 0; k < strtab.len(s); k++)
         g.data.push((u8)str[k]);

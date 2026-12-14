@@ -132,12 +132,14 @@ static void bindImports(const Obj& o, u8* iat) {
       used[r.sym] = 1;
   for (u32 k = 0; k < o.imports.n; k++)
     if (used[k]) {
-      std::string n(S(o.imports[k]));
+      std::string_view n(S(o.imports[k]));
       size_t bang = n.find('!');
-      void* dll = LoadLibraryA(n.substr(0, bang).c_str());
-      void* f = dll ? GetProcAddress(dll, n.c_str() + bang + 1) : nullptr;
+      StrBuf dllName;
+      dllName.put(n.substr(0, bang));
+      void* dll = LoadLibraryA(dllName.c_str());
+      void* f = dll ? GetProcAddress(dll, n.data() + bang + 1) : nullptr;
       if (!f)
-        fatal("%s: this system has no such function", n.c_str());
+        fatal("%s: this system has no such function", n.data());
       memcpy(iat + sizeof f * k, &f, sizeof f);
     }
 }

@@ -110,16 +110,16 @@ void scanTopLevel(const Vec<Token>& v, Vec<Import>* ims) {
       depth--;
     else if (!depth) {
       if (ims && v[k].k == T_IMPORT && (!k || v[k - 1].k == T_SEMI || v[k - 1].k == T_RBRACE)) {
-        std::string p;
+        StrBuf p;
         for (u32 j = k + 1; j < v.n && v[j].k == T_IDENT; j += 2) {
           if (!p.empty())
-            p += '/';
-          p += S(v[j].sym);
+            p.put('/');
+          p.put(S(v[j].sym));
           if (v[j + 1].k != T_DOT)
             break;
         }
         if (!p.empty())
-          ims->push(Import{strtab.intern(p), v[k].loc});
+          ims->push(Import{p.intern(), v[k].loc});
       } else if (!(v[k].k == T_FN && k > 0 && v[k - 1].k == T_INLINE) && genericHeader(v, k, nameAt, ps)) {
         Sym n = v[nameAt].sym;
         u8 kind = v[k].k == T_STRUCT || v[k].k == T_UNION ? 3 : ps.n ? 1
