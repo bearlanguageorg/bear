@@ -9,34 +9,6 @@
 
 static const u32 COLS = 100;
 
-RIVR_NOINLINE static int binop(Tok k) {
-  switch (k) {
-  case T_OROR: return 1;
-  case T_ANDAND: return 2;
-  case T_EQ:
-  case T_NE:
-  case T_LT:
-  case T_LE:
-  case T_GT:
-  case T_GE: return 3;
-  case T_PIPE: return 4;
-  case T_CARET: return 5;
-  case T_AMP: return 6;
-  case T_SHL:
-  case T_SHR:
-  case T_ROTL:
-  case T_ROTR: return 7;
-  case T_PLUS:
-  case T_MINUS: return 8;
-  case T_STAR:
-  case T_SLASH:
-  case T_PERCENT: return 9;
-  default: return 0;
-  }
-}
-// a binary operator that cannot start a statement (the parser's cond())
-static bool continues(Tok k) { return k == T_AS || (binop(k) && k != T_MINUS && k != T_STAR && k != T_AMP); }
-
 static u32 width(std::string_view s) {
   u32 w = 0;
   for (char c : s)
@@ -183,7 +155,7 @@ struct Fmt {
   RIVR_NOINLINE void cond(Node* x, u32& k) {
     if (t[k].k == T_LPAREN) {
       u32 m = match(k);
-      if (!continues(t[m + 1].k)) {
+      if (!continuesExpr(t[m + 1].k)) {
         x->paren = true;
         x->ca = k + 1;
         x->cb = m;
@@ -296,7 +268,7 @@ struct Fmt {
           break;
         }
         last = j;
-        if (2 * w >= COLS - lind && (best < 0 || b.level <= brk[best].level))
+        if (2 * w >= (lind < COLS ? COLS - lind : 0) && (best < 0 || b.level <= brk[best].level))
           best = j;
       }
       best = best < 0 ? last : best;
@@ -357,8 +329,8 @@ struct Fmt {
       depth++;
     else if ((k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) && depth)
       depth--;
-    else if (k == T_COMMA || (binop(k) && !(f & (FM_PREFIX | FM_ANGLE))))
-      brk.push(Brk{(u32)cur.size(), depth * 16 + binop(k)});
+    else if (k == T_COMMA || (prec(k) && !(f & (FM_PREFIX | FM_ANGLE))))
+      brk.push(Brk{(u32)cur.size(), depth * 16 + prec(k)});
     lastK = k;
     lastF = f;
   }
@@ -450,7 +422,7 @@ struct Fmt {
   RIVR_NOINLINE u32 ifExpr(u32 k, u32 b) {
     if (t[k + 1].k == T_LPAREN) {
       u32 m = match(k + 1);
-      if (m + 1 < b && !continues(t[m + 1].k) && t[m + 1].k != T_LBRACE) {
+      if (m + 1 < b && !continuesExpr(t[m + 1].k) && t[m + 1].k != T_LBRACE) {
         tok(k);
         run(k + 1, m + 1);
         lastK = T_ELSE;
@@ -636,7 +608,7 @@ struct Fmt {
     bool par = !braced;
     if (braced && x->paren && t[x->ca].k == T_LPAREN) {
       u32 m = match(x->ca);
-      par = m + 1 < x->cb && !continues(t[m + 1].k);
+      par = m + 1 < x->cb && !continuesExpr(t[m + 1].k);
     }
     if (par)
       sym(T_LPAREN);

@@ -94,6 +94,32 @@ static const char* names[T_COUNT] = {
 
 const char* tokName(Tok t) { return t < T_COUNT ? names[t] : "?"; }
 
+int prec(Tok k) {
+  switch (k) {
+  case T_OROR: return 1;
+  case T_ANDAND: return 2;
+  case T_EQ:
+  case T_NE:
+  case T_LT:
+  case T_LE:
+  case T_GT:
+  case T_GE: return 3;
+  case T_PIPE: return 4;
+  case T_CARET: return 5;
+  case T_AMP: return 6;
+  case T_SHL:
+  case T_SHR:
+  case T_ROTL:
+  case T_ROTR: return 7;
+  case T_PLUS:
+  case T_MINUS: return 8;
+  case T_STAR:
+  case T_SLASH:
+  case T_PERCENT: return 9;
+  default: return 0;
+  }
+}
+
 static bool isIdStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 static bool isDigit(char c) { return c >= '0' && c <= '9'; }
 static int digitVal(char c) {

@@ -116,4 +116,6 @@ enum : u8 { FM_PREFIX = 1,
             FM_BODY = 16 };
 
 const char* tokName(Tok t);
+int prec(Tok k);
+inline bool continuesExpr(Tok k) { return k == T_AS || (prec(k) && k != T_MINUS && k != T_STAR && k != T_AMP); }
 void lexFile(u32 file, Vec<Token>& out);

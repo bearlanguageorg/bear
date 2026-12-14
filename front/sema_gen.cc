@@ -256,18 +256,7 @@ RIVR_NOINLINE Type* Sema::resolvedCall(Expr* e, u32 from) {
   u32 self = f->member && f->member != MK_STATIC ? 1 : 0;
   const char* nm = f->member ? S(f->mname) : S(f->name);
   checkArity(e->loc, nm, f, e->args.n - self, self);
-  for (u32 k = from; k < e->args.n; k++) {
-    if (k >= f->params.n) {
-      expr(e->args[k], nullptr);
-      continue;
-    }
-    Type* pt = f->params[k].var ? f->params[k].var->ty : types.terr;
-    Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
-    same(e->args[k]->loc, at, pt);
-    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
-      copied(e->args[k]->loc, pt);
-  }
-  padDefaults(f, e->args);
+  checkCallArgs(f, e->args, from);
   return f->ret;
 }
 
@@ -417,22 +406,9 @@ RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   args.push(b);
   for (Expr* a : e->args)
     args.push(a);
-  checkArity(e->loc, S(f->mname), f, args.n - 1, 1);
-  for (u32 j = 1; j < args.n; j++) {
-    if (j >= f->params.n) {
-      expr(args[j], nullptr);
-      continue;
-    }
-    Type* pt = f->params[j].var ? f->params[j].var->ty : types.terr;
-    Type* at = args[j]->ty ? args[j]->ty->plain() : value(args[j], pt);
-    same(args[j]->loc, at, pt);
-    if (noCopy(pt) && !bad(at) && !isMoveVal(args[j]))
-      copied(args[j]->loc, pt);
-  }
-  if (args.n >= reqParams(f) && args.n < f->params.n)
-    for (u32 j = args.n; j < f->params.n; j++)
-      args.push(f->params[j].def);
   e->args = m.A.slice(args);
+  checkArity(e->loc, S(f->mname), f, e->args.n - 1, 1);
+  checkCallArgs(f, e->args, 1);
   e->a = c;
   e->fn = nullptr;
   return f->ret;
@@ -562,6 +538,8 @@ RIVR_NOINLINE void Sema::members(StructDecl* d) {
     // the base part has its own constructor call, with arguments
     if (fl.name == symBase) {
       if (needsDtor(d->base)) {
+        if (d->base != d && !d->base->dtor->mpub)
+          denied(fl.loc, d->base, "destructor", d->base->name);
         Stmt* s = mkStmt(SK::Expr, fl.loc);
         s->e = mkCall(d->base->dtor, addrOfField(fl.name, fl.loc), fl.loc);
         dtors.push(s);
@@ -588,9 +566,13 @@ RIVR_NOINLINE void Sema::members(StructDecl* d) {
         errorAt(fl.loc, "field '%s': '%s' has no constructor without arguments", S(fl.name), S(fd->name));
         continue;
       }
+      if (fd != d && !c->mpub)
+        denied(fl.loc, fd, "constructor", fd->name);
       inits.push(Init{c, fl.name, fl.loc});
     }
     if (needsDtor(fd)) {
+      if (fd != d && !fd->dtor->mpub)
+        denied(fl.loc, fd, "destructor", fd->name);
       Stmt* s = mkStmt(SK::Expr, fl.loc);
       s->e = mkCall(fd->dtor, addrOfField(fl.name, fl.loc), fl.loc);
       dtors.push(s);
@@ -827,24 +809,27 @@ RIVR_NOINLINE bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& b
       return true;
     }
     t = t->plain();
-    if (t->kind == Type::Struct && t->sd->gen && t->sd->gen->name == te->name && te->params.n == t->sd->genArgs.n)
-      for (u32 k = 0; k < te->params.n; k++)
-        if (!deduce(g, te->params[k], t->sd->genArgs[k], bind, l))
-          return false;
+    if (t->kind == Type::Struct && t->sd->gen && te->params.n == t->sd->genArgs.n) {
+      FileScope fs(curFile, g->loc.file);
+      if (t->sd->gen == visible(genBySym, te->name))
+        for (u32 k = 0; k < te->params.n; k++)
+          if (!deduce(g, te->params[k], t->sd->genArgs[k], bind, l, soft))
+            return false;
+    }
     return true;
   case TypeExpr::Ptr:
   case TypeExpr::Array:
     t = t->plain();
-    return t->kind != (te->k == TypeExpr::Ptr ? Type::Ptr : Type::Array) || deduce(g, te->elem, t->elem, bind, l);
-  case TypeExpr::Volatile: return !t->vol || deduce(g, te->elem, t->plain(), bind, l);
+    return t->kind != (te->k == TypeExpr::Ptr ? Type::Ptr : Type::Array) || deduce(g, te->elem, t->elem, bind, l, soft);
+  case TypeExpr::Volatile: return !t->vol || deduce(g, te->elem, t->plain(), bind, l, soft);
   case TypeExpr::Fn:
     t = t->plain();
     if (t->kind != Type::Fn)
       return true;
-    if (te->elem && !deduce(g, te->elem, t->elem, bind, l))
+    if (te->elem && !deduce(g, te->elem, t->elem, bind, l, soft))
       return false;
     for (u32 k = 0; k < te->params.n && k < t->params.n; k++)
-      if (!deduce(g, te->params[k], t->params[k], bind, l))
+      if (!deduce(g, te->params[k], t->params[k], bind, l, soft))
         return false;
     return true;
   default: return true;
@@ -914,23 +899,7 @@ Type* Sema::inferredCall(Expr* e, Generic* g) {
   if (f != fn)
     f->used = true;
   checkArity(e->loc, S(g->name), f, e->args.n, 0);
-  for (u32 k = 0; k < e->args.n; k++) {
-    Type* pt = k < f->params.n ? f->params[k].var->ty : nullptr;
-    Type* at = nullptr;
-    if (typed[k]) {
-      at = typed[k];
-      if (pt)
-        same(e->args[k]->loc, at, pt);
-    } else if (pt) {
-      at = value(e->args[k], pt);
-      same(e->args[k]->loc, at, pt);
-    } else {
-      expr(e->args[k], nullptr);
-    }
-    if (pt && at && noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
-      copied(e->args[k]->loc, pt);
-  }
-  padDefaults(f, e->args);
+  checkCallArgs(f, e->args);
   return f->ret;
 }
 

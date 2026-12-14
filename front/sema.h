@@ -189,6 +189,8 @@ struct Sema {
   void restoreMoved(const Vec<u8>& s);
   void joinMoved(const Vec<u8>& other);
   static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init);
+  void joinIfMoved(const Vec<u8>& first, bool firstDead, bool secondDead);
+  void finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool anyLive, bool exhaustive);
   static bool isMoveVal(Expr* e);
   static bool isMoveValStmt(Stmt* s);
   static Var* localAddr(Expr* e);
@@ -255,7 +257,8 @@ struct Sema {
     return n;
   }
   void checkArity(const Loc& loc, const char* nm, const Func* f, u32 given, u32 self);
-  void padDefaults(Func* f, Slice<Expr*>& args);
+  void checkArg(Expr* a, Type* pt);
+  void checkCallArgs(Func* f, Slice<Expr*>& args, u32 from = 0, u32 paramOff = 0);
   void checkShift(Expr* amount, Type* t);
   void checkDivisor(Tok op, Expr* d);
   void checkTautology(Expr* e, Type* t);

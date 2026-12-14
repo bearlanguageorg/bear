@@ -76,15 +76,32 @@ RIVR_NOINLINE void Sema::checkArity(const Loc& loc, const char* nm, const Func* 
   noteAt(f->loc, "'%s' declared here", nm);
 }
 
-RIVR_NOINLINE void Sema::padDefaults(Func* f, Slice<Expr*>& args) {
-  if (args.n >= f->params.n || args.n < reqParams(f))
-    return;
-  Vec<Expr*> v;
-  for (Expr* a : args)
-    v.push(a);
-  for (u32 k = args.n; k < f->params.n; k++)
-    v.push(f->params[k].def);
-  args = m.A.slice(v);
+void Sema::checkArg(Expr* a, Type* pt) {
+  Type* at = a->ty ? a->ty->plain() : value(a, pt);
+  same(a->loc, at, pt);
+  if (noCopy(pt) && !bad(at) && !isMoveVal(a))
+    copied(a->loc, pt);
+}
+
+RIVR_NOINLINE void Sema::checkCallArgs(Func* f, Slice<Expr*>& args, u32 from, u32 paramOff) {
+  for (u32 k = from; k < args.n; k++) {
+    u32 pk = k + paramOff;
+    if (pk >= f->params.n) {
+      if (!args[k]->ty)
+        expr(args[k], nullptr);
+      continue;
+    }
+    checkArg(args[k], f->params[pk].var ? f->params[pk].var->ty : types.terr);
+  }
+  u32 have = args.n + paramOff;
+  if (have >= reqParams(f) && have < f->params.n) {
+    Vec<Expr*> v;
+    for (Expr* a : args)
+      v.push(a);
+    for (u32 k = have; k < f->params.n; k++)
+      v.push(f->params[k].def);
+    args = m.A.slice(v);
+  }
 }
 
 RIVR_NOINLINE void Sema::checkShift(Expr* amount, Type* t) {
@@ -124,7 +141,9 @@ Type* Sema::binary(Expr* e, Type* ex) {
   Tok op = e->op;
   if (op == T_ANDAND || op == T_OROR) {
     cond(e->a);
+    Vec<u8> before = saveMoved();
     cond(e->b);
+    joinMoved(before);
     return types.tbool;
   }
   // rotates take their count modulo the width, any count is valid
@@ -208,11 +227,7 @@ RIVR_NOINLINE Type* Sema::callThrough(Expr* e, Type* ft) {
       expr(e->args[k], nullptr);
       continue;
     }
-    Type* pt = ft->params[k];
-    Type* at = value(e->args[k], pt);
-    same(e->args[k]->loc, at, pt);
-    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
-      copied(e->args[k]->loc, pt);
+    checkArg(e->args[k], ft->params[k]);
   }
   return ft->elem;
 }
@@ -409,21 +424,7 @@ RIVR_NOINLINE Type* Sema::ctorCall(Expr* e, StructDecl* d) {
   signature(c);
   if (c != fn)
     c->used = true;
-  for (u32 k = 0; k < e->args.n; k++) {
-    Type* pt = c->params[k + 1].var ? c->params[k + 1].var->ty : types.terr;
-    Type* at = e->args[k]->ty ? e->args[k]->ty->plain() : value(e->args[k], pt);
-    same(e->args[k]->loc, at, pt);
-    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[k]))
-      copied(e->args[k]->loc, pt);
-  }
-  if (e->args.n + 1 >= reqParams(c) && e->args.n + 1 < c->params.n) {
-    Vec<Expr*> v;
-    for (Expr* a : e->args)
-      v.push(a);
-    for (u32 k = e->args.n + 1; k < c->params.n; k++)
-      v.push(c->params[k].def);
-    e->args = m.A.slice(v);
-  }
+  checkCallArgs(c, e->args, 0, 1);
   e->k = EK::Ctor;
   e->fn = c;
   return d->ty;
@@ -558,18 +559,7 @@ Type* Sema::call(Expr* e, Type* ex) {
   if (f != fn)
     f->used = true;
   checkArity(e->loc, S(f->name), f, e->args.n, 0);
-  for (u32 i = 0; i < e->args.n; i++) {
-    if (i >= f->params.n) {
-      expr(e->args[i], nullptr);
-      continue;
-    }
-    Type* pt = f->params[i].var ? f->params[i].var->ty : types.terr;
-    Type* at = e->args[i]->ty ? e->args[i]->ty->plain() : value(e->args[i], pt);
-    same(e->args[i]->loc, at, pt);
-    if (noCopy(pt) && !bad(at) && !isMoveVal(e->args[i]))
-      copied(e->args[i]->loc, pt);
-  }
-  padDefaults(f, e->args);
+  checkCallArgs(f, e->args);
   e->fn = f;
   return f->ret;
 }
@@ -1306,6 +1296,39 @@ RIVR_NOINLINE bool Sema::terminates(Stmt* s) {
   }
 }
 
+static bool breaksOutExpr(Expr* e) {
+  if (!e)
+    return false;
+  switch (e->k) {
+  case EK::Block:
+  case EK::If: return Sema::breaksOut(e->st);
+  case EK::Switch: return breaksOutExpr(e->st->e);
+  case EK::Unary:
+  case EK::Deref:
+  case EK::AddrOf:
+  case EK::Cast:
+  case EK::Field:
+  case EK::Move: return breaksOutExpr(e->a);
+  case EK::Binary:
+  case EK::Index: return breaksOutExpr(e->a) || breaksOutExpr(e->b);
+  case EK::Call:
+    if (breaksOutExpr(e->a))
+      return true;
+    for (Expr* a : e->args)
+      if (breaksOutExpr(a))
+        return true;
+    return false;
+  case EK::ArrayLit:
+  case EK::StructLit:
+  case EK::Ctor:
+    for (Expr* a : e->args)
+      if (breaksOutExpr(a))
+        return true;
+    return false;
+  default: return false;
+  }
+}
+
 // a break in s leaves the switch s is in (not one of a nested loop or switch)
 bool Sema::breaksOut(Stmt* s) {
   switch (s->k) {
@@ -1315,7 +1338,32 @@ bool Sema::breaksOut(Stmt* s) {
       if (breaksOut(b))
         return true;
     return false;
-  case SK::If: return breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
+  case SK::If: return breaksOutExpr(s->e) || breaksOut(s->then_) || (s->else_ && breaksOut(s->else_));
+  case SK::Switch:
+  case SK::While: return breaksOutExpr(s->e);
+  case SK::Let:
+    if (breaksOutExpr(s->e))
+      return true;
+    for (Stmt* b : s->body)
+      if (breaksOut(b))
+        return true;
+    return false;
+  case SK::Assign:
+    if (breaksOutExpr(s->lhs) || breaksOutExpr(s->e))
+      return true;
+    for (Expr* l : s->list)
+      if (breaksOutExpr(l))
+        return true;
+    return false;
+  case SK::Return:
+    if (breaksOutExpr(s->e))
+      return true;
+    for (Expr* x : s->list)
+      if (breaksOutExpr(x))
+        return true;
+    return false;
+  case SK::Expr:
+  case SK::Throw: return breaksOutExpr(s->e);
   default: return false;
   }
 }
@@ -1392,20 +1440,14 @@ RIVR_NOINLINE Type* Sema::valueOf(Stmt* s, Type* ex) {
       restoreMoved(before);
       tt = valueOf(s->then_, et ? et : ex);
       bool td = terminates(s->then_), ed = terminates(s->else_);
-      if (td && !ed)
-        restoreMoved(afterElse);
-      else if (!td && !ed)
-        joinMoved(afterElse);
+      joinIfMoved(afterElse, ed, td);
     } else {
       tt = valueOf(s->then_, ex);
       Vec<u8> afterThen = saveMoved();
       restoreMoved(before);
       et = valueOf(s->else_, tt ? tt : ex);
       bool td = terminates(s->then_), ed = terminates(s->else_);
-      if (!td && ed)
-        restoreMoved(afterThen);
-      else if (!td && !ed)
-        joinMoved(afterThen);
+      joinIfMoved(afterThen, td, ed);
     }
     t = tt ? tt : et;
     if (tt && et) {
@@ -1480,13 +1522,9 @@ RIVR_NOINLINE void Sema::restoreMoved(const Vec<u8>& s) {
     moved[k] = s[k];
 }
 
-RIVR_NOINLINE void Sema::joinMoved(const Vec<u8>& other) {
-  u32 n = moved.n > other.n ? moved.n : other.n;
-  moved.resize(n);
-  for (u32 k = 0; k < n; k++) {
-    u8 a = moved[k], b = k < other.n ? other[k] : 0;
-    moved[k] = a == b ? a : (u8)2;
-  }
+void Sema::joinMoved(const Vec<u8>& other) {
+  bool init = true;
+  joinMovedInto(moved, other, init);
 }
 
 RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init) {
@@ -1502,6 +1540,23 @@ RIVR_NOINLINE void Sema::joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& i
   for (u32 k = 0; k < n; k++) {
     u8 a = dst[k], b = k < src.n ? src[k] : 0;
     dst[k] = a == b ? a : (u8)2;
+  }
+}
+
+void Sema::joinIfMoved(const Vec<u8>& first, bool firstDead, bool secondDead) {
+  if (!firstDead && secondDead)
+    restoreMoved(first);
+  else if (!firstDead && !secondDead)
+    joinMoved(first);
+}
+
+void Sema::finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool anyLive, bool exhaustive) {
+  if (!anyLive)
+    restoreMoved(before);
+  else {
+    restoreMoved(joined);
+    if (!exhaustive)
+      joinMoved(before);
   }
 }
 
@@ -1528,6 +1583,14 @@ RIVR_NOINLINE void Sema::checkMovesExpr(Expr* e) {
   case EK::Cast:
   case EK::Field: checkMovesExpr(e->a); break;
   case EK::Binary:
+    checkMovesExpr(e->a);
+    if (e->op == T_ANDAND || e->op == T_OROR) {
+      Vec<u8> before = saveMoved();
+      checkMovesExpr(e->b);
+      joinMoved(before);
+    } else
+      checkMovesExpr(e->b);
+    break;
   case EK::Index:
     checkMovesExpr(e->a);
     checkMovesExpr(e->b);
@@ -1636,16 +1699,9 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
       Vec<u8> afterThen = saveMoved();
       restoreMoved(before);
       checkMovesStmt(s->else_);
-      bool ed = terminates(s->else_);
-      if (!td && ed)
-        restoreMoved(afterThen);
-      else if (!td && !ed)
-        joinMoved(afterThen);
-    } else if (td) {
-      restoreMoved(before);
-    } else {
-      joinMoved(before);
-    }
+      joinIfMoved(afterThen, td, terminates(s->else_));
+    } else
+      joinIfMoved(before, false, td);
     break;
   }
   case SK::While: {
@@ -1727,18 +1783,7 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     breakStack.pop();
     if (sw.hasBreak)
       joinMovedInto(joined, sw.breakMoved, anyLive);
-    if (!s->exhaustive) {
-      if (!anyLive)
-        restoreMoved(before);
-      else {
-        restoreMoved(joined);
-        joinMoved(before);
-      }
-    } else if (anyLive) {
-      restoreMoved(joined);
-    } else {
-      restoreMoved(before);
-    }
+    finishSwitchMoved(before, joined, anyLive, s->exhaustive);
     break;
   }
   case SK::Break:
@@ -2009,16 +2054,9 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
       Vec<u8> afterThen = saveMoved();
       restoreMoved(before);
       stmt(s->else_);
-      bool ed = terminates(s->else_);
-      if (!td && ed)
-        restoreMoved(afterThen);
-      else if (!td && !ed)
-        joinMoved(afterThen);
-    } else if (td) {
-      restoreMoved(before);
-    } else {
-      joinMoved(before);
-    }
+      joinIfMoved(afterThen, td, terminates(s->else_));
+    } else
+      joinIfMoved(before, false, td);
     break;
   }
   case SK::While: {
@@ -2551,18 +2589,7 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     breaks--;
     if (sw.hasBreak)
       joinMovedInto(joined, sw.breakMoved, anyLive);
-    if (!s->exhaustive) {
-      if (!anyLive)
-        restoreMoved(before);
-      else {
-        restoreMoved(joined);
-        joinMoved(before);
-      }
-    } else if (anyLive) {
-      restoreMoved(joined);
-    } else {
-      restoreMoved(before);
-    }
+    finishSwitchMoved(before, joined, anyLive, s->exhaustive);
     return nullptr;
   }
   if (!s->exhaustive && !bad(t)) {
@@ -2585,15 +2612,8 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     Type* at = valueOf(c.body, hint);
     if (breaksOut(c.body))
       errorAt(c.loc, "cannot 'break' out of a 'switch' expression");
-    if (!terminates(c.body) || breaksOut(c.body)) {
-      if (!anyLive) {
-        joined = saveMoved();
-        anyLive = true;
-      } else {
-        joinMoved(joined);
-        joined = saveMoved();
-      }
-    }
+    if (!terminates(c.body) || breaksOut(c.body))
+      joinMovedInto(joined, moved, anyLive);
     if (!at)
       return;
     if (!got) {
@@ -2605,7 +2625,10 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
     } else
       same(tailLoc(c.body), at, got);
   };
+  LoopState sw;
+  sw.defers = defers.n;
   breaks++;
+  breakStack.push(&sw);
   if (!hint)
     for (u32 k = 0; k < s->cases.n; k++) {
       Expr* te = tailExpr(s->cases[k].body);
@@ -2615,19 +2638,9 @@ Type* Sema::switchStmt(Stmt* s, bool val, Type* ex) {
   for (u32 k = 0; k < s->cases.n; k++)
     if (!done[k])
       checkArm(k);
+  breakStack.pop();
   breaks--;
-  if (!s->exhaustive) {
-    if (!anyLive)
-      restoreMoved(before);
-    else {
-      restoreMoved(joined);
-      joinMoved(before);
-    }
-  } else if (anyLive) {
-    restoreMoved(joined);
-  } else {
-    restoreMoved(before);
-  }
+  finishSwitchMoved(before, joined, anyLive, s->exhaustive);
   return got;
 }
 

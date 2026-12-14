@@ -453,14 +453,22 @@ RIVR_NOINLINE bool Sema::place(Expr* p, CVal& c) {
 
 bool Sema::binaryConst(Expr* e, Type* t, CVal& c) {
   CVal a, b;
-  if (!eval(e->a, a) || !eval(e->b, b) || a.addr || b.addr)
+  if (!eval(e->a, a) || a.addr)
     return false;
-  Type* ot = e->a->ty->plain();
   Tok op = e->op;
   if (op == T_ANDAND || op == T_OROR) {
-    c.v = op == T_ANDAND ? a.v && b.v : a.v || b.v;
+    if ((op == T_ANDAND && !a.v) || (op == T_OROR && a.v)) {
+      c.v = a.v != 0;
+      return true;
+    }
+    if (!eval(e->b, b) || b.addr)
+      return false;
+    c.v = b.v != 0;
     return true;
   }
+  if (!eval(e->b, b) || b.addr)
+    return false;
+  Type* ot = e->a->ty->plain();
   if (op == T_EQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
     int r;  // -1, 0, 1, 2 unordered
     if (ot->isFloat()) {
@@ -550,7 +558,7 @@ RIVR_NOINLINE bool Sema::castConst(Expr* e, Type* to, CVal& c) {
     return false;
   Type* from = e->a->ty->plain();
   if (c.addr)
-    return to->kind == Type::Ptr || to->kind == Type::Fn || to->isInt();
+    return to->kind == Type::Ptr || to->kind == Type::Fn || (to->isInt() && to->bits == types.ptrBytes * 8);
   if (from->isFloat() && to->isFloat()) {
     c.v = fbits(fval(c.v, from), to);
     return true;

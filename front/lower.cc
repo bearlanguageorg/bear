@@ -91,8 +91,14 @@ struct Lower {
   // the deferred statements above 'to', the last first (they stay pending
   // for the other ways out)
   RIVR_NOINLINE void runDefers(u32 to) {
-    for (u32 k = defers.n; k-- > to;)
+    for (u32 k = defers.n; k-- > to;) {
+      u32 dmark = defers.n;
       stmt(defers[k]);
+      if (defers.n > dmark) {
+        runDefers(dmark);
+        defers.resize(dmark);
+      }
+    }
   }
   Vec<u32> strGlobal;  // Sym -> global index + 1
 
@@ -2322,13 +2328,13 @@ struct Lower {
       cur = body;
       stmt(s->then_);
       br(step);
+      loops.pop();
       if (s->else_) {
         seal(step);
         cur = step;
         stmt(s->else_);
         br(head);
       }
-      loops.pop();
       seal(head);
       seal(exit);
       cur = exit;

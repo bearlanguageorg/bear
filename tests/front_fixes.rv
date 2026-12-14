@@ -1,0 +1,52 @@
+// frontend regression tests: nested defer, short-circuit const, for-step
+// break/continue targeting outer loop, generic parameter shadowing
+const i64 Z = 0;
+const bool SC_AND = false && (1 / Z == 0);
+const bool SC_OR = true || (1 / Z == 0);
+
+fn T id<T>(T id) {
+    return id;
+}
+
+fn i64 nestedDefer() {
+    i64 acc = 0;
+    {
+        defer defer acc = acc * 10 + 1;
+        defer acc = acc * 10 + 2;
+        acc = 3;
+    }
+    return acc;
+}
+
+fn i64 forStepContinue() {
+    i64 hits = 0;
+    for (i64 i = 0; i < 3; i += 1)
+        for (i64 j = 0; j < 5; j += {
+            hits += 1;
+            if (j == 0)
+                continue;
+            1
+        })
+            hits += 10;
+    return hits;
+}
+
+fn i64 forStepBreak() {
+    i64 hits = 0;
+    for (i64 i = 0; i < 3; i += 1)
+        for (i64 j = 0; j < 5; j += {
+            hits += 1;
+            if (j == 0)
+                break;
+            1
+        })
+            hits += 10;
+    return hits;
+}
+
+fn main() {
+    printf("%d %d\n", SC_AND as i64, SC_OR as i64);
+    printf("%d %d\n", id<i64>(42), id(7));
+    printf("%d\n", nestedDefer());
+    printf("%d %d\n", forStepContinue(), forStepBreak());
+}
