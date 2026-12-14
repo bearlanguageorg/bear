@@ -58,7 +58,7 @@ bool constScale(const Inst* e, Inst*& inner, i64& fac, u32 maxSh, bool commMul, 
 // peel constant Add terms from x into off
 Inst* peelConst(Inst* x, i64& off);
 // decompose a into base + (idx << sh) + off
-ScaledAddr decomposeScaledAddr(Inst* a);
+ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled = false);
 
 // decompose e as base + scale * iv + offset (at most one invariant base, overflow-checked offset)
 bool decomposeAffine(Inst* e, Inst* iv, const Vec<u8>& inLoop, Affine& out, u32 maxDepth = 8);

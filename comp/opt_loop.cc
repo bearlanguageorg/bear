@@ -610,12 +610,15 @@ RIVR_NOINLINE bool Opt::memoryAt(KnownMem& km) {
 // its format) is unfolded by its static control as in partial evaluation
 // (Jones, Gomard and Sestoft 1993): the budget is then of the copies'
 // operations that do not fold, the evaluation bounded at 16 times that.
+static Vec<u32> unrollInMark;
+static u32 unrollInGen = 0;
+
 RIVR_NOINLINE bool Opt::unroll(Block* H) {
   const u32 MAXIT = 128, MAXINSTS = M.level >= 3 ? 1200 : 600;
   bool driven = false;
   static Vec<Block*> latches, outside, work, loop, path;
-  static Vec<u32> inMark;
-  static u32 inGen = 0;
+  Vec<u32>& inMark = unrollInMark;
+  u32& inGen = unrollInGen;
   static Vec<EVal> phis;
   static Vec<u32> starts;
   struct UnrollTrim {
@@ -627,19 +630,11 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
       trimScratchVec(path);
       trimScratchVec(phis);
       trimScratchVec(starts);
-      if ((size_t)inMark.cap * sizeof(u32) > 16384) {
-        inMark.reset();
-        inGen = 0;
-      }
     }
   } unrollTrim;
   auto bumpGen = [&]() {
-    u32 old = inMark.n;
-    if (old < f->blocks.n) {
+    if (inMark.n < f->blocks.n)
       inMark.resize(f->blocks.n);
-      for (u32 k = old; k < inMark.n; k++)
-        inMark[k] = 0;
-    }
     if (++inGen == 0) {
       inMark.fill(0);
       inGen = 1;
@@ -1075,6 +1070,10 @@ bool Opt::unrollLoops() {
     irCleanup(f, false);
   }
   trimScratchVec(unrollEnv);
+  if ((size_t)unrollInMark.cap * sizeof(u32) > 16384) {
+    unrollInMark.reset();
+    unrollInGen = 0;
+  }
   return any;
 }
 
@@ -1094,18 +1093,19 @@ static Block* latchEnd(Block* L) {
 // register that counts at the latch only (CL_LATCH), a latch that leaves the
 // loop itself stays the test at its end: rotating again would save no branch
 // and take a counted test off the latch.
+static Vec<u32> rotInMark;
+static u32 rotInGen = 0;
+
 RIVR_NOINLINE bool Opt::rotate(Block* H) {
   Inst* t = H->term();
   if (!t || t->op != Op::CondBr || t->tgt[0] == t->tgt[1] || H == f->blocks[0] || H->preds.n < 2)
     return false;
   static Vec<Block*> latches, outside;
-  static Vec<u8> in;
   static Vec<Block*> work;
   struct RotateTrim {
     ~RotateTrim() {
       trimScratchVec(latches);
       trimScratchVec(outside);
-      trimScratchVec(in);
       trimScratchVec(work);
     }
   } rotateTrim;
@@ -1116,30 +1116,36 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
   if (!latches.n || !outside.n)
     return false;
   // the loop: blocks that reach a latch without passing H
-  in.assign(f->blocks.n, 0);
-  in[H->id] = 1;
+  if (rotInMark.n < f->blocks.n)
+    rotInMark.resize(f->blocks.n);
+  if (++rotInGen == 0) {
+    rotInMark.fill(0);
+    rotInGen = 1;
+  }
+  u32 inG = rotInGen;
+  rotInMark[H->id] = inG;
   work.clear();
   for (Block* l : latches)
-    if (!in[l->id]) {
-      in[l->id] = 1;
+    if (rotInMark[l->id] != inG) {
+      rotInMark[l->id] = inG;
       work.push(l);
     }
   while (work.n) {
     Block* b = work.back();
     work.pop();
     for (Block* p : b->preds)
-      if (!in[p->id]) {
-        in[p->id] = 1;
+      if (rotInMark[p->id] != inG) {
+        rotInMark[p->id] = inG;
         work.push(p);
       }
   }
-  u32 bk = in[t->tgt[0]->id] ? 0 : 1;
+  u32 bk = rotInMark[t->tgt[0]->id] == inG ? 0 : 1;
   Block *B = t->tgt[bk], *X = t->tgt[1 - bk];
-  if (!in[B->id] || in[X->id] || B == H)
+  if (rotInMark[B->id] != inG || rotInMark[X->id] == inG || B == H)
     return false;
   Inst* lt = latchEnd(latches[0])->term();
   if ((M.features & FT_CLOOP) && (M.cloop & CL_LATCH) && latches.n == 1 && lt->op == Op::CondBr &&
-      !(in[lt->tgt[0]->id] && in[lt->tgt[1]->id]))
+      !(rotInMark[lt->tgt[0]->id] == inG && rotInMark[lt->tgt[1]->id] == inG))
     return false;
   u32 ops = 0;
   for (Inst* i : H->insts) {
@@ -1170,7 +1176,7 @@ RIVR_NOINLINE bool Opt::rotate(Block* H) {
     bool inv = i->op != Op::Phi && i != t && i->op != Op::DbgValue && isPure(i->op) && i->op != Op::Load &&
                i->op != Op::VLoad;
     for (Inst* a : i->args)
-      inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= in.n || !in[a->bb->id]);
+      inv = inv && (a->bb == H ? shared[a->id] != 0 : a->bb->id >= rotInMark.n || rotInMark[a->bb->id] != inG);
     if (inv) {
       shared[i->id] = 1;
       map[i->id] = i;
@@ -1420,6 +1426,10 @@ bool Opt::rotateLoops() {
             }
           }
     }
+  }
+  if ((size_t)rotInMark.cap * sizeof(u32) > 16384) {
+    rotInMark.reset();
+    rotInGen = 0;
   }
   return any;
 }

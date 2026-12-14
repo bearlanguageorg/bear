@@ -409,7 +409,7 @@ u64 memEpoch = 1;
 
 void addArg(Inst* i, Inst* a) {
   irEpoch++;
-  if (isMemOrAddrOp(i->op))
+  if (isMemOrAddrOp(i->op) || isMemOrAddrOp(a->op))
     memEpoch++;
   i->args.push(a);
   a->users.push(i);
@@ -527,7 +527,7 @@ Block* IRFunc::newBlock(bool sealed, bool push) {
 
 RIVR_NOINLINE void removeUser(Inst* v, Inst* user) {
   irEpoch++;
-  if (isMemOrAddrOp(user->op) || v->op == Op::Slot || v->op == Op::Global)
+  if (isMemOrAddrOp(user->op) || isMemOrAddrOp(v->op))
     memEpoch++;
   for (u32 k = v->users.n; k-- > 0;)
     if (v->users[k] == user) {
@@ -970,7 +970,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     }
     u32* dSp = dirtyStamp.p;
     bool hasDbg = f->dbgVars.n != 0;
-    bool deadAny = false, slotDead = false, hasSlotEnd = false;
+    bool deadAny = false, slotDead = false, hasSlotEnd = false, sawPhi = false;
     u32 alive = 0;
     auto killDead = [&](Inst* i) {
       if (i->op == Op::Slot)
@@ -1007,11 +1007,13 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
           deadAny = true;
           continue;
         }
+        Op op = i->op;
+        if (op == Op::Phi)
+          sawPhi = true;
         if (!hasDbg && i->users.n) {
           alive++;
           continue;
         }
-        Op op = i->op;
         if (op == Op::SlotEnd) {
           hasSlotEnd = true;
           alive++;
@@ -1094,7 +1096,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
     f->cleanCfgEpoch = f->cfgEpoch;
     f->cleanBlocks = f->blocks.n;
     f->cleanNext = f->nextId;
-    f->cleanCyclic = cyclicDce;
+    f->cleanCyclic = cyclicDce || !sawPhi;
     return;
   }
 
@@ -1263,7 +1265,7 @@ void irCleanup(IRFunc* f, bool cyclicDce) {
   dirtyUsers.clear();
   auto detachUser = [&](Inst* a, Inst* u) {
     if (a->users.n > 16) {
-      if (isMemOrAddrOp(u->op) || a->op == Op::Slot || a->op == Op::Global)
+      if (isMemOrAddrOp(u->op) || isMemOrAddrOp(a->op))
         memEpoch++;
       if (liveP[a->id] == mark) {
         liveP[a->id] = mark | 1;
@@ -1709,14 +1711,16 @@ void ensureDominators(IRFunc* f) {
         for (u32 w = 2; w <= N; w++)
           idomP[vertexP[w]] = (i32)vertexP[snP[w].parent];
       } else {
+        path.reserve(N);
+        u32* pathP = path.p;
         auto compress = [&](u32 v) {
           if (!snP[snP[v].anc].anc)
             return;
-          path.clear();
+          u32 pn = 0;
           for (u32 u = v; snP[snP[u].anc].anc; u = snP[u].anc)
-            path.push(u);
-          for (u32 k = path.n; k-- > 0;) {
-            u32 u = path[k], p = snP[u].anc;
+            pathP[pn++] = u;
+          while (pn) {
+            u32 u = pathP[--pn], p = snP[u].anc;
             if (snP[p].label < snP[u].label)
               snP[u].label = snP[p].label;
             snP[u].anc = snP[p].anc;

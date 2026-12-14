@@ -45,7 +45,7 @@ RIVR_NOINLINE Inst* peelConst(Inst* x, i64& off) {
   return x;
 }
 
-RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a) {
+RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a, bool allowUnscaled) {
   ScaledAddr r;
   a = peelConst(a, r.off);
   if (a->op == Op::Add) {
@@ -53,15 +53,28 @@ RIVR_NOINLINE ScaledAddr decomposeScaledAddr(Inst* a) {
     Inst *b = a->args[s], *ix = a->args[1 - s];
     u32 sh = 0;
     i64 extra = 0;
-    for (u32 d = 0; d < 4; d++)
+    bool ok = !allowUnscaled || (r.off >= -(1ll << 28) && r.off <= (1ll << 28));
+    for (u32 d = 0; d < 4 && ok; d++)
       if (ix->op == Op::Shl && isConst(ix->args[1]) && ix->args[1]->imm >= 0 && sh + ix->args[1]->imm <= 8) {
         sh += (u32)ix->args[1]->imm;
         i64 c = 0;
         ix = peelConst(ix->args[0], c);
+        if (allowUnscaled && (c < -(1ll << 20) || c > (1ll << 20))) {
+          ok = false;
+          break;
+        }
         extra += (i64)((u64)c << sh);
       } else
         break;
-    if (sh) {
+    if (ok && !sh && allowUnscaled) {
+      i64 c = 0;
+      ix = peelConst(ix, c);
+      if (c < -(1ll << 20) || c > (1ll << 20))
+        ok = false;
+      else
+        extra += c;
+    }
+    if (ok && (sh || allowUnscaled)) {
       r.base = b;
       r.idx = ix;
       r.sh = sh;

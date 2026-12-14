@@ -78,6 +78,7 @@ void vecPush1(VecRaw* v, u8 val);
 void vecPush2(VecRaw* v, u16 val);
 void vecPush4(VecRaw* v, u32 val);
 void vecPush8(VecRaw* v, u64 val);
+void vecPush16(VecRaw* v, const void* elem);
 void vecPushBytes(VecRaw* v, const void* elem, size_t sz);
 void vecResetRaw(VecRaw* v);
 void vecClearVecRaw(VecRaw* v);
@@ -246,6 +247,13 @@ struct Vec {
         u64 b;
         memcpy(&b, &t, 8);
         vecPush8(raw(), b);
+      } else if constexpr (sizeof(T) == 16) {
+        if constexpr (std::is_same<std::decay_t<U>, T>::value && std::is_lvalue_reference<U>::value)
+          vecPush16(raw(), &v);
+        else {
+          T tmp(std::forward<U>(v));
+          vecPush16(raw(), &tmp);
+        }
       } else if constexpr (std::is_same<std::decay_t<U>, T>::value && std::is_lvalue_reference<U>::value) {
         vecPushBytes(raw(), &v, sizeof(T));
       } else {

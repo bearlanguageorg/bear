@@ -438,9 +438,14 @@ void Opt::computeBounds() {
         btabP[x->id] = ValBounds{1, 2};
         continue;
       }
+      if (op == Op::Load || op == Op::Arg) {
+        u32 bits = x->size * 8u;
+        byteP[x->id] = 3;
+        btabP[x->id] = bits && bits < W ? ValBounds{(u8)(x->sign ? W : bits), (u8)(bits + !x->sign)} : full;
+        continue;
+      }
       if (op == Op::Slot || op == Op::Global || op == Op::Func ||
-          op == Op::Call || op == Op::CallInd || op == Op::Syscall ||
-          ((op == Op::Load || op == Op::Arg) && (!x->size || x->size * 8u >= W))) {
+          op == Op::Call || op == Op::CallInd || op == Op::Syscall) {
         byteP[x->id] = 3;
         btabP[x->id] = full;
         continue;
@@ -5356,6 +5361,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
   // push-based backward worklist: seeded from non-IT_W and side-effecting/trapping roots
   Vec<Inst*>& wl = scrInsts;
   wl.clear();
+  wl.reserve(f->nextId);
   Vec<u8>& queued = scrByte;
   queued.resize(f->nextId);
   if (queued.n)
@@ -5364,7 +5370,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
   u8* queuedP = queued.p;
   static Vec<Inst*> cands;
   cands.clear();
-  bool hasSExt = false, hasExt = false, hasNarrow = false;
+  bool hasSExt = false, hasExt = false, hasNarrow = false, hasLowBits = false;
   auto skipLeaf = [](Op op) { return op == Op::Const || op == Op::Slot || op == Op::Global || op == Op::Func; };
   auto pushArg = [&](Inst* a, u32 n) {
     if (n <= demP[a->id] || a->dead || a->ty != IT_W)
@@ -5374,7 +5380,7 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
     demP[a->id] = (u8)n;
     if (!skipLeaf(a->op) && !queuedP[a->id]) {
       queuedP[a->id] = 1;
-      wl.push(a);
+      wl.p[wl.n++] = a;
     }
   };
   auto pushUser = [&](Inst* u, u32 du) {
@@ -5412,6 +5418,8 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
         pushUser(i, W);
         continue;
       }
+      if (i->lowBits)
+        hasLowBits = true;
       if (op == Op::SExt || op == Op::ZExt || (op == Op::And && (isC(i->args[0]) || isC(i->args[1])))) {
         if (op == Op::SExt)
           hasSExt = true;
@@ -5509,10 +5517,11 @@ RIVR_NOINLINE void Opt::narrow(bool setZero) {
       wEpoch = irEpoch;
     propagate();
   }
-  for (Block* bb : f->blocks)
-    for (Inst* i : bb->insts)
-      if (!i->dead && i->ty == IT_W)
-        i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
+  if (hasNarrow || hasLowBits)
+    for (Block* bb : f->blocks)
+      for (Inst* i : bb->insts)
+        if (!i->dead && i->ty == IT_W)
+          i->lowBits = demP[i->id] < W ? demP[i->id] : 0;
   if (setZero)
     setZeroAbove();
   for (Inst* i : cands) {

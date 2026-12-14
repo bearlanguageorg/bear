@@ -14,6 +14,7 @@
 // - i0) / K) runs the whole steps of the original; a guard selects the
 // original where i0 >= n or n' would wrap.
 #include "fold.h"
+#include "scev.h"
 
 namespace {
 
@@ -34,9 +35,7 @@ struct Reroller {
   Reroller(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
-  static bool constLike(Inst* x) {
-    return x->op == Op::Const || x->op == Op::Slot || x->op == Op::Global || x->op == Op::Func;
-  }
+  static bool constLike(Inst* x) { return fixedAddr(x) || x->op == Op::Func; }
   bool inB(Inst* x) { return x->bb == B; }
   RIVR_NOINLINE i32 redOf(Inst* x) {
     for (u32 k = 0; k < reds.n; k++)

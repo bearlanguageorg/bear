@@ -149,6 +149,15 @@ void vecPush8(VecRaw* v, u64 val) {
   ((u64*)v->p)[v->n++] = val;
 }
 
+void vecPush16(VecRaw* v, const void* elem) {
+  if (v->n == v->cap) {
+    vecPushRaw(v, elem, 16);
+    return;
+  }
+  memcpy((u8*)v->p + ((size_t)v->n << 4), elem, 16);
+  v->n++;
+}
+
 void vecPushBytes(VecRaw* v, const void* elem, size_t sz) {
   if (v->n == v->cap) {
     vecPushRaw(v, elem, sz);
@@ -160,6 +169,7 @@ void vecPushBytes(VecRaw* v, const void* elem, size_t sz) {
   case 16: memcpy(dst, elem, 16); break;
   case 24: memcpy(dst, elem, 24); break;
   case 32: memcpy(dst, elem, 32); break;
+  case 40: memcpy(dst, elem, 40); break;
   case 48: memcpy(dst, elem, 48); break;
   case 64: memcpy(dst, elem, 64); break;
   default: memcpy(dst, elem, sz); break;

@@ -498,7 +498,7 @@ RIVR_NOINLINE Inst* Opt::addrObjSlow(Inst* a) {
 }
 
 void Opt::slotEscapeAnalysis() {
-  if (escEpoch == irEpoch && escCfgEpoch == f->cfgEpoch)
+  if (escEpoch == memEpoch && escCfgEpoch == f->cfgEpoch)
     return;
   u32 ns = f->slots.n, nb = f->blocks.n;
   for (u32 k = 0; k < nb; k++)
@@ -663,7 +663,7 @@ void Opt::slotEscapeAnalysis() {
     trimScratchVec(local);
   }
   trimNestedVec(esc, 64, 1024);
-  escEpoch = irEpoch;
+  escEpoch = memEpoch;
   escCfgEpoch = f->cfgEpoch;
 }
 
@@ -689,29 +689,6 @@ bool Opt::privateObject(Inst* obj) {
   return globalPrivate((u32)obj->imm);
 }
 
-// decomposes base + ((idx + c) << sh) + d for relative-offset alias checks
-RIVR_NOINLINE static bool addrIndexed(Inst* a, Inst*& base, Inst*& idx, u32& sh, i64& off) {
-  a = addrBase(a, off);
-  if (a->op != Op::Add)
-    return false;
-  u32 s = a->args[0]->op == Op::Shl && a->args[1]->op != Op::Shl ? 1 : 0;
-  Inst *b = a->args[s], *ix = a->args[1 - s];
-  u32 k = 0;
-  if (ix->op == Op::Shl && ix->args[1]->op == Op::Const && ix->args[1]->imm >= 0 && ix->args[1]->imm <= 8) {
-    k = (u32)ix->args[1]->imm;
-    ix = ix->args[0];
-  }
-  i64 c = 0;
-  ix = addrBase(ix, c);
-  if (c < -(1ll << 20) || c > (1ll << 20) || off < -(1ll << 28) || off > (1ll << 28))
-    return false;
-  base = b;
-  idx = ix;
-  sh = k;
-  off += c << k;
-  return true;
-}
-
 // whether a store of n bytes at address s (n 0: unknown) may write the
 // bytes a load of m bytes at address l reads
 // at: the store's block, for slots private only before their escape
@@ -719,7 +696,7 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
   Inst *os = addrObj(s), *ol = addrObj(l);
   if (readOnlyObject(M, ol))
     return false;
-  if (os && ol && (os->op != ol->op || os->imm != ol->imm))
+  if (distinctObjects(os, ol))
     return false;
   if (at && !os && ol && ol->op == Op::Slot && slotPrivateAt((u32)ol->imm, at))
     return false;
@@ -729,19 +706,14 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
     return false;
   i64 ds, dl;
   Inst *bs = addrBase(s, ds), *bl = addrBase(l, dl);
-  bool same = bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm);
-  if (same)
-    return !n || !m || (ds < dl + (i64)m && dl < ds + (i64)n);
-  Inst *b1, *b2, *i1, *i2;
-  u32 s1, s2;
-  i64 o1, o2;
-  if (addrIndexed(s, b1, i1, s1, o1) && addrIndexed(l, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
-      (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm)))
-    return !n || !m || (o1 < o2 + (i64)m && o2 < o1 + (i64)n);
+  if (sameObject(bs, bl))
+    return constOffsetsOverlap(ds, n, dl, m);
+  ScaledAddr sa = decomposeScaledAddr(s, true), la = decomposeScaledAddr(l, true);
+  if (sa.idx && sa.idx == la.idx && sa.sh == la.sh && sameObject(sa.base, la.base))
+    return constOffsetsOverlap(sa.off, n, la.off, m);
   Inst *rs, *rl;
   i64 loS, hiS, loL, hiL;
-  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) &&
-      (rs == rl || (rs->op == rl->op && (rs->op == Op::Slot || rs->op == Op::Global) && rs->imm == rl->imm)))
+  if (addrRange(s, n, rs, loS, hiS) && addrRange(l, m, rl, loL, hiL) && sameObject(rs, rl))
     return loS < hiL && loL < hiS;
   // symbolic difference: same base/IV differing by a non-zero scaled stride
   // (e.g. data[i] vs data[i + 2*dual] with dual > 0)
@@ -1157,6 +1129,53 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
   const MemOp* all = scrMemOps.p;
   const u32* idxMap = memOpIdx.p;
 
+  auto applyLoadMatch = [&](Inst* i, Inst* st, Inst* same, Inst* wid) -> bool {
+    if (st) {
+      if (apply) {
+        if (usedInAddr(i) || st->args[1]->op == Op::Slot || st->args[1]->op == Op::Global)
+          memOpsEpoch = 0;
+        forwardStore(i, st);
+      }
+      return true;
+    }
+    if (same) {
+      if (apply) {
+        if (usedInAddr(i))
+          memOpsEpoch = 0;
+        replace(i, same);
+      }
+      return true;
+    }
+    if (wid) {
+      if (apply) {
+        Inst* v = wid;
+        if (wid->size > i->size) {
+          i64 aoff = 0, ioff = 0;
+          addrBase(wid->args[0], aoff);
+          addrBase(i->args[0], ioff);
+          u32 sh = (u32)(M.bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
+          if (sh) {
+            u32 at = 0;
+            while (at < i->bb->insts.n && i->bb->insts[at] != i)
+              at++;
+            Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc, v);
+            addArg(r, constBefore(r, (i64)sh, IT_W));
+            v = r;
+          }
+        }
+        if (i->size * 8u >= M.wordBits) {
+          if (usedInAddr(i))
+            memOpsEpoch = 0;
+          replace(i, v);
+        } else {
+          toExt(i, v);
+        }
+      }
+      return true;
+    }
+    return false;
+  };
+
   auto runFlat = [&](u32 startIdx) {
     for (u32 idx = startIdx; idx < nops; idx++) {
       const MemOp& im = ops[idx];
@@ -1280,7 +1299,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               av[w++] = x;
               continue;
             }
-            if (os && ol && (os->op != ol->op || os->imm != ol->imm)) {
+            if (distinctObjects(os, ol)) {
               av[w++] = x;
               continue;
             }
@@ -1297,18 +1316,15 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               continue;
             }
             if (bs == bl || (bsFixed && bs->op == bl->op && bs->imm == bl->imm)) {
-              if (!(!isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz)))
+              if (!constOffsetsOverlap(ds, isz, dl, xsz))
                 av[w++] = x;
               continue;
             }
             Inst* xa = x->args[0];
             if (!classesAlias(M, i->tc, xtc)) {
-              Inst *b1, *b2, *i1, *i2;
-              u32 s1, s2;
-              i64 o1, o2;
-              bool idxSame = addrIndexed(sa, b1, i1, s1, o1) && addrIndexed(xa, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
-                             (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm));
-              if (!idxSame || (isz && xsz && !(o1 < o2 + (i64)xsz && o2 < o1 + (i64)isz)))
+              ScaledAddr d1 = decomposeScaledAddr(sa, true), d2 = decomposeScaledAddr(xa, true);
+              bool idxSame = d1.idx && d1.idx == d2.idx && d1.sh == d2.sh && sameObject(d1.base, d2.base);
+              if (!idxSame || !constOffsetsOverlap(d1.off, isz, d2.off, xsz))
                 av[w++] = x;
               continue;
             }
@@ -1372,49 +1388,8 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
             wid = a;
         }
       }
-      if (st) {
-        if (apply) {
-          if (usedInAddr(i) || st->args[1]->op == Op::Slot || st->args[1]->op == Op::Global)
-            memOpsEpoch = 0;
-          forwardStore(i, st);
-        }
+      if (applyLoadMatch(i, st, same, wid))
         continue;
-      }
-      if (same) {
-        if (apply) {
-          if (usedInAddr(i))
-            memOpsEpoch = 0;
-          replace(i, same);
-        }
-        continue;
-      }
-      if (wid) {
-        if (apply) {
-          Inst* v = wid;
-          if (wid->size > i->size) {
-            i64 aoff = 0, ioff = 0;
-            addrBase(wid->args[0], aoff);
-            addrBase(i->args[0], ioff);
-            u32 sh = (u32)(M.bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
-            if (sh) {
-              u32 at = 0;
-              while (at < i->bb->insts.n && i->bb->insts[at] != i)
-                at++;
-              Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc, v);
-              addArg(r, constBefore(r, (i64)sh, IT_W));
-              v = r;
-            }
-          }
-          if (i->size * 8u >= M.wordBits) {
-            if (usedInAddr(i))
-              memOpsEpoch = 0;
-            replace(i, v);
-          } else {
-            toExt(i, v);
-          }
-        }
-        continue;
-      }
       if (av.n < CAP)
         av.push(i);
     }
@@ -1633,15 +1608,12 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           Inst* bl = xm.base;
           i64 dl = xm.off;
           u8 xtc = xm.tc;
-          if (bs == bl || (bs->op == bl->op && (bs->op == Op::Slot || bs->op == Op::Global) && bs->imm == bl->imm))
-            return !isz || !xsz || (ds < dl + (i64)xsz && dl < ds + (i64)isz);
+          if (sameObject(bs, bl))
+            return constOffsetsOverlap(ds, isz, dl, xsz);
           if (!classesAlias(M, i->tc, xtc)) {
-            Inst *b1, *b2, *i1, *i2;
-            u32 s1, s2;
-            i64 o1, o2;
-            bool idxSame = addrIndexed(sa, b1, i1, s1, o1) && addrIndexed(xa, b2, i2, s2, o2) && i1 == i2 && s1 == s2 &&
-                           (b1 == b2 || (b1->op == b2->op && (b1->op == Op::Slot || b1->op == Op::Global) && b1->imm == b2->imm));
-            return idxSame && (!isz || !xsz || (o1 < o2 + (i64)xsz && o2 < o1 + (i64)isz));
+            ScaledAddr d1 = decomposeScaledAddr(sa, true), d2 = decomposeScaledAddr(xa, true);
+            bool idxSame = d1.idx && d1.idx == d2.idx && d1.sh == d2.sh && sameObject(d1.base, d2.base);
+            return idxSame && constOffsetsOverlap(d1.off, isz, d2.off, xsz);
           }
           return mayAlias(sa, isz, xa, xsz, b, i->tc, xtc);
         };
@@ -1719,49 +1691,8 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           wid = a;
       }
     }
-    if (st) {
-      if (apply) {
-        if (usedInAddr(i) || st->args[1]->op == Op::Slot || st->args[1]->op == Op::Global)
-          memOpsEpoch = 0;
-        forwardStore(i, st);
-      }
+    if (applyLoadMatch(i, st, same, wid))
       continue;
-    }
-    if (same) {
-      if (apply) {
-        if (usedInAddr(i))
-          memOpsEpoch = 0;
-        replace(i, same);
-      }
-      continue;
-    }
-    if (wid) {
-      if (apply) {
-        Inst* v = wid;
-        if (wid->size > i->size) {
-          i64 aoff = 0, ioff = 0;
-          addrBase(wid->args[0], aoff);
-          addrBase(i->args[0], ioff);
-          u32 sh = (u32)(M.bigEndian ? (aoff + (i64)wid->size) - (ioff + (i64)i->size) : ioff - aoff) * 8u;
-          if (sh) {
-            u32 at = 0;
-            while (at < i->bb->insts.n && i->bb->insts[at] != i)
-              at++;
-            Inst* r = insertAt(i->bb, at, Op::ShrL, IT_W, i->loc, v);
-            addArg(r, constBefore(r, (i64)sh, IT_W));
-            v = r;
-          }
-        }
-        if (i->size * 8u >= M.wordBits) {
-          if (usedInAddr(i))
-            memOpsEpoch = 0;
-          replace(i, v);
-        } else {
-          toExt(i, v);
-        }
-      }
-      continue;
-    }
     insertSlot(i);
   }
   flushAv();
@@ -1783,7 +1714,7 @@ static bool hasMemOp(IRFunc* f) {
 }
 
 void Opt::ensureBlkMem() {
-  if (blkMemEpoch == irEpoch && blkMemCfgEpoch == f->cfgEpoch)
+  if (blkMemEpoch == memEpoch && blkMemCfgEpoch == f->cfgEpoch)
     return;
   u32 nb = f->blocks.n;
   blkMem.resize(nb);
@@ -1833,15 +1764,15 @@ void Opt::ensureBlkMem() {
     fnFlags |= fl;
   }
   fnMemFlags = fnFlags;
-  blkMemEpoch = irEpoch;
+  blkMemEpoch = memEpoch;
   blkMemCfgEpoch = f->cfgEpoch;
 }
 
 bool Opt::loads(bool keepOut) {
   if (loadsEpoch == memEpoch && loadsCfgEpoch == f->cfgEpoch && (!keepOut || !loadsStable || loadOutValid))
     return loadsStable;
-  u64 e0 = irEpoch, m0 = memEpoch, c0 = f->cfgEpoch;
-  bool haveSum = blkMemEpoch == e0 && blkMemCfgEpoch == c0;
+  u64 m0 = memEpoch, c0 = f->cfgEpoch;
+  bool haveSum = blkMemEpoch == m0 && blkMemCfgEpoch == c0;
   if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f)) {
     loadsEpoch = m0;
     loadsCfgEpoch = c0;
@@ -1877,7 +1808,7 @@ bool Opt::loads(bool keepOut) {
 
 // the accesses available at each block's entry and end
 RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
-  bool haveSum = blkMemEpoch == irEpoch && blkMemCfgEpoch == f->cfgEpoch;
+  bool haveSum = blkMemEpoch == memEpoch && blkMemCfgEpoch == f->cfgEpoch;
   if (haveSum ? !(fnMemFlags & (BM_LOAD | BM_STORE)) : !hasMemOp(f))
     return false;
   dominators();
@@ -1979,7 +1910,7 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
     memCnt[b->id] = memOps.n - off;
   }
   if (!haveSum) {
-    blkMemEpoch = irEpoch;
+    blkMemEpoch = memEpoch;
     blkMemCfgEpoch = f->cfgEpoch;
   }
   if (availSeen.n < f->nextId)

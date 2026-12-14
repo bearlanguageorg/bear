@@ -886,11 +886,11 @@ inline bool isMemOrAddrOp(Op o) {
   auto bitHi = [](Op x) constexpr -> u64 { return (u32)x >= 64 && (u32)x < 128 ? 1ull << ((u32)x - 64) : 0; };
   constexpr u64 lo = bit(Op::Load) | bit(Op::Store) | bit(Op::VLoad) | bit(Op::VStore) |
                      bit(Op::Call) | bit(Op::CallInd) | bit(Op::Syscall) | bit(Op::MemCopy) |
-                     bit(Op::MemSet) | bit(Op::Asm) | bit(Op::Slot) | bit(Op::Global) |
+                     bit(Op::MemSet) | bit(Op::Asm) | bit(Op::Ret) | bit(Op::Slot) | bit(Op::Global) |
                      bit(Op::Add) | bit(Op::Sub) | bit(Op::Phi) | bit(Op::Select);
   constexpr u64 hi = bitHi(Op::Load) | bitHi(Op::Store) | bitHi(Op::VLoad) | bitHi(Op::VStore) |
                      bitHi(Op::Call) | bitHi(Op::CallInd) | bitHi(Op::Syscall) | bitHi(Op::MemCopy) |
-                     bitHi(Op::MemSet) | bitHi(Op::Asm) | bitHi(Op::Slot) | bitHi(Op::Global) |
+                     bitHi(Op::MemSet) | bitHi(Op::Asm) | bitHi(Op::Ret) | bitHi(Op::Slot) | bitHi(Op::Global) |
                      bitHi(Op::Add) | bitHi(Op::Sub) | bitHi(Op::Phi) | bitHi(Op::Select);
   u32 k = (u32)o;
   return k < 64 ? ((lo >> k) & 1) != 0 : k < 128 ? ((hi >> (k - 64)) & 1) != 0
