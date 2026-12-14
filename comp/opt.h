@@ -485,7 +485,17 @@ struct Opt : OptEpochs {
   }
   bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr, u8 cs = TC_ANY, u8 cl = TC_ANY);
-  static u32 accessBytes(Inst* i) { return i->op == Op::Load || i->op == Op::Store ? i->size : 0; }
+  static u32 accessBytes(Inst* i) {
+    if (i->op == Op::Load || i->op == Op::Store)
+      return i->size;
+    if (i->op == Op::VLoad && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 2 &&
+        i->args[1]->op == Op::Const && i->args[1]->imm > 0 && i->args[1]->imm <= 64)
+      return (u32)i->args[1]->imm * (i->size ? i->size : laneBytes(i->ty));
+    if (i->op == Op::VStore && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 3 &&
+        i->args[2]->op == Op::Const && i->args[2]->imm > 0 && i->args[2]->imm <= 64)
+      return (u32)i->args[2]->imm * (i->size ? i->size : laneBytes(i->args[1]->ty));
+    return 0;
+  }
   // whether available access a stands for load l: what may write l's
   // bytes also ended a (a of any class or of l's)
   bool covers(Inst* a, Inst* l) { return !M.strictAlias || !a->tc || a->tc == l->tc; }

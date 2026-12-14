@@ -900,8 +900,16 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
           Block* p = f->blocks[(u32)pid];
           Inst* t = p->term();
           if (t && t->op == Op::CondBr && t->tgt[0] != t->tgt[1]) {
-            bool onTrue = t->tgt[0]->preds.n == 1 && dominates(t->tgt[0], at);
-            bool onFalse = !onTrue && t->tgt[1]->preds.n == 1 && dominates(t->tgt[1], at);
+            auto edgeDom = [&](Block* tgt) {
+              if (tgt == p || !dominates(tgt, at) || !dominates(p, tgt))
+                return false;
+              for (Block* q : tgt->preds)
+                if (q != p && !dominates(tgt, q))
+                  return false;
+              return true;
+            };
+            bool onTrue = edgeDom(t->tgt[0]);
+            bool onFalse = !onTrue && edgeDom(t->tgt[1]);
             bool domStep = pow2Step && (onTrue || onFalse) && dominates(onTrue ? t->tgt[0] : t->tgt[1], pow2Step->bb);
             auto clampS = [&](u64 b) {
               clampMin(maxK, b);

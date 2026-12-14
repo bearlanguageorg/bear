@@ -186,9 +186,21 @@ struct Sel : ISel {
       vwidenMul.resize(f.nextId);
       vwidenAdd.resize(f.nextId);
       vloadNarrow.resize(f.nextId);
+      vnarrowNot.resize(f.nextId);
       auto narrowLoad = [](Inst* x, u32 halfBytes) {
         return x->op == ::Op::VLoad && !isVecFloat(x->ty) && x->imm < 2 && x->size == halfBytes &&
                laneBytes(x->ty) == halfBytes * 2;
+      };
+      auto narrowNot = [&](Inst* x, u32 hb) -> Inst* {
+        if (x->op != ::Op::Xor || !isVecTy(x->ty) || isVecFloat(x->ty) || laneBytes(x->ty) != hb * 2)
+          return nullptr;
+        u64 mask = (1ull << (8 * hb)) - 1;
+        for (u32 k = 0; k < 2; k++) {
+          Inst *ld = x->args[k], *sp = x->args[1 - k];
+          if (narrowLoad(ld, hb) && !ld->sign && splat(sp) && isC(sp->args[0]) && (u64)sp->args[0]->imm == mask)
+            return ld;
+        }
+        return nullptr;
       };
       auto fitsNarrow = [](Inst* x, u32 halfBytes, bool sgn) {
         if (!splat(x) || !isC(x->args[0]))
@@ -199,7 +211,7 @@ struct Sel : ISel {
           return c >= -(1ll << (bits - 1)) && c < (1ll << (bits - 1));
         return c >= 0 && (u64)c < (1ull << bits);
       };
-      auto canWiden = [&](Inst* mul, Block* useBB) -> u8 {
+      auto canWidenPair = [&](Inst* mul, Block* useBB) -> u8 {
         if (xthead() || mul->op != ::Op::Mul || !isVecTy(mul->ty) || isVecFloat(mul->ty))
           return 0;
         u32 lb = laneBytes(mul->ty);
@@ -207,14 +219,71 @@ struct Sel : ISel {
           return 0;
         u32 hb = lb / 2;
         Inst *ma = mul->args[0], *mb = mul->args[1];
-        bool la = narrowLoad(ma, hb) && ma->bb == useBB && (ma == mb ? realUsers(ma) == 2 : realUsers(ma) == 1);
-        bool lb_ = narrowLoad(mb, hb) && mb->bb == useBB && (ma == mb ? realUsers(mb) == 2 : realUsers(mb) == 1);
+        auto narrowOp = [&](Inst* x, Inst*& ld, bool& sgn) {
+          if (narrowLoad(x, hb) && x->bb == useBB) {
+            ld = x;
+            sgn = x->sign;
+            return true;
+          }
+          if (Inst* l = narrowNot(x, hb)) {
+            if (x->bb == useBB && l->bb == useBB && realUsers(x) == 1) {
+              ld = l;
+              sgn = false;
+              return true;
+            }
+          }
+          return false;
+        };
+        Inst *lda = nullptr, *ldb = nullptr;
+        bool sa = false, sb = false;
+        bool la = narrowOp(ma, lda, sa), lb_ = narrowOp(mb, ldb, sb);
         if (!la && !lb_)
           return 0;
         if (la && lb_)
-          return ma->sign == mb->sign ? (u8)(ma->sign ? 2 : 1) : 0;
-        Inst *ld = la ? ma : mb, *ot = la ? mb : ma;
-        return fitsNarrow(ot, hb, ld->sign) ? (u8)(ld->sign ? 2 : 1) : 0;
+          return sa == sb ? (u8)(sa ? 2 : 1) : 0;
+        Inst* ot = la ? mb : ma;
+        bool s = la ? sa : sb;
+        return fitsNarrow(ot, hb, s) ? (u8)(s ? 2 : 1) : 0;
+      };
+      auto canWiden = [&](Inst* mul, Block* useBB) -> u8 {
+        u8 w = canWidenPair(mul, useBB);
+        if (!w)
+          return 0;
+        u32 hb = laneBytes(mul->ty) / 2;
+        auto okLoad = [&](Inst* x) {
+          Inst* ld = narrowLoad(x, hb) ? x : narrowNot(x, hb);
+          if (!ld)
+            return true;
+          for (Inst* u : ld->users) {
+            if (u->dead || u->op == ::Op::DbgValue)
+              continue;
+            if (u->bb != useBB)
+              return false;
+            if (u->op == ::Op::Mul && canWidenPair(u, useBB))
+              continue;
+            if (narrowNot(u, hb) == ld && realUsers(u) == 1) {
+              Inst* nu = realUser(u);
+              if (nu && nu->bb == useBB && nu->op == ::Op::Mul && canWidenPair(nu, useBB))
+                continue;
+            }
+            return false;
+          }
+          return true;
+        };
+        return okLoad(mul->args[0]) && okLoad(mul->args[1]) ? w : 0;
+      };
+      auto markWiden = [&](Inst* mul, u8 w) {
+        vwidenMul[mul->id] = w;
+        u32 hb = laneBytes(mul->ty) / 2;
+        for (u32 k = 0; k < 2; k++) {
+          Inst* a = mul->args[k];
+          if (narrowLoad(a, hb))
+            vloadNarrow[a->id] = 1;
+          else if (Inst* ld = narrowNot(a, hb)) {
+            vnarrowNot[a->id] = 1;
+            vloadNarrow[ld->id] = 1;
+          }
+        }
       };
       for (Block* b : f.blocks) {
         for (Inst* i : b->insts) {
@@ -230,14 +299,8 @@ struct Sel : ISel {
             if (mul) {
               vmacMul[i->id] = mul;
               vmulFused[mul->id] = 1;
-              if (u8 w = canWiden(mul, b)) {
-                vwidenMul[mul->id] = w;
-                u32 hb = laneBytes(mul->ty) / 2;
-                if (narrowLoad(mul->args[0], hb))
-                  vloadNarrow[mul->args[0]->id] = 1;
-                if (narrowLoad(mul->args[1], hb))
-                  vloadNarrow[mul->args[1]->id] = 1;
-              }
+              if (u8 w = canWiden(mul, b))
+                markWiden(mul, w);
             }
           } else if (i->op == ::Op::Sub) {
             Inst *acc = i->args[0], *mul = i->args[1];
@@ -252,14 +315,8 @@ struct Sel : ISel {
         for (Inst* i : b->insts) {
           if (i->dead || i->op != ::Op::Mul || vmulFused[i->id])
             continue;
-          if (u8 w = canWiden(i, b)) {
-            vwidenMul[i->id] = w;
-            u32 hb = laneBytes(i->ty) / 2;
-            if (narrowLoad(i->args[0], hb))
-              vloadNarrow[i->args[0]->id] = 1;
-            if (narrowLoad(i->args[1], hb))
-              vloadNarrow[i->args[1]->id] = 1;
-          }
+          if (u8 w = canWiden(i, b))
+            markWiden(i, w);
         }
       }
       // RVV 1.0 widening add/sub when both operands are narrow loads whose real
@@ -306,7 +363,7 @@ struct Sel : ISel {
   }
 
   Vec<Inst*> vmacMul;
-  Vec<u8> vmulFused, vwidenMul, vwidenAdd, vloadNarrow;
+  Vec<u8> vmulFused, vwidenMul, vwidenAdd, vloadNarrow, vnarrowNot;
 
   u32 exts;  // Ext bits
   u32 fmaNegs(u8 ty) override { return 3; }
@@ -1307,6 +1364,14 @@ struct Sel : ISel {
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     if (i->op == ::Op::Mul && vmulFused.n && vmulFused[i->id])
       return;
+    if (i->op == ::Op::Xor && vnarrowNot.n && vnarrowNot[i->id]) {
+      u32 L = lg(laneBytes(i->ty));
+      u32 ra = reg(a->op == ::Op::VLoad ? a : b);
+      putI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1));
+      putI(VXOR_VI, v(i), ra, -1);
+      putI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul));
+      return;
+    }
     if (i->op == ::Op::Mul && vwidenMul.n && vwidenMul[i->id]) {
       bool sgn = vwidenMul[i->id] == 2;
       u32 L = lg(laneBytes(i->ty));
@@ -2427,6 +2492,104 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
   return best;
 }
 
+// forward dataflow elimination of redundant VLMAX vsetvli t1, zero, vt
+static void elimRedundantVsetvli(MFunc& mf) {
+  u32 nb = mf.blocks.n;
+  if (!nb)
+    return;
+  struct VlState {
+    u8 kind = 0;  // 0 unvisited, 1 VLMAX(vt), 2 unknown
+    u32 vt = 0;
+  };
+  auto meet = [](VlState a, VlState b) -> VlState {
+    if (!a.kind)
+      return b;
+    if (!b.kind)
+      return a;
+    if (a.kind == 1 && b.kind == 1 && a.vt == b.vt)
+      return a;
+    return {2, 0};
+  };
+  Vec<VlState> in, out;
+  in.resize(nb);
+  out.resize(nb);
+  in[0] = {2, 0};
+  auto step = [](const MInst& m, VlState& st, u32& vlReg, u32& vlVt) -> bool {
+    if (m.flags & MF_DBG)
+      return false;
+    if (m.op == CSRR_VL) {
+      if (st.kind == 1) {
+        vlReg = m.r[0];
+        vlVt = st.vt;
+      } else {
+        vlReg = 0;
+      }
+      return false;
+    }
+    if (m.op == VSETVLI) {
+      u32 rd = m.r[0], rs1 = m.r[1], vt = (u32)m.imm;
+      if (rs1 == ZERO && rd != ZERO) {
+        bool red = rd == T1 && st.kind == 1 && st.vt == vt;
+        st = {1, vt};
+        return red;
+      }
+      if (rs1 == ZERO && rd == ZERO) {
+        if (!(st.kind == 1 && st.vt == vt))
+          st = {2, 0};
+        return false;
+      }
+      if (vlReg && rs1 == vlReg && vt == vlVt)
+        st = {1, vt};
+      else
+        st = {2, 0};
+      return false;
+    }
+    if ((m.op >= VLE8FF && m.op <= VLE64FF) || m.op == P_CALL || m.op == P_CALLR || m.op == P_TAIL || m.op == ECALL ||
+        m.op == OP_ASM) {
+      st = {2, 0};
+      vlReg = 0;
+      return false;
+    }
+    if (vlReg)
+      for (u32 d = 0; d < m.nd; d++)
+        if (m.r[d] == vlReg)
+          vlReg = 0;
+    return false;
+  };
+  for (bool ch = true; ch;) {
+    ch = false;
+    for (u32 bi = 0; bi < nb; bi++) {
+      if (!in[bi].kind)
+        continue;
+      VlState st = in[bi];
+      u32 vlReg = 0, vlVt = 0;
+      for (const MInst& m : mf.blocks[bi].insts)
+        step(m, st, vlReg, vlVt);
+      if (st.kind != out[bi].kind || st.vt != out[bi].vt) {
+        out[bi] = st;
+        for (u32 su : mf.blocks[bi].succs) {
+          VlState m = meet(in[su], st);
+          if (m.kind != in[su].kind || m.vt != in[su].vt) {
+            in[su] = m;
+            ch = true;
+          }
+        }
+      }
+    }
+  }
+  for (u32 bi = 0; bi < nb; bi++) {
+    if (!in[bi].kind)
+      continue;
+    MBlock& b = mf.blocks[bi];
+    VlState st = in[bi];
+    u32 vlReg = 0, vlVt = 0, w = 0;
+    for (u32 j = 0; j < b.insts.n; j++)
+      if (!step(b.insts[j], st, vlReg, vlVt))
+        b.insts[w++] = b.insts[j];
+    b.insts.n = w;
+  }
+}
+
 }  // namespace
 
 void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
@@ -2486,6 +2649,8 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
       mf.order[RC_VEC].push(V0 + r);
   }
   s.run();
+  if (need)
+    elimRedundantVsetvli(mf);
 }
 
 }  // namespace riscv

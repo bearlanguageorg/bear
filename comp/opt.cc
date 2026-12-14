@@ -1261,6 +1261,28 @@ bool Opt::simplifyInst(Inst* i) {
       changed = true;
       return true;
     }
+    // Xor(VUnpack.u(x), VSplat(2^(8*size)-1)) -> VUnpack.u(Not(x))
+    if (i->op == Op::Xor && isVecTy(i->ty) && !isVecFloat(i->ty)) {
+      for (u32 k = 0; k < 2; k++) {
+        Inst *u = i->args[k], *sp = i->args[1 - k];
+        if (u->op == Op::VUnpack && !u->sign && u->size && u->size == laneBytes(u->args[0]->ty) &&
+            sp->op == Op::VSplat && isC(sp->args[0]) && (M.vec.caps[u->args[0]->ty - IT_V8] & VC_LOGIC)) {
+          u64 mask = (1ull << (8 * u->size)) - 1;
+          if ((u64)sp->args[0]->imm == mask) {
+            Inst* nx = insertAt(i->bb, indexOf(i->bb, i), Op::Not, u->args[0]->ty, i->loc, u->args[0]);
+            i->op = Op::VUnpack;
+            i->imm = u->imm;
+            i->size = u->size;
+            i->sign = false;
+            setArg(i, 0, nx);
+            removeUser(i->args[1], i);
+            i->args.pop();
+            changed = true;
+            return true;
+          }
+        }
+      }
+    }
     if (!isFloatTy(a->ty) && !isWideTy(i->ty)) {
       // (x - y) <s 0 -> x <s y (and <=s, and 0 <s/<=s (x - y)) when x - y cannot overflow
       if ((i->op == Op::LtS || i->op == Op::LeS) && a->ty == IT_W) {
@@ -1312,6 +1334,18 @@ bool Opt::simplifyInst(Inst* i) {
           i->op = Op::Shl;
           setArg(i, 0, a->args[0]);
           setArg(i, 1, constBefore(i, log2u(u), IT_W));
+          changed = true;
+          return true;
+        }
+      }
+      // (2^k - 1) - x -> x ^ (2^k - 1) when x fits in k bits (no borrow)
+      if (i->op == Op::Sub && i->ty == IT_W && isC(a) && a->imm > 0) {
+        u64 wmask = M.wordBits >= 64 ? ~0ull : (1ull << M.wordBits) - 1;
+        u64 c = (u64)a->imm & wmask;
+        if ((c & (c + 1)) == 0 && (bounds(b).uMask() & ~c) == 0) {
+          i->op = Op::Xor;
+          setArg(i, 0, b);
+          setArg(i, 1, a);
           changed = true;
           return true;
         }
@@ -1370,7 +1404,8 @@ bool Opt::simplifyInst(Inst* i) {
       }
       // (x << c) >>u c -> ZExt/And, (x << c) >>s c -> SExt
       if (i->ty == IT_W && (i->op == Op::ShrL || i->op == Op::ShrA) && isC(b) && a->op == Op::Shl && a->ty == IT_W &&
-          isC(a->args[1]) && a->args[1]->imm == b->imm && (u64)b->imm > 0 && (u64)b->imm < M.wordBits) {
+          isC(a->args[1]) && a->args[1]->imm == b->imm && (u64)b->imm > 0 && (u64)b->imm < M.wordBits &&
+          realUsers(a) == 1) {
         u32 rem = M.wordBits - (u32)b->imm;
         if (rem == 8 || rem == 16 || rem == 32) {
           removeUser(b, i);

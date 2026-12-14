@@ -664,10 +664,19 @@ struct Vectorizer : VecBase {
           Inst *ma = s ? p1 : p0, *mc = s ? p0 : p1;
           for (u32 j = 0; j < 2; j++) {
             Inst* sub = mc->args[j];
-            if (sub->op != Op::Sub || sub->args[0]->op != Op::Const || sub->args[0]->imm <= 0)
+            i64 C = 0;
+            Inst* a = nullptr;
+            if (sub->op == Op::Sub && sub->args[0]->op == Op::Const && sub->args[0]->imm > 0) {
+              C = sub->args[0]->imm;
+              a = sub->args[1];
+            } else if (sub->op == Op::Xor && sub->args[1]->op == Op::Const && sub->args[1]->imm > 0 &&
+                       ((u64)sub->args[1]->imm & ((u64)sub->args[1]->imm + 1)) == 0) {
+              C = sub->args[1]->imm;
+              a = sub->args[0];
+            } else {
               continue;
-            i64 C = sub->args[0]->imm;
-            Inst *a = sub->args[1], *y = mc->args[1 - j];
+            }
+            Inst* y = mc->args[1 - j];
             if (ma->args[0] != a && ma->args[1] != a)
               continue;
             Inst* xv = ma->args[ma->args[0] == a ? 1 : 0];
@@ -4010,9 +4019,13 @@ struct Vectorizer : VecBase {
               ts[j] = make(fb, Op::Add, lane, ts[j], ts[j + w2]);
           return make(fb, Op::Add, IT_W, w, whole ? sum(fb, ts[0], vlen) : this->lanes(fb, ts[0], Op::Add));
         }
+        Vec<Inst*> rs;
         for (u32 j = 0; j < c; j++)
-          w = make(fb, Op::Add, IT_W, w, whole ? sum(fb, acc[q * c + j], vlen) : this->lanes(fb, acc[q * c + j], Op::Add));
-        return w;
+          rs.push(whole ? sum(fb, acc[q * c + j], vlen) : this->lanes(fb, acc[q * c + j], Op::Add));
+        for (u32 w2 = 1; w2 < c; w2 *= 2)
+          for (u32 j = 0; j + w2 < c; j += 2 * w2)
+            rs[j] = make(fb, Op::Add, IT_W, rs[j], rs[j + w2]);
+        return make(fb, Op::Add, IT_W, w, rs[0]);
       };
       Vec<Inst*> wf;
       for (u32 q = 0; q < reds.n; q++)
@@ -4060,8 +4073,13 @@ struct Vectorizer : VecBase {
               ts[j] = make(lxit, Op::Add, lane, ts[j], ts[j + w2]);
           w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, ts[0], lv) : this->lanes(lxit, ts[0], Op::Add));
         } else {
+          Vec<Inst*> rs;
           for (u32 j = 0; j < c; j++)
-            w = make(lxit, Op::Add, IT_W, w, whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
+            rs.push(whole ? sum(lxit, acc[q * c + j], lv) : this->lanes(lxit, acc[q * c + j], Op::Add));
+          for (u32 w2 = 1; w2 < c; w2 *= 2)
+            for (u32 j = 0; j + w2 < c; j += 2 * w2)
+              rs[j] = make(lxit, Op::Add, IT_W, rs[j], rs[j + w2]);
+          w = make(lxit, Op::Add, IT_W, w, rs[0]);
         }
         wout.push(w);
       }
@@ -5603,7 +5621,7 @@ struct SLP {
 
   Inst* findBundle(Inst* const* vs, u32 w) const {
     for (const Bundle& p : bundleMap)
-      if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg && sameBundle(p.v, vs, w))
+      if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] <= curSeg && sameBundle(p.v, vs, w))
         return p.vec;
     return nullptr;
   }

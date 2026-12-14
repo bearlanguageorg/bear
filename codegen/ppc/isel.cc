@@ -228,6 +228,21 @@ struct Sel : ISel {
     return (i->op == ::Op::VLoad || i->op == ::Op::VStore) &&
            i->size < laneBytes(i->op == ::Op::VLoad ? i->ty : i->args[1]->ty);
   }
+  // full POWER8 LE VLoad whose only real users are VUnpack can skip XXPERMDI
+  // and flip hi on the first unpack level instead
+  bool unswappedVLoad(Inst* i) const {
+    if (!vsx() || isa3() || be || i->op != ::Op::VLoad || narrow(i) || i->imm >= 2)
+      return false;
+    bool any = false;
+    for (Inst* u : i->users) {
+      if (u->dead || u->op == ::Op::DbgValue)
+        continue;
+      if (u->op != ::Op::VUnpack)
+        return false;
+      any = true;
+    }
+    return any;
+  }
   // fmsub, xvmsuba (fnmadd and fnmsub negate the rounded result: other signed zeros)
   u32 fmaNegs(u8 ty) override { return 2; }
   bool notForms() override { return true; }
@@ -1470,7 +1485,7 @@ struct Sel : ISel {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
     for (u32 l = s; l < L; l++) {
       bool bit = (u64)i->imm >> (L - 1 - l) & 1;
-      bool hi = (be != bit) ^ (!be && !isa3() && !swapLE && l == s);
+      bool hi = (be != bit) ^ (!be && !isa3() && (!swapLE || unswappedVLoad(i->args[0])) && l == s);
       u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
       if (i->sign)
         putI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0);
@@ -1649,12 +1664,13 @@ struct Sel : ISel {
         putR(VNOR, v(i), c, c);
         break;
       }
+      bool doSwap = swapLE && !unswappedVLoad(i);
       MInst m = mI(!vsx() ? LVX : isa3() ? LXV
                                          : LXVD2X,
-                   swapLE ? newV(RC_VEC) : v(i), 0, 0);
+                   doSwap ? newV(RC_VEC) : v(i), 0, 0);
       vmem(m, a, 1);
       put(m);
-      if (swapLE)
+      if (doSwap)
         putRI(XXPERMDI, v(i), m.r[0], m.r[0], 2);
       break;
     }

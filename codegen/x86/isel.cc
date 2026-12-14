@@ -3709,7 +3709,33 @@ struct Sel : ISel {
   };
   MBlock* laBlock = nullptr;
   Vec<LaEntry> laCache;
-  Vec<u8> muxFold;
+  Vec<u8> muxFold, vredFold;
+
+  static bool isVRedByte(Inst* x, Block* bb) {
+    return x->op == ::Op::VRed && x->ty == IT_W && x->imm == (i64)::Op::Add && x->args[0]->ty == IT_V8 && x->bb == bb;
+  }
+  static bool collectVRedSum(Inst* x, Inst* parent, Block* bb, Vec<Inst*>& vrs, Vec<Inst*>& adds, Inst*& base) {
+    if (parent && !oneRealUse(x, parent)) {
+      if (base)
+        return false;
+      base = x;
+      return true;
+    }
+    if (isVRedByte(x, bb)) {
+      vrs.push(x);
+      return true;
+    }
+    if (x->op == ::Op::Add && x->ty == IT_W && x->bb == bb) {
+      if (parent)
+        adds.push(x);
+      return collectVRedSum(x->args[0], x, bb, vrs, adds, base) &&
+             collectVRedSum(x->args[1], x, bb, vrs, adds, base);
+    }
+    if (base)
+      return false;
+    base = x;
+    return true;
+  }
 
   static bool oneRealUse(Inst* x, Inst* only) {
     bool found = false;
@@ -3821,11 +3847,25 @@ struct Sel : ISel {
   RIVR_NOINLINE void initMuxFold() {
     muxFold.resize(f.nextId);
     muxFold.fill(0);
+    vredFold.resize(f.nextId);
+    vredFold.fill(0);
     for (Block* b : f.blocks)
       for (u32 k = b->insts.n; k-- > 0;) {
         Inst* i = b->insts[k];
-        if (i->dead || muxFold[i->id])
+        if (i->dead || muxFold[i->id] || vredFold[i->id])
           continue;
+        if (!mmx() && i->op == ::Op::Add && i->ty == IT_W) {
+          Vec<Inst*> vrs, adds;
+          Inst* base = nullptr;
+          if (collectVRedSum(i, nullptr, b, vrs, adds, base) && vrs.n >= 2 && vrs.n <= 8) {
+            vredFold[i->id] = 2;
+            for (Inst* v_ : vrs)
+              vredFold[v_->id] = 1;
+            for (Inst* a_ : adds)
+              vredFold[a_->id] = 1;
+            continue;
+          }
+        }
         Inst *e, *f_, *g, *n, *s0, *s1, *s2;
         if (matchBitMux(i, e, f_, g, n)) {
           muxFold[i->id] = 2;
@@ -3843,7 +3883,7 @@ struct Sel : ISel {
   }
 
   void inst(Inst* i) override {
-    if (muxFold.n && muxFold[i->id] == 1)
+    if ((muxFold.n && muxFold[i->id] == 1) || (vredFold.n && vredFold[i->id] == 1))
       return;
     if (isVecTy(i->ty) || i->op == ::Op::VExtract || i->op == ::Op::VStore || i->op == ::Op::VLen || i->op == ::Op::VAll ||
         i->op == ::Op::VFirst || i->op == ::Op::VRed) {
@@ -3924,6 +3964,43 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Add: {
+      if (vredFold.n && vredFold[i->id] == 2) {
+        Vec<Inst*> vrs, adds;
+        Inst* base = nullptr;
+        collectVRedSum(i, nullptr, i->bb, vrs, adds, base);
+        vfl = false;
+        lane = 0;
+        u32 zero = vconst(VZERO);
+        Vec<u32> ts;
+        for (Inst* vr : vrs) {
+          u32 s = newV(RC_VEC);
+          vbin(PSADBW, s, reg(vr->args[0]), zero);
+          ts.push(s);
+        }
+        lane = 3;
+        for (u32 w = 1; w < ts.n; w *= 2)
+          for (u32 j = 0; j + w < ts.n; j += 2 * w) {
+            u32 s = newV(RC_VEC);
+            vbin(PADDQ, s, ts[j], ts[j + w]);
+            ts[j] = s;
+          }
+        u32 cur = vfold128(PADDQ, ts[0], false);
+        u32 sh = newV(RC_VEC), s = newV(RC_VEC);
+        MInst& shuf = putI(PSHUFD, sh, cur, 0x0E);
+        shuf.aux = x128();
+        v128add(PADDQ, s, cur, sh);
+        u32 g = base ? newV() : v(i);
+        MInst mv = mRR(MOVQ_XF, g, s);
+        mv.imm = 0;
+        if (evex())
+          mv.aux = X_EVEX | X_V128 | X_W;
+        put(mv);
+        if (base) {
+          putMv(v(i), reg(base));
+          put2(ADD, v(i), g);
+        }
+        break;
+      }
       if (carryUser(i)) {
         carry(ADD, ADDI, i, a, b);
         break;
