@@ -1007,7 +1007,7 @@ struct Pipeliner {
       while ((1ll << sh) < (st < 0 ? -st : st))
         sh++;
       u32 e = f.newVreg(RC_INT);
-      out.push(sh ? mI(SHLI, e, cnt, sh) : mI(P_MV, e, cnt, 0));
+      pushI(out, sh ? SHLI : P_MV, e, cnt, sh);
       u32 t = f.newVreg(RC_INT);
       if (st > 0) {
         pushR(out, ADDU, t, hi[k], e);

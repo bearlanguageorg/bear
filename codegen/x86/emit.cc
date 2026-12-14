@@ -1279,13 +1279,13 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
   if (m.op == LD64) {
     if (ri.cls[d] != RC_INT || ri.cls[s] != RC_INT)
       return false;
-    m = mMV(d, s);
+    setI(m, P_MV, d, s, 0);
     return true;
   }
   if (m.op == LDF) {
     if (ri.cls[d] != RC_FP || ri.cls[s] != RC_FP)
       return false;
-    m = mRR(P_FMV, d, s);
+    setI(m, P_FMV, d, s, 0);
     return true;
   }
   if (m.op == MOVDQU_LD) {
@@ -1294,7 +1294,7 @@ bool X86::reloadCopy(u32 d, u32 s, MInst& m) {
     auto ok = [&](u32 r) { return mm ? isMM(r) : (!isMM(r) && (ri.cls[r] == RC_FP || ri.cls[r] == RC_VEC)); };
     if (!ok(d) || !ok(s))
       return false;
-    m = mRR(MOVDQA, d, s);
+    setI(m, MOVDQA, d, s, 0);
     m.aux = aux;
     if (m32 && mm)
       m.flags = MF_TGT;

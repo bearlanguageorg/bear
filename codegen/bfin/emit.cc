@@ -218,7 +218,7 @@ MInst BFIN::spillStore(u32 reg, u32 slot, u8) {
 }
 
 bool BFIN::reloadCopy(u32 d, u32 s, MInst& m) {
-  m = mMV(d, s);
+  setI(m, P_MV, d, s, 0);
   return true;
 }
 

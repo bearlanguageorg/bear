@@ -3008,7 +3008,7 @@ struct Sel : ISel {
         }
         MInst m;
         if (n >= 4) {
-          m = mSt(STF, 0, u, 0);
+          setS(m, STF, 0, u, 0);
           m.aux = n == 8;
         } else {
           u32 g = newV();
@@ -3016,7 +3016,7 @@ struct Sel : ISel {
           mv.imm = 1;
           if (o % 4)
             put2i(SHRI, g, 8 * (o % 4));
-          m = mSt(n == 2 ? ST16 : ST8, 0, g, 0);
+          setS(m, n == 2 ? ST16 : ST8, 0, g, 0);
         }
         addrMode(a, m, 0, n);
         m.imm += (i64)j * i->imm + o;

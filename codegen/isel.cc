@@ -61,6 +61,44 @@ MInst mS(u16 op, u32 base, u32 val, i64 imm) {
   return m;
 }
 
+MInst& setP(MInst& m, u16 op) {
+  m = MInst{};
+  m.op = op;
+  return m;
+}
+
+MInst& setI(MInst& m, u16 op, u32 d, u32 a, i64 imm) {
+  m = MInst{};
+  m.op = op;
+  m.nd = 1;
+  m.nu = 1;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.imm = imm;
+  return m;
+}
+
+MInst& setR(MInst& m, u16 op, u32 d, u32 a, u32 b) {
+  m = MInst{};
+  m.op = op;
+  m.nd = 1;
+  m.nu = 2;
+  m.r[0] = d;
+  m.r[1] = a;
+  m.r[2] = b;
+  return m;
+}
+
+MInst& setS(MInst& m, u16 op, u32 base, u32 val, i64 imm) {
+  m = MInst{};
+  m.op = op;
+  m.nu = 2;
+  m.r[0] = base;
+  m.r[1] = val;
+  m.imm = imm;
+  return m;
+}
+
 [[gnu::noinline]] static MInst& addInst(Vec<MInst>& out, u16 op) {
   MInst& m = out.add();
   m.op = op;

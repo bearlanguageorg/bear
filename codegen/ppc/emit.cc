@@ -839,7 +839,10 @@ bool PPC::enableExt(std::string_view name) {
 bool PPC::reloadCopy(u32 d, u32 s, MInst& m) {
   if (ri.cls[d] != ri.cls[s])
     return false;
-  m = ri.cls[d] == RC_VEC ? mR(VOR, d, s, s) : mMV(d, s);
+  if (ri.cls[d] == RC_VEC)
+    setR(m, VOR, d, s, s);
+  else
+    setI(m, P_MV, d, s, 0);
   if (ri.cls[d] == RC_FP)
     m.op = P_FMV;
   return true;

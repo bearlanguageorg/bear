@@ -546,11 +546,11 @@ void SPARC::finalize(MFunc& f) {
         if (prev->op == P_MV && prev->r[0] == I0 && prev->r[1] != I0) {
           m.imm |= RET_MV;
           m.r[0] = prev->r[1];
-          *prev = mP(P_ENTRY);
+          setP(*prev, P_ENTRY);
         } else if (prev->op == MOVI && prev->r[0] == I0 && fits13(prev->imm)) {
           m.imm |= RET_IMM;
           m.coff = (i32)prev->imm;
-          *prev = mP(P_ENTRY);
+          setP(*prev, P_ENTRY);
         }
       }
       prev = &m;

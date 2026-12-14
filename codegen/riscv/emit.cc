@@ -985,7 +985,7 @@ bool RISCV::reloadCopy(u32 d, u32 s, MInst& m) {
     return false;
   if (m.op != LD && m.op != FLD)
     return false;
-  m = mMV(d, s);
+  setI(m, P_MV, d, s, 0);
   if (ri.cls[d] == RC_FP)
     m.op = P_FMV;
   return true;

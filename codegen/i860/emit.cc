@@ -868,7 +868,7 @@ struct I860Emitter : Emitter {
     // a copy of the first instruction goes, the bla to the start
     if (bla.ds & DS_SKIP) {
       hasSlot = false;
-      slot = mP(P_NOP);
+      setP(slot, P_NOP);
     }
     Vec<MInst> body;
     for (u32 k = 0; k < ib; k++) {
@@ -887,7 +887,7 @@ struct I860Emitter : Emitter {
       if (conflict(as, ab))
         return;
       body.push(slot);
-      slot = mP(P_NOP);
+      setP(slot, P_NOP);
     }
     if (hasSlot && words(slot) != 1)
       return;

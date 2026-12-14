@@ -176,12 +176,12 @@ struct Sel : ISel {
     bool sub = d->op == ::Op::Sub;
     MInst m;
     if (sub && isC(a) && fits11(cval(a)))
-      m = mI(SUBI, v(d), reg(b), cval(a));
+      setI(m, SUBI, v(d), reg(b), cval(a));
     else if (isC(b) && cval(b) && fits11(sub ? -cval(b) : cval(b)))
-      m = mI(ADDI, v(d), reg(a), sub ? -cval(b) : cval(b));
+      setI(m, ADDI, v(d), reg(a), sub ? -cval(b) : cval(b));
     else {
       u32 ra = reg(a), rb = reg(b);
-      m = mR(sub ? SUB : ADD, v(d), ra, rb);
+      setR(m, sub ? SUB : ADD, v(d), ra, rb);
     }
     m.flags |= MF_VOL;
     put(m);
@@ -971,7 +971,10 @@ struct Sel : ISel {
         if (i->op == ::Op::RotL)
           s = (wb - s) & (wb - 1);
         if (!s)
-          put(w64 && wb == 32 ? mI(EXTRU, v(i), reg(a), 63 | 32 << 8) : mMV(v(i), reg(a)));
+          if (w64 && wb == 32)
+            putI(EXTRU, v(i), reg(a), 63 | 32 << 8);
+          else
+            putRR(P_MV, v(i), reg(a));
         else
           putI(ROTRI, v(i), reg(a), s | (wb == 64 ? 64 << 8 : 0));
       } else {
@@ -1003,10 +1006,10 @@ struct Sel : ISel {
       }
       MInst m;
       if (isC(b) && fits11(cval(b)))
-        m = mI(SETCI, v(i), reg(a), cval(b));
+        setI(m, SETCI, v(i), reg(a), cval(b));
       else {
         u32 ra = reg(a), rb = reg(b);
-        m = mR(SETC, v(i), ra, rb);
+        setR(m, SETC, v(i), ra, rb);
       }
       m.aux = c | dw(i);
       put(m);

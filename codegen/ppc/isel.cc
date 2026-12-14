@@ -545,15 +545,21 @@ struct Sel : ISel {
     u32 ra = reg(a);
     MInst m;
     if (d->op == ::Op::Add)
-      m = c && fits16(k) ? mI(ADDIC, v(d), ra, k) : mR(ADDC, v(d), ra, reg(b));
+      if (c && fits16(k))
+        setI(m, ADDIC, v(d), ra, k);
+      else
+        setR(m, ADDC, v(d), ra, reg(b));
     else if (d->op == ::Op::Sub)
-      m = c && k && fits16(-k) ? mI(ADDIC, v(d), ra, -k) : mR(SUBFC, v(d), reg(b), ra);
+      if (c && k && fits16(-k))
+        setI(m, ADDIC, v(d), ra, -k);
+      else
+        setR(m, SUBFC, v(d), reg(b), ra);
     else if (d->op == ::Op::SubC && !c)
-      m = mR(SUBFE, v(d), reg(b), ra);
+      setR(m, SUBFE, v(d), reg(b), ra);
     else if (c && (k == 0 || k == -1))
-      m = mI(k ? ADDME : ADDZE, v(d), ra, 0);
+      setI(m, k ? ADDME : ADDZE, v(d), ra, 0);
     else
-      m = mR(ADDE, v(d), ra, c ? kreg(k) : reg(b));
+      setR(m, ADDE, v(d), ra, c ? kreg(k) : reg(b));
     if (d->op == ::Op::Add || d->op == ::Op::Sub)
       m.flags |= MF_VOL;
     put(m);
@@ -657,10 +663,11 @@ struct Sel : ISel {
     putRI(r.bits == 64 ? RLDIMI : RLWIMI, v(i), v(i), s, r.bits == 64 ? r.lsb | (64 - r.lsb - r.width) << 8 : ((r.lsb - r.off) & 31) | (32 - r.lsb - r.width) << 8 | (31 - r.lsb) << 16);
   }
   // d = a & the run of len ones from bit n: rlwinm in the low word, rldicl or rldicr
-  static MInst maskRot(u32 d, u32 a, u32 n, u32 len) {
+  void putMaskRot(u32 d, u32 a, u32 n, u32 len) {
     if (n + len <= 32 || (n && n + len != 64))
-      return mI(RLWINM, d, a, ((32 - n - len) & 31) | ((31 - n) & 31) << 8);
-    return n ? mI(CLRRDI, d, a, n) : mI(CLRLDI, d, a, 64 - len);
+      putI(RLWINM, d, a, ((32 - n - len) & 31) | ((31 - n) & 31) << 8);
+    else
+      putI(n ? CLRRDI : CLRLDI, d, a, n ? n : 64 - len);
   }
   RIVR_NOINLINE bool emitShiftMask(Inst* i, Inst* a, u32 n, u32 len) {
     if ((a->op != ::Op::ShrL && a->op != ::Op::ShrA && a->op != ::Op::Shl) || !isC(a->args[1]))
@@ -1049,7 +1056,7 @@ struct Sel : ISel {
       bool lt = i->op == ::Op::LtU;
       putR(SUBFC, t, lt ? rb : ra, lt ? ra : rb);
       putR(SUBFE, m, t, t);
-      put(lt ? mI(NEG, d, m, 0) : mI(ADDI, d, m, 1));
+      putI(lt ? NEG : ADDI, d, m, lt ? 0 : 1);
       return;
     }
     // x < 0 is its sign bit, x >= 0 its complement's (of the low word for imm 32)
@@ -1124,7 +1131,7 @@ struct Sel : ISel {
                  (x->op == ::Op::Load && x->sign && x->size <= 4)))
       return r;
     u32 e = newV();
-    put(uns ? mI(CLRLDI, e, r, 32) : mI(EXTSW, e, r, 0));
+    putI(uns ? CLRLDI : EXTSW, e, r, uns ? 32 : 0);
     return e;
   }
   // a - b of a low-word compare's extended operands (b - a for <=)
@@ -1165,7 +1172,10 @@ struct Sel : ISel {
       u32 m = x || !lt ? newV() : v(d);
       putI(SRADI, m, wideDiff(c), 63);
       if (x)
-        put(sub ? mR(ADD, v(d), reg(x), m) : mR(SUBF, v(d), m, reg(x)));
+        if (sub)
+          putR(ADD, v(d), reg(x), m);
+        else
+          putR(SUBF, v(d), m, reg(x));
       else if (!lt)
         putR(NOR, v(d), m, m);
       return;
@@ -1182,7 +1192,10 @@ struct Sel : ISel {
     u32 m = x || !lt ? newV() : v(d);
     putR(SUBFE, m, t, t);
     if (x)
-      put(sub ? mR(ADD, v(d), rx, m) : mR(SUBF, v(d), m, rx));
+      if (sub)
+        putR(ADD, v(d), rx, m);
+      else
+        putR(SUBF, v(d), m, rx);
     else if (!lt)
       putR(NOR, v(d), m, m);
   }
@@ -2143,7 +2156,7 @@ struct Sel : ISel {
         }
       }
       if (ext)
-        put(s ? mI(EXTSW, v(i), d, 0) : mI(CLRLDI, v(i), d, 32));
+        putI(s ? EXTSW : CLRLDI, v(i), d, s ? 0 : 32);
       break;
     }
     case ::Op::MulHU: rr(w32 ? MULHWU : MULHDU, i, a, b); break;
@@ -2160,7 +2173,7 @@ struct Sel : ISel {
       if (u32 n, len; isC(b) && maskRun((u64)b->imm, w32 || (i->lowBits && i->lowBits <= 32), n, len)) {
         if (emitShiftMask(i, a, n, len))
           break;
-        put(maskRot(v(i), reg(a), n, len));
+        putMaskRot(v(i), reg(a), n, len);
         break;
       }
       if (isC(b) && fitsU16(b->imm) && !sr) {
@@ -2216,7 +2229,7 @@ struct Sel : ISel {
         u32 ra = reg(ext32 ? a->args[0] : a), rb = reg(b), mb = w32 ? 5 : 6;
         if (!b->zeroAbove || b->zeroAbove > mb) {
           u32 t = newV();
-          put(maskRot(t, rb, 0, mb));
+          putMaskRot(t, rb, 0, mb);
           rb = t;
         }
         putR((u16)((w32 || ext32 ? SLW : SLD) + k), v(i), ra, rb);

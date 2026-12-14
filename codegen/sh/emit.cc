@@ -1684,7 +1684,7 @@ struct ShEmitter : Emitter {
       f.blocks[at.b].insts.insert(at.j + 1, m);
     }
     if (tb < nb && tb)
-      f.blocks[tb - 1].insts.push(mP(P_ALIGN));
+      pushP(f.blocks[tb - 1].insts, P_ALIGN);
     // by list index (run's order), the literal of each instruction
     u32 k = 0;
     for (u32 b = 0; b < nb; b++)

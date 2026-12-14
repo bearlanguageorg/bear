@@ -2107,7 +2107,7 @@ struct Sel : ISel {
         putI(n == 64 ? CPOP : CPOPW, v(i), ra, 0);
       } else {
         u32 t = newV();
-        put(n == 8 ? mI(ANDI, t, ra, 255) : mI(ZEXTH, t, ra, 0));
+        putI(n == 8 ? ANDI : ZEXTH, t, ra, n == 8 ? 255 : 0);
         putI(CPOPW, v(i), t, 0);
       }
       break;

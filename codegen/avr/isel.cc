@@ -129,7 +129,7 @@ struct Sel : ISel {
     if (b >= 16)
       return;
     if (i->op == ::Op::ZExt) {
-      put(b == 8 ? m2i(ZEXT8, d, 0) : m2i(ANDI, d, (1 << b) - 1));
+      put2i(b == 8 ? ZEXT8 : ANDI, d, b == 8 ? 0 : (1 << b) - 1);
       return;
     }
     if (b == 8) {
