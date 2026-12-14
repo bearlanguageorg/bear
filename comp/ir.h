@@ -812,7 +812,6 @@ struct IRModule {
   u64 features = 0;            // Feature bits of the target
   VecUnit vec;                 // the target's vector unit (FT_VEC)
   bool debug = false;
-  bool verifyIr = false;
   Vec<DbgType> dbgTypes;
   Vec<DbgGlobal> dbgGlobals;
   Vec<u8> escapes;                  // by global: its address may be in other hands (escapeAnalysis)

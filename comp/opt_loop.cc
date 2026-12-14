@@ -3007,7 +3007,7 @@ RIVR_NOINLINE Inst* Opt::fixedCopy(Inst* v, Block* b, u32& j) {
 
 // the loads of X in blocks bs become the value reaching them, its stores
 // define it: loaded at the end of pre, stored on every edge leaving bs
-RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux, const Vec<u8>* flush) {
+RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux, const Vec<u8>* flush, bool packed) {
   for (u32 k = 0; k < f->blocks.n; k++)
     f->blocks[k]->id = k;
   Vec<u8> in;
@@ -3029,8 +3029,8 @@ RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u3
   Inst* A = fixedAddr(X) ? fixedCopy(X, pre, j) : X;
   Op load = isVecTy(ty) ? Op::VLoad : Op::Load, store = isVecTy(ty) ? Op::VStore : Op::Store;
   Inst* v0 = insertAt(pre, j, load, ty, pre->term()->loc);
-  v0->size = (u8)sz;
-  v0->tc = tc;
+  v0->size = (u8)(packed ? 2 * sz : sz);
+  v0->tc = packed ? (u8)TC_ANY : tc;
   v0->aux = aux;
   addArg(v0, A);
   Inst* vl = isVecTy(ty) ? constBefore(v0, M.vec.width(ty) / sz, IT_W) : nullptr;
@@ -3045,13 +3045,21 @@ RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u3
     for (Inst* i : b->insts)
       if (at(i) && i->op == store)
         r.define(b, i->args[1]);
+  // The first field of a packed word is its high half on big endian.
+  auto head = [&](Inst* before, Inst* v) {
+    if (!packed || !M.bigEndian)
+      return v;
+    Inst* bits = constBefore(before, sz * 8, IT_W);
+    u32 j = indexOf(before->bb, before);
+    return op2(Op::ShrL, v, bits, before->bb, j, before->loc);
+  };
   for (Block* E : exits) {
     Inst* st = insertAt(E, 0, store, IT_VOID, E->term()->loc);
     st->size = (u8)sz;
     st->tc = tc;
     st->aux = aux;
     addArg(st, A);
-    addArg(st, r.atEnd(E));
+    addArg(st, head(st, r.atEnd(E)));
     if (vl)
       addArg(st, vl);
   }
@@ -3069,12 +3077,12 @@ RIVR_NOINLINE void Opt::promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u3
           continue;
         }
         Inst* v = cur ? cur : r.atEntry(b);
-        k = indexOf(b, i);
         if (vl || i->size * 8u >= M.wordBits || isFloatTy(ty)) {
           r.subst(i, v);
           replace(i, v);
         } else
-          toExt(i, v);
+          toExt(i, head(i, v));
+        k = indexOf(b, i);
         continue;
       }
       if (flush && i->id < flush->n && (*flush)[i->id]) {
@@ -3628,7 +3636,7 @@ bool Opt::promoteLoops() {
 }
 
 // Loop store sinking: for an invariant writable global or slot address X
-// accessed in one size and value type in an innermost single-entry loop,
+// stored in one size and value type in an innermost single-entry loop,
 // keep X's stored value in SSA and flush right before aliasing barriers in
 // the loop and on exit edges; sound when every may-write barrier is killed
 // by an exact store in the same block, profitable when flushes < stores.
@@ -3703,11 +3711,12 @@ bool Opt::sinkLoopStores() {
               tc = TC_ANY;
             aux |= (u8)i->aux;
           }
-      Vec<Inst*> flushes;
+      Vec<Inst*> flushes, wide;
       u32 nStores = 0;
       bool ok = true;
       for (Block* b : body) {
         bool dirty = true, needKill = false;
+        u32 nLoads = 0, firstWide = wide.n;
         for (Inst* i : b->insts) {
           if (i->dead || i->op == Op::DbgValue)
             continue;
@@ -3718,8 +3727,15 @@ bool Opt::sinkLoopStores() {
           bool exact = (i->op == Op::Load || i->op == Op::Store) && sameAddr(i->args[0], X);
           if (exact) {
             Inst* v = i->op == Op::Store ? i->args[1] : i;
-            if (i->vol || i->size != sz || v->ty != ty || (i->op == Op::Store && v == X))
+            if (i->vol || v->ty != ty || (i->op == Op::Store && v == X))
               ok = false;
+            if (i->op == Op::Load && ty == IT_W && i->size == 2 * sz && i->size * 8u == M.wordBits &&
+                base->op == Op::Slot && (u64)off + i->size <= f->slots[base->imm].size)
+              wide.push(i);
+            else if (i->size != sz)
+              ok = false;
+            else
+              nLoads += i->op == Op::Load;
             if (i->op == Op::Store) {
               nStores++;
               dirty = true;
@@ -3751,20 +3767,76 @@ bool Opt::sinkLoopStores() {
             ok = false;
           }
         }
-        if (needKill || !ok) {
+        // Pay for rebuilding a word only where a narrow load also goes away.
+        if (needKill || !ok || wide.n - firstWide > nLoads) {
           ok = false;
           break;
         }
       }
       if (!ok || flushes.n >= nStores)
         continue;
+      // A word copied one field forward shifts its first half into the
+      // second. Keep both in one register if nothing else writes there.
+      auto shiftsWord = [&](Inst* l) {
+        if (l->bb != s->bb || indexOf(s->bb, l) >= indexOf(s->bb, s))
+          return false;
+        bool found = false;
+        for (Block* b : body)
+          for (Inst* i : b->insts) {
+            if (i->dead || i == s)
+              continue;
+            if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol)
+              return false;
+            if (i->op != Op::Store && i->op != Op::VStore)
+              continue;
+            i64 dst = 0;
+            if (i->op == Op::Store && i->args[1] == l && i->bb == l->bb && i->size == l->size &&
+                sameAddr(addrBase(i->args[0], dst), base) && dst == off + sz)
+              found = true;
+            else if (mayAlias(i->args[0], accessBytes(i), X, l->size, b))
+              return false;
+          }
+        return found;
+      };
+      bool packed = wide.n == 1 && nStores == 1 && !flushes.n && shiftsWord(wide[0]);
+      if (packed) {
+        Inst* l = wide[0];
+        Inst *bits = constBefore(s, sz * 8, IT_W), *next = s->args[1];
+        u32 j = indexOf(s->bb, s);
+        Inst* lo;
+        if (M.bigEndian)
+          lo = op2(Op::ShrL, l, bits, s->bb, j, s->loc);
+        else {
+          lo = op2(Op::ZExt, next, nullptr, s->bb, j, s->loc);
+          lo->imm = sz * 8;
+        }
+        Inst* hi = op2(Op::Shl, M.bigEndian ? next : l, bits, s->bb, j, s->loc);
+        setArg(s, 1, op2(Op::Or, hi, lo, s->bb, j, s->loc));
+        wide.clear();
+      }
+      // Split a word read that also covers the next field. Promotion
+      // supplies the first half, leaving only the other half in memory.
+      for (Inst* l : wide) {
+        Block* b = l->bb;
+        Inst *delta = constBefore(l, sz, IT_W), *bits = constBefore(l, sz * 8, IT_W);
+        u32 j = indexOf(b, l);
+        Inst* addr = op2(Op::Add, l->args[0], delta, b, j, l->loc);
+        Inst* a = op2(Op::Load, l->args[0], nullptr, b, j, l->loc);
+        Inst* z = op2(Op::Load, addr, nullptr, b, j, l->loc);
+        a->size = z->size = sz;
+        a->aux = z->aux = l->aux;
+        if (M.bigEndian)
+          std::swap(a, z);
+        Inst* hi = op2(Op::Shl, z, bits, b, j, l->loc);
+        replace(l, op2(Op::Or, a, hi, b, j, l->loc));
+      }
       Vec<u8> isFlush;
       isFlush.resize(f->nextId);
       for (Inst* fl : flushes)
         isFlush[fl->id] = 1;
       if (L.P->succs.n != 1)
         L.P = splitEdge(H, L.pk);
-      promoteIn(body, L.P, X, sz, ty, tc, aux, &isFlush);
+      promoteIn(body, L.P, X, sz, ty, tc, aux, &isFlush, packed);
       any = changed = true;
       fresh = false;
       hi--;

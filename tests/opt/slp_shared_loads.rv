@@ -1,0 +1,49 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// The sum needs both scalars immediately. The guarded check can extract them.
+// ir-count: 2 vstore
+// ir-count: 2 vload
+// ir-count: 1 vextract64.0
+// ir-count: 1 vextract64.1
+
+pub fn u64 copy_and_sum(*u64 dst, *u64 src) {
+    u64 a = src[0], b = src[1];
+    dst[0] = a;
+    dst[1] = b;
+    a + b
+}
+
+pub fn copy_pair(*u64 dst, *u64 src) {
+    u64 a = src[0], b = src[1];
+    dst[0] = a;
+    dst[1] = b;
+}
+
+pub fn u64 copy_and_check(*u64 dst, *u64 src, *u64 key) {
+    u64 a = src[0], b = src[1];
+    dst[0] = a;
+    dst[1] = b;
+    if (key == null)
+        return 0;
+    if (*key == a) b else a
+}
+
+fn isize main() {
+    [3]u64 a = [4, 7, 9];
+    fn u64(*u64, *u64) sum = copy_and_sum;
+    fn (*u64, *u64) copy = copy_pair;
+    fn u64(*u64, *u64, *u64) check = copy_and_check;
+    if (sum(&a[1], &a[0]) != 11 || a[1] != 4 || a[2] != 7)
+        return 1;
+    copy(&a[0], &a[1]);
+    if (a[0] != 4 || a[1] != 7)
+        return 2;
+    a[1] = 0xabcdef0123456789;
+    if (check(&a[1], &a[0], &a[1]) != 0xabcdef0123456789 || a[1] != 4 || a[2] != 0xabcdef0123456789)
+        return 3;
+    if (check(&a[0], &a[1], null) != 0 || a[0] != 4 || a[1] != 0xabcdef0123456789)
+        return 4;
+    if (check(&a[1], &a[0], &a[2]) != 4) 5 else 0
+}

@@ -1106,6 +1106,43 @@ RIVR_NOINLINE bool Opt::foldAbsMinMax(Inst* i) {
   return false;
 }
 
+// Writing bit k of x with its old value XOR a boolean toggles just that bit.
+bool Opt::foldBitToggle(Inst* i) {
+  Inst* c = i->args[0];
+  if (i->ty != IT_W || (c->op != Op::Ne && c->op != Op::Eq && c->op != Op::Xor))
+    return false;
+  Inst *set = i->args[c->op == Op::Eq ? 2 : 1], *clear = i->args[c->op == Op::Eq ? 1 : 2];
+  if (set->op != Op::Or || clear->op != Op::And)
+    return false;
+  auto other = [](Inst* op, Inst* x) {
+    return op->args[0] == x ? op->args[1] : op->args[1] == x ? op->args[0]
+                                                             : nullptr;
+  };
+  for (u32 j = 0; j < 2; j++) {
+    Inst *bit = c->args[j], *toggle = c->args[1 - j];
+    if (bit->op != Op::And || bit->ty != IT_W || !isK(bit->args[1], 1))
+      continue;
+    Inst* shift = bit->args[0];
+    if (shift->op != Op::ShrL && shift->op != Op::ShrA)
+      continue;
+    Inst *x = shift->args[0], *k = shift->args[1], *mask = other(set, x), *inv = other(clear, x);
+    if (!mask || mask->op != Op::Shl || !isK(mask->args[0], 1) || mask->args[1] != k || !inv)
+      continue;
+    // A narrow complement suffices when it covers every possible set bit of x.
+    Inst* ones = inv->op == Op::Xor ? other(inv, mask) : nullptr;
+    if (!(inv->op == Op::Not && inv->args[0] == mask) &&
+        !(ones && isC(ones) && !(bounds(x).uMask() & ~(u64)ones->imm)))
+      continue;
+    if (!bounds(toggle).isBool())
+      continue;
+    u32 pos = indexOf(i->bb, i);
+    Inst* delta = op2(Op::Shl, toggle, k, i->bb, pos, i->loc);
+    replace(i, op2(Op::Xor, x, delta, i->bb, pos, i->loc));
+    return true;
+  }
+  return false;
+}
+
 bool Opt::simplifyInst(Inst* i) {
   i64 r;
   if (knownBits(i))
@@ -1146,6 +1183,8 @@ bool Opt::simplifyInst(Inst* i) {
     if (foldUAddSat(i))
       return true;
     if (foldAbsMinMax(i))
+      return true;
+    if (foldBitToggle(i))
       return true;
     // select(c, ext_b(u), ext_b(v)) -> ext_b(select(c, u, v))
     if (i->ty == IT_W) {
@@ -1760,6 +1799,22 @@ bool Opt::simplifyInst(Inst* i) {
       }
       replace(i, same);
       return true;
+    }
+    // A branch can fix its condition's value on the edge into this phi.
+    if (i->ty == IT_W) {
+      bool folded = false;
+      for (u32 k = 0; k < i->args.n; k++) {
+        i64 v;
+        bool exact;
+        if (!isC(i->args[k]) && edgeValue(i->bb, k, i, v, exact, 0) && exact) {
+          setArg(i, k, kBefore(i->bb->preds[k], v));
+          folded = true;
+        }
+      }
+      if (folded) {
+        changed = true;
+        return true;
+      }
     }
     if (isVecTy(i->ty) && i->args.n >= 2) {
       bool allNot = true;

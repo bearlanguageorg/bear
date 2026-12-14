@@ -321,6 +321,7 @@ ARM::ARM(bool macos, bool krnl) {
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   vec.caps[4] |= VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
+  vec.caps[3] |= VC_EXTRACT;
   vec.caps[4] |= VC_HALF;  // fcvtl, fcvtn (ARMv8.0)
   elfAbs32 = 258;          // R_AARCH64_ABS32
   elfAbsWord = 257;        // R_AARCH64_ABS64

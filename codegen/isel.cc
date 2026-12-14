@@ -1168,6 +1168,15 @@ void ISel::narrow32(Inst* i, u32 from, bool fits) {
     if (!((fits || !last) && copy32(m)))
       w32(m, last);
   }
+  if (fits)
+    return;
+  // Other users may still need the low bits. The narrowed definition
+  // also supplies the target's extension without a separate instruction.
+  for (Inst* u : i->users)
+    if (u->op == ext32() && u->imm == 32 && u->bb == i->bb && !folded[u->id] && !vr[u->id]) {
+      vr[u->id] = r;
+      folded[u->id] = F_EXT32;
+    }
 }
 
 RIVR_NOINLINE Inst* ISel::fuse32(Inst* i) {

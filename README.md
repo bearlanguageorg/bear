@@ -34,11 +34,21 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
 accesses (x86-64, AArch64 NEON), and clamped float-to-integer lane conversions.
+On x86, different conditional moves can share the same register comparison.
+On x86-64, a 32-bit operation can supply a zero-extended result even when
+other users also read the low bits.
+SLP discounts shared loads when costing a vector copy. When scalar uses
+are conditional, it can extract words from the vector on the paths that
+need them.
 Scalar passes also combine byte accesses in straight-line `inline` helpers
-before costing, lower single-bit products to masks, bound guarded unit-step
-induction variables (through casts and signed limit offsets), fold power-of-two
-and bounded remainder-zero tests, carry shifted/masked load expressions across
-read-only loops, keep local buffers private across noncapturing private calls,
+before costing, lower single-bit products to masks, fold conditional bit
+toggles into a shifted XOR, propagate exact branch conditions into phi
+operands, bound guarded unit-step induction variables (through casts and
+signed limit offsets), fold power-of-two and bounded remainder-zero tests,
+carry shifted/masked load expressions across read-only loops, sink stores
+to local fields even when a word read spans two adjacent halves, keep
+both halves in one register when a copy shifts the word by one field,
+keep local buffers private across noncapturing private calls,
 and lower 32-bit targets' 64-bit (and soft 32-bit) division via Möller–Granlund
 reciprocal multiplication.
 Under register pressure, linear scan compares saving a value around calls with
@@ -179,6 +189,7 @@ build/rivr -shared -O2 lib.rv -o libx.so     # shared library
 build/rivr -g -O2 prog.rv -o prog            # DWARF debug info (-g never changes generated code)
 build/rivr --format -i prog.rv               # format source per STYLE.md
 build/rivr --dump-ir -S -O2 prog.rv          # inspect SSA IR and allocated assembly
+build/rivr --verify-ir -O2 prog.rv           # check SSA invariants between passes without changing optimization
 ```
 
 For in-order Arm cores, select the CPU to schedule independent loads and

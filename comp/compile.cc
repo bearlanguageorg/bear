@@ -527,7 +527,6 @@ RIVR_NOINLINE static void configureIRModule(IRModule& M, Target& T, const Compil
   M.strictAlias = opt.strictAlias < 0 ? opt.optLevel >= 2 : opt.strictAlias != 0;
   M.assoc = opt.assoc < 0 ? opt.fast || (opt.optLevel >= 3 && !opt.optSize) : opt.assoc != 0;
   M.fast = opt.fast;
-  M.verifyIr = opt.verifyIr;
   T.slowSextLoad = opt.cpu && opt.cpu->slowSextLoad;
   T.slowRecord = opt.cpu && opt.cpu->slowRecord;
   T.slowBitOps = opt.cpu && opt.cpu->slowBitOps;

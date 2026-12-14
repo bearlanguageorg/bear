@@ -1,0 +1,68 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-count: 1 = shl %
+// ir-count: 1 = or %
+// A word read spanning both halves need not keep the first half in memory.
+
+union Pair {
+    [2]u32 halves;
+    u64 word;
+}
+
+pub fn u64 rolling(u32 n, u32 hi) {
+    Pair p;
+    p.halves[0] = 1;
+    p.halves[1] = hi;
+    u64 sum = 0;
+    while n > 0 {
+        if (n & 1) != 0 {
+            u32 next = p.halves[0] + n;
+            sum ^= p.word;
+            p.halves[0] = next;
+        }
+        n -= 1;
+    }
+    sum ^ p.word
+}
+
+union Small {
+    [2]u16 halves;
+    u32 word;
+}
+
+pub fn u32 rolling32(u16 n, u16 other) {
+    Small p;
+    p.halves[0] = 1;
+    p.halves[1] = other;
+    u32 sum = 0;
+    while n > 0 {
+        if (n & 1) != 0 {
+            u16 next = p.halves[0] + n;
+            sum ^= p.word;
+            p.halves[0] = next;
+        }
+        n -= 1;
+    }
+    sum ^ p.word
+}
+
+fn isize main() {
+    fn u64(u32, u32) f = rolling;
+    fn u32(u16, u16) g = rolling32;
+    Pair expected;
+    Small small;
+    expected.halves[0] = 1 ^ 8 ^ 13 ^ 16 ^ 17;
+    expected.halves[1] = 0x98765432;
+    small.halves[0] = expected.halves[0] as u16;
+    small.halves[1] = 0xabcd;
+    if (f(7, 0x98765432) != expected.word)
+        return 1;
+    if (g(7, 0xabcd) != small.word)
+        return 2;
+    expected.halves[0] = 1;
+    if (f(0, 0x98765432) != expected.word)
+        return 3;
+    0
+}

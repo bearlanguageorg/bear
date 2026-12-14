@@ -1204,7 +1204,7 @@ struct Inliner {
               calls.push(i);
               atEntry.push(b == f->blocks[0]);
             }
-        bool cyclicValid = false, inlined = false;
+        bool cyclicValid = false, inlined = false, cleanup = false;
         for (u32 ci = 0; ci < calls.n; ci++) {
           Inst* call = calls[ci];
           bool entry = atEntry[ci];
@@ -1268,6 +1268,8 @@ struct Inliner {
           u8 bIn = cyclicValid ? inLoop[call->bb->id] : 0;
           u32 cc = instCost(M, call);
           bool returned = inlineCall(f, call, g);
+          // Even a root can retain dead CallRes pieces or an unreachable continuation.
+          cleanup |= inlPieces.n != 0 || !returned;
           if (remSites[g->index])
             remSites[g->index]--;
           if (release && !remSites[g->index] && !pinned[g->index]) {
@@ -1294,7 +1296,7 @@ struct Inliner {
           inlined = true;
         }
         if (inlined) {
-          if (remSites[fi] || M.verifyIr)
+          if (remSites[fi] || cleanup)
             irCleanup(f);
           isLeaf[fi] = leaf(f);
           u64 sb = 0;

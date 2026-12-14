@@ -421,6 +421,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_RED;
   vec.caps[4] |= VC_FTOI;
   vec.caps[1] |= VC_EXTRACT;
+  vec.caps[3] |= VC_EXTRACT;
   elfAbs32 = 10;   // R_X86_64_32
   elfAbsWord = 1;  // R_X86_64_64
   pageSize = 4096;
@@ -1459,6 +1460,7 @@ bool X86::enableExt64(std::string_view name) {
     vec.caps[2] |= VC_NARROW;
   } else {
     vec.caps[1] &= ~VC_EXTRACT;
+    vec.caps[3] &= ~VC_EXTRACT;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = (vec.caps[k] & ~VC_NARROW) | VC_ABS | VC_SMIN | VC_UMIN;
     vec.caps[1] |= VC_DOTB;
@@ -1526,9 +1528,25 @@ void X86::optCompare(MFunc& f, const Vec<u8>& in) {
     Vec<u8> drop;
     drop.assign(mb.insts.n, 0);
     bool any = false;
+    const MInst* cmp = nullptr;
     for (u32 k = 0; k < mb.insts.n; k++) {
       const MInst& m = mb.insts[k];
-      if ((m.flags & MF_DBG) || m.op != TEST || m.nu != 1)
+      if (m.flags & MF_DBG)
+        continue;
+      // Different conditions can share a compare across moves preserving both inputs.
+      if (m.op == CMP || m.op == CMPI) {
+        if (cmp && cmp->op == m.op && cmp->aux == m.aux && cmp->r[0] == m.r[0] &&
+            (m.op == CMP ? cmp->r[1] == m.r[1] : cmp->imm == m.imm)) {
+          drop[k] = 1;
+          any = true;
+        }
+        cmp = &m;
+        continue;
+      }
+      if (cmp && ((m.op != CMOVCC && m.op != CMOVCCM && m.op != P_MV && m.op != SETCC) ||
+                  m.r[0] == cmp->r[0] || (cmp->op == CMP && m.r[0] == cmp->r[1])))
+        cmp = nullptr;
+      if (m.op != TEST || m.nu != 1)
         continue;
       u32 reg = m.r[0];
       bool w32 = m32 || m.aux;

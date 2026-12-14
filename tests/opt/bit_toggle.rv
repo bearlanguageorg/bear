@@ -1,0 +1,51 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// ir-count: 3 = shrl %
+// A boolean flip of the same bit becomes a shifted XOR.
+
+pub fn usize flip(usize x, usize k, usize flag) {
+    usize mask = 1 << k;
+    if (((x >> k) & 1) == (flag & 1)) x & ~mask else x | mask
+}
+
+pub fn narrow(*u8 p, i32 k, i32 flag) {
+    k &= 7;
+    u8 x = *p;
+    i32 mask = 1 << k;
+    *p = if (((x as i32 >> k) & 1) != (flag & 1)) x | mask as u8 else x & (mask ^ 255) as u8;
+}
+
+pub fn usize wide(usize x, usize k, usize flag) {
+    usize mask = 1 << k;
+    if (((x >> k) & 1) != flag) x | mask else x & ~mask
+}
+
+pub fn usize partial(usize x, usize k, usize flag) {
+    usize mask = 1 << k;
+    if (((x >> k) & 1) != (flag & 1)) x | mask else x & (mask ^ 255)
+}
+
+pub fn usize other(usize x, usize k, usize flag) {
+    usize mask = 1 << k;
+    if (((x >> (k + 1)) & 1) != (flag & 1)) x | mask else x & ~mask
+}
+
+fn isize main() {
+    fn usize(usize, usize, usize) f = flip, w = wide, p = partial, o = other;
+    fn (*u8, i32, i32) n = narrow;
+    u8 b = 255;
+
+    if (f(8, 3, 1) != 0 || f(0, 3, 1) != 8 || f(9, 3, 0) != 9 || f(1, 3, 0) != 1)
+        return 1;
+    n(&b, 7, 1);
+    if (b != 127)
+        return 2;
+    n(&b, 0, 0);
+    if (b != 127)
+        return 2;
+    if (w(0, 1, 2) != 2 || p(256, 1, 0) != 0 || o(2, 0, 0) != 3)
+        return 3;
+    42
+}

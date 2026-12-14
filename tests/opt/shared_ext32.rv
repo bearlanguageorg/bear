@@ -1,0 +1,22 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// asm-not: mov32
+// The conditional move also supplies the wide use of the selected value.
+
+pub fn u64 pick(u64 a, u64 b, bool take, *u32 dest) {
+    u32 x = (if (take) a + b else a) as u32;
+    *dest = x;
+    x as u64
+}
+
+fn isize main() {
+    fn u64(u64, u64, bool, *u32) f = pick;
+    u32 out;
+    if (f(0x1ffffffff, 4, true, &out) != 3 || out != 3)
+        return 1;
+    if (f(0x1ffffffff, 4, false, &out) != 0xffffffff || out != 0xffffffff)
+        return 2;
+    0
+}

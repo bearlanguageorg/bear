@@ -3563,6 +3563,16 @@ struct Sel : ISel {
       break;
     }
     case ::Op::VExtract: {
+      if (i->size == 8) {
+        u32 src = reg(a);
+        if (i->imm) {
+          u32 hi = newV(RC_VEC);
+          putI(PSHUFD, hi, src, 0x4e);
+          src = hi;
+        }
+        putRR(MOVQ_XF, v(i), src);
+        break;
+      }
       MInst& m = putI(PEXTRW, v(i), reg(a), i->imm);
       m.aux = x128();
       break;

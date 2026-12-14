@@ -2116,7 +2116,11 @@ struct Sel : ISel {
       }
       break;
     }
-    case ::Op::VExtract: putI(VUMOV, v(i), reg(a), (2 * i->imm + 1) * i->size); break;
+    case ::Op::VExtract: {
+      MInst& m = putI(VUMOV, v(i), reg(a), (2 * i->imm + 1) * i->size);
+      m.aux = i->size == 8;
+      break;
+    }
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);

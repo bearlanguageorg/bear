@@ -101,6 +101,7 @@ struct Opt : OptEpochs {
   bool knownBits(Inst* i);
   bool foldUAddSat(Inst* i);
   bool foldAbsMinMax(Inst* i);
+  bool foldBitToggle(Inst* i);
   bool simplifyInst(Inst* i);
   Vec<Inst*> simpWl;
   Vec<u8> simpIn;
@@ -769,7 +770,8 @@ struct Opt : OptEpochs {
   static bool sameAddr(Inst* a, Inst* b) { return ::sameAddr(a, b); }
   Inst* fixedCopy(Inst* v, Block* b, u32& j);
   Inst* affineOp(Op o, Inst* p, Inst* q, Inst* x, bool emit, Block* G, u32& j);
-  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr);
+  void promoteIn(const Vec<Block*>& bs, Block* pre, Inst* X, u32 sz, u8 ty, u8 tc, u8 aux = 0, const Vec<u8>* flush = nullptr,
+                 bool packed = false);
   void cloneLoop(const Vec<Block*>& body, Block* H, u32 pk, Block* P2, Vec<Block*>& cb);
   void versionLoop(const Loop& L, const Vec<Block*>& body, Inst* c, Block*& P1, Block*& P2, Vec<Block*>& cb);
   bool unswitchLoops(i32& budget, bool early);

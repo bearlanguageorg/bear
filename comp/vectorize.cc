@@ -5486,6 +5486,7 @@ struct SLP {
   Vec<u32> pos, seg;
   Vec<Inst*> segStart;
   u32 curSeg = 0;
+  bool domReady = false;
 
   using Addr = ScaledAddr;
 
@@ -5725,7 +5726,9 @@ struct SLP {
       return (i32)nodes.n - 1;
     }
     if (canGroupLoads(vs, w)) {
-      sc += (i32)w;
+      // A shared load can survive alongside the vector load for its scalar users.
+      for (u32 k = 0; k < w; k++)
+        sc += singleUse(vs[k]) != nullptr;
       vc += 1;
       nodes.push(makeNode(N_LOAD, vs, w));
       return (i32)nodes.n - 1;
@@ -6155,6 +6158,32 @@ struct SLP {
     return any;
   }
 
+  // A shared load can disappear if its scalar uses need the lane only
+  // on a conditional path. Extract at their common dominator.
+  Block* extractBlock(Inst* x, Inst* store) {
+    Block* at = nullptr;
+    for (Inst* u : x->users) {
+      if (u->op == Op::DbgValue || (u == store && u->args[0] != x))
+        continue;
+      if (u->bb == B || u->op == Op::Phi || f->domOrder[u->bb->id] < 0)
+        return nullptr;
+      if (!at)
+        at = u->bb;
+      Block* p = u->bb;
+      while (p != at) {
+        Block*& lower = f->domOrder[p->id] > f->domOrder[at->id] ? p : at;
+        lower = f->blocks[f->domIdom[lower->id]];
+      }
+    }
+    if (!at || at == B)
+      return nullptr;
+    // Do not sink the extract into a nested loop.
+    for (Block* p = at; p != B; p = p->preds[0])
+      if (p->preds.n != 1)
+        return nullptr;
+    return at;
+  }
+
   RIVR_NOINLINE bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
     Vec<Inst*> stores;
     for (Inst* a : b->insts)
@@ -6203,7 +6232,22 @@ struct SLP {
         nodes.clear();
         i32 sc = (i32)w, vc = 1;  // w scalar stores -> 1 vector store
         i32 root = build(vals, w, 12, sc, vc);
-        if (vc >= sc)
+        Vec<Block*> extracts;
+        bool extractAll = false;
+        if (nodes[root].k == N_LOAD && scalarTy == IT_W && elemBytes * 8u == M.wordBits &&
+            (M.vec.caps[vecTy - IT_V8] & VC_EXTRACT) && B->term()->op == Op::CondBr) {
+          if (!domReady) {
+            ensureDominators(f);
+            domReady = true;
+          }
+          extractAll = true;
+          for (u32 k = 0; k < w; k++) {
+            extracts.push(extractBlock(vals[k], grp[k]));
+            extractAll &= extracts.back() != nullptr;
+          }
+        }
+        // Break a tie only if no scalar load survives the copy.
+        if (vc > sc || (vc == sc && !extractAll))
           continue;
         Inst* v = emit(root);
         Inst* last = grp[0];
@@ -6230,6 +6274,25 @@ struct SLP {
             removeUser(arg, grp[k]);
           grp[k]->args.clear();
           grp[k]->dead = true;
+        }
+        for (u32 k = 0; k < extracts.n; k++) {
+          Block* at = extracts[k];
+          if (!at)
+            continue;
+          Inst* x = vals[k];
+          Inst* e = newInst(Op::VExtract, IT_W, x->loc, v);
+          e->bb = at;
+          e->size = elemBytes;
+          e->imm = k;
+          u32 p = 0;
+          while (at->insts[p]->op == Op::Phi)
+            p++;
+          at->insts.insert(p, e);
+          for (u32 j = x->users.n; j-- > 0;)
+            if (x->users[j]->op == Op::DbgValue && !irDominates(f->domIdom, at, x->users[j]->bb))
+              clearDbg(x->users[j]);
+          replaceAllUses(x, e);
+          killInst(x);
         }
         any = progress = true;
       }

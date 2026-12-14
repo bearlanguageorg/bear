@@ -1,0 +1,28 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 42
+// ir-target: x86-64
+// asm-count: 2 setcc
+// Only the second comparison needs a result register after short-circuiting.
+
+pub fn usize both(usize x, *usize p) {
+    (x > 3 && *p == 7) as usize
+}
+
+pub fn usize either(usize x, *usize p) {
+    (x > 3 || *p == 7) as usize
+}
+
+pub fn usize keep(usize x, *usize p) {
+    if (x != 0) x else *p
+}
+
+fn isize main() {
+    usize v = 7;
+    fn usize(usize, *usize) a = both, b = either, c = keep;
+    if (a(2, null) != 0 || a(4, &v) != 1 || b(4, null) != 1 || b(2, &v) != 1)
+        return 1;
+    if (c(99, null) != 99 || c(0, &v) != 7)
+        return 2;
+    42
+}
