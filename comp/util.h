@@ -452,26 +452,9 @@ struct SmallVec {
     }
   }
   void assign(u32 m, const T& v) {
-    if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 1) {
-      u8 b;
-      memcpy(&b, &v, 1);
-      vecAssign1(raw(), m, b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 2) {
-      u16 b;
-      memcpy(&b, &v, 2);
-      vecAssign2(raw(), m, b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 4) {
-      u32 b;
-      memcpy(&b, &v, 4);
-      vecAssign4(raw(), m, b);
-    } else if constexpr (std::is_trivially_copyable<T>::value && sizeof(T) == 8) {
-      u64 b;
-      memcpy(&b, &v, 8);
-      vecAssign8(raw(), m, b);
-    } else {
-      resize(m);
-      fill(v);
-    }
+    reserve(m);
+    n = m;
+    fill(v);
   }
   void insert(u32 i, const T& v) { smallVecInsertRaw(raw(), (const void*)inl, i, &v, sizeof(T)); }
   void erase(u32 i) { vecEraseRaw(raw(), i, sizeof(T)); }

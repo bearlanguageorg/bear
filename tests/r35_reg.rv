@@ -1,0 +1,89 @@
+// modes: ext
+// regression: SmallVec::assign, rv64 vwidenMul fixed-point with Sub-fused VNMSAC, x86 vredFold after ISel folds
+
+pub fn rvv_widen_sub_chain(*u16 a, *u16 b, *u16 c, *u16 d, *u32 o1, *u32 o2, *u32 o3, isize n) {
+    for (isize i = 0; i < n; i = i + 1) {
+        u32 av = a[i] as u32;
+        u32 bv = b[i] as u32;
+        u32 cv = c[i] as u32;
+        u32 dv = d[i] as u32;
+        o1[i] = o1[i] + av * bv;
+        o2[i] = o2[i] + bv * cv;
+        o3[i] = o3[i] - cv * dv;
+    }
+}
+
+pub fn u8 x86_vred_load(*u8 a, *u8 b, *u64 p, u8 needle) {
+    u8 c1 = 0, c2 = 0;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (a[i] == needle)
+            c1 = c1 + 1;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (b[i] == needle)
+            c2 = c2 + 1;
+    c1 + c2 + (*p as u8)
+}
+
+pub fn u8 x86_vred_cmp(*u8 a, *u8 b, u8 needle, u64 x, u64 y) {
+    u8 c1 = 0, c2 = 0;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (a[i] == needle)
+            c1 = c1 + 1;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (b[i] == needle)
+            c2 = c2 + 1;
+    c1 + c2 + (if (x < y) 1 else 0)
+}
+
+pub fn u64 x86_vred_addr(*u8 a, *u8 b, u8 needle, *u8 tab) {
+    u8 c1 = 0, c2 = 0;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (a[i] == needle)
+            c1 = c1 + 1;
+    for (isize i = 0; i < 64; i = i + 1)
+        if (b[i] == needle)
+            c2 = c2 + 1;
+    tab[(c1 + c2) as isize] as u64
+}
+
+fn main() {
+    [32]u16 a;
+    [32]u16 b;
+    [32]u16 c;
+    [32]u16 d;
+    [32]u32 o1;
+    [32]u32 o2;
+    [32]u32 o3;
+    for (isize i = 0; i < 32; i = i + 1) {
+        a[i] = (i * 17 + 3) as u16;
+        b[i] = (i * 13 + 5) as u16;
+        c[i] = (i * 11 + 7) as u16;
+        d[i] = (i * 7 + 9) as u16;
+        o1[i] = (i * 100) as u32;
+        o2[i] = (i * 200) as u32;
+        o3[i] = (1000000 + i * 300) as u32;
+    }
+    rvv_widen_sub_chain(&a[0], &b[0], &c[0], &d[0], &o1[0], &o2[0], &o3[0], 32);
+    u64 t1 = 0, t2 = 0, t3 = 0;
+    for (isize i = 0; i < 32; i = i + 1) {
+        t1 = t1 + (o1[i] as u64);
+        t2 = t2 + (o2[i] as u64);
+        t3 = t3 + (o3[i] as u64);
+    }
+    printf("%u %u %u\n", t1, t2, t3);
+
+    [64]u8 ba;
+    [64]u8 bb;
+    for (isize i = 0; i < 64; i = i + 1) {
+        ba[i] = ((i * 3 + 1) & 0x03) as u8;
+        bb[i] = ((i * 5 + 2) & 0x03) as u8;
+    }
+    u64 extra = 42;
+    [256]u8 tab;
+    for (isize i = 0; i < 256; i = i + 1)
+        tab[i] = ((i * 7 + 11) & 0xff) as u8;
+    printf("%u\n", x86_vred_load(&ba[0], &bb[0], &extra, 1) as u64);
+    printf("%u\n", x86_vred_cmp(&ba[0], &bb[0], 1, 3, 9) as u64);
+    printf("%u\n", x86_vred_cmp(&ba[0], &bb[0], 1, 9, 3) as u64);
+    printf("%u\n", x86_vred_addr(&ba[0], &bb[0], 1, &tab[0]));
+}

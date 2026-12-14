@@ -245,46 +245,7 @@ struct Sel : ISel {
         bool s = la ? sa : sb;
         return fitsNarrow(ot, hb, s) ? (u8)(s ? 2 : 1) : 0;
       };
-      auto canWiden = [&](Inst* mul, Block* useBB) -> u8 {
-        u8 w = canWidenPair(mul, useBB);
-        if (!w)
-          return 0;
-        u32 hb = laneBytes(mul->ty) / 2;
-        auto okLoad = [&](Inst* x) {
-          Inst* ld = narrowLoad(x, hb) ? x : narrowNot(x, hb);
-          if (!ld)
-            return true;
-          for (Inst* u : ld->users) {
-            if (u->dead || u->op == ::Op::DbgValue)
-              continue;
-            if (u->bb != useBB)
-              return false;
-            if (u->op == ::Op::Mul && canWidenPair(u, useBB))
-              continue;
-            if (narrowNot(u, hb) == ld && realUsers(u) == 1) {
-              Inst* nu = realUser(u);
-              if (nu && nu->bb == useBB && nu->op == ::Op::Mul && canWidenPair(nu, useBB))
-                continue;
-            }
-            return false;
-          }
-          return true;
-        };
-        return okLoad(mul->args[0]) && okLoad(mul->args[1]) ? w : 0;
-      };
-      auto markWiden = [&](Inst* mul, u8 w) {
-        vwidenMul[mul->id] = w;
-        u32 hb = laneBytes(mul->ty) / 2;
-        for (u32 k = 0; k < 2; k++) {
-          Inst* a = mul->args[k];
-          if (narrowLoad(a, hb))
-            vloadNarrow[a->id] = 1;
-          else if (Inst* ld = narrowNot(a, hb)) {
-            vnarrowNot[a->id] = 1;
-            vloadNarrow[ld->id] = 1;
-          }
-        }
-      };
+      Vec<Inst*> mulCands;
       for (Block* b : f.blocks) {
         for (Inst* i : b->insts) {
           if (i->dead || !isVecTy(i->ty) || isVecFloat(i->ty))
@@ -299,8 +260,10 @@ struct Sel : ISel {
             if (mul) {
               vmacMul[i->id] = mul;
               vmulFused[mul->id] = 1;
-              if (u8 w = canWiden(mul, b))
-                markWiden(mul, w);
+              if (u8 w = canWidenPair(mul, b)) {
+                vwidenMul[mul->id] = w;
+                mulCands.push(mul);
+              }
             }
           } else if (i->op == ::Op::Sub) {
             Inst *acc = i->args[0], *mul = i->args[1];
@@ -315,8 +278,56 @@ struct Sel : ISel {
         for (Inst* i : b->insts) {
           if (i->dead || i->op != ::Op::Mul || vmulFused[i->id])
             continue;
-          if (u8 w = canWiden(i, b))
-            markWiden(i, w);
+          if (u8 w = canWidenPair(i, b)) {
+            vwidenMul[i->id] = w;
+            mulCands.push(i);
+          }
+        }
+      }
+      auto okLoad = [&](Inst* x, u32 hb, Block* useBB) {
+        Inst* ld = narrowLoad(x, hb) ? x : narrowNot(x, hb);
+        if (!ld)
+          return true;
+        for (Inst* u : ld->users) {
+          if (u->dead || u->op == ::Op::DbgValue)
+            continue;
+          if (u->bb != useBB)
+            return false;
+          if (vwidenMul[u->id])
+            continue;
+          if (narrowNot(u, hb) == ld && realUsers(u) == 1) {
+            Inst* nu = realUser(u);
+            if (nu && nu->bb == useBB && vwidenMul[nu->id])
+              continue;
+          }
+          return false;
+        }
+        return true;
+      };
+      for (bool ch = true; ch;) {
+        ch = false;
+        for (Inst* i : mulCands) {
+          if (!vwidenMul[i->id])
+            continue;
+          u32 hb = laneBytes(i->ty) / 2;
+          if (!okLoad(i->args[0], hb, i->bb) || !okLoad(i->args[1], hb, i->bb)) {
+            vwidenMul[i->id] = 0;
+            ch = true;
+          }
+        }
+      }
+      for (Inst* i : mulCands) {
+        if (!vwidenMul[i->id])
+          continue;
+        u32 hb = laneBytes(i->ty) / 2;
+        for (u32 k = 0; k < 2; k++) {
+          Inst* a = i->args[k];
+          if (narrowLoad(a, hb))
+            vloadNarrow[a->id] = 1;
+          else if (Inst* ld = narrowNot(a, hb)) {
+            vnarrowNot[a->id] = 1;
+            vloadNarrow[ld->id] = 1;
+          }
         }
       }
       // RVV 1.0 widening add/sub when both operands are narrow loads whose real

@@ -437,6 +437,7 @@ struct ISel {
   virtual bool foldsUse(Inst* c, Inst* u) { return false; }
   // marks the parts of conditions the target computes in one (F_PART)
   virtual void prepare(Block*) {}
+  virtual void foldMore(Block*) {}
   // an And the target tests against 0 in its compare (x86 test, AArch64 tst)
   virtual bool testsAnd(Inst* a) { return false; }
   // of == or != 0 of an And used only there: the And (F_AND), else null

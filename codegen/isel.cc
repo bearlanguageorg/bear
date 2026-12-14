@@ -2068,6 +2068,7 @@ void ISel::run() {
       updates(b);
     if (doIns)
       insertions(b);
+    foldMore(b);
     for (u32 k = 0; k < b->insts.n; k++) {
       Inst* i = b->insts[k];
       if (foldsData && (!k || isCall(b->insts[k - 1])))

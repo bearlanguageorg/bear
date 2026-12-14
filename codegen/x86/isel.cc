@@ -3849,20 +3849,8 @@ struct Sel : ISel {
     for (Block* b : f.blocks)
       for (u32 k = b->insts.n; k-- > 0;) {
         Inst* i = b->insts[k];
-        if (i->dead || muxFold[i->id] || vredFold[i->id])
+        if (i->dead || muxFold[i->id])
           continue;
-        if (!mmx() && i->op == ::Op::Add && i->ty == IT_W) {
-          Vec<Inst*> vrs, adds;
-          Inst* base = nullptr;
-          if (collectVRedSum(i, nullptr, b, vrs, adds, base) && vrs.n >= 2 && vrs.n <= 8) {
-            vredFold[i->id] = 2;
-            for (Inst* v_ : vrs)
-              vredFold[v_->id] = 1;
-            for (Inst* a_ : adds)
-              vredFold[a_->id] = 1;
-            continue;
-          }
-        }
         Inst *e, *f_, *g, *n, *s0, *s1, *s2;
         if (matchBitMux(i, e, f_, g, n)) {
           muxFold[i->id] = 2;
@@ -3877,6 +3865,33 @@ struct Sel : ISel {
             muxFold[s2->id] = 1;
         }
       }
+  }
+  void foldMore(Block* b) override {
+    if (mmx())
+      return;
+    for (u32 k = b->insts.n; k-- > 0;) {
+      Inst* i = b->insts[k];
+      if (i->dead || muxFold[i->id] || vredFold[i->id] || folded[i->id])
+        continue;
+      if (i->op != ::Op::Add || i->ty != IT_W || carryUser(i) || takenApart(i) || onlyAddresses(i))
+        continue;
+      Vec<Inst*> vrs, adds;
+      Inst* base = nullptr;
+      if (!collectVRedSum(i, nullptr, b, vrs, adds, base) || vrs.n < 2 || vrs.n > 8)
+        continue;
+      bool bad = base && folded[base->id];
+      for (Inst* v_ : vrs)
+        bad |= folded[v_->id] != 0;
+      for (Inst* a_ : adds)
+        bad |= folded[a_->id] != 0;
+      if (bad)
+        continue;
+      vredFold[i->id] = 2;
+      for (Inst* v_ : vrs)
+        vredFold[v_->id] = 1;
+      for (Inst* a_ : adds)
+        vredFold[a_->id] = 1;
+    }
   }
 
   void inst(Inst* i) override {
