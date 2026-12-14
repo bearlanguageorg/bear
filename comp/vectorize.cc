@@ -4490,8 +4490,15 @@ struct Vectorizer : VecBase {
     }
     G = block();
     Vec<Inst*> unsafe;
-    if (canRepeatTail())
-      repeatTail = fits(G, use(i0, G), vbytes() / S, true);
+    Inst* minEnd = nullptr;
+    if (canRepeatTail()) {
+      // Test the first vector's last index in the entry guard when it cannot wrap.
+      u32 lanes = vbytes() / S;
+      i64 max = INT64_MAX >> (64 - M.wordBits);
+      if (cmp->op == Op::LtS && !cmp->imm && i0->op == Op::Const && i0->imm <= max - (lanes - 1))
+        minEnd = k(G, i0->imm + (lanes - 1));
+      repeatTail = minEnd ? k(G, 1) : fits(G, use(i0, G), lanes, true);
+    }
     checks(true, unsafe);
     Block *cur = block(), *start = cur, *GC = G;
     // peeling: the vector loops start where H's counter reached an aligned
@@ -4604,7 +4611,7 @@ struct Vectorizer : VecBase {
       if (ra)
         condbr(Q, soft, GU, G);
     } else if (!ordered) {
-      Inst* lt = mkW(GC, cmp->op, use(i0, GC), use(n, GC));
+      Inst* lt = mkW(GC, cmp->op, minEnd ? minEnd : use(i0, GC), use(n, GC));
       if (any) {
         any = mkW(GC, Op::Or, any, make(GC, Op::Xor, IT_W, lt, k(GC, 1)));
         Inst* gb = make(GC, Op::CondBr, IT_VOID, any);

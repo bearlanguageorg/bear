@@ -39,6 +39,8 @@ budget, it can defer smaller batches so adjacent narrowing stores still pair.
 For independent fixed-width integer loops with one output, the cleanup loop
 can end with a full vector overlapping the preceding results. Short inputs
 and overlapping input and output ranges keep their scalar remainder.
+For a constant signed start, the entry guard can test whether the first
+full vector fits instead of checking the length again for the last one.
 On x86, different conditional moves can share the same register comparison.
 On x86-64, a 32-bit operation can supply a zero-extended result even when
 other users also read the low bits.

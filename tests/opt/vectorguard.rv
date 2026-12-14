@@ -1,0 +1,31 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// The signed entry guard also proves the first vector fits.
+// ir: vstore
+// ir-not: = leu
+
+pub fn isize adjust(*u16 dst, *u16 src, isize n) {
+    isize i = 2;
+    while i < n {
+        dst[i] = src[i] + 1;
+        i += 1;
+    }
+    i
+}
+
+const isize N = 130;
+[N]u16 src, dst;
+
+fn isize main() {
+    if (adjust(&dst[0], &src[0], -1) != 2 || dst[2] != 0)
+        return 1;
+    if (adjust(&dst[0], &src[0], 3) != 3 || dst[2] != 1 || dst[3] != 0)
+        return 2;
+    if (adjust(&dst[0], &src[0], N) != N || dst[N - 1] != 1 || dst[1] != 0)
+        return 3;
+    0
+}
