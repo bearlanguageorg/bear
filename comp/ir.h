@@ -674,7 +674,7 @@ const u32 VC_FLOAT = VC_FADD | VC_FMUL | VC_FDIV;
 // floats step by their size only, by no register (ARM's vldmia, vldmdb)
 struct AddrModes {
   u8 shifts[7] = {};
-  bool indexDisp = false, fpIndex = false, fpStep = false, noIntStoreIndex = false;
+  bool indexDisp = false, fpIndex = false, fpStep = false, noIntStoreIndex = false, memOps = false;
   i32 dispLo = -32768, dispHi = 32767;
   i32 fpDispLo = 0, fpDispHi = 0;  // float displacement range when narrower (0, 0: same)
   u8 post = 0, pre = 0, postReg = 0, preReg = 0;

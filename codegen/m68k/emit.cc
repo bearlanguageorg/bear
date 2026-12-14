@@ -156,6 +156,7 @@ M68K::M68K() {
   // (d8, an, xn.l * 1/2/4/8) and (d16, an)
   addr.index(15);
   addr.indexDisp = true;
+  addr.memOps = true;
   // (an)+ and -(an) by the access size
   addr.post = addr.pre = 0xff;
   elfAbs32 = elfAbsWord = 1;  // R_68K_32

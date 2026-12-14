@@ -3892,7 +3892,7 @@ struct Vectorizer : VecBase {
       adv->imm = S;
     }
     // realigned loads: the first aligned vector before the loop, only where it runs
-    Block *b = block(), *exit = block(), *pre = streams.n || fixed ? block() : b;
+    Block *b = block(), *exit = block(), *pre = streams.n || fixed || whole ? block() : b;
 
     // With no lookahead the rounded end holds even for zero trips. Round
     // both full-vector loops from the same start so their bounds are invariant.
@@ -3921,6 +3921,11 @@ struct Vectorizer : VecBase {
     Inst* run = exactEnd ? mkW(cur, Op::Ne, i, end) : whole ? fitsV(cur, i, lv, true)
                                                             : fits(cur, i, step, true);
     condbr(cur, run, pre, exit);
+    Inst* wlim = nullptr;
+    if (whole) {
+      Inst* c = tail ? mkW(pre, Op::Add, lv, k(pre, tail)) : lv;
+      wlim = mkW(pre, Op::Sub, use(n, pre), c);
+    }
     Inst* vi = mkW(b, Op::Phi);
     Inst* idx = last ? make(b, Op::Select, IT_W, mkW(b, cmp->op, vi, last), vi, last) : vi;
     curCopies = copies;
@@ -4085,8 +4090,10 @@ struct Vectorizer : VecBase {
       addArg(ki, ki1);
     } else if (end)
       condbr(latch, mkW(latch, Op::Ne, vi1, end), b, lxit);
+    else if (wlim)
+      condbr(latch, mkW(latch, cmp->op == Op::LtS ? Op::LeS : Op::LeU, vi1, wlim), b, lxit);
     else
-      condbr(latch, whole ? fitsV(latch, vi1, lv, true) : fits(latch, vi1, step, true), b, lxit);
+      condbr(latch, fits(latch, vi1, step, true), b, lxit);
     addArg(vi, i);
     addArg(vi, vi1);
     for (Stream& s : streams)

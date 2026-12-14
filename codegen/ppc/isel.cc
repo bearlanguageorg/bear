@@ -220,8 +220,8 @@ struct Sel : ISel {
     return (i->op == ::Op::VLoad || i->op == ::Op::VStore) &&
            i->size < laneBytes(i->op == ::Op::VLoad ? i->ty : i->args[1]->ty);
   }
-  // full POWER8 LE VLoad whose only real users are VUnpack can skip XXPERMDI
-  // and flip hi on the first unpack level instead
+  // full POWER8 LE VLoad whose only real users are VUnpack (directly or via
+  // lane-wise Not) can skip XXPERMDI and flip hi on the first unpack level
   RIVR_NOINLINE bool unswappedVLoad(Inst* i) const {
     if (!vsx() || isa3() || be || i->op != ::Op::VLoad || narrow(i) || i->imm >= 2)
       return false;
@@ -229,11 +229,30 @@ struct Sel : ISel {
     for (Inst* u : i->users) {
       if (u->dead || u->op == ::Op::DbgValue)
         continue;
-      if (u->op != ::Op::VUnpack)
-        return false;
-      any = true;
+      if (u->op == ::Op::VUnpack) {
+        any = true;
+        continue;
+      }
+      if (u->op == ::Op::Not) {
+        bool anyN = false;
+        for (Inst* nu : u->users) {
+          if (nu->dead || nu->op == ::Op::DbgValue)
+            continue;
+          if (nu->op != ::Op::VUnpack)
+            return false;
+          anyN = true;
+        }
+        if (anyN) {
+          any = true;
+          continue;
+        }
+      }
+      return false;
     }
     return any;
+  }
+  bool unswappedSrc(Inst* x) const {
+    return unswappedVLoad(x) || (x->op == ::Op::Not && unswappedVLoad(x->args[0]));
   }
   // fmsub, xvmsuba (fnmadd and fnmsub negate the rounded result: other signed zeros)
   u32 fmaNegs(u8 ty) override { return 2; }
@@ -1465,7 +1484,34 @@ struct Sel : ISel {
     }
     return nullptr;
   }
-  bool inMla(Inst* p) { return p->op == ::Op::Mul && p->ty == IT_V16 && realUsers(p) == 1 && mulOf(realUser(p)) == p; }
+  RIVR_NOINLINE bool mulPair(Inst* s) {
+    if (s->op != ::Op::Add || s->ty != IT_V16)
+      return false;
+    Inst *p0 = s->args[0], *p1 = s->args[1];
+    return p0 != p1 && p0->op == ::Op::Mul && p1->op == ::Op::Mul && p0->bb == s->bb && p1->bb == s->bb &&
+           realUsers(p0) == 1 && realUsers(p1) == 1;
+  }
+  // Add(Add(Mul, Mul), c): fold c into the first vmladduhm
+  RIVR_NOINLINE Inst* mul2Of(Inst* x) {
+    if (x->op != ::Op::Add || x->ty != IT_V16 || x->args[0] == x->args[1] || mulOf(x))
+      return nullptr;
+    for (u32 k = 0; k < 2; k++) {
+      Inst* s = x->args[k];
+      if (s->bb == x->bb && realUsers(s) == 1 && mulPair(s))
+        return s;
+    }
+    return nullptr;
+  }
+  bool inMla(Inst* p) {
+    if (p->ty != IT_V16 || realUsers(p) != 1)
+      return false;
+    Inst* u = realUser(p);
+    if (p->op == ::Op::Add)
+      return mul2Of(u) == p;
+    if (p->op == ::Op::Mul)
+      return mulOf(u) == p || (u->op == ::Op::Add && realUsers(u) == 1 && mul2Of(realUser(u)) == u);
+    return false;
+  }
 
   // lanes of 1 << s bytes extended to 1 << L into d: merges with zeros or
   // signed unpacks of the high half (big-endian numbering) or the low one,
@@ -1487,7 +1533,7 @@ struct Sel : ISel {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
     for (u32 l = s; l < L; l++) {
       bool bit = (u64)i->imm >> (L - 1 - l) & 1;
-      bool hi = (be != bit) ^ (!be && !isa3() && (!swapLE || unswappedVLoad(i->args[0])) && l == s);
+      bool hi = (be != bit) ^ (!be && !isa3() && (!swapLE || unswappedSrc(i->args[0])) && l == s);
       u32 t = l + 1 == L ? v(i) : newV(RC_VEC);
       if (i->sign)
         putI((u16)((hi ? VUPKHSB : VUPKLSB) + l), t, x, 0);
@@ -1633,6 +1679,13 @@ struct Sel : ISel {
     if (Inst* p = mulOf(i)) {
       u32 ra = reg(p->args[0]), rb = reg(p->args[1]);
       putR3(VMLADDUHM, v(i), ra, rb, reg(i->args[i->args[0] == p]));
+      return;
+    }
+    if (Inst* s = mul2Of(i)) {
+      Inst *p0 = s->args[0], *p1 = s->args[1];
+      u32 t = newV(RC_VEC);
+      putR3(VMLADDUHM, t, reg(p0->args[0]), reg(p0->args[1]), reg(i->args[i->args[0] == s]));
+      putR3(VMLADDUHM, v(i), reg(p1->args[0]), reg(p1->args[1]), t);
       return;
     }
     Blend bl;
@@ -2145,21 +2198,28 @@ struct Sel : ISel {
     case ::Op::ShrA: {
       int k = (int)i->op - (int)::Op::Shl;
       u32 bits = w32 ? 32 : 64;
+      bool ext32 = !w32 &&
+                   ((i->op == ::Op::ShrL &&
+                     ((a->op == ::Op::ZExt && a->imm == 32) ||
+                      (a->op == ::Op::And && isC(a->args[1]) && (u64)a->args[1]->imm == 0xffffffffull))) ||
+                    (i->op == ::Op::ShrA && a->op == ::Op::SExt && a->imm == 32));
       if (isC(b)) {
         u32 s = (u32)(b->imm & (bits - 1));
         if (!s)
           putI(P_MV, v(i), reg(a));
+        else if (ext32 && s < 32)
+          putI(i->op == ::Op::ShrL ? SRWI : SRAWI, v(i), reg(a->args[0]), s);
         else
           putI((u16)((w32 ? SLWI : SLDI) + k), v(i), reg(a), s);
       } else {
         // shift amounts are taken modulo the word size like on the other targets
-        u32 ra = reg(a), rb = reg(b), mb = w32 ? 5 : 6;
+        u32 ra = reg(ext32 ? a->args[0] : a), rb = reg(b), mb = w32 ? 5 : 6;
         if (!b->zeroAbove || b->zeroAbove > mb) {
           u32 t = newV();
           put(maskRot(t, rb, 0, mb));
           rb = t;
         }
-        putR((u16)((w32 ? SLW : SLD) + k), v(i), ra, rb);
+        putR((u16)((w32 || ext32 ? SLW : SLD) + k), v(i), ra, rb);
       }
       break;
     }

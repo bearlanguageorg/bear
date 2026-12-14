@@ -579,6 +579,23 @@ bool ISel::bitField(Inst* i, u32 bits, Inst*& x, u32& lsb, u32& width, bool& sgn
     width = bits - lsb;
     lsb -= l;
     return true;
+  } else if (i->op == Op::ShrL && shift(i, lsb)) {
+    u32 aw = 0;
+    if (a->op == Op::ZExt)
+      aw = (u32)a->imm;
+    else if (a->op == Op::And && isC(a->args[1]) && a->args[1]->imm > 0 && !((u64)a->args[1]->imm & ((u64)a->args[1]->imm + 1)))
+      aw = 64 - __builtin_clzll((u64)a->args[1]->imm);
+    if (aw > lsb && aw < bits) {
+      x = a->args[0];
+      sgn = false;
+      width = aw - lsb;
+      return true;
+    }
+  } else if (i->op == Op::ShrA && a->op == Op::SExt && shift(i, lsb) && (u32)a->imm > lsb && (u32)a->imm < bits) {
+    x = a->args[0];
+    sgn = true;
+    width = (u32)a->imm - lsb;
+    return true;
   }
   if (!w || w >= bits || (a->op != Op::ShrL && a->op != Op::ShrA) || !shift(a, lsb))
     return false;
@@ -623,6 +640,35 @@ bool ISel::sameAt(Inst* a, Inst* u, u64 m) {
   return a == u || ext(a, u) || ext(u, a);
 }
 
+static u64 knownZeroBits(Inst* v, u32 W, u32 depth = 0) {
+  u64 all = ISel::lowOnes(W);
+  u64 z = v->zeroAbove && v->zeroAbove < W ? (~ISel::lowOnes(v->zeroAbove) & all) : 0;
+  if (depth >= 6 || v->ty != IT_W)
+    return z;
+  switch (v->op) {
+  case Op::Const: return ~(u64)v->imm & all;
+  case Op::ZExt: return z | (~ISel::lowOnes((u32)v->imm) & all);
+  case Op::And:
+    return z | knownZeroBits(v->args[0], W, depth + 1) | knownZeroBits(v->args[1], W, depth + 1);
+  case Op::Or:
+  case Op::Xor:
+    return z | (knownZeroBits(v->args[0], W, depth + 1) & knownZeroBits(v->args[1], W, depth + 1));
+  case Op::Shl:
+    if (ISel::isC(v->args[1]) && (u64)v->args[1]->imm < W) {
+      u32 s = (u32)v->args[1]->imm;
+      return z | ISel::lowOnes(s) | ((knownZeroBits(v->args[0], W, depth + 1) << s) & all);
+    }
+    return z;
+  case Op::ShrL:
+    if (ISel::isC(v->args[1]) && (u64)v->args[1]->imm < W) {
+      u32 s = (u32)v->args[1]->imm;
+      return z | (~ISel::lowOnes(W - s) & all) | (knownZeroBits(v->args[0], W, depth + 1) >> s);
+    }
+    return z;
+  default: return z;
+  }
+}
+
 bool ISel::bitInsert(Inst* i, Insert& r) {
   if (i->ty != IT_W || (i->op != Op::Or && i->op != Op::Xor && i->op != Op::Add))
     return false;
@@ -661,12 +707,21 @@ bool ISel::bitInsert(Inst* i, Insert& r) {
         }
       konst = false;
     }
+    bool noMask = false;
+    if (!x && !konst && realUsers(b) == 1) {
+      x = a;
+      C = all;
+      noMask = true;
+      insSources(b, all, src);
+    }
     if (!x || !inReg(x) || !inReg(b) || (!konst && !src.n))
       continue;
-    u64 xz = x->zeroAbove ? ~lowOnes(x->zeroAbove) & all : 0;
+    u64 xz = knownZeroBits(x, W);
     for (u32 bits = W; bits >= 32; bits = bits == 64 ? 32 : 0) {
       u64 low = lowOnes(bits), up = all & ~low;
       for (u32 c = konst ? 1 : src.n; c-- > 0;) {
+        if (noMask && src[c].y == b)
+          continue;
         u64 F = (konst ? K : src[c].V) & dem;
         if (konst) {
           F |= ~C & ~xz & dem & low;

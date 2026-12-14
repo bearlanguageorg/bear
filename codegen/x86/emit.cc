@@ -376,6 +376,7 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   // [base + index * 1/2/4/8 + disp32]
   addr.index(15);
   addr.indexDisp = true;
+  addr.memOps = true;
   addr.dispLo = INT32_MIN;
   addr.dispHi = INT32_MAX;
   abiExt = ABI_EXT_NONE;

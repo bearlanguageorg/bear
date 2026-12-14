@@ -4397,23 +4397,43 @@ bool Opt::placeSteps() {
       u32 px = indexOf(B, x), last = 0;
       Inst* lastUse = nullptr;
       bool other = false;
+      auto effUse = [&](Inst* u) -> Inst* {
+        if (!M.addr.memOps || u->op != Op::Load || u->bb != B)
+          return u;
+        Inst* c = nullptr;
+        for (Inst* v : u->users) {
+          if (v->dead || v->op == Op::DbgValue)
+            continue;
+          if (c)
+            return u;
+          c = v;
+        }
+        return c && c->bb == B && c->op != Op::Phi && c != x && c != B->term() ? c : u;
+      };
       ps.clear();
       endUses(p, x, ps);
       for (Inst* u : ps) {
         if (u->bb != B || u->op == Op::Phi) {
           other |= u->op == Op::Phi || dominates(B, u->bb);
-        } else if (indexOf(B, u) > px && indexOf(B, u) >= last) {
-          last = indexOf(B, u);
-          lastUse = u;
+        } else {
+          Inst* e = effUse(u);
+          if (indexOf(B, e) > px && indexOf(B, e) >= last) {
+            last = indexOf(B, e);
+            lastUse = e;
+          }
         }
       }
       if (!lastUse && !other) {
         // no use after x: x right after p's last use, as far as can be
         // from the next iteration's address (address generation interlocks)
         Inst* a = nullptr;
-        for (Inst* u : ps)
-          if (u->bb == B && indexOf(B, u) < px && (!a || indexOf(B, u) > indexOf(B, a)))
-            a = u;
+        for (Inst* u : ps) {
+          if (u->bb != B)
+            continue;
+          Inst* e = effUse(u);
+          if (indexOf(B, e) < px && (!a || indexOf(B, e) > indexOf(B, a)))
+            a = e;
+        }
         bool between = false;
         for (u32 k = a ? indexOf(B, a) + 1 : px; k < px; k++)
           between |= B->insts[k]->op != Op::DbgValue;
