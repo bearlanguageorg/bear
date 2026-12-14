@@ -3963,7 +3963,7 @@ struct Vectorizer : VecBase {
     }
     if (copies) {
       vl = whole ? vlen(b) : k(b, lanes);
-      u32 nstores = 0;
+      u32 nstores = 0, batch = copies;
       bool canDefer = copies > 1 && !hasDep() && !groups.n && !ralOk;
       if (canDefer) {
         for (u32 j = 0; j < mem.n && canDefer; j++) {
@@ -3977,7 +3977,10 @@ struct Vectorizer : VecBase {
             canDefer = false;
           }
         }
-        canDefer = canDefer && nstores >= 1 && regNeed + nstores * copies + 2 <= U.regs;
+        // Keep adjacent stores together even if holding every copy would spill.
+        while (batch > 1 && regNeed + nstores * batch + 2 > U.regs)
+          batch /= 2;
+        canDefer = canDefer && nstores && batch > 1;
       }
       deferStores = canDefer;
       deferredStores.clear();
@@ -3991,15 +3994,15 @@ struct Vectorizer : VecBase {
         for (u32 q = 0; q < reds.n; q++)
           reds[q].acc = acc[q * c + j % c];
         body(b, vi, (i64)j * lanes, vl);
+        if (deferStores && (j + 1) % batch == 0) {
+          for (Inst* st : deferredStores)
+            b->insts.push(st);
+          deferredStores.clear();
+        }
         for (u32 q = 0; q < reds.n; q++)
           acc[q * c + j % c] = reds[q].acc;
       }
-      if (deferStores) {
-        for (Inst* st : deferredStores)
-          b->insts.push(st);
-        deferStores = false;
-        deferredStores.clear();
-      }
+      deferStores = false;
       for (u32 q = 0; q < inds.n; q++)
         inds[q].cur = mkV(b, Op::Add, val[(copies - c) * inds.n + q], mul[q * (c + 1) + c]);
     } else {

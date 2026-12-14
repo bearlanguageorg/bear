@@ -1,0 +1,29 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// Nine live inputs limit the budget to two pending results.
+// asm: vpermq
+
+pub fn smooth(*u8 dst, *u8 src, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 sum = src[i] as u32 + src[i + 1] as u32 + src[i + 2] as u32 + src[i + 3] as u32 +
+            8 * src[i + 4] as u32 + src[i + 5] as u32 + src[i + 6] as u32 + src[i + 7] as u32 +
+            src[i + 8] as u32;
+        dst[i] = (sum >> 4) as u8;
+    }
+}
+
+fn isize main() {
+    [137]u8 dst;
+    [countof(dst) + 8]u8 src;
+    for (isize i = 0; i < countof(src); i += 1)
+        src[i] = i as u8;
+    smooth(&dst[0], &src[0], countof(dst));
+    for (isize i = 0; i < countof(dst); i += 1)
+        if (dst[i] != (i + 4) as u8)
+            return 1;
+    0
+}
