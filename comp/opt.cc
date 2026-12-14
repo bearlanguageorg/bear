@@ -1143,11 +1143,59 @@ bool Opt::foldBitToggle(Inst* i) {
   return false;
 }
 
+// Under each arm, a select of the same condition is known. Look through
+// single-use shifts so the two paths can shift independently by constants.
+bool Opt::foldSelectArms(Inst* i) {
+  auto predicate = [](Inst* c, u32& k) {
+    if ((c->op == Op::Eq || c->op == Op::Ne) && !c->imm && isK(c->args[1], 0)) {
+      if (c->op == Op::Eq)
+        k = 3 - k;
+      return c->args[0];
+    }
+    return c;
+  };
+  for (u32 k = 1; k < i->args.n; k++) {
+    u32 which = k;
+    Inst* c = predicate(i->args[0], which);
+    auto arm = [&](Inst* v) {
+      u32 j = which;
+      return v->op == Op::Select && predicate(v->args[0], j) == c ? v->args[j] : v;
+    };
+    Inst* v = i->args[k];
+    if (Inst* known = arm(v); known != v) {
+      setArg(i, k, known);
+      changed = true;
+      return true;
+    }
+    if ((v->op != Op::Shl && v->op != Op::ShrL && v->op != Op::ShrA) || v->bb != i->bb || realUsers(v) != 1)
+      continue;
+    Inst *x = arm(v->args[0]), *n = v->args[1], *count = arm(n);
+    if (x == v->args[0] && x->bb == i->bb && (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) && realUsers(x) == 1) {
+      Inst *a = arm(x->args[0]), *b = arm(x->args[1]);
+      if (a != x->args[0] || b != x->args[1])
+        x = insertAt(i->bb, indexOf(i->bb, i), x->op, x->ty, x->loc, a, b);
+    }
+    if (n->op == Op::Neg) {
+      Inst* a = arm(n->args[0]);
+      i64 r;
+      if (a != n->args[0] && isC(a) && foldUnary(n->op, n->ty, a->ty, a->imm, n->imm, n->sign, M.wordBits, r))
+        count = constBefore(i, r, n->ty);
+    }
+    if (x != v->args[0] || count != n) {
+      Inst* shift = insertAt(i->bb, indexOf(i->bb, i), v->op, v->ty, v->loc, x, count);
+      shift->imm = v->imm;
+      setArg(i, k, shift);
+      return true;
+    }
+  }
+  return false;
+}
+
 bool Opt::simplifyInst(Inst* i) {
   i64 r;
   if (knownBits(i))
     return true;
-  // A comparison of a select can be independent of the selected arm.
+  // Evaluate both constant arms, retaining the predicate when the results differ.
   if (i->ty == IT_W && isCmp(i->op)) {
     bool left = isC(i->args[0]);
     Inst *k = i->args[left ? 0 : 1], *s = i->args[left ? 1 : 0];
@@ -1156,8 +1204,24 @@ bool Opt::simplifyInst(Inst* i) {
         return foldBinary(i->op, s->ty, left ? k->imm : x, left ? x : k->imm, M.wordBits, result, (u32)i->imm);
       };
       i64 t, fval;
-      if (compare(s->args[1]->imm, t) && compare(s->args[2]->imm, fval) && t == fval) {
-        toConst(i, t, IT_W);
+      if (compare(s->args[1]->imm, t) && compare(s->args[2]->imm, fval)) {
+        Inst* c = s->args[0];
+        if (t == fval)
+          toConst(i, t, IT_W);
+        else if (c->ty != IT_W)
+          return false;
+        else if (t && bounds(c).isBool())
+          replace(i, c);
+        else {
+          bool invertBool = !t && bounds(c).isBool();
+          i->op = invertBool ? Op::Xor : t ? Op::Ne
+                                           : Op::Eq;
+          i->imm = 0;
+          i->ptr = false;
+          setArg(i, 0, c);
+          setArg(i, 1, constBefore(i, invertBool, IT_W));
+          changed = true;
+        }
         return true;
       }
     }
@@ -1181,6 +1245,8 @@ bool Opt::simplifyInst(Inst* i) {
       changed = true;
       return true;
     }
+    if (i->ty == IT_W && foldSelectArms(i))
+      return true;
     // of 1 and 0 on a 0 or 1 condition: the condition, or its inverse
     if (i->ty == IT_W && c->ty == IT_W && bounds(c).isBool()) {
       if (isK(i->args[1], 1) && isK(i->args[2], 0)) {
@@ -2444,9 +2510,23 @@ RIVR_NOINLINE void Opt::hoist(Block* s, Block* B) {
   s->insts.push(st);
 }
 
+// Count serial selects, not independent ones. The side checks before
+// this walk limit it to IFC_MAX pure instructions without phis.
+static RIVR_NOINLINE u32 selectDepth(Block* side, Inst* v) {
+  if (v->bb != side || v->op == Op::Const)
+    return 0;
+  u32 d = 0;
+  for (Inst* a : v->args)
+    d = std::max(d, selectDepth(side, a));
+  return d + (v->op == Op::Select);
+}
+
 void Opt::ifConvert() {
   if (f->blocks.n <= 1)
     return;
+  auto expensive = [](Block* side, Inst* v, u32 cost) {
+    return cost && cost + selectDepth(side, v) > IFC_MAX;
+  };
   auto sideStore = [&](Block* s, Block* B, Block* J, u32& cost, Inst*& st) -> bool {
     Inst* t = s->term();
     if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
@@ -2523,6 +2603,8 @@ void Opt::ifConvert() {
     Inst *v0 = nullptr, *v1 = nullptr;
     if (retSide(s0, B, cost, h0, v0) && retSide(s1, B, cost1, h1, v1) && v0->ty == v1->ty) {
       Inst* c = t->args[0];
+      if (v0 != v1 && ((h0 && expensive(s0, v0, cost)) || (h1 && expensive(s1, v1, cost1))))
+        continue;
       bool isFmm = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FMINMAX) && c->op == Op::FLt &&
                    ((v0 == c->args[0] && v1 == c->args[1]) || (v0 == c->args[1] && v1 == c->args[0]));
       bool isFSel = (v0->ty == IT_F32 || v0->ty == IT_F64) && (M.features & FT_FSELECT) && (postVec || lean());
@@ -2575,6 +2657,8 @@ void Opt::ifConvert() {
     // a single conditional store overwriting an unconditional store to the same
     // address in B, or matching stores on both branches, becomes store(p, select(...))
     Inst *stSide = !bothStores ? (st0 ? st0 : st1) : nullptr, *stPrior = nullptr;
+    if ((st0 && expensive(s0, st0->args[1], cost)) || (st1 && expensive(s1, st1->args[1], cost1)))
+      continue;
     if (bothStores) {
       if ((M.size >= 2 && !(M.features & FT_SELECT)) || st0->args[0] != st1->args[0] || st0->size != st1->size ||
           st0->imm != st1->imm || st0->args[1]->ty != IT_W || st1->args[1]->ty != IT_W)
@@ -2621,6 +2705,10 @@ void Opt::ifConvert() {
     for (Inst* p : J->insts)
       if (!p->dead && p->op == Op::Phi && p->args[k0] != p->args[k1]) {
         nphis++;
+        if ((h0 && expensive(s0, p->args[k0], cost)) || (h1 && expensive(s1, p->args[k1], cost1))) {
+          ok = false;
+          break;
+        }
         ok &= p->ty == IT_W || fminmax(p, p->args[k0], p->args[k1]) || fsel(p);
         Inst* q[8] = {p};
         u32 qh = 0, qt = 1;

@@ -1,0 +1,33 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir: = phi
+// ir: = select
+
+pub fn u64 dependent(bool a, bool b, u64 x, u64 y) {
+    if a {
+        u64 z = if (b) x else y;
+        (z ^ 37) * 13
+    } else {
+        x
+    }
+}
+
+pub fn u64 simple(bool a, u64 x, u64 y) {
+    if (a) (x ^ 37) * 13 else y
+}
+
+volatile bool flag = true;
+
+fn isize main() {
+    if (dependent(flag, flag, 4, 7) != 429)
+        return 1;
+    if (dependent(flag, !flag, 4, 7) != 442)
+        return 2;
+    if (dependent(!flag, flag, 4, 7) != 4)
+        return 3;
+    if (simple(flag, 4, 7) != 429 || simple(!flag, 4, 7) != 7)
+        return 4;
+    0
+}

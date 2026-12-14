@@ -102,6 +102,7 @@ struct Opt : OptEpochs {
   bool foldUAddSat(Inst* i);
   bool foldAbsMinMax(Inst* i);
   bool foldBitToggle(Inst* i);
+  bool foldSelectArms(Inst* i);
   bool simplifyInst(Inst* i);
   Vec<Inst*> simpWl;
   Vec<u8> simpIn;

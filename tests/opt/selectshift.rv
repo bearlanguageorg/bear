@@ -1,0 +1,32 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-not: = neg
+// ir-not: = eq32
+// ir-not: = lts32
+
+pub fn u64 shiftMask(u64 x, bool up) {
+    i32 n = if (up) 9 else -7;
+    if (n == 9)
+        x &= 0xff;
+    if (n == -7)
+        x &= 0xff00;
+    if (n > 0) x << n else x >> -n
+}
+
+pub fn i64 signedShift(i64 x, bool left) {
+    i32 n = if (left) 0 else 5;
+    if (0 == n) x << n else x >> n
+}
+
+volatile bool flag = true;
+volatile u64 input = 0xabcd;
+
+fn isize main() {
+    if (shiftMask(input, flag) != 0x19a00 || shiftMask(input, !flag) != 0x156)
+        return 1;
+    if (signedShift(-97, flag) != -97 || signedShift(-97, !flag) != -4)
+        return 2;
+    0
+}

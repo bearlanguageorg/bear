@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // exit: 0
 // ir-target: x86-64
-// ir-not: = eq32
+// ir-count: 1 = eq32
+// ir-not: = const 4294967297
 // ir-not: = ne32
 
 pub fn bool diagonal(bool side) {
