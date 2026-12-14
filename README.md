@@ -7,7 +7,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 
 ## Goal
 
-- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~2.55 MB, or ~1.8 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
+- **90%+ of gcc/clang performance at <5% of their size** (size budget: ~5 MB for the whole toolchain; current stripped `-O2` binary with all targets built in is ~2.45 MB, or ~1.8 MB for a single backend via `BACKENDS=`, ~130 KLOC of dependency-free C++17).
 - **Self-contained native codegen**: own encoders, linker, ELF, Mach-O 64-bit & PE writers (with ad-hoc SHA-256 code signing for macOS), DWARF debug info, and in-process JIT — no external assembler, linker, or LLVM dependency.
 - **Broad CISC, RISC & SIMD coverage**: 15 backend families covering 33 targets (Linux, macOS, Windows, and `krnl` microkernel), from x86-64 AVX-512 and AArch64 SVE2 down to 32-bit classic RISC/CISC, DSPs (Blackfin), and 8-bit AVR.
 
@@ -29,7 +29,7 @@ Licensed under the GNU General Public License, version 2 ([COPYING](COPYING)).
 - **Front end (`front/`)**: C-like declarations, Rust-like precedence, `if`/`switch` expressions, RAII (`defer`, destructors, destructive `move` + local escape checking), single inheritance & virtual dispatch, monomorphized generics & variadics, inline `asm` (raw bytes/words with register constraints & clobbers), clang-style diagnostics, and a built-in formatter (`rivr --format`).
 - **Optimizer (`comp/`)**: SSA value numbering, constant/algebraic folding, TBAA (`-fstrict-aliasing`, including read-only `TC_RO`), SROA, load/store forwarding, Load PRE, dead store elimination, inlining, argument promotion, loop rotation/unswitching/LICM/IV reduction/LFTR/unrolling (including guarded unit-step countdowns and multi-accumulator reduction splitting), bulk `MemCopy`/`MemSet` idiom lowering, size optimization (`-Os`, `-Oz`), generic target-feature expansion & 64-bit legalization, and a loop + early-exit + 2/4-wide SLP vectorizer.
 - **Code generator (`codegen/`)**: shared instruction selection driver, linear-scan register allocator with splitting/coalescing/rematerialization, machine LICM/CSE, shrink-wrapping, sibling tail calls, CPU-model list scheduler, delay-slot filler, ELF/DWARF/unwinder emitter, and JIT (with gdb JIT debug registration).
-- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 129 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `rurl`, `ssh`, `tar`, `gzip`, `make`, `fdisk`, …).
+- **Standard library & tools (`lib/`, `tests/tools/`)**: freestanding Linux syscall runtime, memory/collections, `fmt`/`printf`, `regex`, `deflate`, `crypto`/`tls`, `net`/`http2`, `uring`, IEEE `math`, and 130 Unix utilities (`sh`, `awk`, `sed`, `grep`, `vi`, `tmux`, `rurl`, `ssh`, `tar`, `gzip`, `make`, `fdisk`, …).
 
 The vectorizer handles unswitched counted loops, private vector accumulators
 across loop branches, adjacent array-row disjointness, descending unit-stride
