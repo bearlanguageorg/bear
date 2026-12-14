@@ -453,6 +453,20 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   setRange(ri.allocatable, MM0, MM0 + 7);
   addRange(RC_VEC, ZMM16, ZMM16 + 15, false, false, 1);
   setRange(ri.allocatable, ZMM16, ZMM16 + 15);
+  static_assert(OP32_END <= 512, "x64ImpOps covers opcodes 0..511");
+  struct ImpBits {
+    u64 w[8] = {};
+    constexpr ImpBits(std::initializer_list<u16> ops) {
+      for (u16 op : ops)
+        w[op >> 6] |= 1ull << (op & 63);
+    }
+  };
+  static constexpr ImpBits x64ImpOps = {
+      P_ENTRY, P_TAIL, P_CALL, P_CALLR, WINCALL, SYSCALL, INT80,
+      SHL, SHR, SAR, ROL, ROR, BLENDVPS, BLENDVPD, PBLENDVB,
+      CQO, IDIV, DIV, MULW, IMULW, REPMOVSB, REPMOVSW, REPSTOSB,
+      REPSTOSW, XCMP, PUSH, POP, P_RET};
+  impOpBits = x64ImpOps.w;
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

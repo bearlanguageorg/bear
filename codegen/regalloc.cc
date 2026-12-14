@@ -32,96 +32,6 @@ struct Range {
   u32 s, e;
 };
 
-// in-place introsort (Musser 1997) by key(elem)
-template <typename T, typename Key>
-static RIVR_NOINLINE void introSort(T* p, u32 n, Key key) {
-  if (n <= 1)
-    return;
-  auto siftDown = [&](u32 base, u32 m, u32 root) {
-    T v = p[base + root];
-    auto kv = key(v);
-    for (;;) {
-      u32 c = 2 * root + 1;
-      if (c >= m)
-        break;
-      auto kc = key(p[base + c]);
-      if (c + 1 < m) {
-        auto kr = key(p[base + c + 1]);
-        if (kc < kr) {
-          c++;
-          kc = kr;
-        }
-      }
-      if (!(kv < kc))
-        break;
-      p[base + root] = p[base + c];
-      root = c;
-    }
-    p[base + root] = v;
-  };
-  struct Seg {
-    u32 lo, hi, depth;
-  };
-  Seg stk[64];
-  u32 top = 0;
-  stk[top++] = {0, n, 2u * (32u - (u32)__builtin_clz(n))};
-  while (top) {
-    Seg seg = stk[--top];
-    u32 lo = seg.lo, hi = seg.hi, depth = seg.depth;
-    while (hi - lo > 16) {
-      if (!depth) {
-        u32 m = hi - lo;
-        for (u32 r = m / 2; r-- > 0;)
-          siftDown(lo, m, r);
-        for (u32 e = m; e-- > 1;) {
-          std::swap(p[lo], p[lo + e]);
-          siftDown(lo, e, 0);
-        }
-        lo = hi;
-        break;
-      }
-      depth--;
-      u32 mid = lo + (hi - lo) / 2;
-      auto ka = key(p[lo]), kb = key(p[mid]), kc = key(p[hi - 1]);
-      u32 pivIdx = ka < kb ? (kb < kc ? mid : (ka < kc ? hi - 1 : lo))
-                           : (ka < kc ? lo : (kb < kc ? hi - 1 : mid));
-      auto piv = key(p[pivIdx]);
-      u32 i = lo, j = hi - 1;
-      for (;;) {
-        while (key(p[i]) < piv)
-          i++;
-        while (piv < key(p[j]))
-          j--;
-        if (i >= j)
-          break;
-        std::swap(p[i], p[j]);
-        i++;
-        j--;
-      }
-      u32 leftN = j + 1 - lo, rightN = hi - (j + 1);
-      if (leftN < rightN) {
-        if (leftN > 1)
-          stk[top++] = {lo, j + 1, depth};
-        lo = j + 1;
-      } else {
-        if (rightN > 1)
-          stk[top++] = {j + 1, hi, depth};
-        hi = j + 1;
-      }
-    }
-    for (u32 i = lo + 1; i < hi; i++) {
-      T v = p[i];
-      auto kv = key(v);
-      u32 j = i;
-      while (j > lo && kv < key(p[j - 1])) {
-        p[j] = p[j - 1];
-        j--;
-      }
-      p[j] = v;
-    }
-  }
-}
-
 static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
   // liveness pushes ranges in reverse block/inst order, so descending is common
   if (p[0].s > p[m - 1].s)
@@ -134,7 +44,10 @@ static RIVR_NOINLINE void sortRanges(Range* p, u32 m) {
       break;
     }
   if (!sorted)
-    introSort(p, m, [](const Range& r) { return r.s; });
+    msortBytes(
+        p, m, sizeof(Range),
+        [](const void* x, const void* y, void*) -> bool { return ((const Range*)x)->s < ((const Range*)y)->s; },
+        nullptr);
 }
 
 // sorted, disjoint ranges
@@ -1625,9 +1538,9 @@ void Allocator::linearScan() {
       prevStart = s;
       order.push(x);
     }
-  // in-place introsort (Musser 1997), tie-broken by vreg id to match stable sort
+  // stable sort by start position (preserves vreg id order on ties)
   if (!sorted && order.n > 1)
-    introSort(order.p, order.n, [&](u32 a) -> u64 { return ((u64)liveP[a].start() << 32) | a; });
+    msort(order, [&](u32 a, u32 b) { return liveP[a].start() < liveP[b].start(); });
   Vec<i32>& assign = sc.assign;
   Vec<i32>& spill = sc.spill;
   Vec<u8>& callSplit = sc.callSplit;

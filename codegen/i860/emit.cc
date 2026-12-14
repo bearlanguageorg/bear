@@ -346,39 +346,33 @@ void I860::finalize(MFunc& f) {
     pushCfi(out, P_CFI, dwarfReg(r), at - F, save);
   };
   Vec<MInst> pro, epi;
+  auto emitRegs = [&](Vec<MInst>& out, bool save) {
+    auto emitMem = [&](u16 op, u32 r, i64 at) {
+      if (save)
+        markCfiSave(pushS(out, op, SP, r, at), dwarfReg(r), at - F);
+      else
+        markCfiRestore(pushI(out, op, r, SP, at), dwarfReg(r));
+    };
+    if (raOff >= 0)
+      emitMem(save ? STL : LDL, R1, raOff);
+    for (u32 k = 0; k < saved.n; k++) {
+      auto& s = saved[k];
+      if (fpQuad && s.first == F0 + 4) {
+        emitMem(save ? FSTQ : FLDQ, s.first, s.second);
+        for (u32 j = 1; j < 4; j++)
+          cfiReg(out, s.first + j, s.second + 4 * (i64)j, save);
+        k++;
+        continue;
+      }
+      bool fpr = ri.cls[s.first] == RC_FP;
+      emitMem(fpr ? (save ? FSTD : FLDD) : (save ? STL : LDL), s.first, s.second);
+      if (fpr)
+        cfiReg(out, s.first + 1, s.second + 4, save);
+    }
+  };
   markCfiDef(pushI(pro, ADDI, SP, SP, -F), F);
-  if (raOff >= 0)
-    markCfiSave(pushS(pro, STL, SP, R1, raOff), dwarfReg(R1), raOff - F);
-  for (u32 k = 0; k < saved.n; k++) {
-    auto& s = saved[k];
-    if (fpQuad && s.first == F0 + 4) {
-      markCfiSave(pushS(pro, FSTQ, SP, s.first, s.second), dwarfReg(s.first), s.second - F);
-      for (u32 j = 1; j < 4; j++)
-        cfiReg(pro, s.first + j, s.second + 4 * (i64)j, true);
-      k++;
-      continue;
-    }
-    bool fpr = ri.cls[s.first] == RC_FP;
-    markCfiSave(pushS(pro, fpr ? FSTD : STL, SP, s.first, s.second), dwarfReg(s.first), s.second - F);
-    if (fpr)
-      cfiReg(pro, s.first + 1, s.second + 4, true);
-  }
-  if (raOff >= 0)
-    markCfiRestore(pushI(epi, LDL, R1, SP, raOff), dwarfReg(R1));
-  for (u32 k = 0; k < saved.n; k++) {
-    auto& s = saved[k];
-    if (fpQuad && s.first == F0 + 4) {
-      markCfiRestore(pushI(epi, FLDQ, s.first, SP, s.second), dwarfReg(s.first));
-      for (u32 j = 1; j < 4; j++)
-        cfiReg(epi, s.first + j, s.second + 4 * (i64)j, false);
-      k++;
-      continue;
-    }
-    bool fpr = ri.cls[s.first] == RC_FP;
-    markCfiRestore(pushI(epi, fpr ? FLDD : LDL, s.first, SP, s.second), dwarfReg(s.first));
-    if (fpr)
-      cfiReg(epi, s.first + 1, s.second + 4, false);
-  }
+  emitRegs(pro, true);
+  emitRegs(epi, false);
   markCfiDef(pushI(epi, ADDI, SP, SP, F), 0);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }

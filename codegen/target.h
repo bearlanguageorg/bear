@@ -76,6 +76,7 @@ struct Target : TargetCost, ObjTarget {
   // address of argc with argv's words after it
   const char* argsFn = nullptr;
   // --- register file and codegen hooks ---
+  const u64* impOpBits = nullptr;  // opcodes 0..511 with implicit operands (non-set: explicit m.r[] only)
   RegInfo ri;
   const IRModule* poolMod = nullptr;
   Vec<Pair<u64, u32>> pool;
@@ -175,8 +176,26 @@ struct Target : TargetCost, ObjTarget {
 
 void asmOperands(const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) __attribute__((cold, noinline));
 
-inline void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  if (__builtin_expect(m.op == OP_ASM, 0)) {
+inline RIVR_NOINLINE void instOperands(Target& T, const MFunc& f, const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
+  u16 op = m.op;
+  u32 nd = m.nd, nu = m.nu;
+  if (T.impOpBits && op < 512 && !(T.impOpBits[op >> 6] & (1ull << (op & 63)))) {
+    clobber = false;
+    u32 dn = defs.n, un = uses.n;
+    if (__builtin_expect(dn + nd > defs.cap, 0))
+      defs.grow(dn + nd);
+    if (__builtin_expect(un + nu > uses.cap, 0))
+      uses.grow(un + nu);
+    u32 *dp = defs.p, *up = uses.p;
+    for (u32 j = 0; j < nd; j++)
+      dp[dn++] = m.r[j];
+    for (u32 j = nd; j < nd + nu; j++)
+      up[un++] = m.r[j];
+    defs.n = dn;
+    uses.n = un;
+    return;
+  }
+  if (__builtin_expect(op == OP_ASM, 0)) {
     asmOperands(f, m, uses, defs, clobber);
     return;
   }

@@ -182,11 +182,15 @@ static bool memDirect(const MInst& m) {
 
 // an odd single is half of its pair: written, the other half stays
 void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
-  clobber = false;
-  for (u32 j = 0; j < m.nd; j++)
-    defs.push(m.r[j]);
-  for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
-    uses.push(m.r[j]);
+  static const u8 auxRegs[] = {
+      R0, R1, R2, R3, R4, R4 + 1, R4 + 2, R7,
+      D0, FO0, D0 + 1, FO0 + 1, D0 + 2, FO0 + 2, D0 + 3, FO0 + 3,
+      D4, FO0 + 4, D5, FO0 + 5, D6, FO0 + 6, D7, FO0 + 7};
+  static const CallOps co = {P_ENTRY, P_CALL, P_CALLR, P_TAIL, P_RET,
+                             (u8)countof(auxRegs), auxRegs,
+                             (1u << 0) | (1u << 1) | (1u << 8) | (1u << 10)};
+  u32 dn0 = defs.n, un0 = uses.n;
+  bool handled = stdOperands(m, co, uses, defs, clobber);
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++) {
     if (isFO(m.r[j])) {
       uses.push(pairOf(m.r[j]));
@@ -197,30 +201,16 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
     for (u32 k = 0; isFV(m.r[j]) && k < 2; k++)
       (j < m.nd ? defs : uses).push(D0 + 2 * (m.r[j] - FV0) + k);
   }
-  auto regs = [](u32 mask, Vec<u32>& out) {
-    for (u32 k = 0; k < AUX_GPRS; k++)
-      if (mask >> k & 1)
-        out.push(k);
-    for (u32 n = 0; n < 2 * NDR; n++) {
-      if (!(mask & frBit(n)))
-        continue;
-      u32 r = regOfFR(n);
-      out.push(r);
-      if (isFO(r))
-        out.push(pairOf(r));
-    }
-  };
+  if (handled) {
+    for (u32 j = dn0 + m.nd, end = defs.n; j < end; j++)
+      if (isFO(defs[j]))
+        defs.push(pairOf(defs[j]));
+    for (u32 j = un0 + m.nu, end = uses.n; j < end; j++)
+      if (isFO(uses[j]))
+        uses.push(pairOf(uses[j]));
+    return;
+  }
   switch (m.op) {
-  case P_ENTRY: regs(m.aux, defs); break;
-  case P_CALL:
-  case P_CALLR:
-    regs(m.aux, uses);
-    defs.push(R0);
-    defs.push(R1);
-    defs.push(D0);
-    defs.push(D0 + 1);
-    clobber = true;
-    break;
   // the kernel keeps every register but r0
   case TRAPA:
     uses.push(R3);
@@ -228,8 +218,6 @@ void SH4::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
       uses.push(sysRegs[k]);
     defs.push(R0);
     break;
-  case P_TAIL:
-  case P_RET: regs(m.aux, uses); break;
   // pic, and the address of the code here (MF_HERE): mova into r0
   case P_LA:
   case P_LAF:
@@ -471,27 +459,24 @@ void SH4::finalize(MFunc& f) {
   if (F) {
     Vec<MInst> pro, epi;
     i64 at = 0;
-    for (u32 r : saved) {
-      MInst& m = pushP(pro, PUSH);
-      m.nu = 1;
-      m.r[0] = r;
-      at += 4;
+    auto step = [&](Vec<MInst>& out, u16 op, u32 r, i64 imm, u32 dreg, bool save) {
+      MInst& m = pushP(out, op);
+      if (op == PUSH || op == POP) {
+        (save ? m.nu : m.nd) = 1;
+        m.r[0] = r;
+      } else if (op == FPUSH || op == FPOP)
+        m.imm = imm;
+      at += save ? 4 : -4;
       markCfiDef(m, at);
-      pushCfi(pro, P_CFI, dwarfReg(r), -at, true);
-    }
+      pushCfi(out, P_CFI, dreg, save ? -at : 0, save);
+    };
+    for (u32 r : saved)
+      step(pro, PUSH, r, 0, dwarfReg(r), true);
     for (u32 r : fsaved)
-      for (u32 h = 0; h < 2; h++) {
-        MInst& m = pushP(pro, FPUSH);
-        m.imm = frOf(r) + h;
-        at += 4;
-        markCfiDef(m, at);
-        pushCfi(pro, P_CFI, DWARF_FR0 + (u32)m.imm, -at, true);
-      }
-    if (pr) {
-      at += 4;
-      markCfiDef(pushP(pro, PUSHPR), at);
-      pushCfi(pro, P_CFI, DWARF_PR, -at, true);
-    }
+      for (u32 h = 0; h < 2; h++)
+        step(pro, FPUSH, 0, frOf(r) + h, DWARF_FR0 + frOf(r) + h, true);
+    if (pr)
+      step(pro, PUSHPR, 0, 0, DWARF_PR, true);
     if (L) {
       MInst& a = pushP(pro, SPADJ);
       a.imm = -L;
@@ -503,27 +488,13 @@ void SH4::finalize(MFunc& f) {
       a.imm = L;
       markCfiDef(a, at);
     }
-    if (pr) {
-      at -= 4;
-      markCfiDef(pushP(epi, POPPR), at);
-      pushCfi(epi, P_CFI, DWARF_PR, 0, false);
-    }
+    if (pr)
+      step(epi, POPPR, 0, 0, DWARF_PR, false);
     for (u32 k = fsaved.n; k-- > 0;)
-      for (u32 h = 2; h-- > 0;) {
-        MInst& m = pushP(epi, FPOP);
-        m.imm = frOf(fsaved[k]) + h;
-        at -= 4;
-        markCfiDef(m, at);
-        pushCfi(epi, P_CFI, DWARF_FR0 + (u32)m.imm, 0, false);
-      }
-    for (u32 k = saved.n; k-- > 0;) {
-      MInst& m = pushP(epi, POP);
-      m.nd = 1;
-      m.r[0] = saved[k];
-      at -= 4;
-      markCfiDef(m, at);
-      pushCfi(epi, P_CFI, dwarfReg(saved[k]), 0, false);
-    }
+      for (u32 h = 2; h-- > 0;)
+        step(epi, FPOP, 0, frOf(fsaved[k]) + h, DWARF_FR0 + frOf(fsaved[k]) + h, false);
+    for (u32 k = saved.n; k-- > 0;)
+      step(epi, POP, saved[k], 0, dwarfReg(saved[k]), false);
     insertFrame(f, pro, epi, P_RET, P_TAIL, need);
   }
   fpscrModes(f);

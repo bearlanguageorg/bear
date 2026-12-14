@@ -360,38 +360,27 @@ void M68K::finalize(MFunc& f) {
   auto cfi = [&](Vec<MInst>& out, u32 r, i64 at, bool save) {
     pushCfi(out, P_CFI, dwarfReg(r), at - F - 4, save);
   };
+  auto emitMulti = [&](Vec<MInst>& out, u16 op, u32 mask, i64 at, const Vec<u32>& regs, i64 stride, bool save) {
+    MInst& m = pushP(out, op);
+    m.aux = mask;
+    m.imm = at;
+    for (u32 k = 0; k < regs.n; k++)
+      cfi(out, regs[k], save ? at + stride * k : 0, save);
+  };
   Vec<MInst> pro, epi;
   markCfiDef(push2i(pro, ADDI, SP, -F), F + 4);
-  if (isaved.n == 1) {
+  if (isaved.n == 1)
     markCfiSave(pushSt(pro, ST32, SP, isaved[0], ioff), dwarfReg(isaved[0]), ioff - F - 4);
-  } else if (isaved.n) {
-    MInst& m = pushP(pro, MOVEM_ST);
-    m.aux = imask;
-    m.imm = ioff;
-    for (u32 k = 0; k < isaved.n; k++)
-      cfi(pro, isaved[k], ioff + 4 * k, true);
-  }
+  else if (isaved.n)
+    emitMulti(pro, MOVEM_ST, imask, ioff, isaved, 4, true);
   if (fsaved.n) {
-    MInst& m = pushP(pro, FMOVEM_ST);
-    m.aux = fmask;
-    m.imm = foff;
-    for (u32 k = 0; k < fsaved.n; k++)
-      cfi(pro, fsaved[k], foff + 12 * k, true);
-    MInst& l = pushP(epi, FMOVEM_LD);
-    l.aux = fmask;
-    l.imm = foff;
-    for (u32 r : fsaved)
-      cfi(epi, r, 0, false);
+    emitMulti(pro, FMOVEM_ST, fmask, foff, fsaved, 12, true);
+    emitMulti(epi, FMOVEM_LD, fmask, foff, fsaved, 12, false);
   }
-  if (isaved.n == 1) {
+  if (isaved.n == 1)
     markCfiRestore(pushLd(epi, LD32, isaved[0], SP, ioff), dwarfReg(isaved[0]));
-  } else if (isaved.n) {
-    MInst& m = pushP(epi, MOVEM_LD);
-    m.aux = imask;
-    m.imm = ioff;
-    for (u32 r : isaved)
-      cfi(epi, r, 0, false);
-  }
+  else if (isaved.n)
+    emitMulti(epi, MOVEM_LD, imask, ioff, isaved, 4, false);
   markCfiDef(push2i(epi, ADDI, SP, F), 4);
   insertFrame(f, pro, epi, P_RET, P_TAIL, need);
 }
