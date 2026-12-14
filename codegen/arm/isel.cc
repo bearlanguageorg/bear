@@ -145,21 +145,7 @@ struct Sel : ISel {
   }
   static u32 narrowQ(Inst* x) { return x->op == ::Op::VUnpack ? (u32)x->imm & 1u : 0u; }
   static bool isSplatConst(Inst* x, u32 bits, u64 want) { return neonSplatConst(x, bits, want); }
-  RIVR_NOINLINE void analyzeNeon() {
-    vnarrow.resize(f.nextId);
-    wmul.resize(f.nextId);
-    wadd.resize(f.nextId);
-    vmulFused.resize(f.nextId);
-    vshrnSkip.resize(f.nextId);
-    vmlaMul.resize(f.nextId);
-    vstoreGid.resize(f.nextId);
-    vstoreGpos.resize(f.nextId);
-    vstoreGlen.resize(f.nextId);
-    vqSkip.resize(f.nextId);
-    vfhm.resize(f.nextId);
-    vqPair.resize(f.nextId);
-    vshrnInfo.resize(f.nextId);
-    vbsl.resize(f.nextId);
+  RIVR_NOINLINE void analyzeNeonShrn() {
     // 1. shrn / rshrn / uqxtn: right shift or unsigned clamp feeding a truncating vector store
     for (Block* b : f.blocks)
       for (Inst* st : b->insts) {
@@ -196,6 +182,8 @@ struct Sel : ISel {
         if (all)
           vshrnSkip[i->id] = 1;
       }
+  }
+  RIVR_NOINLINE void analyzeNeonWide() {
     // 2. widening multiplies (umull / smull) on v16/v32 and widening add/sub
     // (uaddl/saddl/usubl/ssubl/uaddw/saddw/usubw/ssubw) on v16/v32/v64
     for (Block* b : f.blocks)
@@ -314,8 +302,12 @@ struct Sel : ISel {
           }
         }
     }
+  }
+  RIVR_NOINLINE void analyzeNeonFhm() {
     // 2b. FEAT_FHM: widening f16 -> f32 FMA (fmlal / fmlal2 / fmlsl / fmlsl2)
-    if (fhm) {
+    if (!fhm)
+      return;
+    {
       auto isF16Src = [](Inst* x) {
         return x->ty == IT_VF32 && x->size == 2 &&
                (x->op == ::Op::VUnpack || (x->op == ::Op::VLoad && x->imm < 2));
@@ -374,15 +366,9 @@ struct Sel : ISel {
             vnarrow[fmaMulArg(i, 1)->id] = 1;
           }
     }
+  }
+  RIVR_NOINLINE void analyzeNeonStores() {
     // 4. combine adjacent narrowing stores (2-way 8B or 4-way 4B) into 16B str q or st2-4.16b/8h
-    auto splitOff = [](Inst* a, i64& off) {
-      off = 0;
-      while (a->op == ::Op::Add && isC(a->args[1])) {
-        off += a->args[1]->imm;
-        a = a->args[0];
-      }
-      return a;
-    };
     struct Open {
       Inst* base;
       i64 off0;
@@ -401,7 +387,7 @@ struct Sel : ISel {
           if (L == s + 1 || L == s + 2) {
             u32 want = L == s + 1 ? 2u : 4u, step = (16u / want) * n;
             i64 off;
-            Inst* base = splitOff(i->args[0], off);
+            Inst* base = addrBase(i->args[0], off);
             for (u32 k = open.n; k-- > 0;) {
               Open& o = open[k];
               if (o.base == base)
@@ -450,7 +436,7 @@ struct Sel : ISel {
           open.clear();
         } else if (i->op == ::Op::VLoad) {
           i64 loff;
-          Inst* lbase = splitOff(i->args[0], loff);
+          Inst* lbase = addrBase(i->args[0], loff);
           u32 ln = i->imm >= 2 ? (u32)i->imm : 1;
           i64 lbytes = (i64)((16u >> (lg(laneBytes(i->ty)) - lg(i->size))) * ln);
           for (u32 k = open.n; k-- > 0;) {
@@ -468,6 +454,8 @@ struct Sel : ISel {
         }
       }
     }
+  }
+  RIVR_NOINLINE void analyzeNeonPairs() {
     // 5. pair full 16-byte NEON VLoad/VStore from the same base at [off, off+16] into ldp/stp q
     struct QOpen {
       Inst *base, *inst;
@@ -483,7 +471,7 @@ struct Sel : ISel {
         bool isSt = i->op == ::Op::VStore && i->imm < 2 && i->size == laneBytes(i->args[1]->ty);
         if (isLd || isSt) {
           i64 off;
-          Inst* base = splitOff(i->args[0], off);
+          Inst* base = addrBase(i->args[0], off);
           // invalidate open stores overlapped by this load, or open loads whose second half [off+16, off+32) is overlapped by this store
           for (u32 k = qopen.n; k-- > 0;) {
             QOpen& o = qopen[k];
@@ -526,6 +514,8 @@ struct Sel : ISel {
         }
       }
     }
+  }
+  RIVR_NOINLINE void analyzeNeonBsl() {
     // 6. NEON bsl: Xor(ev, And(Xor(tv, ev), m)) or Or/Xor(And(tv, m), And(ev, Not(m)))
     for (Block* b : f.blocks)
       for (u32 k = b->insts.n; k-- > 0;) {
@@ -582,6 +572,28 @@ struct Sel : ISel {
           }
         }
       }
+  }
+  RIVR_NOINLINE void analyzeNeon() {
+    vnarrow.resize(f.nextId);
+    wmul.resize(f.nextId);
+    wadd.resize(f.nextId);
+    vmulFused.resize(f.nextId);
+    vshrnSkip.resize(f.nextId);
+    vmlaMul.resize(f.nextId);
+    vstoreGid.resize(f.nextId);
+    vstoreGpos.resize(f.nextId);
+    vstoreGlen.resize(f.nextId);
+    vqSkip.resize(f.nextId);
+    vfhm.resize(f.nextId);
+    vqPair.resize(f.nextId);
+    vshrnInfo.resize(f.nextId);
+    vbsl.resize(f.nextId);
+    analyzeNeonShrn();
+    analyzeNeonWide();
+    analyzeNeonFhm();
+    analyzeNeonStores();
+    analyzeNeonPairs();
+    analyzeNeonBsl();
   }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
@@ -1222,7 +1234,7 @@ struct Sel : ISel {
     return logImm((u64)v, w) >= 0;
   }
 
-  static u8 cond(::Op op) {
+  RIVR_NOINLINE static u8 cond(::Op op) {
     static const u8 cc[] = {EQ, NE, LT, LE, LO, LS};
     if (op >= ::Op::Eq && op <= ::Op::LeU)
       return cc[(int)op - (int)::Op::Eq];
@@ -1413,7 +1425,7 @@ struct Sel : ISel {
         return false;
     return true;
   }
-  static bool neonNotFused(Inst* x) {
+  RIVR_NOINLINE static bool neonNotFused(Inst* x) {
     for (Inst* u : x->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !invPhi(u))
         return false;
@@ -1437,7 +1449,7 @@ struct Sel : ISel {
     }
     return true;
   }
-  static bool neonSignFused(Inst* x) {
+  RIVR_NOINLINE static bool neonSignFused(Inst* x) {
     for (Inst* u : x->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !signPhi(u))
         return false;
@@ -1818,7 +1830,7 @@ struct Sel : ISel {
            x->users[0]->bb == x->bb;
   }
   // an SVE2 vector xor whose only user rotates it: one xar
-  bool xarOf(Inst* x) {
+  RIVR_NOINLINE bool xarOf(Inst* x) {
     if (!sve2 || x->op != ::Op::Xor || !isVecTy(x->ty) || x->users.n != 1)
       return false;
     Inst* u = x->users[0];

@@ -19,16 +19,51 @@ bool Target::enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, b
   return hit;
 }
 
-void Target::initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree) {
-  for (u32 i = 0; i < nOrder; i++) {
-    u32 r = base + order[i];
-    ri.order[cls].push(r);
-    ri.allocatable.set(r);
+void Target::addRange(u8 cls, u32 lo, u32 hi, bool rev, bool alloc, i8 saved) {
+  u32 n = hi - lo + 1;
+  for (u32 k = 0; k < n; k++) {
+    u32 r = rev ? hi - k : lo + k;
     ri.cls[r] = cls;
+    if (alloc) {
+      ri.order[cls].push(r);
+      ri.allocatable.set(r);
+    }
+    if (saved > 0)
+      ri.callerSaved.set(r);
+    else if (saved < 0)
+      ri.calleeSaved.set(r);
   }
+}
+
+void Target::addRegs(u8 cls, const u8* regs, u32 n, u32 base, bool alloc, i8 saved) {
+  for (u32 i = 0; i < n; i++) {
+    u32 r = base + regs[i];
+    ri.cls[r] = cls;
+    if (alloc) {
+      ri.order[cls].push(r);
+      ri.allocatable.set(r);
+    }
+    if (saved > 0)
+      ri.callerSaved.set(r);
+    else if (saved < 0)
+      ri.calleeSaved.set(r);
+  }
+}
+
+void Target::setRange(RegSet& s, u32 lo, u32 hi) {
+  for (u32 r = lo; r <= hi; r++)
+    s.set(r);
+}
+
+void Target::setScratch(u8 cls, u32 s0, u32 s1, u8 sFree) {
   ri.scratch[cls][0] = s0;
   ri.scratch[cls][1] = s1;
   ri.scratchFree[cls] = sFree;
+}
+
+void Target::initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree) {
+  addRegs(cls, order, nOrder, base);
+  setScratch(cls, s0, s1, sFree);
 }
 
 void Emitter::b8(u32 v) { buf->push((u8)v); }
@@ -1086,7 +1121,7 @@ static Target* mkMIPS64() { return targetMIPS(true, true); }
 static Target* mkMIPS64EL() { return targetMIPS(false, true); }
 #endif
 
-Target* targetByName(const std::string& name) {
+Target* targetByName(std::string_view name) {
   static const struct {
     const char* name;
     const char* backend;
@@ -1211,7 +1246,7 @@ Target* targetByName(const std::string& name) {
   for (const auto& t : targets)
     if (name == t.name) {
       if (!t.make)
-        fatal("target '%s' is not built in (rebuild with BACKENDS=%s)", name.c_str(), t.backend);
+        fatal("target '%.*s' is not built in (rebuild with BACKENDS=%s)", (int)name.size(), name.data(), t.backend);
       return t.make();
     }
   return nullptr;

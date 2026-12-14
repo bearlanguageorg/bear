@@ -697,7 +697,7 @@ struct Sel : ISel {
   // exact for every n, the IR's word shifts take their counts modulo 64 ---
   static Inst* bitOf(Inst* s) { return s->op == ::Op::Shl && isC(s->args[0]) && s->args[0]->imm == 1 ? s->args[1] : nullptr; }
   // k of a constant 2^k (~2^k for inv), else -1
-  static i32 oneBit(Inst* c, bool inv) {
+  RIVR_NOINLINE static i32 oneBit(Inst* c, bool inv) {
     if (!isC(c) || isFloatTy(c->ty))
       return -1;
     u64 v = inv ? ~(u64)c->imm : (u64)c->imm;
@@ -1018,7 +1018,7 @@ struct Sel : ISel {
 
   // an integer lane compare that only VAll and VFirst take (also through
   // a not): each compares into v0 again, no vector mask
-  static bool tests(Inst* x) {
+  RIVR_NOINLINE static bool tests(Inst* x) {
     for (Inst* u : x->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst)
         return false;
@@ -1133,7 +1133,7 @@ struct Sel : ISel {
     putI(nx ? VMSNE_VI : VMSEQ_VI, V0, reg(e), 0);
   }
   // VAll(m): the number of lanes that stop m
-  u32 stopLanes(Inst* c) {
+  RIVR_NOINLINE u32 stopLanes(Inst* c) {
     stopMask(c->args[0]);
     u32 n = newV();
     putI(VCPOP_M, n, V0, 0);

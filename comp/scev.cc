@@ -4,7 +4,9 @@
 #include "scev.h"
 
 #ifndef RIVR_NOINLINE
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__clang__)
+#define RIVR_NOINLINE __attribute__((noinline, noclone))
+#elif defined(__GNUC__)
 #define RIVR_NOINLINE __attribute__((noinline))
 #else
 #define RIVR_NOINLINE

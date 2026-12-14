@@ -1323,7 +1323,7 @@ struct Sel : ISel {
     c.sym = (u32)i->imm;
   }
   // d = result l of type ty
-  void retCopy(u32 d, const ArgLoc& l, u8 ty) {
+  RIVR_NOINLINE void retCopy(u32 d, const ArgLoc& l, u8 ty) {
     if (m32 && l.fp && sseF(ty)) {
       xfer(d, FP0, ty);
       return;
@@ -1775,7 +1775,7 @@ struct Sel : ISel {
     return !m32 && r.k >= 31 && (r.kind == Bit::TEST || !low32(i));
   }
   // the lowest set bit operation r into d, of 32 bits for r.ext
-  void lowBitOp(u32 d, const Bit& r) {
+  RIVR_NOINLINE void lowBitOp(u32 d, const Bit& r) {
     u32 rx = reg(r.x);
     putRR(r.kind == Bit::LCLR ? BLSR : r.kind == Bit::LISO ? BLSI
                                                            : BLSMSK,
@@ -2204,7 +2204,7 @@ struct Sel : ISel {
     vbin(PUNPCKLDQ, d, el, ol);
   }
   // a splat's odd lanes are its even ones
-  u32 odd(Inst* x, u32 r) {
+  RIVR_NOINLINE u32 odd(Inst* x, u32 r) {
     if (x->op == ::Op::VSplat)
       return r;
     u32 t = newV(RC_VEC);
@@ -2385,14 +2385,14 @@ struct Sel : ISel {
   // 1/b and 1/sqrt(b) to 24 bits by one Newton-Raphson step (AMD 21928,
   // chapter 3 "Division and Square Root"): X1 = pfrcpit1(b, X0), pfrcpit2(X1,
   // X0); X1 = pfmul(X0, X0), X2 = pfrsqit1(X1, b), pfrcpit2(X2, X0)
-  u32 recip(u32 b) {
+  RIVR_NOINLINE u32 recip(u32 b) {
     u32 x0 = estimate(PFRCP, b), x1 = newV(RC_VEC);
     vcopy(x1, b);
     putVm2(PFRCPIT1, x1, x0);
     putVm2(PFRCPIT2, x1, x0);
     return x1;
   }
-  u32 rsqrt(u32 b) {
+  RIVR_NOINLINE u32 rsqrt(u32 b) {
     u32 x0 = estimate(PFRSQRT, b), x1 = newV(RC_VEC);
     vbin(PFMUL, x1, x0, x0);
     putVm2(PFRSQIT1, x1, b);
@@ -2901,7 +2901,7 @@ struct Sel : ISel {
 
   // a permute control loaded from a global, read by the permutes from memory
   bool ctlMem(Inst* c) const { return !evex() && !pcb && c->op == ::Op::VLoad && c->aux == 2 && c->args[0]->op == ::Op::Global; }
-  static bool onlyCtl(Inst* c) {
+  RIVR_NOINLINE static bool onlyCtl(Inst* c) {
     for (Inst* u : c->users)
       if (u->op != ::Op::DbgValue && (u->op != ::Op::VPerm || u->args[0] == c || (u->args.n > 2 && u->args[2] == c)))
         return false;
@@ -3028,7 +3028,7 @@ struct Sel : ISel {
     }
   }
 
-  void vpmovm2(u32 dst, u32 kr, u32 lg) {
+  RIVR_NOINLINE void vpmovm2(u32 dst, u32 kr, u32 lg) {
     MInst& m = putP(VPMOVM2);
     m.nd = 1;
     m.r[0] = dst;
@@ -3713,7 +3713,7 @@ struct Sel : ISel {
   static bool isVRedByte(Inst* x, Block* bb) {
     return x->op == ::Op::VRed && x->ty == IT_W && x->imm == (i64)::Op::Add && x->args[0]->ty == IT_V8 && x->bb == bb;
   }
-  static bool collectVRedSum(Inst* x, Inst* parent, Block* bb, Vec<Inst*>& vrs, Vec<Inst*>& adds, Inst*& base) {
+  RIVR_NOINLINE static bool collectVRedSum(Inst* x, Inst* parent, Block* bb, Vec<Inst*>& vrs, Vec<Inst*>& adds, Inst*& base) {
     if (parent && !oneRealUse(x, parent)) {
       if (base)
         return false;
@@ -4179,160 +4179,15 @@ struct Sel : ISel {
       break;
     }
     // LZCNT (ABM); 8 and 16 bits zero-extended, less the bits above them
-    case ::Op::Clz: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (!(T->ext & EXT_LZCNT)) {
-        if (i->sign && n >= 32) {
-          MInst& b = putRR(BSR, v(i), x);
-          b.aux = n <= 32;
-          MInst& r = put2i(XORI, v(i), n - 1);
-          r.aux = 1;
-          break;
-        }
-        clzBsr(v(i), x, n);
-        break;
-      }
-      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        u32 t = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
-        x = t;
-      }
-      putRR(LZCNT, v(i), x).aux = n <= 32;
-      if (n < 32)
-        put2i(SUBI, v(i), 32 - n).aux = 1;
-      break;
-    }
-    // BMI1 TZCNT, or baseline BSF + CMOV; 8 and 16 bits set bit n so ctz(0) yields n
-    case ::Op::Ctz: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (!bmi()) {
-        if (n < 32 && !i->sign) {
-          u32 t = newV();
-          putMv(t, x);
-          put2i(ORI, t, 1ll << n).aux = 1;
-          putRR(BSF, v(i), t).aux = 1;
-        } else if (i->sign) {
-          putRR(BSF, v(i), x).aux = n <= 32;
-        } else {
-          u32 k = newV();
-          putU(MOVRI, k, n);
-          putRR(BSF, v(i), x).aux = n <= 32;
-          put2(CMOVCC, v(i), k).imm = CE;
-        }
-        break;
-      }
-      if (n < 32 && !i->sign) {
-        u32 t = newV();
-        putMv(t, x);
-        put2i(ORI, t, 1ll << n).aux = 1;
-        x = t;
-      }
-      putRR(TZCNT, v(i), x).aux = n <= 32;
-      break;
-    }
-    // SSE4.2 / POPCNT: 8 and 16 bits zero-extended before popcnt r32
-    case ::Op::Popcnt: {
-      u32 n = (u32)i->imm, x = reg(a);
-      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
-        u32 t = newV();
-        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
-        x = t;
-      }
-      putRR(POPCNT, v(i), x).aux = n <= 32;
-      break;
-    }
-    // PCLMULQDQ: 32-bit zero-extended via movd, 64-bit via movq; high half via pshufd 0x4e or shr 32
+    case ::Op::Clz:
+    case ::Op::Ctz:
+    case ::Op::Popcnt:
     case ::Op::Clmul:
-    case ::Op::ClmulH: {
-      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
-      u32 xa = newV(RC_FP), xb = newV(RC_FP);
-      u32 w = n == 64 ? (u32)X_W : 0u;
-      putRR(MOVQ_XG, xa, ra).aux = w;
-      putRR(MOVQ_XG, xb, rb).aux = w;
-      put2(PCLMULQDQ, xa, xb).imm = 0;
-      if (i->op == ::Op::ClmulH && n == 64) {
-        u32 hi = newV(RC_FP);
-        putI(PSHUFD, hi, xa, 0x4e);
-        putRR(MOVQ_XF, v(i), hi);
-      } else {
-        putRR(MOVQ_XF, v(i), xa).imm = i->op == ::Op::Clmul && n == 32;
-        if (i->op == ::Op::ClmulH)
-          put2i(SHRI, v(i), 32);
-      }
-      break;
-    }
-    case ::Op::Crc32: {
-      u32 ra = reg(a), rb = reg(b);
-      putMv(v(i), ra);
-      MInst& m = put2(CRC32, v(i), rb);
-      m.aux = i->size;
-      break;
-    }
-    case ::Op::Bswap: {
-      if (unit & EXT_MOVBE) {
-        if (swapLoad(i)) {
-          u32 sz = (u32)i->imm / 8;
-          bool ext16 = sz == 2 && (!i->lowBits || i->lowBits > 16);
-          u32 dst = ext16 ? newV() : v(i);
-          MInst m = mLd(MOVBE_LD, dst, 0, 0);
-          m.msize = (u8)sz;
-          if (dataAddr(a->args[0], m, sz, true)) {
-            m.nu = 0;
-            addIndex(m);
-          } else
-            addrMode(a->args[0], m, 1, sz);
-          put(m);
-          if (ext16)
-            putRR(MOVZX16R, v(i), dst);
-          break;
-        }
-        if (swapStores(i))
-          break;
-      }
-      // 16 bits: the swapped word shifted down
-      putMv(v(i), reg(a));
-      putRR(BSWAP, v(i), v(i)).aux = i->imm < 64;
-      if (i->imm == 16)
-        put2i(SHRI, v(i), 16).aux = 1;
-      break;
-    }
-    case ::Op::UAddSat: {
-      u32 wb = (u32)i->imm, t = newV(), d = v(i);
-      u32 aux = wb == 8 ? 2 : wb == 16       ? 3
-                          : wb == 32 && !m32 ? 1
-                                             : 0;
-      bool w32 = wb <= 32 && !m32;
-      if (m32 && wb == 8) {
-        mf.restrict(t, 1);
-        mf.restrict(d, 1);
-      }
-      bool imm = isC(b) && (wb == 8 || wb == 16 || fits32(b->imm));
-      u32 ra = reg(a), rb = imm ? 0 : reg(b);
-      if (!imm && m32 && wb == 8) {
-        u32 tb = newV();
-        mf.restrict(tb, 1);
-        putMv(tb, rb);
-        rb = tb;
-      }
-      putMv(t, ra);
-      (imm ? put2i(ADDI, t, b->imm) : put2(ADD, t, rb)).aux = aux;
-      MInst& sb = putRR(SBBR, d, d);
-      sb.nu = 0;
-      sb.aux = w32;
-      MInst& o = put2(OR, d, t);
-      o.aux = aux;
-      if (wb < 32 && (!i->lowBits || i->lowBits > wb))
-        putRR(wb == 8 ? MOVZX8R : MOVZX16R, d, d);
-      break;
-    }
-    case ::Op::Abs: {
-      u32 ra = reg(a), d = v(i);
-      putMv(d, ra);
-      putRR(NEG, d, d);
-      MInst& c = put2(CMOVCC, d, ra);
-      c.imm = CS;
-      break;
-    }
+    case ::Op::ClmulH:
+    case ::Op::Crc32:
+    case ::Op::Bswap:
+    case ::Op::UAddSat:
+    case ::Op::Abs: bitOp(i, a, b); break;
     case ::Op::Neg:
     case ::Op::Not: {
       if (folded[a->id] == F_COND) {
@@ -4349,146 +4204,7 @@ struct Sel : ISel {
     // d = y, then cmov d = x where the condition holds (the flags of its
     // compare, or of the value tested); operands come first, so no
     // constant's move is between the flags and the cmov
-    case ::Op::Select: {
-      if (isFloatTy(i->ty)) {
-        u32 rx = reg(b), ry = reg(i->args[2]), p = fprec(i->ty);
-        u16 bop = p ? BLENDVPD : BLENDVPS;
-        if (folded[a->id] && isFCmp(a->op) && a->args[0]->ty == i->ty && (sse41() || evex())) {
-          u8 pred = a->op == ::Op::FEq ? 0 : a->op == ::Op::FLt ? 1
-                                         : a->op == ::Op::FLe   ? 2
-                                                                : 4;
-          u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
-          if (vexScalar()) {
-            u32 mask = newV(RC_FP);
-            MInst& cm = putSse(CMPS, mask, rb, p);
-            cm.r[1] = ra;
-            cm.imm = pred;
-            putR3(bop, v(i), ry, rx, mask).aux = X_VEX | X_V128;
-          } else {
-            putMov(v(i), ry);
-            putMov(XMM0, ra);
-            putSse(CMPS, XMM0, rb, p).imm = pred;
-            put2(bop, v(i), rx);
-          }
-          break;
-        }
-        u32 c;
-        if (folded[a->id] && isFCmp(a->op)) {
-          u8 cc = fcmp(a);
-          bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
-          c = newV(RC_INT);
-          u32 o = newV(RC_INT);
-          putU(MOVRI, c, eq ? -1 : 0);
-          putU(MOVRI, o, eq ? 0 : -1);
-          for (u8 k : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
-            if (k == 0xff)
-              break;
-            MInst& cm = put2(CMOVCC, c, o);
-            cm.imm = k;
-          }
-        } else {
-          u8 cc = CNE;
-          if (!flagsHold(a, cc)) {
-            if (folded[a->id]) {
-              cc = cmp(a, true);
-            } else {
-              auto _h0 = reg(a);
-              MInst& m = putP(TEST);
-              m.nu = 1;
-              m.r[0] = _h0;
-            }
-            flagsSet(a, cc);
-          }
-          c = flag(cc);
-          putRR(NEG, c, c);
-        }
-        if (vexScalar()) {
-          u32 mask = newV(RC_FP);
-          putRR(MOVQ_FX, mask, c);
-          putR3(bop, v(i), ry, rx, mask).aux = X_VEX | X_V128;
-        } else if (sse41()) {
-          putMov(v(i), ry);
-          putRR(MOVQ_FX, XMM0, c);
-          put2(bop, v(i), rx);
-        } else {
-          u32 mask = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP);
-          putRR(MOVQ_FX, mask, c);
-          putRR(P_FMV, t1, mask);
-          put2(PAND, t1, rx);
-          putRR(P_FMV, t2, mask);
-          put2(PANDN, t2, ry);
-          putRR(P_FMV, v(i), t1);
-          put2(POR, v(i), t2);
-        }
-        break;
-      }
-      if (memLoad(b) || memLoad(i->args[2])) {
-        bool loadY = memLoad(i->args[2]);
-        Inst *ld = loadY ? i->args[2] : b, *other = loadY ? b : i->args[2];
-        u32 ro = reg(other);
-        MInst cm = m2(CMOVCCM, v(i), 0);
-        memAt(cm, ld, 2);
-        u8 cc = CNE;
-        if (folded[a->id] && isFCmp(a->op)) {
-          cc = x87Cmp(a) ? xfcmp(a) : fcmp(a);
-        } else if (!flagsHold(a, cc)) {
-          if (folded[a->id]) {
-            cc = cmp(a, true);
-          } else {
-            auto _h0 = reg(a);
-            MInst& m = putP(TEST);
-            m.nu = 1;
-            m.r[0] = _h0;
-          }
-          flagsSet(a, cc);
-        }
-        if (loadY)
-          cc ^= 1;
-        cm.aux = (u32)(cc << 1) | (ld->size == 4 && !m32 ? 1u : 0u);
-        putMov(v(i), ro);
-        put(cm);
-        break;
-      }
-      if (maskSelect(i) || incSelect(i) || decWrapSelect(i))
-        break;
-      u32 rx = reg(b), ry = reg(i->args[2]);
-      u8 cc = CNE;
-      // float equality also tests parity: x unless ZF clear or PF set
-      if (folded[a->id] && isFCmp(a->op)) {
-        cc = x87Cmp(a) ? xfcmp(a) : fcmp(a);
-        bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
-        putMov(v(i), eq ? rx : ry);
-        for (u8 c : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
-          if (c == 0xff)
-            break;
-          MInst& m = put2(CMOVCC, v(i), eq ? ry : rx);
-          m.imm = c;
-        }
-        break;
-      }
-      // the flags of an earlier select's or setcc's compare of a serve again
-      if (!flagsHold(a, cc)) {
-        if (folded[a->id]) {
-          cc = cmp(a, true);
-        } else {
-          auto _h0 = reg(a);
-          MInst& m = putP(TEST);
-          m.nu = 1;
-          m.r[0] = _h0;
-        }
-        flagsSet(a, cc);
-      }
-      Inst* y = i->args[2];
-      if (!isC(b) && diesHere(b, i) &&
-          (isC(y) || !diesHere(y, i) || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
-        std::swap(rx, ry);
-        cc ^= 1;
-      }
-      putMov(v(i), ry);
-      MInst& m = put2(CMOVCC, v(i), rx);
-      m.imm = cc;
-      break;
-    }
+    case ::Op::Select: selectOp(i, a, b); break;
     case ::Op::Eq:
     case ::Op::Ne:
     case ::Op::LtS:
@@ -4649,6 +4365,275 @@ struct Sel : ISel {
     }
   }
 
+  RIVR_NOINLINE u8 condFlags(Inst* a) {
+    u8 cc = CNE;
+    if (!flagsHold(a, cc)) {
+      if (folded[a->id]) {
+        cc = cmp(a, true);
+      } else {
+        auto _h0 = reg(a);
+        MInst& m = putP(TEST);
+        m.nu = 1;
+        m.r[0] = _h0;
+      }
+      flagsSet(a, cc);
+    }
+    return cc;
+  }
+
+  RIVR_NOINLINE void bitOp(Inst* i, Inst* a, Inst* b) {
+    switch (i->op) {
+    case ::Op::Clz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (!(T->ext & EXT_LZCNT)) {
+        if (i->sign && n >= 32) {
+          MInst& b0 = putRR(BSR, v(i), x);
+          b0.aux = n <= 32;
+          MInst& r = put2i(XORI, v(i), n - 1);
+          r.aux = 1;
+          return;
+        }
+        clzBsr(v(i), x, n);
+        return;
+      }
+      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
+        u32 t = newV();
+        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
+        x = t;
+      }
+      putRR(LZCNT, v(i), x).aux = n <= 32;
+      if (n < 32)
+        put2i(SUBI, v(i), 32 - n).aux = 1;
+      return;
+    }
+    case ::Op::Ctz: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (!bmi()) {
+        if (n < 32 && !i->sign) {
+          u32 t = newV();
+          putMv(t, x);
+          put2i(ORI, t, 1ll << n).aux = 1;
+          putRR(BSF, v(i), t).aux = 1;
+        } else if (i->sign) {
+          putRR(BSF, v(i), x).aux = n <= 32;
+        } else {
+          u32 k = newV();
+          putU(MOVRI, k, n);
+          putRR(BSF, v(i), x).aux = n <= 32;
+          put2(CMOVCC, v(i), k).imm = CE;
+        }
+        return;
+      }
+      if (n < 32 && !i->sign) {
+        u32 t = newV();
+        putMv(t, x);
+        put2i(ORI, t, 1ll << n).aux = 1;
+        x = t;
+      }
+      putRR(TZCNT, v(i), x).aux = n <= 32;
+      return;
+    }
+    case ::Op::Popcnt: {
+      u32 n = (u32)i->imm, x = reg(a);
+      if (n < 32 && (!a->zeroAbove || a->zeroAbove > n)) {
+        u32 t = newV();
+        putRR(n == 8 ? MOVZX8R : MOVZX16R, t, x);
+        x = t;
+      }
+      putRR(POPCNT, v(i), x).aux = n <= 32;
+      return;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
+      u32 xa = newV(RC_FP), xb = newV(RC_FP);
+      u32 w = n == 64 ? (u32)X_W : 0u;
+      putRR(MOVQ_XG, xa, ra).aux = w;
+      putRR(MOVQ_XG, xb, rb).aux = w;
+      put2(PCLMULQDQ, xa, xb).imm = 0;
+      if (i->op == ::Op::ClmulH && n == 64) {
+        u32 hi = newV(RC_FP);
+        putI(PSHUFD, hi, xa, 0x4e);
+        putRR(MOVQ_XF, v(i), hi);
+      } else {
+        putRR(MOVQ_XF, v(i), xa).imm = i->op == ::Op::Clmul && n == 32;
+        if (i->op == ::Op::ClmulH)
+          put2i(SHRI, v(i), 32);
+      }
+      return;
+    }
+    case ::Op::Crc32: {
+      u32 ra = reg(a), rb = reg(b);
+      putMv(v(i), ra);
+      put2(CRC32, v(i), rb).aux = i->size;
+      return;
+    }
+    case ::Op::Bswap: {
+      if (unit & EXT_MOVBE) {
+        if (swapLoad(i)) {
+          u32 sz = (u32)i->imm / 8;
+          bool ext16 = sz == 2 && (!i->lowBits || i->lowBits > 16);
+          u32 dst = ext16 ? newV() : v(i);
+          MInst m = mLd(MOVBE_LD, dst, 0, 0);
+          m.msize = (u8)sz;
+          if (dataAddr(a->args[0], m, sz, true)) {
+            m.nu = 0;
+            addIndex(m);
+          } else
+            addrMode(a->args[0], m, 1, sz);
+          put(m);
+          if (ext16)
+            putRR(MOVZX16R, v(i), dst);
+          return;
+        }
+        if (swapStores(i))
+          return;
+      }
+      putMv(v(i), reg(a));
+      putRR(BSWAP, v(i), v(i)).aux = i->imm < 64;
+      if (i->imm == 16)
+        put2i(SHRI, v(i), 16).aux = 1;
+      return;
+    }
+    case ::Op::UAddSat: {
+      u32 wb = (u32)i->imm, t = newV(), d = v(i);
+      u32 aux = wb == 8 ? 2 : wb == 16       ? 3
+                          : wb == 32 && !m32 ? 1
+                                             : 0;
+      bool w32 = wb <= 32 && !m32;
+      if (m32 && wb == 8) {
+        mf.restrict(t, 1);
+        mf.restrict(d, 1);
+      }
+      bool imm = isC(b) && (wb == 8 || wb == 16 || fits32(b->imm));
+      u32 ra = reg(a), rb = imm ? 0 : reg(b);
+      if (!imm && m32 && wb == 8) {
+        u32 tb = newV();
+        mf.restrict(tb, 1);
+        putMv(tb, rb);
+        rb = tb;
+      }
+      putMv(t, ra);
+      (imm ? put2i(ADDI, t, b->imm) : put2(ADD, t, rb)).aux = aux;
+      MInst& sb = putRR(SBBR, d, d);
+      sb.nu = 0;
+      sb.aux = w32;
+      put2(OR, d, t).aux = aux;
+      if (wb < 32 && (!i->lowBits || i->lowBits > wb))
+        putRR(wb == 8 ? MOVZX8R : MOVZX16R, d, d);
+      return;
+    }
+    case ::Op::Abs: {
+      u32 ra = reg(a), d = v(i);
+      putMv(d, ra);
+      putRR(NEG, d, d);
+      put2(CMOVCC, d, ra).imm = CS;
+      return;
+    }
+    default: break;
+    }
+  }
+
+  RIVR_NOINLINE void selectOp(Inst* i, Inst* a, Inst* b) {
+    if (isFloatTy(i->ty)) {
+      u32 rx = reg(b), ry = reg(i->args[2]), p = fprec(i->ty);
+      u16 bop = p ? BLENDVPD : BLENDVPS;
+      if (folded[a->id] && isFCmp(a->op) && a->args[0]->ty == i->ty && (sse41() || evex())) {
+        u8 pred = a->op == ::Op::FEq ? 0 : a->op == ::Op::FLt ? 1
+                                       : a->op == ::Op::FLe   ? 2
+                                                              : 4;
+        u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
+        if (vexScalar()) {
+          u32 mask = newV(RC_FP);
+          MInst& cm = putSse(CMPS, mask, rb, p);
+          cm.r[1] = ra;
+          cm.imm = pred;
+          putR3(bop, v(i), ry, rx, mask).aux = X_VEX | X_V128;
+        } else {
+          putMov(v(i), ry);
+          putMov(XMM0, ra);
+          putSse(CMPS, XMM0, rb, p).imm = pred;
+          put2(bop, v(i), rx);
+        }
+        return;
+      }
+      u32 c;
+      if (folded[a->id] && isFCmp(a->op)) {
+        u8 cc = fcmp(a);
+        bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
+        c = newV(RC_INT);
+        u32 o = newV(RC_INT);
+        putU(MOVRI, c, eq ? -1 : 0);
+        putU(MOVRI, o, eq ? 0 : -1);
+        for (u8 k : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
+          if (k == 0xff)
+            break;
+          put2(CMOVCC, c, o).imm = k;
+        }
+      } else {
+        c = flag(condFlags(a));
+        putRR(NEG, c, c);
+      }
+      if (vexScalar()) {
+        u32 mask = newV(RC_FP);
+        putRR(MOVQ_FX, mask, c);
+        putR3(bop, v(i), ry, rx, mask).aux = X_VEX | X_V128;
+      } else if (sse41()) {
+        putMov(v(i), ry);
+        putRR(MOVQ_FX, XMM0, c);
+        put2(bop, v(i), rx);
+      } else {
+        u32 mask = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP);
+        putRR(MOVQ_FX, mask, c);
+        putRR(P_FMV, t1, mask);
+        put2(PAND, t1, rx);
+        putRR(P_FMV, t2, mask);
+        put2(PANDN, t2, ry);
+        putRR(P_FMV, v(i), t1);
+        put2(POR, v(i), t2);
+      }
+      return;
+    }
+    if (memLoad(b) || memLoad(i->args[2])) {
+      bool loadY = memLoad(i->args[2]);
+      Inst *ld = loadY ? i->args[2] : b, *other = loadY ? b : i->args[2];
+      u32 ro = reg(other);
+      MInst cm = m2(CMOVCCM, v(i), 0);
+      memAt(cm, ld, 2);
+      u8 cc = (folded[a->id] && isFCmp(a->op)) ? (x87Cmp(a) ? xfcmp(a) : fcmp(a)) : condFlags(a);
+      if (loadY)
+        cc ^= 1;
+      cm.aux = (u32)(cc << 1) | (ld->size == 4 && !m32 ? 1u : 0u);
+      putMov(v(i), ro);
+      put(cm);
+      return;
+    }
+    if (maskSelect(i) || incSelect(i) || decWrapSelect(i))
+      return;
+    u32 rx = reg(b), ry = reg(i->args[2]);
+    // float equality also tests parity: x unless ZF clear or PF set
+    if (folded[a->id] && isFCmp(a->op)) {
+      u8 cc = x87Cmp(a) ? xfcmp(a) : fcmp(a);
+      bool eq = a->op == ::Op::FEq, two = eq || a->op == ::Op::FNe;
+      putMov(v(i), eq ? rx : ry);
+      for (u8 c : {two ? (u8)CNE : cc, two ? (u8)CP : (u8)0xff}) {
+        if (c == 0xff)
+          break;
+        put2(CMOVCC, v(i), eq ? ry : rx).imm = c;
+      }
+      return;
+    }
+    u8 cc = condFlags(a);
+    Inst* y = i->args[2];
+    if (!isC(b) && diesHere(b, i) &&
+        (isC(y) || !diesHere(y, i) || (b->op == ::Op::Phi && y->op != ::Op::Phi))) {
+      std::swap(rx, ry);
+      cc ^= 1;
+    }
+    putMov(v(i), ry);
+    put2(CMOVCC, v(i), rx).imm = cc;
+  }
+
   void entry() override {
     MInst e = mP(P_ENTRY);
     for (ArgLoc& l : f.abi.locs)
@@ -4754,7 +4739,7 @@ struct Sel : ISel {
     m.aux = op;
   }
   // only stores of its format read i, which round it themselves
-  static bool stored(Inst* i) {
+  RIVR_NOINLINE static bool stored(Inst* i) {
     for (Inst* u : i->users)
       if (u->op != ::Op::DbgValue && (u->op != ::Op::Store || u->args[0] == i || u->size != floatBits(i->ty) / 8))
         return false;
@@ -4771,7 +4756,7 @@ struct Sel : ISel {
     putSlotLd(XLD, v(i), ts, 0, k);
   }
   // v(i) = t, an arithmetic result: rounded with -mieee
-  void result(Inst* i, u32 t) {
+  RIVR_NOINLINE void result(Inst* i, u32 t) {
     if (ieee)
       round(i, t);
     else if (t != v(i))
@@ -4839,7 +4824,7 @@ struct Sel : ISel {
   }
   // the integer word r through the slot as an x87 value (unsigned: as the
   // low half of a 64-bit integer)
-  void ild(u32 d, u32 r, bool sign) {
+  RIVR_NOINLINE void ild(u32 d, u32 r, bool sign) {
     u32 ts = tmpSlot();
     putSlotSt(ST32, r, ts);
     if (!sign)
@@ -4847,7 +4832,7 @@ struct Sel : ISel {
     putSlotLd(XLD, d, ts, 0, sign ? XK_I32 : XK_I64);
   }
   // the control word back after a switch: the function's or the caller's
-  void cwRestore() {
+  RIVR_NOINLINE void cwRestore() {
     if (pc)
       ldcw(cwWord(pc, false));
     else
@@ -4903,7 +4888,7 @@ struct Sel : ISel {
     done64(i, t);
   }
   // i's x87 value t in i's type: rounded by a store
-  void done64(Inst* i, u32 t) {
+  RIVR_NOINLINE void done64(Inst* i, u32 t) {
     if (sseF(i->ty))
       xfer(v(i), t, i->ty);
     else

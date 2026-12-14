@@ -4,7 +4,7 @@
 #include "sema.h"
 
 // --- the struct overlay: member functions, constructors, destructors ---
-Expr* Sema::mkExpr(EK k, Loc l) {
+Expr* Sema::mkExpr(EK k, const Loc& l) {
   Expr* e = m.A.make<Expr>();
   e->k = k;
   e->loc = l;
@@ -27,7 +27,7 @@ Func* Sema::memberFn(StructDecl* d, Sym s) {
   return nullptr;
 }
 
-void Sema::memberFns(StructDecl* d, Sym s, Vec<Func*>& out) {
+RIVR_NOINLINE void Sema::memberFns(StructDecl* d, Sym s, Vec<Func*>& out) {
   out.clear();
   for (; d; d = d->base) {
     for (Func* f : d->funcs)
@@ -66,14 +66,14 @@ RIVR_NOINLINE bool Sema::polymorphic(StructDecl* d) {
   return any;
 }
 
-TypeExpr* Sema::namedTe(Sym n, Loc l) {
+TypeExpr* Sema::namedTe(Sym n, const Loc& l) {
   TypeExpr* t = m.A.make<TypeExpr>();
   t->loc = l;
   t->name = n;
   return t;
 }
 
-TypeExpr* Sema::ptrTe(TypeExpr* e, Loc l) {
+TypeExpr* Sema::ptrTe(TypeExpr* e, const Loc& l) {
   TypeExpr* t = m.A.make<TypeExpr>();
   t->k = TypeExpr::Ptr;
   t->loc = l;
@@ -82,7 +82,7 @@ TypeExpr* Sema::ptrTe(TypeExpr* e, Loc l) {
 }
 
 // the base and the vtable pointer as hidden first fields
-void Sema::hierarchy(StructDecl* d) {
+RIVR_NOINLINE void Sema::hierarchy(StructDecl* d) {
   FileScope fs(curFile, d->loc.file);
   if (d->baseName) {
     StructDecl* b = visible(structBySym, d->baseName);
@@ -97,7 +97,7 @@ void Sema::hierarchy(StructDecl* d) {
   }
 }
 
-void Sema::hiddenFields(StructDecl* d) {
+RIVR_NOINLINE void Sema::hiddenFields(StructDecl* d) {
   Vec<Field> fs;
   if (d->base) {
     Field f;
@@ -127,7 +127,7 @@ void Sema::hiddenFields(StructDecl* d) {
 // the vtable: the base's entries, overridden by member functions of the
 // same name (and signature), then the new virtual ones; a read-only
 // global of their addresses
-void Sema::vtable(StructDecl* d) {
+RIVR_NOINLINE void Sema::vtable(StructDecl* d) {
   if (d->vtable && d->vtable->state == 2)
     return;
   if (d->base)
@@ -219,7 +219,7 @@ void Sema::ctorsOf(StructDecl* d, Vec<Func*>& out) {
       out.push(f);
 }
 
-void Sema::denied(Loc l, StructDecl* d, const char* what, Sym name) {
+void Sema::denied(const Loc& l, StructDecl* d, const char* what, Sym name) {
   errorAt(l, "%s '%s' of '%s' is private", what, S(name), S(d->name));
 }
 
@@ -390,7 +390,7 @@ RIVR_NOINLINE bool Sema::pure(Expr* x) {
 }
 
 // the object is read for its vtable and passed as this
-Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
+RIVR_NOINLINE Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
   signature(f);
   if (!pure(b)) {
     errorAt(e->loc, "a virtual call needs its object in a variable, a field or an element");
@@ -440,7 +440,7 @@ Type* Sema::virtualCall(Expr* e, Expr* b, Type* bt, Func* f) {
 
 // in a member function, a name not declared locally may be a field:
 // this.name; 1 when rewritten, 2 when reported
-int Sema::implicitField(Expr* e) {
+RIVR_NOINLINE int Sema::implicitField(Expr* e) {
   if (!fn || !fn->owner || lookupLocal(e->sym) || !fieldIn(fn->owner, e->sym))
     return 0;
   if (fn->member == MK_STATIC) {
@@ -454,7 +454,7 @@ int Sema::implicitField(Expr* e) {
   return 1;
 }
 
-RIVR_NOINLINE Expr* Sema::mkCall(Func* f, Expr* self, Loc l) {
+RIVR_NOINLINE Expr* Sema::mkCall(Func* f, Expr* self, const Loc& l) {
   Expr* c = mkExpr(EK::Call, l);
   c->fn = f;
   Vec<Expr*> args;
@@ -463,7 +463,7 @@ RIVR_NOINLINE Expr* Sema::mkCall(Func* f, Expr* self, Loc l) {
   return c;
 }
 
-RIVR_NOINLINE Expr* Sema::addrOfField(Sym field, Loc l) {
+RIVR_NOINLINE Expr* Sema::addrOfField(Sym field, const Loc& l) {
   Expr* t = mkExpr(EK::Name, l);
   t->sym = symThis;
   Expr* fe = mkExpr(EK::Field, l);
@@ -474,20 +474,20 @@ RIVR_NOINLINE Expr* Sema::addrOfField(Sym field, Loc l) {
   return a;
 }
 
-Stmt* Sema::mkStmt(SK k, Loc l) {
+Stmt* Sema::mkStmt(SK k, const Loc& l) {
   Stmt* s = m.A.make<Stmt>();
   s->k = k;
   s->loc = l;
   return s;
 }
 
-Stmt* Sema::mkBlock(Vec<Stmt*>& v, Loc l) {
+Stmt* Sema::mkBlock(Vec<Stmt*>& v, const Loc& l) {
   Stmt* b = mkStmt(SK::Block, l);
   b->body = m.A.slice(v);
   return b;
 }
 
-Func* Sema::implicitMember(StructDecl* d, u8 kind) {
+RIVR_NOINLINE Func* Sema::implicitMember(StructDecl* d, u8 kind) {
   Func* f = m.A.make<Func>();
   f->owner = d;
   f->member = kind;
@@ -685,7 +685,7 @@ RIVR_NOINLINE void Sema::members(StructDecl* d) {
   }
 }
 
-bool Sema::instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out) {
+RIVR_NOINLINE bool Sema::instance(Sym s, Slice<TypeExpr*> targs, const Loc& l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out) {
   out = nullptr;
   g = visible(genBySym, s);
   if (!g) {
@@ -720,7 +720,7 @@ bool Sema::instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic
   return true;
 }
 
-Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
+RIVR_NOINLINE Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
   std::string n = S(g->name);
   n += '<';
   for (u32 k = 0; k < args.n; k++) {
@@ -732,14 +732,14 @@ Sym Sema::instName(Generic* g, const Vec<Type*>& args) {
   return strtab.intern(n);
 }
 
-bool Sema::tooDeep(Generic* g, Loc l) {
+bool Sema::tooDeep(Generic* g, const Loc& l) {
   if (depth < MAX_DEPTH)
     return false;
   errorAt(l, "instances of '%s' nested more than %u deep", S(g->name), MAX_DEPTH);
   return true;
 }
 
-void Sema::instFunc(Func* f, Generic* g, Loc l) {
+void Sema::instFunc(Func* f, Generic* g, const Loc& l) {
   f->inst = g->insts.n == 1 ? 1 : 2;
   f->instAt = l;
   f->depth = depth;
@@ -747,7 +747,7 @@ void Sema::instFunc(Func* f, Generic* g, Loc l) {
   signature(f);
 }
 
-StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
+RIVR_NOINLINE StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, const Loc& l) {
   Generic* g;
   Vec<Type*> args;
   Generic::Inst* in;
@@ -786,7 +786,7 @@ StructDecl* Sema::instStruct(Sym s, Slice<TypeExpr*> targs, Loc l) {
   return d;
 }
 
-Func* Sema::instFn(Sym s, Slice<TypeExpr*> targs, Loc l) {
+RIVR_NOINLINE Func* Sema::instFn(Sym s, Slice<TypeExpr*> targs, const Loc& l) {
   Generic* g;
   Vec<Type*> args;
   Generic::Inst* in;
@@ -808,7 +808,7 @@ Func* Sema::instFn(Sym s, Slice<TypeExpr*> targs, Loc l) {
 }
 
 // soft: only parameters not bound yet (by a literal's default type)
-RIVR_NOINLINE bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft) {
+RIVR_NOINLINE bool Sema::deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, const Loc& l, bool soft) {
   if (bad(t))
     return true;
   switch (te->k) {
@@ -946,7 +946,7 @@ void Sema::desugarRaii(Func* f) {
     Func* f;
     Vec<Var*> dropFlags;
 
-    Var* mkSynVar(Type* ty, bool mem, Loc l) {
+    Var* mkSynVar(Type* ty, bool mem, const Loc& l) {
       Var* v = S.m.A.make<Var>();
       v->loc = l;
       v->ty = ty;
@@ -958,13 +958,13 @@ void Sema::desugarRaii(Func* f) {
       return v;
     }
     Var* dropFlagOf(Var* v) const { return v && v->id < dropFlags.n ? dropFlags[v->id] : nullptr; }
-    Expr* mkVarRef(Var* v, Loc l) {
+    Expr* mkVarRef(Var* v, const Loc& l) {
       Expr* e = S.mkExpr(EK::Name, l);
       e->var = v;
       e->ty = v->ty;
       return e;
     }
-    Stmt* mkSetFlag(Var* df, bool val, Loc l) {
+    Stmt* mkSetFlag(Var* df, bool val, const Loc& l) {
       Expr* b = S.mkExpr(EK::Bool, l);
       b->ival = val ? 1 : 0;
       b->ty = types.tbool;
@@ -973,7 +973,7 @@ void Sema::desugarRaii(Func* f) {
       a->e = b;
       return a;
     }
-    Stmt* mkDtorStmt(Var* v, Func* dtor, Loc l) {
+    Stmt* mkDtorStmt(Var* v, Func* dtor, const Loc& l) {
       Expr* self = S.mkExpr(EK::AddrOf, l);
       self->a = mkVarRef(v, l);
       self->ty = types.ptr(v->ty);
@@ -982,7 +982,7 @@ void Sema::desugarRaii(Func* f) {
       s->e->ty = types.tvoid;
       return s;
     }
-    Stmt* mkGuardedDefer(Var* v, Stmt* dtorStmt, Loc l) {
+    Stmt* mkGuardedDefer(Var* v, Stmt* dtorStmt, const Loc& l) {
       Stmt* body = dtorStmt;
       if (Var* df = dropFlagOf(v)) {
         Stmt* ifs = S.mkStmt(SK::If, l);

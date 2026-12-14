@@ -65,7 +65,7 @@ RIVR_NOINLINE void Sema::signature(Func* f) {
   fn = outer;
 }
 
-void Sema::checkArity(Loc loc, const char* nm, const Func* f, u32 given, u32 self) {
+RIVR_NOINLINE void Sema::checkArity(const Loc& loc, const char* nm, const Func* f, u32 given, u32 self) {
   u32 req = reqParams(f) - self, mx = f->params.n - self;
   if (given >= req && given <= mx)
     return;
@@ -76,7 +76,7 @@ void Sema::checkArity(Loc loc, const char* nm, const Func* f, u32 given, u32 sel
   noteAt(f->loc, "'%s' declared here", nm);
 }
 
-void Sema::padDefaults(Func* f, Slice<Expr*>& args) {
+RIVR_NOINLINE void Sema::padDefaults(Func* f, Slice<Expr*>& args) {
   if (args.n >= f->params.n || args.n < reqParams(f))
     return;
   Vec<Expr*> v;
@@ -87,7 +87,7 @@ void Sema::padDefaults(Func* f, Slice<Expr*>& args) {
   args = m.A.slice(v);
 }
 
-void Sema::checkShift(Expr* amount, Type* t) {
+RIVR_NOINLINE void Sema::checkShift(Expr* amount, Type* t) {
   if (amount->k != EK::Int || !t->isInt())
     return;
   if (amount->neg && amount->ival)
@@ -103,7 +103,7 @@ void Sema::checkDivisor(Tok op, Expr* d) {
 }
 
 // unsigned x < 0 and x >= 0 (also mirrored) do not depend on x
-void Sema::checkTautology(Expr* e, Type* t) {
+RIVR_NOINLINE void Sema::checkTautology(Expr* e, Type* t) {
   if (!t->isInt() || t->sign)
     return;
   const char* res = nullptr;
@@ -189,7 +189,7 @@ Type* Sema::binary(Expr* e, Type* ex) {
 }
 
 // a call of e->a, a value of type ft
-Type* Sema::callThrough(Expr* e, Type* ft) {
+RIVR_NOINLINE Type* Sema::callThrough(Expr* e, Type* ft) {
   if (bad(ft)) {
     for (Expr* a : e->args)
       expr(a, nullptr);
@@ -221,7 +221,7 @@ bool Sema::isContextual(Expr* e) {
   return isLit(e) || e->k == EK::StructLit || isBitcast(e);
 }
 
-bool Sema::litFits(Expr* e, Type* t) {
+RIVR_NOINLINE bool Sema::litFits(Expr* e, Type* t) {
   t = t->plain();
   if (e->k == EK::Null)
     return t->kind == Type::Ptr || t->kind == Type::Fn;
@@ -262,7 +262,7 @@ bool Sema::litDefaultMatches(Expr* e, Type* t) {
   return false;
 }
 
-Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const char* name) {
+Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, const Loc& loc, const char* name) {
   if (cands.n == 1)
     return cands[0];
   Vec<Func*> byArity;
@@ -370,7 +370,7 @@ Func* Sema::resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const
   return nullptr;
 }
 
-Func* Sema::resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc) {
+RIVR_NOINLINE Func* Sema::resolveCtor(StructDecl* d, Slice<Expr*> args, const Loc& loc) {
   Vec<Func*> cs;
   for (Func* cf : d->funcs)
     if (cf->member == MK_CTOR) {
@@ -390,7 +390,7 @@ Func* Sema::resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc) {
   return c;
 }
 
-Type* Sema::ctorCall(Expr* e, StructDecl* d) {
+RIVR_NOINLINE Type* Sema::ctorCall(Expr* e, StructDecl* d) {
   complete(d->ty);
   if (!hasCtors(d)) {
     errorAt(e->loc, "'%s' has no constructor", S(d->name));
@@ -643,7 +643,7 @@ Type* Sema::builtin(Expr* e, Builtin k, Type* ex) {
   return t;
 }
 
-Type* Sema::crc32(Expr* e, Builtin k) {
+RIVR_NOINLINE Type* Sema::crc32(Expr* e, Builtin k) {
   Type* ct = value(e->args[0], types.tu32);
   if (!bad(ct))
     same(e->args[0]->loc, ct, types.tu32);
@@ -659,7 +659,7 @@ Type* Sema::crc32(Expr* e, Builtin k) {
   return types.tu32;
 }
 
-Type* Sema::prefetch(Expr* e) {
+RIVR_NOINLINE Type* Sema::prefetch(Expr* e) {
   if (e->args.n < 1 || e->args.n > 2) {
     errorAt(e->loc, "'prefetch' takes 1 or 2 arguments, %u given", e->args.n);
     for (Expr* a : e->args)
@@ -681,7 +681,7 @@ Type* Sema::prefetch(Expr* e) {
 
 // fround(x, mode): x rounded to an integral value of its float type, the
 // mode a constant FRoundMode (0 trunc, 1 floor, 2 ceil, 3 round, 4 rint)
-Type* Sema::fround(Expr* e) {
+RIVR_NOINLINE Type* Sema::fround(Expr* e) {
   Type* t = value(e->args[0], isLit(e->args[0]) ? types.tf64 : nullptr);
   Type* m = value(e->args[1], types.ti32);
   if (bad(t) || bad(m))
@@ -702,7 +702,7 @@ Type* Sema::fround(Expr* e) {
 
 // the bits of a number as the number type of the same size its context
 // expects; a literal operand is the unsigned integer or float of that size
-Type* Sema::bitcast(Expr* e, Type* ex) {
+RIVR_NOINLINE Type* Sema::bitcast(Expr* e, Type* ex) {
   if (e->args.n != 1) {
     errorAt(e->loc, "'bitcast' takes 1 argument, %u given", e->args.n);
     for (Expr* a : e->args)
@@ -744,7 +744,7 @@ Type* Sema::bitcast(Expr* e, Type* ex) {
 // build_error(x, "message"): an error where x is a constant after the
 // optimizations and the call reachable (Linux's BUILD_BUG_ON and Rust
 // build_error!, GCC's error attribute); nothing at run time
-Type* Sema::buildError(Expr* e) {
+RIVR_NOINLINE Type* Sema::buildError(Expr* e) {
   if (e->args.n != 2 || e->args[1]->k != EK::Str) {
     errorAt(e->loc, "'build_error' takes an integer and a message string literal");
     for (Expr* a : e->args)
@@ -1257,7 +1257,7 @@ RIVR_NOINLINE void Sema::assignable(Expr* l) {
   }
 }
 
-Var* Sema::newVar(Sym nm, Loc l, Type* t, bool mut, bool param) {
+Var* Sema::newVar(Sym nm, const Loc& l, Type* t, bool mut, bool param) {
   if (warnEnabled(W_SHADOW))
     if (Var* prev = lookupLocal(nm)) {
       warnAt(W_SHADOW, l, "declaration of '%s' shadows a previous local", S(nm));
@@ -2231,7 +2231,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
         errorAt(c.e->loc, "asm byte out of range 0..255");
       c.val = cv.v;
     }
-    auto checkReg = [&](Sym reg, Loc loc, Type* t, u32& phys) -> bool {
+    auto checkReg = [&](Sym reg, const Loc& loc, Type* t, u32& phys) -> bool {
       phys = tgt ? tgt->regByName(S(reg)) : ~0u;
       if (phys == ~0u) {
         errorAt(loc, "unknown register '%s'", S(reg));

@@ -129,14 +129,13 @@ int main(int argc, char** argv) {
     return formatMain(argc - 2, argv + 2);
   const char* out = nullptr;
   const char* host = hostTarget();
-  std::string target = host ? host : "rv64";
+  const char* target = host ? host : "rv64";
   bool jit = false, haveBase = false, object = false, shared = false, pic = false;
   const char *soname = nullptr, *manifest = nullptr, *icon = nullptr;
   u64 base = 0;
   CompileOptions opt;
-  Vec<const char*> inputs, mopts;
-  std::string cpuSpecs;  // the --cpu arguments, space separated: parsed once the target is known
-  int progArgs = argc;   // after --: the JIT program's arguments
+  Vec<const char*> inputs, mopts, cpuSpecs;
+  int progArgs = argc;  // after --: the JIT program's arguments
   auto parseU64 = [](const char* s, int base, const char* flag) -> u64 {
     if (!*s || *s == '-' || *s == '+')
       fatal("invalid number '%s' for %s", s, flag);
@@ -148,7 +147,7 @@ int main(int argc, char** argv) {
     return (u64)v;
   };
   for (int i = 1; i < argc; i++) {
-    std::string a = argv[i];
+    std::string_view a = argv[i];
     auto need = [&](const char* flag) -> const char* {
       if (i + 1 >= argc)
         fatal("option '%s' requires an argument", flag);
@@ -211,7 +210,7 @@ int main(int argc, char** argv) {
         list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
       }
     } else if (a == "--cpu") {
-      cpuSpecs += (cpuSpecs.empty() ? "" : " ") + std::string(need("--cpu"));
+      cpuSpecs.push(need("--cpu"));
     } else if (a == "--unroll") {
       u64 k = parseU64(need("--unroll"), 10, "--unroll");
       if (k > 16 || (k & (k - 1)))
@@ -264,7 +263,7 @@ int main(int argc, char** argv) {
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')
       mopts.push(argv[i] + 2);
     else if (a[0] == '-') {
-      fprintf(stderr, "rivr: unknown option '%s'\n", a.c_str());
+      fprintf(stderr, "rivr: unknown option '%s'\n", argv[i]);
       usage();
     } else
       inputs.push(argv[i]);
@@ -274,21 +273,19 @@ int main(int argc, char** argv) {
 
   Target* T = targetByName(target);
   if (!T)
-    fatal("unknown target '%s'", target.c_str());
-  std::string why, cpuName;
+    fatal("unknown target '%s'", target);
+  std::string why;
+  std::string_view cpuName;
   // each --cpu: NAME up to the first + (or the first - after a model name:
   // x86-64-v3 contains one), then +EXT and -EXT in order
   Vec<std::string_view> ops;
-  for (std::string_view specs = cpuSpecs; !specs.empty();) {
-    size_t sp = specs.find(' ');
-    std::string_view s = specs.substr(0, sp);
-    specs = sp == std::string_view::npos ? std::string_view() : specs.substr(sp + 1);
+  for (std::string_view s : cpuSpecs) {
     size_t p = 0;
     for (; p < s.size(); p++)
       if (s[p] == '+' || (s[p] == '-' && (!p || s.substr(0, p) == "generic" || cpuModel(s.substr(0, p), T->name, why))))
         break;
     if (p)
-      cpuName = std::string(s.substr(0, p));
+      cpuName = s.substr(0, p);
     for (size_t q; p < s.size(); p = q) {
       q = s.find_first_of("+-", p + 1);
       if (q == std::string_view::npos)
@@ -297,7 +294,7 @@ int main(int argc, char** argv) {
     }
   }
   if (!cpuName.empty()) {
-    opt.cpu = cpuModel(cpuName.c_str(), T->name, why);
+    opt.cpu = cpuModel(cpuName, T->name, why);
     if (!opt.cpu && cpuName != "generic")
       fatal("%s", why.c_str());
   }
@@ -334,14 +331,14 @@ int main(int argc, char** argv) {
   }
   for (std::string_view n : exts)
     if (!T->enableExt(n))
-      fatal("target '%s' has no extension '%.*s'", target.c_str(), (int)n.size(), n.data());
+      fatal("target '%s' has no extension '%.*s'", target, (int)n.size(), n.data());
   for (const char* o : mopts)
     if (!T->machineOption(o))
-      fatal("target '%s' has no option '-m%s'", target.c_str(), o);
+      fatal("target '%s' has no option '-m%s'", target, o);
   if (jit && !host)
     fatal("--jit is not supported on this host");
-  if (jit && target != host)
-    fatal("--jit runs code on this host, target '%s' is not '%s'", target.c_str(), host);
+  if (jit && std::string_view(target) != host)
+    fatal("--jit runs code on this host, target '%s' is not '%s'", target, host);
   if (!jit && progArgs < argc)
     fatal("program arguments after -- need --jit");
   if (jit && (out || haveBase || object))
@@ -363,11 +360,11 @@ int main(int argc, char** argv) {
     T->peIcon = std::string_view(p, bytes);
   }
   if (shared && T->syscallFn && !T->pe)
-    fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target.c_str());
+    fatal("target '%s' is freestanding, its ABI has no dynamic loader: -shared is not supported", target);
   if (shared && !T->elfRelative && !T->pe)
-    fatal("target '%s': no position-independent code yet, -shared is not supported", target.c_str());
+    fatal("target '%s': no position-independent code yet, -shared is not supported", target);
   if (object && pic && !T->picObjects)
-    fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target.c_str());
+    fatal("target '%s': --pic objects are not supported yet (their code needs the system linker's GOT)", target);
   // a DLL's addresses are moved by the loader (base relocations)
   T->pic = (shared && !T->pe) || pic;
   T->object = object;

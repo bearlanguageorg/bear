@@ -1820,7 +1820,7 @@ bool Opt::simplifyInst(Inst* i) {
   return false;
 }
 
-static bool simplifiableOp(Op op) {
+RIVR_NOINLINE static bool simplifiableOp(Op op) {
   switch (op) {
   case Op::Const:
   case Op::Arg:
@@ -1984,7 +1984,7 @@ RIVR_NOINLINE void Opt::feeds(Inst* r, Vec<Inst*>& wl) {
 }
 
 // x in y out x in z as x in (y out z) among the leaves of an out tree
-RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc) {
+RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc) {
   bool any = false;
   for (u32 p = 0; p < ls.n; p++)
     for (u32 q = p + 1; q < ls.n; q++) {
@@ -2707,7 +2707,7 @@ Opt::Ival Opt::complement(Ival s) {
 }
 
 // a ∪ b as one interval (len m: all values); false if they are apart
-bool Opt::unite(Ival a, Ival b, Ival& u) {
+RIVR_NOINLINE bool Opt::unite(Ival a, Ival b, Ival& u) {
   u64 m = wmask();
   for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
     u64 d = (b.lo - a.lo) & m;
@@ -2784,7 +2784,7 @@ RIVR_NOINLINE void Opt::complementRanges(const Vec<Range>& a, Vec<Range>& c) {
 }
 
 // the set as one wrapped interval
-bool Opt::asIval(const Vec<Range>& r, Ival& s) {
+RIVR_NOINLINE bool Opt::asIval(const Vec<Range>& r, Ival& s) {
   u64 m = wmask();
   if (r.n == 1) {
     s = Ival{r[0].lo, r[0].hi - r[0].lo};
@@ -2828,7 +2828,7 @@ RIVR_NOINLINE void Opt::testsOf(const Vec<Range>& r, Vec<Test>& t) {
 
 // one test before A's terminator: an interval, or a pair
 // (x - lo) & ~d == 0, x & ~d == lo where lo lacks d
-Inst* Opt::emitTest(Block* A, Inst* x, const Test& te) {
+RIVR_NOINLINE Inst* Opt::emitTest(Block* A, Inst* x, const Test& te) {
   if (!te.d)
     return inSet(A, x, te.iv);
   u64 lo = te.iv.lo, d = te.d;
@@ -3316,7 +3316,7 @@ RIVR_NOINLINE void Opt::dominators() {
   domEpoch = f->cfgEpoch;
 }
 
-void Opt::ensureLoopHeaders() {
+RIVR_NOINLINE void Opt::ensureLoopHeaders() {
   dominators();
   if (loopHeadersEpoch == f->cfgEpoch)
     return;
@@ -3332,7 +3332,7 @@ void Opt::ensureLoopHeaders() {
   loopHeadersEpoch = f->cfgEpoch;
 }
 
-bool Opt::samePhi(Inst* x, Inst* y) {
+RIVR_NOINLINE bool Opt::samePhi(Inst* x, Inst* y) {
   if (x->op != Op::Phi || x->bb != y->bb || x->ty != y->ty || x->args.n != y->args.n)
     return false;
   for (u32 k = 0; k < x->args.n; k++) {

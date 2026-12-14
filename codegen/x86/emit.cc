@@ -442,55 +442,30 @@ X86::X86(bool i386, bool macos, bool krnl, bool windows) {
   baseAddr = krnl ? 0x1000000000ull : macos ? 0x100000000ull
                                             : 0x400000ull;
   // Microsoft x64 keeps rsi, rdi and xmm6-xmm15 (their low 128 bits) over calls
-  static const u32 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
-  static const u32 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R12, R13, R14, R15, RBP};
-  for (u32 k = 0; k < countof(order); k++) {
-    u32 r = windows ? winOrder[k] : order[k];
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
+  static const u8 order[] = {R9, R8, RDI, RSI, RDX, RCX, RAX, RBX, R12, R13, R14, R15, RBP};
+  static const u8 winOrder[] = {R9, R8, RDX, RCX, RAX, RBX, RSI, RDI, R12, R13, R14, R15, RBP};
+  initRegs(RC_INT, windows ? winOrder : order, countof(order), 0, R10, R11, 3);
   for (u32 r : {RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11})
-    if (windows && (r == RSI || r == RDI))
-      ri.calleeSaved.set(r);
-    else
-      ri.callerSaved.set(r);
+    (windows && (r == RSI || r == RDI) ? ri.calleeSaved : ri.callerSaved).set(r);
   for (u32 r : {RBX, RBP, R12, R13, R14, R15})
     ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = R10;
-  ri.scratch[RC_INT][1] = R11;
   // all SSE registers are caller saved in the System V ABI; the spill
   // scratch pair is the last two of those that calls do not keep
   u32 volat = windows ? 6 : 16, scr = volat - 2;
-  for (u32 r = 8; r < scr; r++)
-    ri.order[RC_FP].push(XMM0 + r);
-  for (u32 r = scr < 8 ? scr : 8; r-- > 0;)
-    ri.order[RC_FP].push(XMM0 + r);
-  for (u32 r = volat; r < 16; r++)
-    ri.order[RC_FP].push(XMM0 + r);
-  for (u32 r = 0; r < 16; r++) {
-    ri.cls[XMM0 + r] = RC_FP;
-    if (r < volat) {
-      ri.callerSaved.set(XMM0 + r);
-    } else {
-      ri.calleeSaved.set(XMM0 + r);
-      ri.vecClobbered.set(XMM0 + r);
-    }
-    if (r != scr && r != scr + 1)
-      ri.allocatable.set(XMM0 + r);
+  if (8 < scr)
+    addRange(RC_FP, XMM0 + 8, XMM0 + scr - 1, false, true, 1);
+  addRange(RC_FP, XMM0, XMM0 + (scr < 8 ? scr : 8) - 1, true, true, 1);
+  if (volat < 16) {
+    addRange(RC_FP, XMM0 + volat, XMM0 + 15, false, true, -1);
+    setRange(ri.vecClobbered, XMM0 + volat, XMM0 + 15);
   }
-  ri.scratch[RC_FP][0] = ri.scratch[RC_VEC][0] = XMM0 + scr;
-  ri.scratch[RC_FP][1] = ri.scratch[RC_VEC][1] = XMM0 + scr + 1;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = ri.scratchFree[RC_VEC] = 3;
-  for (u32 r = 0; r < 8; r++) {
-    ri.cls[MM0 + r] = RC_VEC;
-    ri.callerSaved.set(MM0 + r);
-    ri.allocatable.set(MM0 + r);
-  }
-  for (u32 r = 0; r < 16; r++) {
-    ri.cls[ZMM16 + r] = RC_VEC;
-    ri.callerSaved.set(ZMM16 + r);
-    ri.allocatable.set(ZMM16 + r);
-  }
+  addRange(RC_FP, XMM0 + scr, XMM0 + scr + 1, false, false, 1);
+  setScratch(RC_FP, XMM0 + scr, XMM0 + scr + 1, 3);
+  setScratch(RC_VEC, XMM0 + scr, XMM0 + scr + 1, 3);
+  addRange(RC_VEC, MM0, MM0 + 7, false, false, 1);
+  setRange(ri.allocatable, MM0, MM0 + 7);
+  addRange(RC_VEC, ZMM16, ZMM16 + 15, false, false, 1);
+  setRange(ri.allocatable, ZMM16, ZMM16 + 15);
 }
 
 void X86::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

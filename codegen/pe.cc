@@ -880,15 +880,9 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     u32 raw = s.raw ? s.size : 0;
     bool many = s.nrel > RELOCS_MAX;
     putSectName(img, strs, s.name);
-    put32(img, 0);
-    put32(img, 0);
-    put32(img, s.size);
-    put32(img, raw ? off : 0);
-    put32(img, s.nrel ? off + raw : 0);
-    put32(img, 0);
-    put16(img, many ? RELOCS_MAX : s.nrel);
-    put16(img, 0);
-    put32(img, s.flags | SCN_MANY_RELOCS * many);
+    u32 w[] = {0, 0, s.size, raw ? off : 0, s.nrel ? off + raw : 0, 0,
+               many ? RELOCS_MAX : s.nrel, s.flags | SCN_MANY_RELOCS * many};
+    putWords(img, w);
     off += raw + (s.nrel + many) * RELOC_BYTES;
   }
   for (ObjSect& s : secs) {
@@ -1039,22 +1033,13 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
       sym(S(f.name), f.off, f.local ? SYM_STATIC : SYM_EXTERNAL);
   put16(img, 0x5A4D);  // MZ, at 0x3C the offset of the PE header
   padTo(img, 0x3C);
-  put32(img, 0x40);
-  put32(img, 0x4550);                // PE\0\0
-  put16(img, w64 ? 0x8664 : 0x14C);  // x86-64, i386
-  put16(img, secs.n);
-  put32(img, 0);
-  put32(img, off);  // the symbol table, the string table after it
-  put32(img, nsyms);
-  put16(img, optHeader);
-  put16(img, FILE_EXEC | (fixed ? FILE_FIXED : 0) | (shared ? FILE_DLL : 0) | (w64 ? FILE_LARGE : FILE_32BIT));
-  put16(img, w64 ? 0x20B : 0x10B);  // PE32+, PE32
-  put16(img, 0);
-  put32(img, codeBytes);
-  put32(img, dataBytes);
-  put32(img, 0);
-  put32(img, o.startSize ? L.textVA + o.startOff - base : 0);
-  put32(img, L.textVA - base);
+  {
+    u32 ch = FILE_EXEC | (fixed ? FILE_FIXED : 0) | (shared ? FILE_DLL : 0) | (w64 ? FILE_LARGE : FILE_32BIT);
+    u32 hw[] = {0x40, 0x4550, (w64 ? 0x8664u : 0x14Cu) | (secs.n << 16), 0, off, nsyms,
+                optHeader | (ch << 16), w64 ? 0x20Bu : 0x10Bu, codeBytes, dataBytes, 0,
+                o.startSize ? (u32)(L.textVA + o.startOff - base) : 0u, (u32)(L.textVA - base)};
+    putWords(img, hw);
+  }
   // PE32 only: the start of the data; then the fields of the word's size
   auto word = [&](u64 v) {
     put32(img, (u32)v);
@@ -1064,25 +1049,21 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   if (!w64)
     put32(img, secs.n > 1 ? secs[1].va - base : 0);
   word(base);
-  put32(img, page);
-  put32(img, FILE_ALIGN);
-  // operating system, image and subsystem versions: 6.0 (Windows Vista),
-  // which has the functions lib/sys/windows.rv imports
-  for (u32 v : {6, 0, 0, 0, 6, 0})
-    put16(img, v);
-  put32(img, 0);
-  put32(img, end - base);
-  put32(img, hdr);
-  put32(img, 0);
-  put16(img, T.peGui ? 2 : 3);  // the subsystem: windowed, console
-  put16(img, DLL_NX | (fixed ? 0 : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0)));
+  {
+    u32 sub = (T.peGui ? 2u : 3u) | ((DLL_NX | (fixed ? 0u : DLL_MOVABLE | (w64 ? DLL_HIGH_VA : 0u))) << 16);
+    // operating system, image and subsystem versions: 6.0 (Windows Vista)
+    u32 ow[] = {(u32)page, FILE_ALIGN, 6, 0, 6, 0, (u32)(end - base), hdr, 0, sub};
+    putWords(img, ow);
+  }
   // the stack's and the heap's reserved and committed bytes
   word(STACK);
   word(page);
   word(1 << 20);
   word(page);
-  put32(img, 0);
-  put32(img, DIRS);
+  {
+    u32 dw[] = {0, DIRS};
+    putWords(img, dw);
+  }
   // the data directories, address and size: the import directory and
   // the address table
   u32 dirs[DIRS][2] = {};
@@ -1115,14 +1096,8 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   for (u32 k = 0; k < secs.n; k++) {
     const Sect& s = secs[k];
     putSectName(img, strs, s.name);
-    put32(img, s.vsize);
-    put32(img, s.va - base);
-    put32(img, alignUp(s.raw->n, FILE_ALIGN));
-    put32(img, offs[k]);
-    put32(img, 0);
-    put32(img, 0);
-    put32(img, 0);
-    put32(img, s.flags);
+    u32 sw[] = {(u32)s.vsize, (u32)(s.va - base), (u32)alignUp(s.raw->n, FILE_ALIGN), offs[k], 0, 0, 0, s.flags};
+    putWords(img, sw);
   }
   for (u32 k = 0; k < secs.n; k++) {
     padTo(img, offs[k] ? offs[k] : img.n);

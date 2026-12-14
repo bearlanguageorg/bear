@@ -9,7 +9,7 @@ struct NeonShrn {
   u8 shift = 0, round = 0, sat = 0;
 };
 
-inline bool neonSplatConst(Inst* x, u32 bits, u64 want) {
+RIVR_NOINLINE inline bool neonSplatConst(Inst* x, u32 bits, u64 want) {
   if (x->op != ::Op::VSplat || !ISel::isC(x->args[0]))
     return false;
   u64 mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
@@ -17,7 +17,7 @@ inline bool neonSplatConst(Inst* x, u32 bits, u64 want) {
 }
 
 // match shrn / rshrn: right shift (with optional rounding add) feeding a narrowing store
-inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonShrn& out) {
+RIVR_NOINLINE inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonShrn& out) {
   if ((val->op != ::Op::ShrL && val->op != ::Op::ShrA) || val->bb != b || ISel::realUsers(val) != 1 ||
       !ISel::isC(val->args[1]))
     return false;
@@ -42,7 +42,7 @@ inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonSh
 }
 
 // match UMin (or SMin when allowSMin) clamping a value to (1 << dstBits) - 1
-inline Inst* neonMatchClamp(Inst* val, Block* b, u32 dstBits, bool allowSMin = false) {
+RIVR_NOINLINE inline Inst* neonMatchClamp(Inst* val, Block* b, u32 dstBits, bool allowSMin = false) {
   if ((val->op != ::Op::UMin && (!allowSMin || val->op != ::Op::SMin)) || val->bb != b || ISel::realUsers(val) != 1)
     return nullptr;
   u64 lim = (1ull << dstBits) - 1;
@@ -55,7 +55,7 @@ inline Inst* neonMatchClamp(Inst* val, Block* b, u32 dstBits, bool allowSMin = f
 
 // whether x (a narrow load, field, unpack, or constant splat) fits in narrow
 // width N = 8 << (L - 1) with signedness sgn (0 unsigned, 1 signed)
-inline bool neonNarrowFit(Inst* x, u32 L, bool sgn) {
+RIVR_NOINLINE inline bool neonNarrowFit(Inst* x, u32 L, bool sgn) {
   u32 N = 8u << (L - 1);
   if (x->op == ::Op::VLoad || x->op == ::Op::VField || x->op == ::Op::VUnpack) {
     u32 s = (u32)__builtin_ctz(x->size);

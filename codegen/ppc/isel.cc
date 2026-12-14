@@ -108,14 +108,6 @@ struct Sel : ISel {
     vstoreGpos.resize(f.nextId);
     vstoreGlen.resize(f.nextId);
     if (vsx()) {
-      auto splitOff = [](Inst* a, i64& off) {
-        off = 0;
-        while (a->op == ::Op::Add && isC(a->args[1])) {
-          off += a->args[1]->imm;
-          a = a->args[0];
-        }
-        return a;
-      };
       struct Open {
         Inst* base;
         i64 off0;
@@ -133,7 +125,7 @@ struct Sel : ISel {
             if (L == s + 1 || L == s + 2) {
               u32 want = L == s + 1 ? 2u : 4u, step = 16u / want;
               i64 off;
-              Inst* base = splitOff(i->args[0], off);
+              Inst* base = addrBase(i->args[0], off);
               for (u32 k = open.n; k-- > 0;) {
                 Open& o = open[k];
                 if (o.base == base)
@@ -175,7 +167,7 @@ struct Sel : ISel {
             open.clear();
           } else if (i->op == ::Op::VLoad) {
             i64 loff;
-            Inst* lbase = splitOff(i->args[0], loff);
+            Inst* lbase = addrBase(i->args[0], loff);
             i64 lbytes = (i64)(16u >> (lg(laneBytes(i->ty)) - lg(i->size)));
             for (u32 k = open.n; k-- > 0;) {
               Open& o = open[k];
@@ -230,7 +222,7 @@ struct Sel : ISel {
   }
   // full POWER8 LE VLoad whose only real users are VUnpack can skip XXPERMDI
   // and flip hi on the first unpack level instead
-  bool unswappedVLoad(Inst* i) const {
+  RIVR_NOINLINE bool unswappedVLoad(Inst* i) const {
     if (!vsx() || isa3() || be || i->op != ::Op::VLoad || narrow(i) || i->imm >= 2)
       return false;
     bool any = false;
@@ -692,7 +684,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  static bool cmpZeroInBlock(Inst* i) {
+  RIVR_NOINLINE static bool cmpZeroInBlock(Inst* i) {
     for (Inst* u : i->users)
       if (u->bb == i->bb && (u->op == ::Op::CondBr || (isCmp(u->op) && (isK0(u->args[0]) || isK0(u->args[1])))))
         return true;
@@ -832,7 +824,7 @@ struct Sel : ISel {
 
   // a stack argument word: 32-bit words, singles and doubles, 64-bit
   // doublewords and doubles (singles of aggregate images)
-  u16 stackOp(const ArgLoc& l, u8 ty, bool load) {
+  RIVR_NOINLINE u16 stackOp(const ArgLoc& l, u8 ty, bool load) {
     if (w32)
       return load ? ldOp(ty) : stOp(ty);
     if (!isFloatTy(ty))
@@ -1117,7 +1109,7 @@ struct Sel : ISel {
     return e;
   }
   // a - b of a low-word compare's extended operands (b - a for <=)
-  u32 wideDiff(Inst* c) {
+  RIVR_NOINLINE u32 wideDiff(Inst* c) {
     bool uns = c->op == ::Op::LtU || c->op == ::Op::LeU, lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
     Inst *a = c->args[lt ? 0 : 1], *b = c->args[lt ? 1 : 0];
     u32 x = ext32(a, uns), y = ext32(b, uns), t = newV();

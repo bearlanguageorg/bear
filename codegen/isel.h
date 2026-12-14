@@ -47,6 +47,7 @@ struct ISel {
   u32 file = 0;
   u32 site = 0;
   bool hasDbgPending = false;
+  MInst& finish(MInst& m);
   MInst& put(const MInst& m);
   MInst& putP(u16 op);
   MInst& putI(u16 op, u32 d, u32 a, i64 imm = 0);

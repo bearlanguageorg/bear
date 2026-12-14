@@ -800,30 +800,23 @@ RISCV::RISCV(bool krnl) {
   static constexpr u8 order[] = {28, 29, 30, 31, 17, 16, 15, 14, 13, 12, 11, 10,
                                  9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8};
   initRegs(RC_INT, order, countof(order), 0, T0, T1, 3);
-  for (u32 r : {5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31})
-    ri.callerSaved.set(r);
-  for (u32 r : {8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})
-    ri.calleeSaved.set(r);
+  setRange(ri.callerSaved, 5, 7);
+  setRange(ri.callerSaved, 10, 17);
+  setRange(ri.callerSaved, 28, 31);
+  setRange(ri.calleeSaved, 8, 9);
+  setRange(ri.calleeSaved, 18, 27);
   // f0..f31: temporaries, then arguments, then callee saved fs0..fs11
   static constexpr u8 forder[] = {0, 1, 2, 3, 4, 5, 6, 7, 28, 29, 17, 16, 15, 14, 13, 12, 11, 10,
                                   8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
   initRegs(RC_FP, forder, countof(forder), F0, FT10, FT11, 3);
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[F0 + r] = RC_FP;
-    if (r == 8 || r == 9 || (r >= 18 && r <= 27))
-      ri.calleeSaved.set(F0 + r);
-    else
-      ri.callerSaved.set(F0 + r);
-  }
+  addRange(RC_FP, F0, F0 + 7, false, false, 1);
+  addRange(RC_FP, F0 + 8, F0 + 9, false, false, -1);
+  addRange(RC_FP, F0 + 10, F0 + 17, false, false, 1);
+  addRange(RC_FP, F0 + 18, F0 + 27, false, false, -1);
+  addRange(RC_FP, F0 + 28, F0 + 31, false, false, 1);
   // vectors: v0 stays free for masks, all are caller saved
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[V0 + r] = RC_VEC;
-    ri.callerSaved.set(V0 + r);
-    if (r) {
-      ri.allocatable.set(V0 + r);
-      ri.order[RC_VEC].push(V0 + r);
-    }
-  }
+  addRange(RC_VEC, V0, V0, false, false, 1);
+  addRange(RC_VEC, V0 + 1, V0 + 31, false, true, 1);
 }
 
 void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

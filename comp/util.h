@@ -43,7 +43,9 @@ constexpr u32 countStrs(const char (&s)[N]) {
 const char* nthStr(const char* pool, u32 idx);
 
 #ifndef RIVR_NOINLINE
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__GNUC__) && !defined(__clang__)
+#define RIVR_NOINLINE __attribute__((noinline, noclone))
+#elif defined(__GNUC__) || defined(__clang__)
 #define RIVR_NOINLINE __attribute__((noinline))
 #else
 #define RIVR_NOINLINE
@@ -230,15 +232,18 @@ struct Vec {
       }
     }
   }
-  T& add() {
-    if constexpr (std::is_trivially_default_constructible<T>::value)
-      return *(T*)vecAddZeroRaw(raw(), sizeof(T));
+  RIVR_NOINLINE T& addObj() {
     if (n == cap)
       grow(n + 1);
     new (p + n) T();
     return p[n++];
   }
-  __attribute__((noinline)) void resizeObj(u32 m) {
+  T& add() {
+    if constexpr (std::is_trivially_default_constructible<T>::value)
+      return *(T*)vecAddZeroRaw(raw(), sizeof(T));
+    return addObj();
+  }
+  RIVR_NOINLINE void resizeObj(u32 m) {
     if (m < n) {
       for (u32 i = m; i < n; i++)
         p[i].~T();

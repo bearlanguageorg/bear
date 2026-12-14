@@ -312,56 +312,24 @@ PPC::PPC(bool be, bool word32, bool krnl) : w32(word32), krnl(krnl) {
   baseAddr = (!w32 && krnl) ? 0x1000000000ULL : 0x10000000ULL;
   // the 64-bit baseline (POWER4 level) scheduled for the 970, 32-bit for the 7400 (README.md, CPU models)
   schedModel = w32 ? "7400" : "970";
-  for (u32 r = 10; r >= 3; r--) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
-  for (u32 r = 14; r <= 31; r++) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
+  addRange(RC_INT, 3, 10, true, true, 1);
+  addRange(RC_INT, 14, 31, false, true, -1);
   ri.callerSaved.set(0);
-  for (u32 r = 3; r <= 12; r++)
-    ri.callerSaved.set(r);
-  for (u32 r = 14; r <= 31; r++)
-    ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = R11;
-  ri.scratch[RC_INT][1] = R12;
-  // f1..f13 volatile arguments, f14..f31 callee saved; f0 and f31 are spill scratch
-  for (u32 r = 13; r >= 1; r--)
-    ri.order[RC_FP].push(F0 + r);
-  for (u32 r = 14; r <= 30; r++)
-    ri.order[RC_FP].push(F0 + r);
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[F0 + r] = RC_FP;
-    if (r >= 1 && r <= 30)
-      ri.allocatable.set(F0 + r);
-    if (r <= 13)
-      ri.callerSaved.set(F0 + r);
-    else
-      ri.calleeSaved.set(F0 + r);
-  }
-  ri.scratch[RC_FP][0] = F0;
-  ri.scratch[RC_FP][1] = F31;
+  setRange(ri.callerSaved, 11, 12);
   // ppc64: r12 holds the global entry's address and the high part of TOC-relative accesses
-  ri.scratchFree[RC_INT] = w32 ? 3 : 1;
-  ri.scratchFree[RC_FP] = 3;
+  setScratch(RC_INT, R11, R12, w32 ? 3 : 1);
+  // f1..f13 volatile arguments, f14..f31 callee saved; f0 and f31 are spill scratch
+  addRange(RC_FP, F0 + 1, F0 + 13, true, true, 1);
+  addRange(RC_FP, F0 + 14, F0 + 30, false, true, -1);
+  addRange(RC_FP, F0, F0, false, false, 1);
+  addRange(RC_FP, F31, F31, false, false, -1);
+  setScratch(RC_FP, F0, F31, 3);
   // v0..v19 volatile, v20..v31 callee saved (stvx, lvx); v2..v31 for
   // vectors, v0 and v1 for their spill code
-  ri.scratch[RC_VEC][0] = V0;
-  ri.scratch[RC_VEC][1] = V0 + 1;
-  ri.scratchFree[RC_VEC] = 3;
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[V0 + r] = RC_VEC;
-    if (r < 20)
-      ri.callerSaved.set(V0 + r);
-    else
-      ri.calleeSaved.set(V0 + r);
-    if (r >= 2) {
-      ri.allocatable.set(V0 + r);
-      ri.order[RC_VEC].push(V0 + r);
-    }
-  }
+  addRange(RC_VEC, V0, V0 + 1, false, false, 1);
+  addRange(RC_VEC, V0 + 2, V0 + 19, false, true, 1);
+  addRange(RC_VEC, V0 + 20, V0 + 31, false, true, -1);
+  setScratch(RC_VEC, V0, V0 + 1, 3);
 }
 
 void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

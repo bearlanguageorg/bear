@@ -214,7 +214,7 @@ struct Parser {
         return true;
     return false;
   }
-  RIVR_NOINLINE void err(Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
+  RIVR_NOINLINE void err(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 3, 4))) {
     if (!panic && !lexBad()) {
       va_list ap;
       va_start(ap, fmt);
@@ -268,13 +268,13 @@ struct Parser {
         return;
     }
   }
-  RIVR_NOINLINE Expr* mk(EK k, Loc l) {
+  RIVR_NOINLINE Expr* mk(EK k, const Loc& l) {
     Expr* e = A.make<Expr>();
     e->k = k;
     e->loc = l;
     return e;
   }
-  RIVR_NOINLINE Stmt* mks(SK k, Loc l) {
+  RIVR_NOINLINE Stmt* mks(SK k, const Loc& l) {
     Stmt* s = A.make<Stmt>();
     s->k = k;
     s->loc = l;
@@ -1215,7 +1215,7 @@ struct Parser {
   }
 
   // asm [volatile] ( code_expr, ... [: out_list [: in_list [: clobber_list]]] );
-  RIVR_NOINLINE Stmt* asmStmt(Loc l) {
+  RIVR_NOINLINE Stmt* asmStmt(const Loc& l) {
     Stmt* s = mks(SK::Asm, l);
     AsmStmt* a = A.make<AsmStmt>();
     s->asm_ = a;
@@ -1273,7 +1273,7 @@ struct Parser {
 
   // switch e { case 1, 2: stmts  default: stmts }, no fallthrough; typed:
   // inline switch e { case i32, *_: stmts ... } on e's type
-  RIVR_NOINLINE Stmt* switchStmt(Loc l, bool typed) {
+  RIVR_NOINLINE Stmt* switchStmt(const Loc& l, bool typed) {
     Stmt* s = mks(typed ? SK::TypeSwitch : SK::Switch, l);
     i++;
     s->e = cond();
@@ -1329,7 +1329,7 @@ struct Parser {
 
   // inline for ([const] auto a : pack) body: the body parsed once per
   // element, a block that declares a = pack.k first
-  RIVR_NOINLINE Stmt* inlineFor(Loc l) {
+  RIVR_NOINLINE Stmt* inlineFor(const Loc& l) {
     i += 2;
     Stmt* s = mks(SK::Inline, l);
     expect(T_LPAREN);
@@ -1370,7 +1370,7 @@ struct Parser {
   }
 
   // an expression or assignment statement, ending with ';' when semi
-  RIVR_NOINLINE Stmt* simple(Loc l, Tok end, bool semi) {
+  RIVR_NOINLINE Stmt* simple(const Loc& l, Tok end, bool semi) {
     Expr* e = expr();
     Stmt* s;
     Tok op = compoundOp(cur().k);

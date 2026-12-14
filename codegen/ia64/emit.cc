@@ -180,46 +180,22 @@ IA64::IA64() {
   picObjects = false;
   // static scratch registers, the outputs, inputs and locals of the frame;
   // r2 and r3 are address temporaries, r30 and r31 spill scratch
-  for (u32 r = 8; r <= 11; r++)
-    ri.order[RC_INT].push(r);
-  for (u32 r = 14; r <= 29; r++)
-    ri.order[RC_INT].push(r);
-  for (u32 r = 0; r < NOUT; r++)
-    ri.order[RC_INT].push(OUT0 + r);
-  for (u32 r = 0; r < NIN; r++)
-    ri.order[RC_INT].push(IN0 + r);
+  addRange(RC_INT, 8, 11, false, true, 1);
+  addRange(RC_INT, 14, 29, false, true, 1);
+  addRange(RC_INT, OUT0, OUT0 + NOUT - 1, false, true, 1);
+  addRange(RC_INT, IN0, IN0 + NIN - 1);
   // four locals stay for ar.pfs, b0, ar.lc and pr
-  for (u32 r = 0; r < NLOC - 4; r++)
-    ri.order[RC_INT].push(LOC0 + r);
-  for (u32 r : ri.order[RC_INT])
-    ri.allocatable.set(r);
-  for (u32 r = 2; r <= 31; r++)
-    if (r < 4 || r > 7)
-      ri.callerSaved.set(r);
-  ri.callerSaved.clr(SP);
-  ri.callerSaved.clr(TP);
-  for (u32 r = 0; r < NOUT; r++)
-    ri.callerSaved.set(OUT0 + r);
-  ri.scratch[RC_INT][0] = R30;
-  ri.scratch[RC_INT][1] = R31;
+  addRange(RC_INT, LOC0, LOC0 + NLOC - 5);
+  setRange(ri.callerSaved, 2, 3);
+  setRange(ri.callerSaved, 30, 31);
+  setScratch(RC_INT, R30, R31);
   // f8-f15 and f32-f127 scratch, f16-f31 preserved; f6 and f7 spill scratch
-  for (u32 r = 0; r < 128; r++)
-    ri.cls[F0 + r] = RC_FP;
-  for (u32 r = 8; r <= 15; r++)
-    ri.order[RC_FP].push(F0 + r);
-  for (u32 r = 32; r < 128; r++)
-    ri.order[RC_FP].push(F0 + r);
-  for (u32 r = 16; r <= 31; r++) {
-    ri.order[RC_FP].push(F0 + r);
-    ri.calleeSaved.set(F0 + r);
-  }
-  for (u32 r : ri.order[RC_FP])
-    ri.allocatable.set(r);
-  for (u32 r = 6; r < 128; r++)
-    if (r < 16 || r > 31)
-      ri.callerSaved.set(F0 + r);
-  ri.scratch[RC_FP][0] = F6;
-  ri.scratch[RC_FP][1] = F7;
+  addRange(RC_FP, F0, F0 + 5, false, false, 0);
+  addRange(RC_FP, F6, F7, false, false, 1);
+  addRange(RC_FP, F8, F0 + 15, false, true, 1);
+  addRange(RC_FP, F0 + 32, F0 + 127, false, true, 1);
+  addRange(RC_FP, F0 + 16, F0 + 31, false, true, -1);
+  setScratch(RC_FP, F6, F7);
   // never allocated: the division sequences use f6 and f7, the loop versioning checks r30 and r31
   // 8 aligned bytes: byte, half and word lanes (shifts of halves and
   // words, products of halves), f32 pairs (no division)
@@ -729,7 +705,7 @@ const u32 NT = countof(tmpls);
 // or I units) fit one or two bundles without inner stops within Itanium
 // 2's dispersal (4 M, 2 I with movl, 2 F, 3 B units): the scheduler's
 // cycles then need no third bundle
-static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
+RIVR_NOINLINE static bool packs(u32 m, u32 i, u32 f, u32 b, u32 l, u32 a) {
   if (m > DISP_M || i > DISP_I || f > DISP_F || b > DISP_B || l > DISP_I || a > DISP_M + DISP_I)
     return false;
   static u8 table[DISP_M + 1][DISP_I + 1][DISP_F + 1][DISP_B + 1][DISP_I + 1][DISP_M + DISP_I + 1];
@@ -864,7 +840,7 @@ struct IaEmitter : Emitter {
           bytes += g.size;
     gpRel22 = (!T.object || !T.pic) && bytes < (1ull << 20);
   }
-  bool useGpRel22(u32 sym) const {
+  RIVR_NOINLINE bool useGpRel22(u32 sym) const {
     if (!gpRel22)
       return false;
     if (!T.object)
@@ -1182,7 +1158,7 @@ struct IaEmitter : Emitter {
     x.lat = 4;
     x.mm = true;
   }
-  bool isBackTarget(u32 sym, u32 q) {
+  RIVR_NOINLINE bool isBackTarget(u32 sym, u32 q) {
     if (sym <= q)
       return true;
     if (sym >= f.blocks.n)
@@ -1848,7 +1824,7 @@ struct IaEmitter : Emitter {
   // must) overlap it becomes an advanced load free of them, checked where
   // it was by ld.c.clr, which loads again only if the ALAT lost its entry
   // to an overlapping store; its users wait for the check
-  Vec<u32> speculate(const Vec<u32>& R0) {
+  RIVR_NOINLINE Vec<u32> speculate(const Vec<u32>& R0) {
     Vec<u32> R, mems;
     Vec<i32> lw, ver;
     const RegSet* exitL = nullptr;  // live at the last side exit
@@ -2730,7 +2706,7 @@ struct IaEmitter : Emitter {
   // and Warren, "Conversion of Control Dependence to Data Dependence",
   // POPL 1983, by predication); after register allocation a register a
   // side writes holds no value live on the other path ---
-  static bool predicableOp(const MInst& m) {
+  RIVR_NOINLINE static bool predicableOp(const MInst& m) {
     if (m.flags & MF_DBG)
       return true;
     switch (m.op) {
@@ -2962,7 +2938,7 @@ struct IaEmitter : Emitter {
     bool ver = false;
   };
   static bool fpReg(u32 r) { return r >= F0 && r < F0 + 128; }
-  static u32 swpLat(const MInst& m) {
+  RIVR_NOINLINE static u32 swpLat(const MInst& m) {
     switch (m.op) {
     case LDFS:
     case LDFD:
@@ -3116,7 +3092,7 @@ struct IaEmitter : Emitter {
     default: return 5;
     }
   }
-  static bool pipelinable(const MInst& m) {
+  RIVR_NOINLINE static bool pipelinable(const MInst& m) {
     if (m.pred) {
       if (m.pred != 6 && m.pred != 7)
         return false;
@@ -3235,7 +3211,7 @@ struct IaEmitter : Emitter {
   }
   // m writes predicate registers (compares, pr moves and rotation, the
   // sequences of divisions and square roots; calls clobber them)
-  static bool writesPred(const MInst& m) {
+  RIVR_NOINLINE static bool writesPred(const MInst& m) {
     switch (m.op) {
     case CMP:
     case FCMP:
@@ -5272,7 +5248,7 @@ struct IaEmitter : Emitter {
         renameFalse(b);
     }
   }
-  static bool canParCmp(const MInst& m) {
+  RIVR_NOINLINE static bool canParCmp(const MInst& m) {
     if (m.op != CMP || m.pred || (m.aux & (CMP_BIT | CMP_PAR)))
       return false;
     u32 rel = m.aux & 3;

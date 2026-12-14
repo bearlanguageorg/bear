@@ -216,37 +216,19 @@ ARM32::ARM32() {
   addr.updHi = 255;
   addr.fpStep = true;
   // r0-r3 and r12 caller saved, r4-r11 callee saved; r12 and lr spill scratch
-  for (u32 r = 0; r <= 11; r++) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
-  for (u32 r = 0; r <= 3; r++)
-    ri.callerSaved.set(r);
+  addRange(RC_INT, 0, 3, false, true, 1);
+  addRange(RC_INT, 4, 11, false, true, -1);
   ri.callerSaved.set(R12);
   ri.callerSaved.set(LR);
-  for (u32 r = 4; r <= 11; r++)
-    ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = R12;
-  ri.scratch[RC_INT][1] = LR;
+  // r12 is the emitter's temporary (unencodable immediates, umull); lr in use makes a frame save it
+  setScratch(RC_INT, R12, LR, 2);
   // d0-d7 caller saved arguments, d8-d15 callee saved; d14 and d15 spill scratch
-  for (u32 r = 0; r < 16; r++) {
-    ri.cls[D0 + r] = RC_FP;
-    if (r < 14) {
-      ri.allocatable.set(D0 + r);
-      ri.order[RC_FP].push(D0 + r);
-    }
-    if (r < 8)
-      ri.callerSaved.set(D0 + r);
-    else
-      ri.calleeSaved.set(D0 + r);
-  }
+  addRange(RC_FP, D0, D0 + 7, false, true, 1);
+  addRange(RC_FP, D0 + 8, D0 + 13, false, true, -1);
+  addRange(RC_FP, D14, D15, false, false, -1);
   for (u32 k = 1; k < 32; k += 2)
     ri.cls[S0 + k] = RC_FP;
-  ri.scratch[RC_FP][0] = D14;
-  ri.scratch[RC_FP][1] = D15;
-  // r12 is the emitter's temporary (unencodable immediates, umull); lr in use makes a frame save it
-  ri.scratchFree[RC_INT] = 2;
-  ri.scratchFree[RC_FP] = 3;
+  setScratch(RC_FP, D14, D15, 3);
 }
 
 // idiv: sdiv and udiv (Cortex-A7, A15 and later); vfpv4: vfma, vcvtb; neon: the

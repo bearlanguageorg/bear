@@ -95,20 +95,12 @@ AVR::AVR() {
   addr.dispLo = 0;
   addr.dispHi = 63;
   // r18-r25 caller saved, r4-r17 callee saved; r2:r3 and X spill scratch
-  for (u32 p = P12; p >= P9; p--)
-    ri.order[RC_INT].push(p);
-  for (u32 p = 8; p >= 2; p--)
-    ri.order[RC_INT].push(p);
-  for (u32 p = 2; p <= P12; p++)
-    ri.allocatable.set(p);
-  for (u32 p = P9; p <= Z; p++)
-    ri.callerSaved.set(p);
-  for (u32 p = 1; p <= 8; p++)
-    ri.calleeSaved.set(p);
+  addRange(RC_INT, P9, P12, true, true, 1);
+  addRange(RC_INT, 2, 8, true, true, -1);
+  setRange(ri.callerSaved, P12 + 1, Z);
+  ri.calleeSaved.set(1);
   ri.calleeSaved.set(Y);
-  ri.scratch[RC_INT][0] = X;
-  ri.scratch[RC_INT][1] = P1;
-  ri.scratchFree[RC_INT] = 3;
+  setScratch(RC_INT, X, P1, 3);
 }
 
 void AVR::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

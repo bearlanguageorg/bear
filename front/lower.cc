@@ -488,7 +488,7 @@ struct Lower {
   // value conversions between integer and float, and between float widths
   Inst* conv(Op op, Inst* a, u8 ty, bool sign) { return vnEmit(op, a, nullptr, ty, 0, 0, sign); }
   // the target's system call function (Target::syscallFn), null for system calls
-  Func* sysFn(Loc l) {
+  RIVR_NOINLINE Func* sysFn(const Loc& l) {
     if (!M.syscallFn)
       return nullptr;
     for (Func* g : mod.funcs) {
@@ -675,13 +675,13 @@ struct Lower {
     b->insts.insert(phiEnd(b), d);
   }
 
-  Inst* newPhi(Block* b, u8 ty) {
+  RIVR_NOINLINE Inst* newPhi(Block* b, u8 ty) {
     Inst* p = mk(Op::Phi, b);
     p->ty = ty;
     b->insts.insert(phiEnd(b), p);
     return p;
   }
-  Inst* undef(Block* b, u8 ty) {
+  RIVR_NOINLINE Inst* undef(Block* b, u8 ty) {
     Inst* i = mk(Op::Const, b);
     i->ty = ty;
     b->insts.insert(phiEnd(b), i);
@@ -869,7 +869,7 @@ struct Lower {
     if (a.size <= 64 || a.multi)
       abiLeaves(t, 0, a);
   }
-  AbiSig& sigOf(Func* g) {
+  RIVR_NOINLINE AbiSig& sigOf(Func* g) {
     if (sigs.n < mod.funcs.n) {
       sigs.resize(mod.funcs.n);
       sigDone.resize(mod.funcs.n);

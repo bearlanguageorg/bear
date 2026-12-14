@@ -100,7 +100,7 @@ struct Sema {
   bool isContextual(Expr* e);
   bool litFits(Expr* e, Type* t);
   bool litDefaultMatches(Expr* e, Type* t);
-  Func* resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, Loc loc, const char* name);
+  Func* resolveOverload(Vec<Func*>& cands, Slice<Expr*> args, const Loc& loc, const char* name);
   bool defined(Sym s);
   Vec<Var*> globalBySym;
   // module-level checks (lazy globals, enum values) see no locals below it
@@ -121,7 +121,7 @@ struct Sema {
     Sym str = 0;
   };
   bool cfail = false;  // an error was reported while evaluating
-  bool cerror(Loc l, const char* msg);
+  bool cerror(const Loc& l, const char* msg);
   static u64 wrap(u64 v, Type* t);
   static double fval(u64 v, Type* t);
   static u64 fbits(double d, Type* t);
@@ -134,12 +134,12 @@ struct Sema {
   Type* init(Expr* e, Type* t);
   Type* named(Sym s);
   Type* resolve(TypeExpr* te);
-  Type* arrayType(Type* e, u64 len, Loc l);
+  Type* arrayType(Type* e, u64 len, const Loc& l);
   Type* resolveDecl(TypeExpr* te, Expr* e);
   static Expr* varIn(Expr* e);
   bool arrayLen(TypeExpr* te);
   static bool convertible(Type* got, Type* want);
-  bool same(Loc l, Type* got, Type* want);
+  bool same(const Loc& l, Type* got, Type* want);
   static bool isFlags(Type* t) { return t && t->plain()->ed && t->plain()->ed->flags; }
   static bool bitOp(Tok op) { return op == T_PIPE || op == T_AMP || op == T_CARET; }
   void cond(Expr* e);
@@ -162,15 +162,15 @@ struct Sema {
   void enumValues(EnumDecl* d);
   Type* field(Expr* e, Type* bt);
   Type* structLit(Expr* e, Type* ex);
-  Expr* mkExpr(EK k, Loc l);
+  Expr* mkExpr(EK k, const Loc& l);
   static Field* fieldOf(StructDecl* d, Sym s);
   static Func* memberFn(StructDecl* d, Sym s);
   static void memberFns(StructDecl* d, Sym s, Vec<Func*>& out);
   static Field* fieldIn(StructDecl* d, Sym s);
   static bool derives(StructDecl* d, StructDecl* b);
   bool polymorphic(StructDecl* d);
-  TypeExpr* namedTe(Sym n, Loc l);
-  TypeExpr* ptrTe(TypeExpr* e, Loc l);
+  TypeExpr* namedTe(Sym n, const Loc& l);
+  TypeExpr* ptrTe(TypeExpr* e, const Loc& l);
   void hierarchy(StructDecl* d);
   void hiddenFields(StructDecl* d);
   void vtable(StructDecl* d);
@@ -179,10 +179,10 @@ struct Sema {
   static void ctorsOf(StructDecl* d, Vec<Func*>& out);
   // private members are for the struct's own member functions
   bool access(StructDecl* d, bool pub) { return pub || (fn && fn->owner == d); }
-  void denied(Loc l, StructDecl* d, const char* what, Sym name);
+  void denied(const Loc& l, StructDecl* d, const char* what, Sym name);
   bool needsDtor(StructDecl* d);
   bool noCopy(Type* t);
-  void copied(Loc l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, use 'move' or pass a pointer", typeName(t)); }
+  void copied(const Loc& l, Type* t) { errorAt(l, "'%s' has a destructor and cannot be copied, use 'move' or pass a pointer", typeName(t)); }
   u8 moveState(Var* v) const { return deferDepth || !v || v->global || v->id >= moved.n ? 0 : moved[v->id]; }
   void setMoveState(Var* v, u8 st);
   Vec<u8> saveMoved() const;
@@ -195,16 +195,16 @@ struct Sema {
   static Var* localAddrStmt(Stmt* s);
   static int escapesThrough(Expr* l);
   Type* resolvedCall(Expr* e, u32 from);
-  Func* resolveCtor(StructDecl* d, Slice<Expr*> args, Loc loc);
+  Func* resolveCtor(StructDecl* d, Slice<Expr*> args, const Loc& loc);
   Type* ctorCall(Expr* e, StructDecl* d);
   Type* memberCall(Expr* e);
   static bool pure(Expr* x);
   Type* virtualCall(Expr* e, Expr* b, Type* bt, Func* f);
   int implicitField(Expr* e);
-  Expr* mkCall(Func* f, Expr* self, Loc l);
-  Expr* addrOfField(Sym field, Loc l);
-  Stmt* mkStmt(SK k, Loc l);
-  Stmt* mkBlock(Vec<Stmt*>& v, Loc l);
+  Expr* mkCall(Func* f, Expr* self, const Loc& l);
+  Expr* addrOfField(Sym field, const Loc& l);
+  Stmt* mkStmt(SK k, const Loc& l);
+  Stmt* mkBlock(Vec<Stmt*>& v, const Loc& l);
   Func* implicitMember(StructDecl* d, u8 kind);
   void members(StructDecl* d);
   void desugarRaii(Func* f);
@@ -217,7 +217,7 @@ struct Sema {
   // in the generic's file and named by them (Pair<i64>); it is no
   // module-level name, so it is local to objects.
   static const u32 MAX_DEPTH = 1u << 6;
-  bool instance(Sym s, Slice<TypeExpr*> targs, Loc l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out);
+  bool instance(Sym s, Slice<TypeExpr*> targs, const Loc& l, bool isStruct, Generic*& g, Vec<Type*>& args, Generic::Inst*& out);
   Sym instName(Generic* g, const Vec<Type*>& args);
   // the checker's state around making an instance in the middle of others
   struct Outside {
@@ -231,10 +231,10 @@ struct Sema {
     explicit Outside(Sema& x);
     ~Outside();
   };
-  bool tooDeep(Generic* g, Loc l);
-  void instFunc(Func* f, Generic* g, Loc l);
-  StructDecl* instStruct(Sym s, Slice<TypeExpr*> targs, Loc l);
-  Func* instFn(Sym s, Slice<TypeExpr*> targs, Loc l);
+  bool tooDeep(Generic* g, const Loc& l);
+  void instFunc(Func* f, Generic* g, const Loc& l);
+  StructDecl* instStruct(Sym s, Slice<TypeExpr*> targs, const Loc& l);
+  Func* instFn(Sym s, Slice<TypeExpr*> targs, const Loc& l);
 
   // A generic function called without type arguments: its parameters'
   // types are matched against the arguments' (template argument deduction,
@@ -245,7 +245,7 @@ struct Sema {
   bool isBitcast(Expr* a) { return a->k == EK::Call && !a->a && a->sym == symBuiltin[BI_BITCAST]; }
   bool contextual(Expr* a) { return isLit(a) || aggLit(a) || isBitcast(a); }
   static bool aggLit(Expr* a) { return a->k == EK::ArrayLit || a->k == EK::StructLit; }
-  bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, Loc l, bool soft = false);
+  bool deduce(Generic* g, TypeExpr* te, Type* t, Vec<Type*>& bind, const Loc& l, bool soft = false);
   Type* inferredCall(Expr* e, Generic* g);
   void signature(Func* f);
   static u32 reqParams(const Func* f) {
@@ -254,7 +254,7 @@ struct Sema {
       n--;
     return n;
   }
-  void checkArity(Loc loc, const char* nm, const Func* f, u32 given, u32 self);
+  void checkArity(const Loc& loc, const char* nm, const Func* f, u32 given, u32 self);
   void padDefaults(Func* f, Slice<Expr*>& args);
   void checkShift(Expr* amount, Type* t);
   void checkDivisor(Tok op, Expr* d);
@@ -282,7 +282,7 @@ struct Sema {
   Type* lvalue(Expr* l);
   static Var* rootVar(Expr* l);
   void assignable(Expr* l);
-  Var* newVar(Sym nm, Loc l, Type* t, bool mut, bool param);
+  Var* newVar(Sym nm, const Loc& l, Type* t, bool mut, bool param);
   static bool terminates(Stmt* s);
   static bool breaksOut(Stmt* s);
   static Expr* tailExpr(Stmt* s);

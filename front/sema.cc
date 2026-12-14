@@ -327,7 +327,7 @@ void Sema::global(Var* v) {
   v->state = 2;
 }
 
-bool Sema::cerror(Loc l, const char* msg) {
+bool Sema::cerror(const Loc& l, const char* msg) {
   errorAt(l, "%s in a constant expression", msg);
   cfail = true;
   return false;
@@ -553,7 +553,7 @@ bool Sema::binaryConst(Expr* e, Type* t, CVal& c) {
   }
 }
 
-bool Sema::castConst(Expr* e, Type* to, CVal& c) {
+RIVR_NOINLINE bool Sema::castConst(Expr* e, Type* to, CVal& c) {
   if (!eval(e->a, c))
     return false;
   Type* from = e->a->ty->plain();
@@ -591,7 +591,7 @@ bool Sema::castConst(Expr* e, Type* to, CVal& c) {
 }
 
 // e becomes the literal or address constant c
-void Sema::fold(Expr* e, const CVal& c) {
+RIVR_NOINLINE void Sema::fold(Expr* e, const CVal& c) {
   Type* t = e->ty->plain();
   if (c.addr) {
     e->k = EK::Addr;
@@ -618,7 +618,7 @@ void Sema::fold(Expr* e, const CVal& c) {
 
 // a global's initializer: constant expressions, folded; not reported
 // again after errors since mark
-void Sema::constInit(Expr* e, u32 mark) {
+RIVR_NOINLINE void Sema::constInit(Expr* e, u32 mark) {
   if (e->k == EK::ArrayLit || e->k == EK::StructLit) {
     for (Expr* x : e->args)
       if (x)
@@ -734,7 +734,7 @@ RIVR_NOINLINE Type* Sema::resolve(TypeExpr* te) {
   return types.terr;
 }
 
-Type* Sema::arrayType(Type* e, u64 len, Loc l) {
+Type* Sema::arrayType(Type* e, u64 len, const Loc& l) {
   if (bad(e))
     return e;
   if (!len) {
@@ -826,7 +826,7 @@ bool Sema::convertible(Type* got, Type* want) {
   return got->kind == Type::Ptr && want->kind == Type::Ptr && want->elem->vol && want->elem->plain() == got->elem->plain();
 }
 
-bool Sema::same(Loc l, Type* got, Type* want) {
+bool Sema::same(const Loc& l, Type* got, Type* want) {
   if (bad(got) || bad(want) || convertible(got, want))
     return true;
   errorAt(l, "mismatched types: expected '%s', found '%s'", typeName(want), typeName(got));

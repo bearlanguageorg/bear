@@ -61,69 +61,60 @@ MInst mS(u16 op, u32 base, u32 val, i64 imm) {
   return m;
 }
 
-MInst& pushP(Vec<MInst>& out, u16 op) {
-  MInst m;
+[[gnu::noinline]] static MInst& addInst(Vec<MInst>& out, u16 op) {
+  MInst& m = out.add();
   m.op = op;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
+MInst& pushP(Vec<MInst>& out, u16 op) { return addInst(out, op); }
+
 MInst& pushI(Vec<MInst>& out, u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(out, op);
   m.nd = 1;
   m.nu = 1;
   m.r[0] = d;
   m.r[1] = a;
   m.imm = imm;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
 MInst& pushR(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(out, op);
   m.nd = 1;
   m.nu = 2;
   m.r[0] = d;
   m.r[1] = a;
   m.r[2] = b;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
 MInst& pushS(Vec<MInst>& out, u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(out, op);
   m.nu = 2;
   m.r[0] = base;
   m.r[1] = val;
   m.imm = imm;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
 MInst& pushR3(Vec<MInst>& out, u16 op, u32 d, u32 a, u32 b, u32 c) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(out, op);
   m.nd = 1;
   m.nu = 3;
   m.r[0] = d;
   m.r[1] = a;
   m.r[2] = b;
   m.r[3] = c;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
 MInst& pushU(Vec<MInst>& out, u16 op, u32 d, i64 imm) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(out, op);
   m.nd = 1;
   m.r[0] = d;
   m.imm = imm;
-  out.push(m);
-  return out.back();
+  return m;
 }
 
 bool Target::stdOperands(const MInst& m, const CallOps& c, Vec<u32>& uses, Vec<u32>& defs, bool& clobber, bool pushExplicit) {
@@ -176,169 +167,92 @@ u32 MFunc::newVreg(u8 cls) {
   return nvregs++;
 }
 
-MInst& ISel::put(const MInst& m) {
+[[gnu::noinline]] MInst& ISel::finish(MInst& m) {
   if (flagsCond && !(m.flags & MF_DBG) && writesFlags(m))
     flagsCond = nullptr;
+  m.line = line;
+  m.file = (u16)file;
+  m.site = (u16)site;
+  return m;
+}
+
+MInst& ISel::put(const MInst& m) {
   cb->insts.push(m);
-  MInst& n = cb->insts.back();
-  n.line = line;
-  n.file = (u16)file;
-  n.site = (u16)site;
-  return n;
+  return finish(cb->insts.back());
 }
 
-MInst& ISel::putP(u16 op) {
-  MInst m;
-  m.op = op;
-  return put(m);
-}
+MInst& ISel::putP(u16 op) { return finish(addInst(cb->insts, op)); }
 
-MInst& ISel::putI(u16 op, u32 d, u32 a, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
-  return put(m);
-}
+MInst& ISel::putI(u16 op, u32 d, u32 a, i64 imm) { return finish(pushI(cb->insts, op, d, a, imm)); }
 
 MInst& ISel::putIA(u16 op, u32 d, u32 a, i64 imm, u32 aux) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.imm = imm;
+  MInst& m = pushI(cb->insts, op, d, a, imm);
   m.aux = aux;
-  return put(m);
+  return finish(m);
 }
 
-MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  return put(m);
-}
+MInst& ISel::putR(u16 op, u32 d, u32 a, u32 b) { return finish(pushR(cb->insts, op, d, a, b)); }
 
 MInst& ISel::putRA(u16 op, u32 d, u32 a, u32 b, u32 aux) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
+  MInst& m = pushR(cb->insts, op, d, a, b);
   m.aux = aux;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::putRI(u16 op, u32 d, u32 a, u32 b, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 2;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
+  MInst& m = pushR(cb->insts, op, d, a, b);
   m.imm = imm;
-  return put(m);
+  return finish(m);
 }
 
-MInst& ISel::putS(u16 op, u32 base, u32 val, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
-  return put(m);
-}
+MInst& ISel::putS(u16 op, u32 base, u32 val, i64 imm) { return finish(pushS(cb->insts, op, base, val, imm)); }
 
 MInst& ISel::putSA(u16 op, u32 base, u32 val, i64 imm, u32 aux) {
-  MInst m;
-  m.op = op;
-  m.nu = 2;
-  m.r[0] = base;
-  m.r[1] = val;
-  m.imm = imm;
+  MInst& m = pushS(cb->insts, op, base, val, imm);
   m.aux = aux;
-  return put(m);
+  return finish(m);
 }
 
-MInst& ISel::putU(u16 op, u32 d, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.r[0] = d;
-  m.imm = imm;
-  return put(m);
-}
+MInst& ISel::putU(u16 op, u32 d, i64 imm) { return finish(pushU(cb->insts, op, d, imm)); }
 
-MInst& ISel::putR3(u16 op, u32 d, u32 a, u32 b, u32 c) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 3;
-  m.r[0] = d;
-  m.r[1] = a;
-  m.r[2] = b;
-  m.r[3] = c;
-  return put(m);
-}
+MInst& ISel::putR3(u16 op, u32 d, u32 a, u32 b, u32 c) { return finish(pushR3(cb->insts, op, d, a, b, c)); }
 
 MInst& ISel::putFrame(u16 op, u32 d, u32 base, u32 slot, i64 imm) {
-  MInst m;
-  m.op = op;
-  m.nd = 1;
-  m.nu = 1;
-  m.r[0] = d;
-  m.r[1] = base;
+  MInst& m = pushI(cb->insts, op, d, base, imm);
   m.flags = MF_FRAME;
   m.sym = slot;
-  m.imm = imm;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::putSym(u16 op, u32 d, u32 sym) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(cb->insts, op);
   m.nd = 1;
   m.r[0] = d;
   m.sym = sym;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::putBr(u16 op, u32 sym) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(cb->insts, op);
   m.sym = sym;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::putBr1(u16 op, u32 a, u32 sym) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(cb->insts, op);
   m.nu = 1;
   m.r[0] = a;
   m.sym = sym;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::putBr2(u16 op, u32 a, u32 b, u32 sym) {
-  MInst m;
-  m.op = op;
+  MInst& m = addInst(cb->insts, op);
   m.nu = 2;
   m.r[0] = a;
   m.r[1] = b;
   m.sym = sym;
-  return put(m);
+  return finish(m);
 }
 
 MInst& ISel::put2(u16 op, u32 d, u32 b) { return putR(op, d, d, b); }

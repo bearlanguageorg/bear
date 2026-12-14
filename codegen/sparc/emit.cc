@@ -182,46 +182,24 @@ SPARC::SPARC(bool w64, bool krnl) : v9(w64), v8(w64), krnl(krnl) {
   }
   // outs and globals are caller saved; the locals and ins belong to the
   // function's own window, saved by save and restore
-  for (u32 r = 0; r < 6; r++) {
-    ri.order[RC_INT].push(O0 + r);
-    ri.allocatable.set(O0 + r);
-    ri.callerSaved.set(O0 + r);
-  }
-  for (u32 r = G2; r <= G3; r++) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
-  for (u32 r = 0; r < 8; r++) {
-    ri.order[RC_INT].push(L0 + r);
-    ri.allocatable.set(L0 + r);
-  }
-  for (u32 r = 0; r < 6; r++) {
-    ri.order[RC_INT].push(I0 + r);
-    ri.allocatable.set(I0 + r);
-  }
-  for (u32 r = G1; r <= G4; r++)
-    ri.callerSaved.set(r);
+  addRange(RC_INT, O0, O0 + 5, false, true, 1);
+  addRange(RC_INT, G2, G3, false, true, 1);
+  addRange(RC_INT, L0, L0 + 7);
+  addRange(RC_INT, I0, I0 + 5);
+  ri.callerSaved.set(G1);
+  ri.callerSaved.set(G4);
   ri.callerSaved.set(O7);
-  ri.scratch[RC_INT][0] = G1;
-  ri.scratch[RC_INT][1] = G4;
+  // g1 is the emitter's temporary (leaf functions, the save of large frames)
+  setScratch(RC_INT, G1, G4, 2);
   // all FPRs are caller saved; %d28 and %d30 are spill scratch; V9 adds
   // %d32-%d62 (doubles and VIS only; single-precision vregs stay in ri.sub[1])
-  u32 nfpr = v9 ? 32 : 16;
-  for (u32 k = 0; k < nfpr; k++) {
-    ri.cls[F0 + k] = RC_FP;
-    ri.callerSaved.set(F0 + k);
-    if (v9 && k < 16)
-      ri.sub[1].set(F0 + k);
-    if (k != 14 && k != 15) {
-      ri.order[RC_FP].push(F0 + k);
-      ri.allocatable.set(F0 + k);
-    }
+  addRange(RC_FP, F0, F0 + 13, false, true, 1);
+  addRange(RC_FP, F14, F15, false, false, 1);
+  if (v9) {
+    addRange(RC_FP, F0 + 16, F0 + 31, false, true, 1);
+    setRange(ri.sub[1], F0, F0 + 15);
   }
-  ri.scratch[RC_FP][0] = F14;
-  ri.scratch[RC_FP][1] = F15;
-  // g1 is the emitter's temporary (leaf functions, the save of large frames)
-  ri.scratchFree[RC_INT] = 2;
-  ri.scratchFree[RC_FP] = 3;
+  setScratch(RC_FP, F14, F15, 3);
 }
 
 // VIS 1 (UltraSPARC I): 8-byte vectors in the doubles, 16 and 32-bit adds

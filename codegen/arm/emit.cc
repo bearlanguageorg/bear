@@ -334,27 +334,19 @@ ARM::ARM(bool macos, bool krnl) {
   static constexpr u8 order[] = {9, 10, 11, 12, 13, 14, 8, 7, 6, 5, 4, 3, 2, 1, 0,
                                  19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
   initRegs(RC_INT, order, countof(order), 0, X16, X17, 3);
-  for (u32 r = 0; r <= 17; r++)
-    ri.callerSaved.set(r);
-  for (u32 r = 19; r <= 28; r++)
-    ri.calleeSaved.set(r);
+  setRange(ri.callerSaved, 0, 17);
+  setRange(ri.calleeSaved, 19, 28);
   // v16..v29 temporaries, v0..v7 arguments, d8..d15 callee saved
   static constexpr u8 forder[] = {16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
                                   7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15};
   initRegs(RC_FP, forder, countof(forder), V0, V30, V31, 3);
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[V0 + r] = RC_FP;
-    // AAPCS64 saves only d8-d15, the low halves of v8-v15
-    if (r >= 8 && r <= 15) {
-      ri.calleeSaved.set(V0 + r);
-      ri.vecClobbered.set(V0 + r);
-    } else
-      ri.callerSaved.set(V0 + r);
-  }
+  addRange(RC_FP, V0, V0 + 7, false, false, 1);
+  addRange(RC_FP, V0 + 8, V0 + 15, false, false, -1);
+  // AAPCS64 saves only d8-d15, the low halves of v8-v15
+  setRange(ri.vecClobbered, V0 + 8, V0 + 15);
+  addRange(RC_FP, V0 + 16, V0 + 31, false, false, 1);
   // NEON vectors spill through the floats' pair too
-  ri.scratch[RC_VEC][0] = V30;
-  ri.scratch[RC_VEC][1] = V31;
-  ri.scratchFree[RC_VEC] = 3;
+  setScratch(RC_VEC, V30, V31, 3);
 }
 
 u32 ARM::poolEntry(IRModule& M, u64 bits, u32 size) {

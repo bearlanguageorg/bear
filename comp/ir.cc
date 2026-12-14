@@ -407,47 +407,100 @@ void addArg(Inst* i, Inst* a) {
   a->users.push(i);
 }
 
-Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, Loc loc, Inst* a, Inst* b, Inst* c) {
+const Loc IRFunc::zeroLoc = {};
+
+Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc) {
   Inst* i = A.make<Inst>();
   i->op = op;
   i->ty = ty;
   i->id = nextId++;
   i->bb = bb;
   i->loc = loc;
+  return i;
+}
+
+Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a) {
+  Inst* i = newInst(op, ty, bb, loc);
   if (a)
     addArg(i, a);
+  return i;
+}
+
+Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a, Inst* b) {
+  Inst* i = newInst(op, ty, bb, loc, a);
   if (b)
     addArg(i, b);
+  return i;
+}
+
+Inst* IRFunc::newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a, Inst* b, Inst* c) {
+  Inst* i = newInst(op, ty, bb, loc, a, b);
   if (c)
     addArg(i, c);
   return i;
 }
 
-Inst* IRFunc::newConst(i64 v, u8 ty, Block* bb, Loc loc) {
+Inst* IRFunc::newConst(i64 v, u8 ty, Block* bb, const Loc& loc) {
   Inst* k = newInst(Op::Const, ty, bb, loc);
   k->imm = v;
   return k;
 }
 
-Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, Loc loc, Inst* a, Inst* b, Inst* c) {
+Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc) {
+  Inst* i = newInst(op, ty, bb, loc);
+  bb->insts.insert(pos, i);
+  return i;
+}
+
+Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a) {
+  Inst* i = newInst(op, ty, bb, loc, a);
+  bb->insts.insert(pos, i);
+  return i;
+}
+
+Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b) {
+  Inst* i = newInst(op, ty, bb, loc, a, b);
+  bb->insts.insert(pos, i);
+  return i;
+}
+
+Inst* IRFunc::emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c) {
   Inst* i = newInst(op, ty, bb, loc, a, b, c);
   bb->insts.insert(pos, i);
   return i;
 }
 
-Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, Loc loc, Inst* a, Inst* b, Inst* c) {
+Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc) {
+  Inst* i = newInst(op, ty, bb, loc);
+  bb->insts.push(i);
+  return i;
+}
+
+Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a) {
+  Inst* i = newInst(op, ty, bb, loc, a);
+  bb->insts.push(i);
+  return i;
+}
+
+Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b) {
+  Inst* i = newInst(op, ty, bb, loc, a, b);
+  bb->insts.push(i);
+  return i;
+}
+
+Inst* IRFunc::emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c) {
   Inst* i = newInst(op, ty, bb, loc, a, b, c);
   bb->insts.push(i);
   return i;
 }
 
-Inst* IRFunc::emitConstAt(Block* bb, u32 pos, i64 v, u8 ty, Loc loc) {
+Inst* IRFunc::emitConstAt(Block* bb, u32 pos, i64 v, u8 ty, const Loc& loc) {
   Inst* k = newConst(v, ty, bb, loc);
   bb->insts.insert(pos, k);
   return k;
 }
 
-Inst* IRFunc::emitConstEnd(Block* bb, i64 v, u8 ty, Loc loc) {
+Inst* IRFunc::emitConstEnd(Block* bb, i64 v, u8 ty, const Loc& loc) {
   Inst* k = newConst(v, ty, bb, loc);
   bb->insts.push(k);
   return k;
@@ -601,7 +654,7 @@ bool irMatchConstStep(Inst* inc, Inst* iv, i64& step) {
   return true;
 }
 
-Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc) {
+Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc) {
   f->cfgEpoch++;
   Block* d = f->newBlock(true, false);
   d->id = f->blocks.n;

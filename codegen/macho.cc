@@ -255,42 +255,45 @@ struct MachSec {
   u32 offset, align, reloff, nreloc, flags;
 };
 
-void putSegment(Vec<u8>& b, const char* name, u64 vmaddr, u64 vmsize, u64 fileoff, u64 filesize, u32 maxprot, u32 initprot,
-                const Vec<MachSec>& secs) {
-  put32le(b, LC_SEGMENT_64);
-  put32le(b, 72 + secs.n * 80);
+RIVR_NOINLINE void putSegment(Vec<u8>& b, const char* name, u64 vmaddr, u64 vmsize, u64 fileoff, u64 filesize, u32 maxprot, u32 initprot,
+                              const Vec<MachSec>& secs) {
+  u32 h[] = {LC_SEGMENT_64, 72 + secs.n * 80};
+  putWords(b, h);
   putName16(b, name);
   put64le(b, vmaddr);
   put64le(b, vmsize);
   put64le(b, fileoff);
   put64le(b, filesize);
-  put32le(b, maxprot);
-  put32le(b, initprot);
-  put32le(b, secs.n);
-  put32le(b, 0);
+  u32 t[] = {maxprot, initprot, secs.n, 0};
+  putWords(b, t);
   for (const MachSec& s : secs) {
     putName16(b, s.sect);
     putName16(b, s.seg);
     put64le(b, s.addr);
     put64le(b, s.size);
-    put32le(b, s.offset);
-    put32le(b, s.align);
-    put32le(b, s.reloff);
-    put32le(b, s.nreloc);
-    put32le(b, s.flags);
-    put32le(b, 0);
-    put32le(b, 0);
-    put32le(b, 0);
+    u32 sw[] = {s.offset, s.align, s.reloff, s.nreloc, s.flags, 0, 0, 0};
+    putWords(b, sw);
   }
 }
 
-void putBuildVersion(Vec<u8>& b, u32 ver) {
-  put32le(b, LC_BUILD_VERSION);
-  put32le(b, 24);
-  put32le(b, 1);    // PLATFORM_MACOS
-  put32le(b, ver);  // minos
-  put32le(b, ver);  // sdk
-  put32le(b, 0);    // ntools
+RIVR_NOINLINE void putMachHdr(Vec<u8>& b, bool x64, u32 filetype, u32 ncmds, u32 cmdsSize, u32 flags) {
+  u32 w[] = {MH_MAGIC_64, x64 ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64,
+             x64 ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL,
+             filetype, ncmds, cmdsSize, flags, 0};
+  putWords(b, w);
+}
+
+RIVR_NOINLINE void putSymtabs(Vec<u8>& b, u32 symOff, u32 nLocals, u32 nExt, u32 strOff, u32 strSz) {
+  u32 nsyms = nLocals + nExt;
+  u32 w[] = {LC_SYMTAB, 24, symOff, nsyms, strOff, strSz,
+             LC_DYSYMTAB, 80, 0, nLocals, nLocals, nExt, nsyms, 0,
+             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  putWords(b, w);
+}
+
+RIVR_NOINLINE void putBuildVersion(Vec<u8>& b, u32 ver) {
+  u32 w[] = {LC_BUILD_VERSION, 24, 1, ver, ver, 0};
+  putWords(b, w);
 }
 
 // Rebase opcodes for LC_DYLD_INFO_ONLY (compatible with macOS 10.14+ x86-64 dyld)
@@ -753,16 +756,9 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   sha256(o.text.n ? o.text.p : (const u8*)"", o.text.n, uuid);
 
   Vec<u8> img;
-  // mach_header_64
-  put32le(img, MH_MAGIC_64);
-  put32le(img, x64 ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64);
-  put32le(img, x64 ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL);
-  put32le(img, isExec ? MH_EXECUTE : MH_DYLIB);
-  put32le(img, ncmds);
-  put32le(img, cmdsSize);
-  put32le(img, isExec ? (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
-                      : (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS));
-  put32le(img, 0);
+  putMachHdr(img, x64, isExec ? MH_EXECUTE : MH_DYLIB, ncmds, cmdsSize,
+             isExec ? (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE)
+                    : (MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS));
 
   // Load commands
   Vec<MachSec> emptySecs;
@@ -791,88 +787,42 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
     putDylibCmd(img, LC_ID_DYLIB, soname, 0x00010000, 0x00010000);
 
   if (x64) {
-    // LC_DYLD_INFO_ONLY
-    put32le(img, LC_DYLD_INFO_ONLY);
-    put32le(img, 48);
-    put32le(img, fixups.n ? fixupsOff : 0);
-    put32le(img, fixups.n);
-    put32le(img, 0);
-    put32le(img, 0);  // bind
-    put32le(img, 0);
-    put32le(img, 0);  // weak_bind
-    put32le(img, 0);
-    put32le(img, 0);  // lazy_bind
-    put32le(img, exportsOff);
-    put32le(img, exports.n);
+    u32 w[] = {LC_DYLD_INFO_ONLY, 48, fixups.n ? fixupsOff : 0, fixups.n,
+               0, 0, 0, 0, 0, 0, exportsOff, exports.n};
+    putWords(img, w);
   } else {
-    // LC_DYLD_CHAINED_FIXUPS
-    put32le(img, LC_DYLD_CHAINED_FIXUPS);
-    put32le(img, 16);
-    put32le(img, fixupsOff);
-    put32le(img, fixups.n);
-
-    // LC_DYLD_EXPORTS_TRIE
-    put32le(img, LC_DYLD_EXPORTS_TRIE);
-    put32le(img, 16);
-    put32le(img, exportsOff);
-    put32le(img, exports.n);
+    u32 w[] = {LC_DYLD_CHAINED_FIXUPS, 16, fixupsOff, fixups.n,
+               LC_DYLD_EXPORTS_TRIE, 16, exportsOff, exports.n};
+    putWords(img, w);
   }
-
-  // LC_SYMTAB
-  put32le(img, LC_SYMTAB);
-  put32le(img, 24);
-  put32le(img, symOff);
-  put32le(img, nsyms);
-  put32le(img, strOff);
-  put32le(img, strtab.n);
-
-  // LC_DYSYMTAB
-  put32le(img, LC_DYSYMTAB);
-  put32le(img, 80);
-  put32le(img, 0);
-  put32le(img, locals.n);
-  put32le(img, locals.n);
-  put32le(img, extdefs.n);
-  put32le(img, nsyms);
-  put32le(img, 0);
-  for (int i = 0; i < 12; i++)
-    put32le(img, 0);
+  putSymtabs(img, symOff, locals.n, extdefs.n, strOff, strtab.n);
 
   if (isExec) {
-    // LC_LOAD_DYLINKER
     const char* dyld = "/usr/lib/dyld";
-    put32le(img, LC_LOAD_DYLINKER);
-    put32le(img, 32);
-    put32le(img, 12);
+    u32 w[] = {LC_LOAD_DYLINKER, 32, 12};
+    putWords(img, w);
     appendBytes(img, (const u8*)dyld, (u32)strlen(dyld) + 1);
     while (img.n % 8)
       img.push((u8)0);
   }
-
-  // LC_UUID
-  put32le(img, LC_UUID);
-  put32le(img, 24);
-  appendBytes(img, uuid, 16);
-
-  // LC_BUILD_VERSION
+  {
+    u32 w[] = {LC_UUID, 24};
+    putWords(img, w);
+    appendBytes(img, uuid, 16);
+  }
   putBuildVersion(img, x64 ? 0x000a0e00u : 0x000e0000u);
 
   if (isExec) {
-    // LC_MAIN
-    put32le(img, LC_MAIN);
-    put32le(img, 24);
+    u32 w[] = {LC_MAIN, 24};
+    putWords(img, w);
     put64le(img, textOff + o.startOff);
     put64le(img, 0);
   }
-
-  // LC_LOAD_DYLIB
   putDylibCmd(img, LC_LOAD_DYLIB, libSys, 0x05470000, 0x00010000);
-
-  // LC_CODE_SIGNATURE
-  put32le(img, LC_CODE_SIGNATURE);
-  put32le(img, 16);
-  put32le(img, sigOff);
-  put32le(img, sigSz);
+  {
+    u32 w[] = {LC_CODE_SIGNATURE, 16, sigOff, sigSz};
+    putWords(img, w);
+  }
 
   // Section payloads
   padTo(img, textOff);
@@ -1118,14 +1068,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   u32 strOff = symOff + nsyms * 16;
 
   Vec<u8> img;
-  put32le(img, MH_MAGIC_64);
-  put32le(img, x64 ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64);
-  put32le(img, x64 ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL);
-  put32le(img, MH_OBJECT);
-  put32le(img, 4);
-  put32le(img, cmdsSize);
-  put32le(img, 0);
-  put32le(img, 0);
+  putMachHdr(img, x64, MH_OBJECT, 4, cmdsSize, 0);
 
   Vec<MachSec> secs;
   secs.push(MachSec{"__text", "__TEXT", textVA, o.text.n, textOff, 4, textRelOff, textRels.n,
@@ -1142,24 +1085,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   putSegment(img, "", 0, segVmSize, fileBase, segFileSize, 7, 7, secs);
 
   putBuildVersion(img, x64 ? 0x000a0e00u : 0x000e0000u);
-
-  put32le(img, LC_SYMTAB);
-  put32le(img, 24);
-  put32le(img, symOff);
-  put32le(img, nsyms);
-  put32le(img, strOff);
-  put32le(img, strtab.n);
-
-  put32le(img, LC_DYSYMTAB);
-  put32le(img, 80);
-  put32le(img, 0);
-  put32le(img, locals.n);
-  put32le(img, locals.n);
-  put32le(img, extdefs.n);
-  put32le(img, nsyms);
-  put32le(img, 0);
-  for (int i = 0; i < 12; i++)
-    put32le(img, 0);
+  putSymtabs(img, symOff, locals.n, extdefs.n, strOff, strtab.n);
 
   padTo(img, textOff);
   appendBytes(img, o.text.p, o.text.n);

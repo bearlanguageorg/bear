@@ -132,38 +132,20 @@ I860::I860() {
   mulDigits = 4;
   // r16-r27 caller saved, then r3-r15 callee saved; r28 and r29 spill
   // scratch, r1 the return address, r30 the thread pointer, r31 the encoder's
-  for (u32 r = 16; r <= 27; r++)
-    ri.order[RC_INT].push(r);
-  for (u32 r = 15; r >= 3; r--)
-    ri.order[RC_INT].push(r);
-  for (u32 r : ri.order[RC_INT])
-    ri.allocatable.set(r);
+  addRange(RC_INT, 16, 27, false, true, 1);
+  addRange(RC_INT, 3, 15, true, true, -1);
   ri.callerSaved.set(R1);
-  for (u32 r = 16; r <= 31; r++)
-    ri.callerSaved.set(r);
-  for (u32 r = 3; r <= 15; r++)
-    ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = R28;
-  ri.scratch[RC_INT][1] = R29;
+  setRange(ri.callerSaved, 28, 31);
+  setScratch(RC_INT, R28, R29, 3);
   // pairs f8-f26 caller saved, f4 and f6 callee saved; f28 and f30 spill
   // scratch. f2 stays unused: MAME's fld.q into f0 loads nothing, so the
   // kernel's trap exit never restores f2/f3 (results the kernel emulated)
-  for (u32 k = 0; k < 32; k++) {
-    ri.cls[F0 + k] = RC_FP;
-    if (k >= 8)
-      ri.callerSaved.set(F0 + k);
-  }
-  for (u32 k = 8; k <= 26; k += 2)
-    ri.order[RC_FP].push(F0 + k);
+  addRange(RC_FP, F0, F0 + 7, false, false, 0);
+  addRange(RC_FP, F0 + 8, F0 + 31, false, false, 1);
+  static const u8 forder[] = {8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 4, 6};
+  initRegs(RC_FP, forder, countof(forder), F0, F0 + 28, F0 + 30, 3);
   for (u32 k = 2; k <= 6; k += 2)
     ri.calleeSaved.set(F0 + k);
-  for (u32 k = 4; k <= 6; k += 2)
-    ri.order[RC_FP].push(F0 + k);
-  for (u32 r : ri.order[RC_FP])
-    ri.allocatable.set(r);
-  ri.scratch[RC_FP][0] = F0 + 28;
-  ri.scratch[RC_FP][1] = F0 + 30;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_FP] = 3;
 }
 
 // division and square root: correctly rounded from multiplications and

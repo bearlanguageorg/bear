@@ -159,43 +159,27 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
   pageSize = krnl ? 4096 : 0x10000;
   baseAddr = krnl ? 0x1000000000ull : 0x400000;
   // temporaries ($8-$11 are a4-a7 on n64), results, arguments, then s0-s7, s8
-  for (u32 r = n64 ? 12 : 8; r <= 15; r++)
-    ri.order[RC_INT].push(r);
-  ri.order[RC_INT].push(V1);
-  ri.order[RC_INT].push(V0);
-  for (u32 r = n64 ? 11 : 7; r >= A0; r--)
-    ri.order[RC_INT].push(r);
-  for (u32 r = 16; r <= 23; r++)
-    ri.order[RC_INT].push(r);
-  ri.order[RC_INT].push(S8);
-  for (u32 r : ri.order[RC_INT])
-    ri.allocatable.set(r);
-  for (u32 r = 1; r <= 15; r++)
-    ri.callerSaved.set(r);
+  addRange(RC_INT, n64 ? 12 : 8, 15, false, true, 1);
+  addRange(RC_INT, V0, V1, true, true, 1);
+  addRange(RC_INT, A0, n64 ? 11 : 7, true, true, 1);
+  addRange(RC_INT, 16, 23, false, true, -1);
+  addRange(RC_INT, S8, S8, false, true, -1);
+  ri.callerSaved.set(1);
   ri.callerSaved.set(T8);
   ri.callerSaved.set(T9);
   ri.callerSaved.set(RA);
-  for (u32 r = 16; r <= 23; r++)
-    ri.calleeSaved.set(r);
-  ri.calleeSaved.set(S8);
-  ri.scratch[RC_INT][0] = T8;
-  ri.scratch[RC_INT][1] = T9;
+  setScratch(RC_INT, T8, T9, 3);
   // o32 (FR=0): doubles in even/odd pairs, only even registers; f20-f30
   // callee saved. n64: 32 registers, f24-f31 callee saved
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[F0 + r] = RC_FP;
-    bool saved = n64 ? r >= 24 : r >= 20;
-    if (saved) {
-      if (n64 || !(r & 1))
-        ri.calleeSaved.set(F0 + r);
-    } else
-      ri.callerSaved.set(F0 + r);
-  }
+  addRange(RC_FP, F0, F0 + (n64 ? 23 : 19), false, false, 1);
+  addRange(RC_FP, F0 + (n64 ? 24 : 20), F0 + 31, false, false, n64 ? -1 : 0);
+  if (!n64)
+    for (u32 r = 20; r < 32; r += 2)
+      ri.calleeSaved.set(F0 + r);
   static constexpr u8 o32[] = {2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
   static constexpr u8 n64o[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 19, 18, 17, 16, 15, 14, 13, 12, 2, 0,
                                 24, 25, 26, 27, 28, 29, 30, 31};
   initRegs(RC_FP, n64 ? n64o : o32, n64 ? countof(n64o) : countof(o32), F0, F0 + (n64 ? 22 : 16), F0 + (n64 ? 23 : 18), 3);
-  ri.scratchFree[RC_INT] = 3;
 }
 
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves

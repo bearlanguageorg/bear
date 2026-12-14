@@ -472,15 +472,22 @@ struct IRFunc {
   Vec<InlineSite> sites;  // Loc::site - 1
 
   ~IRFunc();
-  Inst* newInst(Op op, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {},
-                Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
-  Inst* newConst(i64 v, u8 ty = IT_W, Block* bb = nullptr, Loc loc = {});
-  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty = IT_W, Loc loc = {},
-               Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
-  Inst* emitEnd(Block* bb, Op op, u8 ty = IT_W, Loc loc = {},
-                Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr);
-  Inst* emitConstAt(Block* bb, u32 pos, i64 v, u8 ty = IT_W, Loc loc = {});
-  Inst* emitConstEnd(Block* bb, i64 v, u8 ty = IT_W, Loc loc = {});
+  static const Loc zeroLoc;
+  Inst* newInst(Op op, u8 ty = IT_W, Block* bb = nullptr, const Loc& loc = zeroLoc);
+  Inst* newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a);
+  Inst* newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a, Inst* b);
+  Inst* newInst(Op op, u8 ty, Block* bb, const Loc& loc, Inst* a, Inst* b, Inst* c);
+  Inst* newConst(i64 v, u8 ty = IT_W, Block* bb = nullptr, const Loc& loc = zeroLoc);
+  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty = IT_W, const Loc& loc = zeroLoc);
+  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a);
+  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b);
+  Inst* emitAt(Block* bb, u32 pos, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c);
+  Inst* emitEnd(Block* bb, Op op, u8 ty = IT_W, const Loc& loc = zeroLoc);
+  Inst* emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a);
+  Inst* emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b);
+  Inst* emitEnd(Block* bb, Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c);
+  Inst* emitConstAt(Block* bb, u32 pos, i64 v, u8 ty = IT_W, const Loc& loc = zeroLoc);
+  Inst* emitConstEnd(Block* bb, i64 v, u8 ty = IT_W, const Loc& loc = zeroLoc);
   Block* newBlock(bool sealed = true, bool push = true);
 };
 
@@ -863,7 +870,7 @@ void clearDbg(Inst* u);
 // a block of its own, after `after` in f's blocks (null: last), for the edges into b
 // from its predecessors ks (ascending), in the place of the first: b's phis take their
 // values from it, merged by phis there where they differ (LLVM's SplitBlockPredecessors)
-Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, Loc loc);
+Block* splitEdges(IRModule& M, IRFunc* f, Block* b, const Vec<u32>& ks, Block* after, const Loc& loc);
 // counts changes of operands and uses (the helpers below), for irCleanup
 extern u64 irEpoch;
 // counts changes to memory ops, calls, or address expressions, for Opt::loads()

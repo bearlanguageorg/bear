@@ -356,48 +356,25 @@ HPPA::HPPA(bool wide) : w64(wide) {
   // not allocated. Spill scratch: r19 and r31 (32-bit); r31 and dp (r27,
   // hppa64, where r19-r26 hold arguments and the 64-bit runtime has callers
   // restore gp after calls: 64-Bit Runtime Architecture for PA-RISC 2.0, 4.1)
-  static const u32 order32[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20,
-                                3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
-  static const u32 order64[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20, R19,
-                                3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
-  if (w64)
-    for (u32 r : order64) {
-      ri.order[RC_INT].push(r);
-      ri.allocatable.set(r);
-    }
-  else
-    for (u32 r : order32) {
-      ri.order[RC_INT].push(r);
-      ri.allocatable.set(r);
-    }
-  for (u32 r : {1, 2, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31})
-    ri.callerSaved.set(r);
-  for (u32 r = 3; r <= 18; r++)
-    ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = w64 ? R31 : R19;
-  ri.scratch[RC_INT][1] = w64 ? DP : R31;
+  static const u8 order32[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20,
+                               3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+  static const u8 order64[] = {RET0, RET1, 26, 25, 24, 23, R22, R21, R20, R19,
+                               3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+  // hppa64: dp is the gp that calls through the linker's stubs read
+  initRegs(RC_INT, w64 ? order64 : order32, w64 ? countof(order64) : countof(order32), 0, w64 ? R31 : R19, w64 ? DP : R31, w64 ? 1 : 3);
+  setRange(ri.callerSaved, 1, 2);
+  setRange(ri.callerSaved, 19, 29);
+  ri.callerSaved.set(31);
+  setRange(ri.calleeSaved, 3, 18);
   // fr4-fr11 and fr22-fr31 caller saved, fr12-fr21 callee saved; fr30 and
   // fr31 are spill scratch, fr0-fr3 hold the status
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[F0 + r] = RC_FP;
-    if (r < 4)
-      continue;
-    if (r >= 12 && r <= 21)
-      ri.calleeSaved.set(F0 + r);
-    else
-      ri.callerSaved.set(F0 + r);
-  }
-  static const u32 forder[] = {8, 9, 10, 11, 22, 23, 24, 25, 26, 27, 28, 29, 4, 5, 6, 7,
-                               12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
-  for (u32 r : forder) {
-    ri.order[RC_FP].push(F0 + r);
-    ri.allocatable.set(F0 + r);
-  }
-  ri.scratch[RC_FP][0] = FR30;
-  ri.scratch[RC_FP][1] = FR31;
-  // hppa64: dp is the gp that calls through the linker's stubs read
-  ri.scratchFree[RC_INT] = w64 ? 1 : 3;
-  ri.scratchFree[RC_FP] = 3;
+  addRange(RC_FP, F0, F0 + 3, false, false, 0);
+  addRange(RC_FP, F0 + 4, F0 + 11, false, false, 1);
+  addRange(RC_FP, F0 + 12, F0 + 21, false, false, -1);
+  addRange(RC_FP, F0 + 22, F0 + 31, false, false, 1);
+  static const u8 forder[] = {8, 9, 10, 11, 22, 23, 24, 25, 26, 27, 28, 29, 4, 5, 6, 7,
+                              12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+  initRegs(RC_FP, forder, countof(forder), F0, FR30, FR31, 3);
 }
 
 // PA-RISC 2.0 Architecture (Kane, 1996): fmpyfadd and MAX-2 are in the base

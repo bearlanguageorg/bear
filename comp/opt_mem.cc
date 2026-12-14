@@ -2565,7 +2565,7 @@ Inst* Opt::soleUser(Inst* i) {
   return x;
 }
 
-RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc, Inst* a, Inst* c, Inst* d) {
+RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc, Inst* a, Inst* c, Inst* d) {
   changed = true;
   return f->emitAt(b, at, op, ty, loc, a, c, d);
 }

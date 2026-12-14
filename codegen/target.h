@@ -84,6 +84,10 @@ struct Target : TargetCost, ObjTarget {
   virtual bool enableExt(std::string_view name) { return false; }
   bool enableExtTable(std::string_view name, const ExtEntry* tbl, u32 n, bool allowAll = true);
   void initRegs(u8 cls, const u8* order, u32 nOrder, u32 base, u32 s0, u32 s1, u8 sFree = 0);
+  void addRange(u8 cls, u32 lo, u32 hi, bool rev = false, bool alloc = true, i8 saved = 0);
+  void addRegs(u8 cls, const u8* regs, u32 n, u32 base = 0, bool alloc = true, i8 saved = 0);
+  void setRange(RegSet& s, u32 lo, u32 hi);
+  void setScratch(u8 cls, u32 s0, u32 s1, u8 sFree = 0);
   void layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res);
   void emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops);
   void computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need);
@@ -208,7 +212,7 @@ Target* targetI860();
 Target* targetHPPA64();
 Target* targetAVR();
 Target* targetBFIN();
-Target* targetByName(const std::string& name);
+Target* targetByName(std::string_view name);
 void regalloc(MFunc& f, Target& T);
 // moves invariant constants and addresses out of loops (codegen/licm.cc)
 void hoistInvariants(MFunc& f, Target& T);

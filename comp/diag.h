@@ -21,14 +21,14 @@ enum Warn : u8 {
 
 const Loc noLoc = {0, 0, (u16)~0u, 0};
 
-void verrorAt(Loc l, const char* fmt, va_list ap);
-void errorAt(Loc l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
-void warnAt(Warn w, Loc l, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
-void noteAt(Loc l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+void verrorAt(const Loc& l, const char* fmt, va_list ap);
+void errorAt(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+void warnAt(Warn w, const Loc& l, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+void noteAt(const Loc& l, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 bool warnEnabled(Warn w);
 
 // handles -w, -Werror, -Wall, -W<name>, -Wno-<name>; false if not recognized
-bool diagOption(const std::string& opt);
+bool diagOption(std::string_view opt);
 void setErrorLimit(u32 n);
 u32 errorCount();
 // prints the error summary and exits when errors were reported

@@ -7,7 +7,9 @@
 #include "simplify.h"
 
 #ifndef RIVR_NOINLINE
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__clang__)
+#define RIVR_NOINLINE __attribute__((noinline, noclone))
+#elif defined(__GNUC__)
 #define RIVR_NOINLINE __attribute__((noinline))
 #else
 #define RIVR_NOINLINE
@@ -121,7 +123,7 @@ struct Opt : OptEpochs {
   void feeds(Inst* r, Vec<Inst*>& wl);
   // x is an inner node of r's tree: of its operation, its one user in the tree
   static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && realUsers(x) == 1; }
-  bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, Loc loc);
+  bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc);
   void place(Block* b, u32 lo, u32 from, u32 to);
   u32 liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain);
   bool reassociateByRank();
@@ -586,7 +588,7 @@ struct Opt : OptEpochs {
   void deadStoresTo();
   void deadStores();
   static Inst* soleUser(Inst* i);
-  Inst* insertAt(Block* b, u32 at, Op op, u8 ty, Loc loc,
+  Inst* insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc,
                  Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr);
   static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op) || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol; }
   static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
@@ -664,16 +666,16 @@ struct Opt : OptEpochs {
   void sinkCompares();
   void preheaders();
   void layout();
-  Inst* make(Op op, Inst* a, Inst* b, Block* bb, Loc loc);
+  Inst* make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc);
   static void putAt(Block* b, u32 j, Inst* x) { b->insts.insert(j, x); }
   static u32 indexOf(Block* b, Inst* x);
   static bool addressOnly(Inst* a, bool fp = false, bool vec = false);
-  Inst* addK(Inst* x, i64 k, Block* b, u32& j, Loc loc);
-  Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc);
+  Inst* addK(Inst* x, i64 k, Block* b, u32& j, const Loc& loc);
+  Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc);
   static u32 realUsers(Inst* x);
   void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1);
   bool balanceSums();
-  Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc);
+  Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc);
   static u32 log2of(i64 m);
 
   // a loop: header H, preheader P (H's one predecessor from outside, pk

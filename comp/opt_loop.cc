@@ -73,7 +73,7 @@ RIVR_NOINLINE bool Opt::guardedBelow(Inst* x, Inst* p, u32 b, bool sign) {
 }
 
 // The branch controlling the edge, through single-predecessor blocks.
-static Inst* edgeTest(Block* blk, u32 k, bool& truth) {
+RIVR_NOINLINE static Inst* edgeTest(Block* blk, u32 k, bool& truth) {
   Block *to = blk, *p = blk->preds[k];
   for (;;) {
     Inst* t = p->term();
@@ -378,7 +378,7 @@ RIVR_NOINLINE Opt::EVal Opt::evalOf(Inst* x, const Vec<u32>& inMark, u32 inGen, 
 }
 
 // sums wrap around as the machine's (two's complement)
-Opt::EVal Opt::add(EVal a, EVal b) {
+RIVR_NOINLINE Opt::EVal Opt::add(EVal a, EVal b) {
   EVal r;
   i64 s = (i64)((u64)a.v + (u64)b.v);
   if (a.k == EV_CONST && b.k == EV_CONST) {
@@ -1306,7 +1306,7 @@ void splitCriticalEdges(IRModule& m, IRFunc* f) {
 // the other edges get a header of their own, the outer loop's (LLVM's
 // LoopSimplify, separateNestedLoop). The inner loop's own headers may
 // pass it on through phis not yet simplified.
-bool Opt::passes(Inst* v, Inst* x, u32 depth) {
+RIVR_NOINLINE bool Opt::passes(Inst* v, Inst* x, u32 depth) {
   if (v == x)
     return true;
   if (v->op != Op::Phi || depth > 8)
@@ -1428,7 +1428,7 @@ bool Opt::rotateLoops() {
 // address modes and costs (LLVM's LoopStrengthReduce, its formulae
 // reduced to the choices below), linear function test replacement and
 // the placement of the steps ---
-RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, Loc loc) {
+RIVR_NOINLINE Inst* Opt::make(Op op, Inst* a, Inst* b, Block* bb, const Loc& loc) {
   return f->newInst(op, IT_W, bb, loc, a, b);
 }
 
@@ -1463,7 +1463,7 @@ RIVR_NOINLINE bool Opt::addressOnly(Inst* a, bool fp, bool vec) {
 }
 
 // x + k (canonical constant) before instruction j of b
-RIVR_NOINLINE Inst* Opt::addK(Inst* x, i64 k, Block* b, u32& j, Loc loc) {
+RIVR_NOINLINE Inst* Opt::addK(Inst* x, i64 k, Block* b, u32& j, const Loc& loc) {
   k = canonW(k, M.wordBits);
   if (!k)
     return x;
@@ -1471,7 +1471,7 @@ RIVR_NOINLINE Inst* Opt::addK(Inst* x, i64 k, Block* b, u32& j, Loc loc) {
   return insertAt(b, j++, Op::Add, IT_W, loc, x, c);
 }
 
-Inst* Opt::op2(Op op, Inst* x, Inst* y, Block* b, u32& j, Loc loc) {
+Inst* Opt::op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc) {
   return insertAt(b, j++, op, IT_W, loc, x, y);
 }
 
@@ -1550,7 +1550,7 @@ bool Opt::balanceSums() {
 }
 
 // x * m: a shift for a power of two
-RIVR_NOINLINE Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, Loc loc) {
+RIVR_NOINLINE Inst* Opt::scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc) {
   if (m == 1)
     return x;
   u32 s = log2of(m);
@@ -2046,7 +2046,7 @@ RIVR_NOINLINE Inst* Opt::ivStepReg(const Loop& L, Inst* iv) {
 
 // an operation of the loop on invariants or constants only (an invariant
 // step the loop computes), copied before instruction j of P by invCopy
-bool Opt::invOp(const Loop& L, Inst* s) {
+RIVR_NOINLINE bool Opt::invOp(const Loop& L, Inst* s) {
   bool arith = s->op == Op::Add || s->op == Op::Sub || s->op == Op::Shl || s->op == Op::Mul;
   if (!arith || s->args.n != 2)
     return false;
@@ -4196,7 +4196,7 @@ RIVR_NOINLINE void Opt::endUses(Inst* v, Inst* stop, Vec<Inst*>& out) {
 }
 
 // the users of v reached through address arithmetic lie in b up to last
-bool Opt::within(Inst* v, Block* b, u32 last) {
+RIVR_NOINLINE bool Opt::within(Inst* v, Block* b, u32 last) {
   for (Inst* u : v->users) {
     if (u->dead || u->op == Op::DbgValue)
       continue;
@@ -5319,7 +5319,7 @@ bool Opt::recognizeMemLoops() {
   if (!(M.features & FT_REP_MEM))
     return false;
   bool any = false;
-  auto mkInst = [&](Block* blk, u32 at, Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
+  auto mkInst = [&](Block* blk, u32 at, Op op, u8 ty, const Loc& loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
     Inst* ins = insertAt(blk, at, op, ty, loc);
     if (a)
       addArg(ins, a);
@@ -5329,12 +5329,12 @@ bool Opt::recognizeMemLoops() {
       addArg(ins, c);
     return ins;
   };
-  auto mkConst = [&](Block* blk, u32 at, i64 v, Loc loc) {
+  auto mkConst = [&](Block* blk, u32 at, i64 v, const Loc& loc) {
     Inst* c = insertAt(blk, at, Op::Const, IT_W, loc);
     c->imm = canonW(v, M.wordBits);
     return c;
   };
-  auto mat = [&](Block* blk, u32& at, Inst* x, Loc loc) {
+  auto mat = [&](Block* blk, u32& at, Inst* x, const Loc& loc) {
     if (x->op != Op::Const)
       return x;
     Inst* c = insertAt(blk, at++, Op::Const, x->ty, loc);

@@ -487,17 +487,26 @@ struct Loops {
 
 // a spill load or store of vreg (or register) v of class c and slot s,
 // built on a placeholder register of the class; the final rewrite builds it again
-RIVR_NOINLINE MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
+RIVR_NOINLINE void buildAccess(MInst& m, MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
   u32 ph = !isVreg(v) ? v : f.order[c].n ? f.order[c][0]
                                          : T.ri.order[c][0];
-  MInst m = load ? T.spillLoad(ph, s, c) : T.spillStore(ph, s, c);
+  m = load ? T.spillLoad(ph, s, c) : T.spillStore(ph, s, c);
   for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
     if (m.r[j] == ph)
       m.r[j] = v;
   m.line = at.line;
   m.file = at.file;
   m.site = at.site;
+}
+
+RIVR_NOINLINE MInst access(MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
+  MInst m;
+  buildAccess(m, f, T, load, v, s, at, c);
   return m;
+}
+
+RIVR_NOINLINE void emitAccess(Vec<MInst>& out, MFunc& f, Target& T, bool load, u32 v, u32 s, const MInst& at, u8 c) {
+  buildAccess(out.add(), f, T, load, v, s, at, c);
 }
 
 RIVR_NOINLINE bool sameInst(const MInst& a, const MInst& b) {
@@ -560,7 +569,7 @@ struct LiveThruSpec {
 };
 
 // Exit placement points for vreg x leaving loop l; false if any live-out exit is a critical edge.
-bool findLoopExits(MFunc& f, Target& T, const Loops& L, const Vec<u64>& lin, u32 W, u32 l, u32 x, Vec<LoopExit>& exits) {
+RIVR_NOINLINE bool findLoopExits(MFunc& f, Target& T, const Loops& L, const Vec<u64>& lin, u32 W, u32 l, u32 x, Vec<LoopExit>& exits) {
   exits.clear();
   for (u32 u : L.body[l])
     for (u32 v : f.blocks[u].succs) {
@@ -591,7 +600,7 @@ bool findLoopExits(MFunc& f, Target& T, const Loops& L, const Vec<u64>& lin, u32
   return true;
 }
 
-MInst firstRealRef(const MFunc& f, const MBlock& mb) {
+RIVR_NOINLINE MInst firstRealRef(const MFunc& f, const MBlock& mb) {
   for (const MInst& m : mb.insts)
     if (!(m.flags & MF_DBG))
       return m;
@@ -1052,21 +1061,22 @@ struct Allocator {
     f.slots.push(MSlot{T.spillSize(f.vclass[x]), T.spillAlign(f.vclass[x]), 0});
     sc.spill[x] = (i32)f.slots.n - 1;
   }
-  [[gnu::noinline]] static void emitAt(Vec<MInst>& out, MInst x, const MInst& at) {
-    x.line = at.line;
-    x.file = at.file;
-    x.site = at.site;
+  [[gnu::noinline]] static void emitAt(Vec<MInst>& out, const MInst& x, const MInst& at) {
     out.push(x);
+    MInst& n = out.back();
+    n.line = at.line;
+    n.file = at.file;
+    n.site = at.site;
   }
-  [[gnu::noinline]] MInst reload(u32 reg, u32 r, const MInst& at) const {
+  [[gnu::noinline]] void emitReload(Vec<MInst>& out, u32 reg, u32 r, const MInst& at) const {
     u32 x = r - VREG0;
-    MInst ld = sc.remat[x] ? sc.rematDefs[(u32)sc.rdefIdx[x]] : T.spillLoad(reg, (u32)sc.spill[x], f.vclass[x]);
+    MInst& ld = out.add();
+    ld = sc.remat[x] ? sc.rematDefs[(u32)sc.rdefIdx[x]] : T.spillLoad(reg, (u32)sc.spill[x], f.vclass[x]);
     if (sc.remat[x])
       ld.r[0] = reg;
     ld.line = at.line;
     ld.file = at.file;
     ld.site = at.site;
-    return ld;
   }
   [[gnu::noinline]] void emitStore(Vec<MInst>& out, u32 reg, u32 slot, u8 cls, const MInst& at) const {
     emitAt(out, T.spillStore(reg, slot, cls), at);
@@ -2380,7 +2390,7 @@ static RIVR_NOINLINE i32 internDbg(Vec<MInst>& dbgPool, const MInst& dm) {
   return (i32)dbgPool.n - 1;
 }
 
-void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i32>>& dbgIn, u32& nsv) {
+RIVR_NOINLINE void Allocator::computeSplitDbg(Vec<i32>& varMap, Vec<MInst>& dbgPool, Vec<Vec<i32>>& dbgIn, u32& nsv) {
   u32 maxVar = 0;
   for (const MBlock& mb : f.blocks)
     for (const MInst& m : mb.insts)
@@ -2569,14 +2579,14 @@ void Allocator::rewriteOperands() {
           u8 c = f.vregClass(v);
           u32 s = ri.scratch[c][0];
           if (m.nd) {
-            out.push(access(f, T, true, s, m.sym, m, c));
-            out.push(access(f, T, false, s, (u32)spill[v - VREG0], m, c));
+            emitAccess(out, f, T, true, s, m.sym, m, c);
+            emitAccess(out, f, T, false, s, (u32)spill[v - VREG0], m, c);
           } else {
-            out.push(reload(s, v, m));
-            out.push(access(f, T, false, s, m.sym, m, c));
+            emitReload(out, s, v, m);
+            emitAccess(out, f, T, false, s, m.sym, m, c);
           }
         } else
-          out.push(access(f, T, m.nd, loc(v), m.sym, m, f.vregClass(v)));
+          emitAccess(out, f, T, m.nd, loc(v), m.sym, m, f.vregClass(v));
         continue;
       }
       // a copy with one side in memory is a single load or store
@@ -2587,8 +2597,10 @@ void Allocator::rewriteOperands() {
       if (T.isCopy(m, cd, cs) && spilled(cd) && spilled(cs) && !remat[cs - VREG0] && spill[cd - VREG0] == spill[cs - VREG0])
         continue;
       if (T.isCopy(m, cd, cs) && spilled(cd) != spilled(cs) && ri.classOf(f, cd) == ri.classOf(f, cs)) {
-        MInst x = spilled(cs) ? reload(loc(cd), cs, m) : T.spillStore(loc(cs), (u32)spill[cd - VREG0], f.vregClass(cd));
-        emitAt(out, x, m);
+        if (spilled(cs))
+          emitReload(out, loc(cd), cs, m);
+        else
+          emitStore(out, loc(cs), (u32)spill[cd - VREG0], f.vregClass(cd), m);
         continue;
       }
       for (u32 x : liveSplits)
@@ -2632,7 +2644,7 @@ void Allocator::rewriteOperands() {
             rb[p] = spilled(r) ? ri.scratch[RC_INT][p] : loc(r);
             if (!spilled(r))
               continue;
-            out.push(reload(rb[p], r, m));
+            emitReload(out, rb[p], r, m);
           }
           emitAt(out, T.addIndex(ri.scratch[RC_INT][0], rb[0], rb[1], m.shift), m);
           m.r[m.base] = ri.scratch[RC_INT][0];
@@ -2773,7 +2785,7 @@ void Allocator::rewriteOperands() {
         while (k[c] < countof(ri.scratch[c]) && (clash(ri.scratch[c][k[c]]) || !allowed(x, ri.scratch[c][k[c]])))
           k[c]++;
         u32 s = k[c] < countof(ri.scratch[c]) ? ri.scratch[c][k[c]++] : borrow(c, x);
-        out.push(reload(s, r, m));
+        emitReload(out, s, r, m);
         m.r[j] = s;
         picked[npk++] = s;
       }

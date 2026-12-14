@@ -42,7 +42,7 @@ struct State {
 
 const char* esc(const char* c) { return st.color ? c : ""; }
 
-void report(const char* kind, const char* color, Loc l, const char* flag, const char* fmt, va_list ap) {
+void report(const char* kind, const char* color, const Loc& l, const char* flag, const char* fmt, va_list ap) {
   st.setup();
   bool src = l.line > 0 && l.file < srcFiles.n;
   if (src)
@@ -80,12 +80,12 @@ void countError() {
 
 }  // namespace
 
-void verrorAt(Loc l, const char* fmt, va_list ap) {
+void verrorAt(const Loc& l, const char* fmt, va_list ap) {
   report("error", "\033[1;31m", l, nullptr, fmt, ap);
   countError();
 }
 
-void errorAt(Loc l, const char* fmt, ...) {
+void errorAt(const Loc& l, const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   verrorAt(l, fmt, ap);
@@ -97,7 +97,7 @@ bool warnEnabled(Warn w) {
   return !st.none && st.on[w];
 }
 
-void warnAt(Warn w, Loc l, const char* fmt, ...) {
+void warnAt(Warn w, const Loc& l, const char* fmt, ...) {
   if (!warnEnabled(w))
     return;
   std::string flag = std::string(st.werror ? "-Werror,-W" : "-W") + warnInfo[w].name;
@@ -113,14 +113,14 @@ void warnAt(Warn w, Loc l, const char* fmt, ...) {
   va_end(ap);
 }
 
-void noteAt(Loc l, const char* fmt, ...) {
+void noteAt(const Loc& l, const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   report("note", "\033[1;36m", l, nullptr, fmt, ap);
   va_end(ap);
 }
 
-bool diagOption(const std::string& opt) {
+bool diagOption(std::string_view opt) {
   st.setup();
   if (opt == "-w") {
     st.none = true;
@@ -142,7 +142,7 @@ bool diagOption(const std::string& opt) {
   if (opt.size() < 3 || opt[0] != '-' || opt[1] != 'W')
     return false;
   bool on = true;
-  std::string name = opt.substr(2);
+  std::string_view name = opt.substr(2);
   if (name.size() > 3 && name.substr(0, 3) == "no-") {
     on = false;
     name = name.substr(3);

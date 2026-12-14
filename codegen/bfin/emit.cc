@@ -132,33 +132,16 @@ BFIN::BFIN() {
   // [Preg++]: loads and stores of 1, 2 and 4 bytes step by their size
   addr.post = 0x77;
 
-  for (u32 r = 0; r < NFILE; r++) {
-    ri.cls[R0 + r] = RC_INT;
-    ri.cls[P0 + r] = RC_ADDR;
-    if (r < 6) {
-      ri.order[RC_INT].push(R0 + r);
-      ri.allocatable.set(R0 + r);
-    }
-    if (r < 4) {
-      ri.order[RC_ADDR].push(P0 + r);
-      ri.allocatable.set(P0 + r);
-    }
-    if (r < 4)
-      ri.callerSaved.set(R0 + r);
-    else
-      ri.calleeSaved.set(R0 + r);
-    if (r < 3)
-      ri.callerSaved.set(P0 + r);
-    else if (r < 6)
-      ri.calleeSaved.set(P0 + r);
-  }
-  ri.scratch[RC_INT][0] = R6;
-  ri.scratch[RC_INT][1] = R7;
-  ri.scratch[RC_ADDR][0] = P4;
-  ri.scratch[RC_ADDR][1] = P5;
+  addRange(RC_INT, R0, R0 + 3, false, true, 1);
+  addRange(RC_INT, R0 + 4, R0 + 5, false, true, -1);
+  addRange(RC_INT, R6, R7, false, false, -1);
+  addRange(RC_ADDR, P0, P0 + 2, false, true, 1);
+  addRange(RC_ADDR, P0 + 3, P0 + 3, false, true, -1);
+  addRange(RC_ADDR, P4, P5, false, false, -1);
+  addRange(RC_ADDR, P0 + 6, P0 + NFILE - 1, false, false, 0);
   // P5 stays reserved: the encoder builds offsets out of reach in it
-  ri.scratchFree[RC_INT] = 3;
-  ri.scratchFree[RC_ADDR] = 1;
+  setScratch(RC_INT, R6, R7, 3);
+  setScratch(RC_ADDR, P4, P5, 1);
 }
 
 bool BFIN::enableExt(std::string_view name) {

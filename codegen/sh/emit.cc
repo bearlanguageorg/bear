@@ -140,36 +140,19 @@ SH4::SH4() {
   addr.post = 0x0f;
   addr.pre = 0xf0;
   // r4-r7 and r2 caller saved, r8-r14 callee saved; r1 and r3 spill scratch
-  static const u32 order[] = {4, 5, 6, 7, 2, 8, 9, 10, 11, 12, 13, 14};
-  for (u32 r : order) {
-    ri.order[RC_INT].push(r);
-    ri.allocatable.set(r);
-  }
-  for (u32 r = 0; r <= 7; r++)
-    ri.callerSaved.set(r);
-  for (u32 r = 8; r <= 14; r++)
-    ri.calleeSaved.set(r);
-  ri.scratch[RC_INT][0] = R3;
-  ri.scratch[RC_INT][1] = R1;
+  static const u8 order[] = {4, 5, 6, 7, 2, 8, 9, 10, 11, 12, 13, 14};
+  // r3 is the temporary of the prologue's sp adjustment, shrink-wrapped after defs
+  initRegs(RC_INT, order, countof(order), 0, R3, R1, 2);
+  setRange(ri.callerSaved, 0, 7);
+  setRange(ri.calleeSaved, 8, 14);
   // dr0-dr10 (fr0-fr11) caller saved, dr12 and dr14 callee saved; dr8 and
   // dr10 spill scratch
-  for (u32 k = 0; k < NDR; k++) {
-    ri.cls[D0 + k] = ri.cls[FO0 + k] = RC_FP;
-    if (k < 6) {
-      ri.callerSaved.set(D0 + k);
-      ri.callerSaved.set(FO0 + k);
-    } else
-      ri.calleeSaved.set(D0 + k);
-    if (k != 4 && k != 5) {
-      ri.order[RC_FP].push(D0 + k);
-      ri.allocatable.set(D0 + k);
-    }
-  }
-  ri.scratch[RC_FP][0] = D4;
-  ri.scratch[RC_FP][1] = D5;
-  // r3 is the temporary of the prologue's sp adjustment, shrink-wrapped after defs
-  ri.scratchFree[RC_INT] = 2;
-  ri.scratchFree[RC_FP] = 3;
+  addRange(RC_FP, D0, D0 + 3, false, true, 1);
+  addRange(RC_FP, D0 + 4, D0 + 5, false, false, 1);
+  addRange(RC_FP, D0 + 6, D0 + NDR - 1, false, true, -1);
+  addRange(RC_FP, FO0, FO0 + 5, false, false, 1);
+  addRange(RC_FP, FO0 + 6, FO0 + NDR - 1, false, false, 0);
+  setScratch(RC_FP, D4, D5, 3);
   // the vector unit: quads of singles, whose only operation is the inner
   // product fipr (SH-4 CPU Core Architecture, 6.5.1); FV4 and FV0 caller
   // saved, FV12 callee saved, FV8 holds the FPU's spill scratch registers
@@ -177,17 +160,11 @@ SH4::SH4() {
   vec.bytes = 16;
   vec.regs = 2;
   vec.caps[IT_VF32 - IT_V8] = VC_DOT;
-  static const u32 quads[] = {FV0 + 1, FV0, FV0 + 3};
-  ri.scratch[RC_VEC][0] = ri.scratch[RC_VEC][1] = FV0 + 2;
-  for (u32 q : quads) {
-    ri.cls[q] = RC_VEC;
-    ri.allocatable.set(q);
-    ri.order[RC_VEC].push(q);
-    if (q == FV0 + 3)
-      ri.calleeSaved.set(q);
-    else
-      ri.callerSaved.set(q);
-  }
+  static const u8 quads[] = {1, 0, 3};
+  initRegs(RC_VEC, quads, countof(quads), FV0, FV0 + 2, FV0 + 2);
+  ri.callerSaved.set(FV0);
+  ri.callerSaved.set(FV0 + 1);
+  ri.calleeSaved.set(FV0 + 3);
   for (u32 k = 0; k < NFV; k++)
     for (u32 j = 0; j < 2; j++)
       for (u32 r : {D0 + 2 * k + j, FO0 + 2 * k + j}) {

@@ -26,7 +26,9 @@
 #include "scev.h"
 
 #ifndef RIVR_NOINLINE
-#if defined(__GNUC__)
+#if defined(__GNUC__) && !defined(__clang__)
+#define RIVR_NOINLINE __attribute__((noinline, noclone))
+#elif defined(__GNUC__)
 #define RIVR_NOINLINE __attribute__((noinline))
 #else
 #define RIVR_NOINLINE
@@ -169,43 +171,65 @@ struct VecBase {
       a = a->args[0];
     }
   }
-  [[gnu::noinline]] Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
-    Inst* i = f->newInst(op, ty, b, loc, a, c, d);
+  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty) {
+    Inst* i = f->newInst(op, ty, b, loc);
     if (b == preB)
       b->insts.insert(b->insts.n - 1, i);
     else
       b->insts.push(i);
     return i;
   }
-  [[gnu::noinline]] Inst* mkW(Block* b, Op op, Inst* a = nullptr, Inst* c = nullptr) { return make(b, op, IT_W, a, c); }
-  [[gnu::noinline]] Inst* mkV(Block* b, Op op, Inst* a = nullptr, Inst* c = nullptr) { return make(b, op, lane, a, c); }
-  [[gnu::noinline]] Inst* k(Block* b, i64 v) {
+  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty, Inst* a) {
+    Inst* i = make(b, op, ty);
+    if (a)
+      addArg(i, a);
+    return i;
+  }
+  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty, Inst* a, Inst* c) {
+    Inst* i = make(b, op, ty, a);
+    if (c)
+      addArg(i, c);
+    return i;
+  }
+  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty, Inst* a, Inst* c, Inst* d) {
+    Inst* i = make(b, op, ty, a, c);
+    if (d)
+      addArg(i, d);
+    return i;
+  }
+  RIVR_NOINLINE Inst* mkW(Block* b, Op op) { return make(b, op, IT_W); }
+  RIVR_NOINLINE Inst* mkW(Block* b, Op op, Inst* a) { return make(b, op, IT_W, a); }
+  RIVR_NOINLINE Inst* mkW(Block* b, Op op, Inst* a, Inst* c) { return make(b, op, IT_W, a, c); }
+  RIVR_NOINLINE Inst* mkV(Block* b, Op op) { return make(b, op, lane); }
+  RIVR_NOINLINE Inst* mkV(Block* b, Op op, Inst* a) { return make(b, op, lane, a); }
+  RIVR_NOINLINE Inst* mkV(Block* b, Op op, Inst* a, Inst* c) { return make(b, op, lane, a, c); }
+  RIVR_NOINLINE Inst* k(Block* b, i64 v) {
     Inst* c = make(b, Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
     return c;
   }
-  [[gnu::noinline]] void br(Block* a, Block* t) {
+  RIVR_NOINLINE void br(Block* a, Block* t) {
     Inst* x = make(a, Op::Br, IT_VOID);
     x->tgt[0] = t;
     edge(a, t);
   }
-  [[gnu::noinline]] void condbr(Block* a, Inst* c, Block* t, Block* e) {
+  RIVR_NOINLINE void condbr(Block* a, Inst* c, Block* t, Block* e) {
     Inst* x = make(a, Op::CondBr, IT_VOID, c);
     x->tgt[0] = t;
     x->tgt[1] = e;
     edge(a, t);
     edge(a, e);
   }
-  [[gnu::noinline]] Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : mkW(b, Op::Shl, idx, k(b, lg(sz))); }
-  [[gnu::noinline]] Inst* splatKAt(Block* b, Inst*& s, i64 v) {
+  RIVR_NOINLINE Inst* scaled(Block* b, Inst* idx, u32 sz) { return sz == 1 ? idx : mkW(b, Op::Shl, idx, k(b, lg(sz))); }
+  RIVR_NOINLINE Inst* splatKAt(Block* b, Inst*& s, i64 v) {
     if (!s)
       s = mkV(b, Op::VSplat, k(b, v));
     return s;
   }
-  [[gnu::noinline]] Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : mkV(b, Op::Not, m); }
+  RIVR_NOINLINE Inst* notMask(Block* b, Inst* m) { return m->op == Op::Not && m->bb == b ? m->args[0] : mkV(b, Op::Not, m); }
   // integer compare as a lane mask (Eq/Ne/LtS/LeS/LtU/LeU); unsigned without
   // VC_LTU flips the sign bits unless both operands fit below them
-  [[gnu::noinline]] Inst* emitIntCmpMask(Block* b, Block* hoistB, Inst* x, bool hoistXor) {
+  RIVR_NOINLINE Inst* emitIntCmpMask(Block* b, Block* hoistB, Inst* x, bool hoistXor) {
     Inst *a = x->args[0], *c = x->args[1];
     if (x->op == Op::Eq || x->op == Op::Ne) {
       Inst* e = mkV(b, Op::Eq, vec(a), vec(c));
@@ -215,7 +239,7 @@ struct VecBase {
     u64 half = 1ull << (bits - 1);
     i64 smin = bits == 64 ? INT64_MIN : -(i64)half, smax = (i64)(half - 1);
     u64 umax = bits == 64 ? ~0ull : (1ull << bits) - 1;
-    auto splatAdj = [&](Inst* orig, i64 v) {
+    auto splatAdj = [&](Inst* orig, i64 v) RIVR_NOINLINE {
       if (isRemat(orig))
         return mkV(b, Op::VSplat, k(b, v));
       if (!splats[x->id])
@@ -245,12 +269,12 @@ struct VecBase {
       if (a->op == Op::Const && (u64)a->imm == (le ? half : half - 1))
         return mkV(b, Op::LtS, vec(c), splatAdj(a, 0));
       bool flip = !(fitsVal(a, bits - 1, false) && fitsVal(c, bits - 1, false));
-      auto xored = [&](Inst* v) {
+      auto xored = [&](Inst* v) RIVR_NOINLINE {
         if (!flip)
           return v;
         return mkV(hoistXor && v->bb == hoistB ? hoistB : b, Op::Xor, v, splatKAt(hoistB, signSplat, (i64)half));
       };
-      auto adjC = [&](Inst* orig, u64 v) { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
+      auto adjC = [&](Inst* orig, u64 v) RIVR_NOINLINE { return splatAdj(orig, (i64)(flip ? (v ^ half) : v)); };
       if (le && a->op == Op::Const && (u64)a->imm > 0)
         return mkV(b, Op::LtS, adjC(a, (u64)a->imm - 1), xored(vec(c)));
       if (le && c->op == Op::Const && (u64)c->imm < umax)
@@ -444,7 +468,7 @@ struct Vectorizer : VecBase {
   bool inBody(Inst* x) { return x->bb->id < ri.n && ri[x->bb->id] != ~0u; }
   bool inLoop(Inst* x) override { return x->bb == H || inBody(x); }
   bool isRemat(Inst* x) const override { return x->id < remat.n && remat[x->id]; }
-  bool fitsVal(Inst* x, u32 bits, bool sign) override { return fits(range(x), bits, sign); }
+  RIVR_NOINLINE bool fitsVal(Inst* x, u32 bits, bool sign) override { return fits(range(x), bits, sign); }
   bool always(Block* b) { return every[ri[b->id]]; }
   bool invariant(Inst* x) { return !inLoop(x) || constLike(x) || isHoisted(x); }
   static bool dbg(Inst* x) { return x->op == Op::DbgValue; }
@@ -457,7 +481,7 @@ struct Vectorizer : VecBase {
   // lane products or lanes, each vector's VDot added to a scalar
   bool dotOnly() const { return isVecFloat(lane) && (caps() & VC_DOT) && !(caps() & (VC_FADD | VC_FMUL)); }
   // a product that only sum reductions add
-  bool dotTerm(Inst* x) {
+  RIVR_NOINLINE bool dotTerm(Inst* x) {
     for (Inst* u : x->users)
       if (!dbg(u) && (role[u->id] != 5 || u->op != Op::FAdd))
         return false;
@@ -995,7 +1019,7 @@ struct Vectorizer : VecBase {
     default: return false;
     }
   }
-  static bool halfStoreOnly(Inst* x) {
+  RIVR_NOINLINE static bool halfStoreOnly(Inst* x) {
     for (Inst* u : x->users)
       if (!dbg(u) && !(u->op == Op::Store && u->size == 2 && u->args[1] == x && u->args[0] != x))
         return false;
@@ -1010,7 +1034,7 @@ struct Vectorizer : VecBase {
   }
   // a select's or branch's condition as a lane mask: a compare's, or the
   // nonzero lanes of a value that fits them
-  bool cond(Inst* x) {
+  RIVR_NOINLINE bool cond(Inst* x) {
     u32 c = caps(), bits = 8 * S;
     bool mask = anyCmp(x->op) && laneValue(x);
     if (isVecFloat(lane))
@@ -1023,7 +1047,7 @@ struct Vectorizer : VecBase {
   bool operand(Inst* x) { return laneValue(x) || (invariant(x) && !role[x->id] && x != iv); }
   // a product by a power of two below the lane width, the constant on either
   // side: its shift count, -1 else (a shift needs no splat)
-  i32 mulShift(Inst* x) {
+  RIVR_NOINLINE i32 mulShift(Inst* x) {
     if (x->op != Op::Mul)
       return -1;
     for (Inst* c : x->args)
@@ -1755,7 +1779,7 @@ struct Vectorizer : VecBase {
   // narrow sums of whole vectors in lanes (sums only)
   // reduction q on a dot product unit: a sum of adds only, in loops that
   // store nothing (copies gain nothing)
-  bool dotSum(u32 q) {
+  RIVR_NOINLINE bool dotSum(u32 q) {
     if (!dotOnly() || !U.bytes)
       return false;
     for (const Mem& m : mem)
@@ -1819,7 +1843,7 @@ struct Vectorizer : VecBase {
   // a sum of nonnegative bounded terms in lanes of bits (LLVM's
   // narrowest-type VF with the accumulator split off): exact for the vector
   // steps until a lane could wrap, at least the four copies' step
-  u32 narrowSteps(u32 id, u32 bits) {
+  RIVR_NOINLINE u32 narrowSteps(u32 id, u32 bits) {
     if (reds[id].op->op != Op::Add)
       return 0;
     u64 per = 0;
@@ -2247,7 +2271,7 @@ struct Vectorizer : VecBase {
   }
   // a packed-narrow group's member: w / S source vectors at the first load,
   // field extraction in each, and w / S - 1 narrowing packs
-  u32 narrowCost(const Group& g, Inst* x) {
+  RIVR_NOINLINE u32 narrowCost(const Group& g, Inst* x) {
     u32 w = g.st * g.sz, ratio = w / S, pos = (u32)((find(x)->disp - g.start) / g.sz);
     u32 fw = 8 * g.sz, wbits = 8 * w, sh = fw * (M.bigEndian ? g.st - 1 - pos : pos);
     u32 ext = g.sz == S ? (u32)(sh != 0) : x->sign ? (u32)(wbits - sh - fw != 0) + 1
@@ -2258,7 +2282,7 @@ struct Vectorizer : VecBase {
   // at the lanes' top), the sources' or pieces' blocks of each vector at the
   // first load or the last store (a piece of the window's tail by pieces of
   // 8, 4, 2 and 1 bytes)
-  u32 permCost(const Group& g, Inst* x) {
+  RIVR_NOINLINE u32 permCost(const Group& g, Inst* x) {
     u32 blocks = U.bytes / U.perm, n = 0;
     if (x->op == Op::Load) {
       u32 pos = (u32)((find(x)->disp - g.start) / g.sz);
@@ -2340,7 +2364,7 @@ struct Vectorizer : VecBase {
   }
   // a compare's value is 0 or 1: the negated mask; the counter of a scalable
   // unit is VIota of the body's index; both made where first used
-  Inst* vec(Inst* x) override {
+  RIVR_NOINLINE Inst* vec(Inst* x) override {
     if (!laneValue(x))
       return splat(x);
     if (isCmp(x->op) && !vmap[x->id])
@@ -3626,7 +3650,7 @@ struct Vectorizer : VecBase {
     }
   }
   // the vector of lane value x in block b
-  Inst* lane1(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* lane1(Block* b, Inst* x) {
     if (x == step)
       return mkV(b, Op::Add, vec(iv), splat(x->args[1]));
     if (x->op == Op::Phi)
@@ -4165,7 +4189,7 @@ struct Vectorizer : VecBase {
     return !reverse && U.partial && (!vbytes() || (!reds.n && !(vbytes() >= 64 && hasStores() && S >= 4))) && !anyPerm();
   }
   // single half-width (256-bit YMM) epilogue step for wide AVX-512 store loops
-  bool useHalf() const {
+  RIVR_NOINLINE bool useHalf() const {
     if (!(vbytes() >= 64 && !reverse && !usePartial() && hasStores() && S >= 4 && !reds.n && !anyPerm() && !streams.n && !inds.n && !tail))
       return false;
     if (vbytes() / S < 4)
@@ -4926,7 +4950,7 @@ struct EarlyExit : VecBase {
   // ski rental (Karlin, Manasse, Rudolph and Sleator, "Competitive snoopy
   // caching", 1988): scalar steps until they cost what a vector attempt
   // does (made's blocks but skip0..skip1), its words from lanes at the unit's xfer
-  u32 rent(u32 skip0, u32 skip1) {
+  RIVR_NOINLINE u32 rent(u32 skip0, u32 skip1) {
     u32 a = 0, s = 0;
     auto count = [&](Block* b) {
       u32 c = 0;
@@ -4965,7 +4989,7 @@ struct EarlyExit : VecBase {
     y->imm = x->imm;
     return inP[x->id] = y;
   }
-  Inst* vec(Inst* x) override {
+  RIVR_NOINLINE Inst* vec(Inst* x) override {
     if (laneValue(x))
       return vmap[x->id];
     if (!splats[x->id])
@@ -5524,7 +5548,7 @@ struct SLP {
     return mayAliasBlock(M, B, a, szA, tcA, b, szB, tcB);
   }
 
-  static u32 accessBytes(Inst* m) {
+  RIVR_NOINLINE static u32 accessBytes(Inst* m) {
     if (m->op == Op::Load || m->op == Op::Store)
       return m->size;
     if (m->op == Op::VLoad)
@@ -5604,14 +5628,14 @@ struct SLP {
     return true;
   }
 
-  static bool sameBundle(Inst* const* a, Inst* const* b, u32 w) {
+  RIVR_NOINLINE static bool sameBundle(Inst* const* a, Inst* const* b, u32 w) {
     for (u32 k = 0; k < w; k++)
       if (a[k] != b[k])
         return false;
     return true;
   }
 
-  Inst* findBundle(Inst* const* vs, u32 w) const {
+  RIVR_NOINLINE Inst* findBundle(Inst* const* vs, u32 w) const {
     for (const Bundle& p : bundleMap)
       if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] <= curSeg && sameBundle(p.v, vs, w))
         return p.vec;
@@ -5660,7 +5684,7 @@ struct SLP {
            o == Op::Add || o == Op::Mul || o == Op::And || o == Op::Or || o == Op::Xor;
   }
 
-  static Node makeNode(NKind k, Inst* const* vs, u32 w, Op op = Op::Const, i32 l = -1, i32 r = -1) {
+  RIVR_NOINLINE static Node makeNode(NKind k, Inst* const* vs, u32 w, Op op = Op::Const, i32 l = -1, i32 r = -1) {
     Node n{};
     n.k = k;
     n.w = (u8)w;
@@ -5859,9 +5883,10 @@ struct SLP {
     return 0;
   }
 
-  [[gnu::noinline]] Inst* newInst(Op op, u8 ty, Loc loc, Inst* a = nullptr, Inst* b = nullptr, Inst* c = nullptr) {
-    return f->newInst(op, ty, B, loc, a, b, c);
-  }
+  RIVR_NOINLINE Inst* newInst(Op op, u8 ty, const Loc& loc) { return f->newInst(op, ty, B, loc); }
+  RIVR_NOINLINE Inst* newInst(Op op, u8 ty, const Loc& loc, Inst* a) { return f->newInst(op, ty, B, loc, a); }
+  RIVR_NOINLINE Inst* newInst(Op op, u8 ty, const Loc& loc, Inst* a, Inst* b) { return f->newInst(op, ty, B, loc, a, b); }
+  RIVR_NOINLINE Inst* newInst(Op op, u8 ty, const Loc& loc, Inst* a, Inst* b, Inst* c) { return f->newInst(op, ty, B, loc, a, b, c); }
 
   RIVR_NOINLINE void insertAfter(Inst* after, Inst* x) {
     u32 idx = 0;
@@ -5877,7 +5902,7 @@ struct SLP {
 
   void insertBefore(Inst* before, Inst* x) { B->insts.insert(indexOf(before), x); }
 
-  Inst* latest(Inst* a, Inst* b) const {
+  RIVR_NOINLINE Inst* latest(Inst* a, Inst* b) const {
     bool inA = a && a->bb == B, inB = b && b->bb == B;
     if (!inA)
       return inB ? b : nullptr;
@@ -5886,7 +5911,7 @@ struct SLP {
     return indexOf(a) >= indexOf(b) ? a : b;
   }
 
-  Inst* latestN(Inst* const* xs, u32 n) const {
+  RIVR_NOINLINE Inst* latestN(Inst* const* xs, u32 n) const {
     Inst* best = nullptr;
     for (u32 k = 0; k < n; k++)
       best = latest(best, xs[k]);

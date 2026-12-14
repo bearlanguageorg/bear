@@ -165,38 +165,19 @@ M68K::M68K() {
   baseAddr = 0x10000000;
   maxAlign = 2;
   // d6, d7, a5, a6, fp6 and fp7 are the spill scratch registers (callee saved)
-  for (u32 r = 0; r < NFILE; r++) {
-    ri.cls[D0 + r] = RC_INT;
-    ri.cls[A0 + r] = RC_ADDR;
-    ri.cls[FP0 + r] = RC_FP;
-    if (r < 6) {
-      ri.order[RC_INT].push(D0 + r);
-      ri.order[RC_FP].push(FP0 + r);
-      ri.allocatable.set(D0 + r);
-      ri.allocatable.set(FP0 + r);
-    }
-    if (r < 5) {
-      ri.order[RC_ADDR].push(A0 + r);
-      ri.allocatable.set(A0 + r);
-    }
-    if (r < 2) {
-      ri.callerSaved.set(D0 + r);
-      ri.callerSaved.set(A0 + r);
-      ri.callerSaved.set(FP0 + r);
-    } else {
-      ri.calleeSaved.set(D0 + r);
-      ri.calleeSaved.set(FP0 + r);
-      if (r < 7)
-        ri.calleeSaved.set(A0 + r);
-    }
-  }
-  ri.scratch[RC_INT][0] = D6;
-  ri.scratch[RC_INT][1] = D7;
-  ri.scratch[RC_ADDR][0] = A5;
-  ri.scratch[RC_ADDR][1] = A6;
-  ri.scratch[RC_FP][0] = FP6;
-  ri.scratch[RC_FP][1] = FP7;
-  ri.scratchFree[RC_INT] = ri.scratchFree[RC_ADDR] = ri.scratchFree[RC_FP] = 3;
+  addRange(RC_INT, D0, D0 + 1, false, true, 1);
+  addRange(RC_INT, D0 + 2, D0 + 5, false, true, -1);
+  addRange(RC_INT, D6, D7, false, false, -1);
+  addRange(RC_ADDR, A0, A0 + 1, false, true, 1);
+  addRange(RC_ADDR, A0 + 2, A0 + 4, false, true, -1);
+  addRange(RC_ADDR, A5, A6, false, false, -1);
+  ri.cls[A0 + 7] = RC_ADDR;
+  addRange(RC_FP, FP0, FP0 + 1, false, true, 1);
+  addRange(RC_FP, FP0 + 2, FP0 + 5, false, true, -1);
+  addRange(RC_FP, FP6, FP7, false, false, -1);
+  setScratch(RC_INT, D6, D7, 3);
+  setScratch(RC_ADDR, A5, A6, 3);
+  setScratch(RC_FP, FP6, FP7, 3);
 }
 
 void M68K::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {

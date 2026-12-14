@@ -348,22 +348,19 @@ Alpha::Alpha() {
   static constexpr u8 order[] = {1, 2, 3, 4, 5, 6, 7, 8, 24, 25, 27, 0, 21, 20, 19, 18, 17, 16,
                                  9, 10, 11, 12, 13, 14, 15};
   initRegs(RC_INT, order, countof(order), 0, T8, T9, 3);
-  for (u32 r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27})
-    ri.callerSaved.set(r);
-  for (u32 r = S0; r <= S6; r++)
-    ri.calleeSaved.set(r);
+  setRange(ri.callerSaved, 0, 8);
+  setRange(ri.callerSaved, 16, 25);
+  ri.callerSaved.set(27);
+  setRange(ri.calleeSaved, S0, S6);
   // $f28 is the emitter's, $f29 and $f30 the spill scratch, $f31 zero
   static constexpr u8 forder[] = {10, 11, 12, 13, 14, 15, 22, 23, 24, 25, 26, 27, 1, 0, 21, 20, 19, 18, 17, 16,
                                   2, 3, 4, 5, 6, 7, 8, 9};
   // not the float ones: finalize drops their frame loads before P_KEEP as spill reloads
   initRegs(RC_FP, forder, countof(forder), F0, FS0, FS1, 0);
-  for (u32 r = 0; r < 32; r++) {
-    ri.cls[F0 + r] = RC_FP;
-    if (r >= 2 && r <= 9)
-      ri.calleeSaved.set(F0 + r);
-    else if (r < 31)
-      ri.callerSaved.set(F0 + r);
-  }
+  addRange(RC_FP, F0, F0 + 1, false, false, 1);
+  addRange(RC_FP, F0 + 2, F0 + 9, false, false, -1);
+  addRange(RC_FP, F0 + 10, F0 + 30, false, false, 1);
+  ri.cls[F0 + 31] = RC_FP;
 }
 
 void Alpha::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
