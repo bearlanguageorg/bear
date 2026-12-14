@@ -1,0 +1,23 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// Only the first shift discards exclusively zero bits.
+// asm: ld64	rax <- rdi, rsi << 2
+// asm: shri	rdi <- rdi, 2
+pub fn usize lookup(*usize table, usize i) {
+    table[(i & 30) >> 1]
+}
+
+pub fn usize rounded(usize i) {
+    ((i & 30) >> 2) << 3
+}
+
+volatile usize idx = 7;
+
+fn isize main() {
+    [4]usize values = [10, 20, 30, 40];
+    if (lookup(&values[0], idx) != 40 || rounded(idx) != 8)
+        return 1;
+    0
+}

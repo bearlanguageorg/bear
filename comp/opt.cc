@@ -1550,6 +1550,17 @@ bool Opt::simplifyInst(Inst* i) {
         changed = true;
         return true;
       }
+      // Cancel an exact right shift against a left shift, leaving the address scale.
+      if (i->op == Op::Shl && i->ty == IT_W && isC(b) && (u64)b->imm < M.wordBits && a->op == Op::ShrL &&
+          a->ty == IT_W && isC(a->args[1]) && (u64)a->args[1]->imm <= (u64)b->imm && realUsers(a) == 1) {
+        u32 n = (u32)a->args[1]->imm;
+        if (n && (knownZeroBits(a->args[0], M.wordBits) & lowMask(n)) == lowMask(n)) {
+          setArg(i, 0, a->args[0]);
+          setArg(i, 1, constBefore(i, b->imm - n, IT_W));
+          changed = true;
+          return true;
+        }
+      }
       // (x << c) >>u c -> ZExt/And, (x << c) >>s c -> SExt
       if (i->ty == IT_W && (i->op == Op::ShrL || i->op == Op::ShrA) && isC(b) && a->op == Op::Shl && a->ty == IT_W &&
           isC(a->args[1]) && a->args[1]->imm == b->imm && (u64)b->imm > 0 && (u64)b->imm < M.wordBits &&
@@ -6045,6 +6056,7 @@ void Opt::branchProbs() {
 // code motion / global value numbering", PLDI 1995: scheduled late, in
 // the block of least loop depth); a phi uses its operand at the end of
 // the predecessor (the exit edge's block, split for the phi copies).
+// A guard can also defer work to a preheader at the same loop depth.
 // Debug markers of it that the new place does not dominate are dropped.
 void Opt::sinkFromLoops() {
   if (f->blocks.n <= 1 && (!f->blocks.n || !f->blocks[0]->preds.n))
@@ -6053,6 +6065,13 @@ void Opt::sinkFromLoops() {
     return;
   Vec<u32> depth;
   loopDepth(depth);
+  Vec<u8> preheader;
+  preheader.resize(f->blocks.n);
+  preheader.fill(0);
+  for (Block* h : loopHeaders)
+    for (Block* p : h->preds)
+      if (p->preds.n == 1 && p->succs.n == 1 && !dominates(h, p))
+        preheader[p->id] = 1;
   auto lca = [&](Block* a, Block* b) {
     while (a != b) {
       while (order[a->id] > order[b->id])
@@ -6064,7 +6083,9 @@ void Opt::sinkFromLoops() {
   };
   for (u32 r = rpo.n; r-- > 0;) {
     Block* b = rpo[r];
-    if (!depth[b->id])
+    bool guard = b->succs.n == 2 && b->term()->op == Op::CondBr &&
+                 (preheader[b->succs[0]->id] || preheader[b->succs[1]->id]);
+    if (!depth[b->id] && !guard)
       continue;
     for (u32 j = b->insts.n; j-- > 0;) {
       Inst* x = b->insts[j];
@@ -6088,8 +6109,17 @@ void Opt::sinkFromLoops() {
         if (u->op != Op::Phi)
           l = l ? lca(l, ub) : ub;
       }
-      if (!l || depth[l->id] >= depth[b->id] || !dominates(b, l))
+      if (!l || l == b || !dominates(b, l))
         continue;
+      if (depth[l->id] >= depth[b->id]) {
+        // Delay setup until the loop is entered, without carrying two inputs past the guard.
+        if (!guard || x->ty != IT_W || o > Op::Not || (x->args.n == 2 && !isC(x->args[1])))
+          continue;
+        Block* p = dominates(b->succs[0], l) ? b->succs[0] : b->succs[1];
+        if (!preheader[p->id] || depth[p->id] != depth[b->id] || !dominates(p, l))
+          continue;
+        l = p;
+      }
       Vec<Inst*> dbg;
       for (Inst* u : x->users)
         if (u->op == Op::DbgValue && !dominates(l, u->bb))
@@ -7599,10 +7629,10 @@ void tidyExpanded(IRModule& m, IRFunc* f, u32 level) {
       irCleanup(f, false);
     if (o.placeSteps())
       irCleanup(f, false);
-    o.sinkFromLoops();
     o.preheaders();
     if (o.hoistInvariants())
       irCleanup(f, false);
+    o.sinkFromLoops();
   }
   // the edge blocks kept for slot ends are bypassed where they are empty now
   Vec<u8> emptied;

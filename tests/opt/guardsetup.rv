@@ -1,0 +1,29 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir-flags: --unroll 0
+// The loop guard uses the mask's flags before the invariant shift.
+// asm-not: test	rsi
+pub fn usize emit(*usize out, usize bits, usize mask, usize tag) {
+    usize n = 0, b = bits & mask;
+    while b != 0 {
+        out[n] = (tag << 6) | (b & 63);
+        b &= b - 1;
+        n += 1;
+    }
+    n
+}
+
+volatile usize bits = 11;
+
+fn isize main() {
+    [3]usize out = [0, 0, 0];
+    if (emit(&out[0], bits, 4, 7) != 0 || out[0] != 0)
+        return 1;
+    if (emit(&out[0], bits, 15, 7) != 3)
+        return 2;
+    if (out[0] != 459 || out[1] != 458 || out[2] != 456)
+        return 3;
+    0
+}

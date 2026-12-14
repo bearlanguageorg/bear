@@ -51,6 +51,10 @@ both halves in one register when a copy shifts the word by one field,
 keep local buffers private across noncapturing private calls,
 and lower 32-bit targets' 64-bit (and soft 32-bit) division via Möller–Granlund
 reciprocal multiplication.
+At `-O2` and above, loop-only integer setup can move past the entry guard
+into the preheader. A left shift cancels a preceding logical right shift
+when the discarded bits are known zero and the left shift is at least as
+large, letting indexed loads and stores use the reduced scale.
 Under register pressure, linear scan compares saving a value around calls with
 spilling or evicting other live values, reuses stack slots for saves around
 separate calls, and at `-O2`+ can rematerialize indexed addresses at less
