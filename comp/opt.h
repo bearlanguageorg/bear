@@ -205,6 +205,7 @@ struct Opt : OptEpochs {
     u64 h;
     Inst* i;
     i32 next;
+    u32 callGen;
   };
   Vec<Entry> ents;
   Vec<i32> heads;

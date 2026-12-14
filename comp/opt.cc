@@ -3518,7 +3518,10 @@ RIVR_NOINLINE bool Opt::samePhi(Inst* x, Inst* y) {
 void Opt::cseBlock(Block* b) {
   u32 mark = ents.n;
   u32 mask = heads.n - 1;
+  u32 callGen = 0;
   for (Inst* i : b->insts) {
+    if (!i->dead && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm))
+      callGen++;
     // phis of one block with equal operands are one value
     if (i->op == Op::Phi && !i->dead) {
       u64 h = (u64)(uintptr_t)b * 0x9E3779B97F4A7C15ull;
@@ -3532,7 +3535,7 @@ void Opt::cseBlock(Block* b) {
         replace(i, found);
         continue;
       }
-      ents.p[ents.n++] = Entry{h, i, heads[h & mask]};
+      ents.p[ents.n++] = Entry{h, i, heads[h & mask], callGen};
       heads[h & mask] = (i32)ents.n - 1;
       continue;
     }
@@ -3541,16 +3544,18 @@ void Opt::cseBlock(Block* b) {
       continue;
     u64 h = valueHash(i);
     Inst* found = nullptr;
+    u32 foundCallGen = 0;
     for (i32 e = heads[h & mask]; e >= 0; e = ents[e].next)
       if (ents[e].h == h && valueEqual(ents[e].i, i)) {
         found = ents[e].i;
+        foundCallGen = ents[e].callGen;
         break;
       }
-    if (found && (!isVecTy(i->ty) || found->bb == b)) {
+    if (found && (!isVecTy(i->ty) || (found->bb == b && (M.vec.bytes || foundCallGen == callGen)))) {
       replace(i, found);
       continue;
     }
-    ents.p[ents.n++] = Entry{h, i, heads[h & mask]};
+    ents.p[ents.n++] = Entry{h, i, heads[h & mask], callGen};
     heads[h & mask] = (i32)ents.n - 1;
   }
   for (i32 k = firstKid[b->id]; k >= 0; k = nextSib[k])

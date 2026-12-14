@@ -3747,10 +3747,10 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
       else
         callerN[c]++;
   }
-  Vec<u8> defOut, useIn, defBeforeUseS;
+  Vec<u8> defOut, useIn, defIn;
   defOut.resize(nv);
   useIn.resize(nv);
-  defBeforeUseS.resize(nv);
+  defIn.resize(nv);
   Vec<u32> uses, defs;
   bool clob = false;
   for (u32 b = 0; b < nb; b++) {
@@ -3766,19 +3766,18 @@ static RIVR_NOINLINE void shrinkWrapSplit(MFunc& f, Target& T) {
             defOut[d - VREG0] = 1;
       } else {
         for (u32 u : uses)
-          if (isVreg(u) && !(b == s && defBeforeUseS[u - VREG0]))
+          if (isVreg(u))
             useIn[u - VREG0] = 1;
-        if (b == s)
-          for (u32 d : defs)
-            if (isVreg(d) && !useIn[d - VREG0])
-              defBeforeUseS[d - VREG0] = 1;
+        for (u32 d : defs)
+          if (isVreg(d))
+            defIn[d - VREG0] = 1;
       }
     }
   }
   Vec<u32> cands;
   u32 liveC[RC_COUNT] = {};
   for (u32 x = 0; x < nv; x++) {
-    if (!defOut[x] || !useIn[x])
+    if (!defOut[x] || !useIn[x] || defIn[x])
       continue;
     u8 c = f.vclass[x];
     liveC[c]++;

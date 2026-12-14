@@ -5697,7 +5697,7 @@ struct SLP {
 
   RIVR_NOINLINE Inst* findBundle(Inst* const* vs, u32 w) const {
     for (const Bundle& p : bundleMap)
-      if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] <= curSeg && sameBundle(p.v, vs, w))
+      if (p.w == w && p.vecTy == curVecTy && p.vec->id < seg.n && seg[p.vec->id] == curSeg && sameBundle(p.v, vs, w))
         return p.vec;
     return nullptr;
   }
@@ -6219,7 +6219,7 @@ struct SLP {
 
   // A shared load can disappear if its scalar uses need the lane only
   // on a conditional path. Extract at their common dominator.
-  Block* extractBlock(Inst* x, Inst* store) {
+  Block* extractBlock(Inst* x, Inst* store, u32 lastPos) {
     Block* at = nullptr;
     for (Inst* u : x->users) {
       if (u->op == Op::DbgValue || (u == store && u->args[0] != x))
@@ -6236,10 +6236,21 @@ struct SLP {
     }
     if (!at || at == B)
       return nullptr;
-    // Do not sink the extract into a nested loop.
-    for (Block* p = at; p != B; p = p->preds[0])
+    // Do not cross a call/syscall/asm between the vector def and the extract.
+    for (u32 k = lastPos + 1; k < B->insts.n; k++) {
+      Inst* m = B->insts[k];
+      if (!m->dead && (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm))
+        return nullptr;
+    }
+    // Do not sink the extract into a nested loop or across calls in intermediate blocks.
+    for (Block* p = at; p != B; p = p->preds[0]) {
       if (p->preds.n != 1)
         return nullptr;
+      if (p != at)
+        for (Inst* m : p->insts)
+          if (!m->dead && (isCall(m->op) || m->op == Op::Syscall || m->op == Op::Asm))
+            return nullptr;
+    }
     return at;
   }
 
@@ -6291,24 +6302,6 @@ struct SLP {
         nodes.clear();
         i32 sc = (i32)w, vc = 1;  // w scalar stores -> 1 vector store
         i32 root = build(vals, w, 12, sc, vc);
-        Vec<Block*> extracts;
-        bool extractAll = false;
-        if (nodes[root].k == N_LOAD && scalarTy == IT_W && elemBytes * 8u == M.wordBits &&
-            (M.vec.caps[vecTy - IT_V8] & VC_EXTRACT) && B->term()->op == Op::CondBr) {
-          if (!domReady) {
-            ensureDominators(f);
-            domReady = true;
-          }
-          extractAll = true;
-          for (u32 k = 0; k < w; k++) {
-            extracts.push(extractBlock(vals[k], grp[k]));
-            extractAll &= extracts.back() != nullptr;
-          }
-        }
-        // Break a tie only if no scalar load survives the copy.
-        if (vc > sc || (vc == sc && !extractAll))
-          continue;
-        Inst* v = emit(root);
         Inst* last = grp[0];
         u32 lp = indexOf(last);
         u8 tc = grp[0]->tc;
@@ -6321,6 +6314,24 @@ struct SLP {
           if (grp[k]->tc != tc)
             tc = TC_ANY;
         }
+        Vec<Block*> extracts;
+        bool extractAll = false;
+        if (nodes[root].k == N_LOAD && scalarTy == IT_W && elemBytes * 8u == M.wordBits &&
+            (M.vec.caps[vecTy - IT_V8] & VC_EXTRACT) && B->term()->op == Op::CondBr) {
+          if (!domReady) {
+            ensureDominators(f);
+            domReady = true;
+          }
+          extractAll = true;
+          for (u32 k = 0; k < w; k++) {
+            extracts.push(extractBlock(vals[k], grp[k], lp));
+            extractAll &= extracts.back() != nullptr;
+          }
+        }
+        // Break a tie only if no scalar load survives the copy.
+        if (vc > sc || (vc == sc && !extractAll))
+          continue;
+        Inst* v = emit(root);
         Inst* cw = newInst(Op::Const, IT_W, grp[0]->loc);
         cw->imm = w;
         Inst* vst = newInst(Op::VStore, IT_VOID, grp[0]->loc, grp[0]->args[0], v, cw);

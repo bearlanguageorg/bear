@@ -1,0 +1,61 @@
+// shrinkWrapSplit must not split a vreg that is also redefined inside the
+// shrink-wrapped call region (its updated value must reach the join block).
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// expect: 0
+
+i64 side = 0;
+
+fn i64 work(i64 x, i64 y) {
+    i64 acc = x ^ y;
+    for (i64 i = 0; i < 8; i += 1) {
+        acc = (acc * 131 + i + side) ^ (acc >> 3);
+        side += 1;
+    }
+    acc
+}
+
+fn i64 branch_redef(i64 a, i64 b, i64 flag) {
+    i64 v = a + 7;
+    if flag != 0 {
+        i64 r = work(v, b);
+        v = v * 3 + r;
+    }
+    v + b
+}
+
+fn i64 loop_redef(i64 a, i64 b, i64 flag) {
+    i64 v = a + 11;
+    if (flag != 0)
+        for (i64 i = 0; i < b; i += 1)
+            v = v + work(v, i);
+    v ^ b
+}
+
+fn isize main() {
+    side = 0;
+    if (branch_redef(10, 5, 0) != 22)
+        return 1;
+
+    side = 0;
+    i64 e1 = work(17, 5);
+    side = 0;
+    i64 g1 = branch_redef(10, 5, 1);
+    if (g1 != 17 * 3 + e1 + 5)
+        return 2;
+
+    side = 0;
+    if (loop_redef(10, 3, 0) != (21 ^ 3))
+        return 3;
+
+    side = 0;
+    i64 ev = 21;
+    for (i64 i = 0; i < 3; i += 1)
+        ev = ev + work(ev, i);
+    side = 0;
+    i64 g2 = loop_redef(10, 3, 1);
+    if (g2 != (ev ^ 3))
+        return 4;
+
+    0
+}

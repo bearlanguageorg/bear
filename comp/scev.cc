@@ -327,7 +327,8 @@ RIVR_NOINLINE u64 pow2Align(Inst* x, u32 depth) {
     return 1;
   if (isConst(x)) {
     u64 v = (u64)x->imm;
-    return v ? (v & -v) : 64;
+    u64 a = v ? (v & -v) : 64;
+    return a > 64 ? 64 : a;
   }
   if (x->op == Op::Shl && isConst(x->args[1]) && x->args[1]->imm >= 0 && x->args[1]->imm < 64) {
     u64 s = (u32)x->args[1]->imm >= 6 ? 64 : (1ull << (u32)x->args[1]->imm);

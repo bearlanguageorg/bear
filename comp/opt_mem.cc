@@ -1163,11 +1163,14 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
       if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol) {
         if (!av.n)
           continue;
+        bool dropScalableVec = !M.vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm);
         bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
         u32 isz = vstore ? (fresh ? im.size : accessBytes(i)) : 0;
         u32 w = 0;
         for (u32 k = 0; k < av.n; k++) {
           Inst* x = av[k];
+          if (dropScalableVec && (x->op == Op::VLoad || x->op == Op::VStore))
+            continue;
           Inst* o;
           u32 xsz;
           bool ro, oPriv;
@@ -1546,6 +1549,16 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
     if (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || isMemOp(i->op) || i->vol) {
       if (!liveCount)
         continue;
+      if (!M.vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm)) {
+        for (i16 s = allHead; s >= 0;) {
+          i16 nxt = allNext[s];
+          if (slotInst[s]->op == Op::VLoad || slotInst[s]->op == Op::VStore)
+            unlinkSlot((u32)s);
+          s = nxt;
+        }
+        if (!liveCount)
+          continue;
+      }
       if (!i->vol) {
         killMask(unkMask[0] | escMask[0] | globMask[0], unkMask[1] | escMask[1] | globMask[1]);
         continue;
