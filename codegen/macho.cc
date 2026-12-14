@@ -216,14 +216,13 @@ RIVR_NOINLINE void putName16(Vec<u8>& b, const char* s) {
   appendBytes(b, buf, 16);
 }
 
-RIVR_NOINLINE void putUleb(Vec<u8>& b, u64 v) {
-  do {
-    u8 byte = (u8)(v & 0x7f);
-    v >>= 7;
-    if (v)
-      byte |= 0x80;
-    b.push(byte);
-  } while (v);
+RIVR_NOINLINE void mergeMachoData(const Obj& o, Vec<u8>& dataBuf, u64 dataOff) {
+  if (o.relro.n)
+    appendBytes(dataBuf, o.relro.p, o.relro.n);
+  if (o.data.n) {
+    padTo(dataBuf, dataOff);
+    appendBytes(dataBuf, o.data.p, o.data.n);
+  }
 }
 
 RIVR_NOINLINE u32 addMName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
@@ -247,6 +246,15 @@ RIVR_NOINLINE void putNList(Vec<u8>& b, const NList& s) {
   b.push(s.sect);
   put16(b, s.desc);
   put64(b, s.value);
+}
+
+RIVR_NOINLINE void putSymTable(Vec<u8>& img, u32 symOff, const Vec<NList>& locals, const Vec<NList>& extdefs, const Vec<u8>& strtab) {
+  padTo(img, symOff);
+  for (const NList& s : locals)
+    putNList(img, s);
+  for (const NList& s : extdefs)
+    putNList(img, s);
+  appendBytes(img, strtab.p, strtab.n);
 }
 
 struct MachSec {
@@ -309,7 +317,7 @@ void buildRebaseOps(Vec<u8>& out, const Obj& o, const Layout& L, u32 dataSegIdx)
   out.push((u8)0x11);  // REBASE_OPCODE_SET_TYPE_IMM | REBASE_TYPE_POINTER
   for (u64 off : offs) {
     out.push((u8)(0x20 | (dataSegIdx & 0xf)));  // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB
-    putUleb(out, off);
+    putULEB(out, off);
     out.push((u8)0x51);  // REBASE_OPCODE_DO_REBASE_IMM_TIMES | 1
   }
   out.push((u8)0x00);  // REBASE_OPCODE_DONE
@@ -410,9 +418,9 @@ void buildExportsTrie(Vec<u8>& out, const Vec<u8>& names, const Vec<ExportSym>& 
       }
       if (nodes[i].terminal) {
         Vec<u8> term;
-        putUleb(term, 0);  // flags = EXPORT_SYMBOL_FLAGS_KIND_REGULAR
-        putUleb(term, nodes[i].off);
-        putUleb(buf, term.n);
+        putULEB(term, 0);  // flags = EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+        putULEB(term, nodes[i].off);
+        putULEB(buf, term.n);
         appendBytes(buf, term.p, term.n);
       } else {
         buf.push((u8)0);
@@ -421,7 +429,7 @@ void buildExportsTrie(Vec<u8>& out, const Vec<u8>& names, const Vec<ExportSym>& 
       for (const TrieEdge& e : nodes[i].edges) {
         appendBytes(buf, names.p + e.off, e.len);
         buf.push((u8)0);
-        putUleb(buf, nodes[e.child].fileOff);
+        putULEB(buf, nodes[e.child].fileOff);
       }
     }
     if (!changed)
@@ -652,14 +660,8 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
 
   // Assemble __DATA bytes (relro + data) so chained fixups can patch them
   Vec<u8> dataBuf;
-  if (hasData) {
-    if (o.relro.n)
-      appendBytes(dataBuf, o.relro.p, o.relro.n);
-    if (o.data.n) {
-      padTo(dataBuf, L.dataVA - L.relroVA);
-      appendBytes(dataBuf, o.data.p, o.data.n);
-    }
-  }
+  if (hasData)
+    mergeMachoData(o, dataBuf, L.dataVA - L.relroVA);
   u64 dataFileSize = hasData ? alignUp(dataBuf.n, page) : 0;
   u64 dataVmSize = hasData ? alignUp((L.bssVA - L.relroVA) + o.bss, page) : 0;
   u64 dataFileOff = textSegSize;
@@ -846,12 +848,7 @@ RIVR_NOINLINE bool writeMachoImage(const char* path, Obj& o, ObjTarget& T, u64 b
   // __LINKEDIT payload
   appendBytes(img, fixups.p, fixups.n);
   appendBytes(img, exports.p, exports.n);
-  padTo(img, symOff);
-  for (const NList& s : locals)
-    putNList(img, s);
-  for (const NList& s : extdefs)
-    putNList(img, s);
-  appendBytes(img, strtab.p, strtab.n);
+  putSymTable(img, symOff, locals, extdefs, strtab);
   padTo(img, sigOff);
 
   // Ad-hoc SHA-256 code signature covering img[0..sigOff)
@@ -881,13 +878,8 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   Vec<u8> dataBuf;
   u64 dataOffInSeg = 0;
   if (hasData) {
-    if (o.relro.n)
-      appendBytes(dataBuf, o.relro.p, o.relro.n);
     dataOffInSeg = o.relro.n ? alignUp(o.relro.n, 16) : 0;
-    if (o.data.n) {
-      padTo(dataBuf, dataOffInSeg);
-      appendBytes(dataBuf, o.data.p, o.data.n);
-    }
+    mergeMachoData(o, dataBuf, dataOffInSeg);
   }
 
   // Assign 1-based section numbers
@@ -1116,11 +1108,6 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       put32le(img, r.addr);
       put32le(img, r.bits);
     }
-  padTo(img, symOff);
-  for (const NList& s : locals)
-    putNList(img, s);
-  for (const NList& s : extdefs)
-    putNList(img, s);
-  appendBytes(img, strtab.p, strtab.n);
+  putSymTable(img, symOff, locals, extdefs, strtab);
   return writeFile(path, img, false);
 }

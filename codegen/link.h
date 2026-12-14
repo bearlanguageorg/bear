@@ -40,6 +40,8 @@ inline u64 symAddr(const Obj& o, const Layout& L, u8 skind, u32 sym) {
 // resolves all relocations of o for the layout
 void link(Obj& o, ObjTarget& T, const Layout& L);
 bool writeFile(const char* path, const Vec<u8>& img, bool exec);
+void putULEB(Vec<u8>& b, u64 v);
+void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff);
 
 // a linked ELF image: executable with its _start stub, or a symbol file of
 // JIT code at its run time addresses

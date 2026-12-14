@@ -57,3 +57,20 @@ void putWords(Vec<u8>& buf, const u32* w, u32 n, bool be) {
   for (u32 i = 0; i < n; i++)
     putN(buf, w[i], 4, be);
 }
+
+void putULEB(Vec<u8>& b, u64 v) {
+  do {
+    u8 x = (u8)(v & 0x7f);
+    v >>= 7;
+    if (v)
+      x |= 0x80;
+    b.push(x);
+  } while (v);
+}
+
+void mergeRodata(const Obj& o, Vec<u8>& ro, u64 relroOff) {
+  appendBytes(ro, o.rodata);
+  if (o.relro.n)
+    padTo(ro, relroOff);
+  appendBytes(ro, o.relro);
+}

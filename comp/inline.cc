@@ -246,6 +246,32 @@ struct Inliner {
   Block* block(IRFunc* f) { return f->newBlock(true, false); }
 
   // replaces call in f by a copy of g's body; returns whether g can return
+  RIVR_NOINLINE static void cloneInstMeta(Inst* c, Inst* i, const Vec<Block*>& bm) {
+    c->size = i->size;
+    c->sign = i->sign;
+    c->vol = i->vol;
+    c->ptr = i->ptr;
+    c->tc = i->tc;
+    c->aux = i->aux;
+    if (hasTgt(i->op))
+      for (u32 t = 0; t < countof(c->tgt); t++)
+        c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
+    else
+      c->imm = i->imm;
+  }
+
+  RIVR_NOINLINE static void copyAbiMeta(CallSig& dst, const Vec<ArgLoc>& locs, const Vec<ArgLoc>& rets,
+                                        const Vec<u32>& locFirst, u32 argStack, u32 pop) {
+    for (ArgLoc x : locs)
+      dst.locs.push(x);
+    for (ArgLoc x : rets)
+      dst.rets.push(x);
+    for (u32 x : locFirst)
+      dst.locFirst.push(x);
+    dst.argStack = argStack;
+    dst.pop = pop;
+  }
+
   RIVR_NOINLINE bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
     if (g->blocks[0]->preds.n)
       fatal("internal: inlined entry block with predecessors");
@@ -441,17 +467,8 @@ struct Inliner {
           continue;
         }
         Inst* c = make(f, nb, i->op, i->ty, loc);
-        c->size = i->size;
-        c->sign = i->sign;
-        c->vol = i->vol;
-        c->ptr = i->ptr;
-        c->tc = i->tc;
-        c->aux = i->aux;
-        if (hasTgt(i->op)) {
-          for (u32 t = 0; t < countof(c->tgt); t++)
-            c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
-        } else {
-          c->imm = i->imm;
+        cloneInstMeta(c, i, bm);
+        if (!hasTgt(i->op)) {
           if (i->op == Op::Slot || i->op == Op::SlotEnd)
             c->imm += slotBase;
           if (i->op == Op::DbgValue)
@@ -632,16 +649,9 @@ struct Inliner {
     nf->retTy = g->retTy;
     for (u8 t : g->paramTy)
       nf->paramTy.push(t);
-    for (ArgLoc x : g->abi.locs)
-      nf->abi.locs.push(x);
-    for (ArgLoc x : g->abi.rets)
-      nf->abi.rets.push(x);
-    for (u32 x : g->abi.locFirst)
-      nf->abi.locFirst.push(x);
+    copyAbiMeta(nf->abi, g->abi.locs, g->abi.rets, g->abi.locFirst, g->abi.argStack, g->abi.pop);
     for (u8 t : g->abi.retTy)
       nf->abi.retTy.push(t);
-    nf->abi.argStack = g->abi.argStack;
-    nf->abi.pop = g->abi.pop;
     for (DbgVar v : g->dbgVars)
       nf->dbgVars.push(v);
     nf->dbgRet = g->dbgRet;
@@ -697,17 +707,8 @@ struct Inliner {
           c->imm = bound->value;
         } else {
           c = make(nf, nb, i->op, i->ty, i->loc);
-          c->size = i->size;
-          c->sign = i->sign;
-          c->vol = i->vol;
-          c->ptr = i->ptr;
-          c->tc = i->tc;
-          c->aux = i->aux;
-          if (hasTgt(i->op)) {
-            for (u32 t = 0; t < countof(c->tgt); t++)
-              c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
-          } else {
-            c->imm = i->imm;
+          cloneInstMeta(c, i, bm);
+          if (!hasTgt(i->op)) {
             // specialize recursive self-calls that forward the same arguments
             if (i->op == Op::Call && (u32)i->imm == g->index) {
               bool same = true;
@@ -1059,16 +1060,9 @@ struct Inliner {
       cold->inlineHint = false;
       for (Inst* p : coldParams)
         cold->paramTy.push(p->ty);
-      for (ArgLoc x : sig.locs)
-        cold->abi.locs.push(x);
-      for (ArgLoc x : sig.rets)
-        cold->abi.rets.push(x);
-      for (u32 x : sig.locFirst)
-        cold->abi.locFirst.push(x);
+      copyAbiMeta(cold->abi, sig.locs, sig.rets, sig.locFirst, sig.argStack, sig.pop);
       if (g->retVal)
         cold->abi.retTy.push(g->retTy);
-      cold->abi.argStack = sig.argStack;
-      cold->abi.pop = sig.pop;
       for (Slot& s : g->slots)
         cold->slots.push(s);
       g->slots.clear();
@@ -1114,17 +1108,7 @@ struct Inliner {
           if (i->dead)
             continue;
           Inst* c = make(cold, nb, i->op, i->ty, i->loc);
-          c->size = i->size;
-          c->sign = i->sign;
-          c->vol = i->vol;
-          c->ptr = i->ptr;
-          c->tc = i->tc;
-          c->aux = i->aux;
-          if (hasTgt(i->op))
-            for (u32 t = 0; t < countof(c->tgt); t++)
-              c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
-          else
-            c->imm = i->imm;
+          cloneInstMeta(c, i, bm);
           im[i->id] = c;
           nb->insts.push(c);
         }

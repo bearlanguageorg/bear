@@ -111,14 +111,26 @@ struct Resource {
 };
 
 RIVR_NOINLINE void putU32Dec(Vec<u8>& b, u32 v) {
-  char buf[16];
-  u32 n = 0;
-  do {
-    buf[n++] = (char)('0' + v % 10);
-    v /= 10;
-  } while (v);
-  while (n--)
-    put8(b, (u8)buf[n]);
+  StrBuf sb;
+  sb.putU64(v);
+  putStr(b, sb.sv());
+}
+
+RIVR_NOINLINE u32 putCoffSym(Vec<u8>& syms, u32& nsyms, u32 off, u32 value, u32 sect, u32 type, u32 cls) {
+  put32(syms, 0);
+  put32(syms, off);
+  put32(syms, value);
+  put16(syms, sect);
+  put16(syms, type);
+  put8(syms, cls);
+  put8(syms, 0);
+  return nsyms++;
+}
+
+RIVR_NOINLINE void appendCoffSyms(Vec<u8>& img, Vec<u8>& syms, Vec<u8>& strs) {
+  setN(strs.p, strs.n, 4, false);
+  appendBytes(img, syms);
+  appendBytes(img, strs);
 }
 
 // the import tables at rva, of the imports the emitted code refers to: the
@@ -755,14 +767,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   u32 nsyms = 0;
   put32(strs, 0);
   auto symbolOff = [&](u32 off, u32 value, u32 sect, u32 type, u32 cls) {
-    put32(syms, 0);
-    put32(syms, off);
-    put32(syms, value);
-    put16(syms, sect);
-    put16(syms, type);
-    put8(syms, cls);
-    put8(syms, 0);
-    return nsyms++;
+    return putCoffSym(syms, nsyms, off, value, sect, type, cls);
   };
   auto symbol = [&](std::string_view name, u32 value, u32 sect, u32 type, u32 cls) {
     u32 off = strs.n;
@@ -895,9 +900,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     }
     appendBytes(img, s.rel);
   }
-  setN(strs.p, strs.n, 4, false);
-  appendBytes(img, syms);
-  appendBytes(img, strs);
+  appendCoffSyms(img, syms, strs);
   return writeFile(path, img, false);
 }
 
@@ -966,10 +969,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     buildDwarf(o, T, L, dbg);
 
   // the read-only data with its relocated part as one section
-  appendBytes(ro, o.rodata);
-  if (o.relro.n)
-    padTo(ro, L.relroVA - L.roVA);
-  appendBytes(ro, o.relro);
+  mergeRodata(o, ro, L.relroVA - L.roVA);
   Vec<Sect> secs;
   secs.push(Sect{".text", L.textVA, o.text.n, &o.text, SCN_CODE | SCN_EXEC | SCN_READ});
   if (ro.n)
@@ -1016,15 +1016,9 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   u32 nsyms = 0;
   put32(strs, 0);
   auto sym = [&](const char* name, u32 at, u32 cls) {
-    put32(syms, 0);
-    put32(syms, strs.n);
+    u32 off = strs.n;
     putZStr(strs, name);
-    put32(syms, at);
-    put16(syms, 1);
-    put16(syms, SYM_FUNCTION);
-    put8(syms, cls);
-    put8(syms, 0);
-    nsyms++;
+    putCoffSym(syms, nsyms, off, at, 1, SYM_FUNCTION, cls);
   };
   if (o.startSize)
     sym(T.startSym, o.startOff, SYM_EXTERNAL);
@@ -1104,9 +1098,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     appendBytes(img, *secs[k].raw);
   }
   padTo(img, off);
-  setN(strs.p, strs.n, 4, false);
-  appendBytes(img, syms);
-  appendBytes(img, strs);
+  appendCoffSyms(img, syms, strs);
 
   return writeFile(path, img, true);
 }

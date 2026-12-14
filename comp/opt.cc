@@ -1150,38 +1150,40 @@ bool Opt::foldBitToggle(Inst* i) {
 
 // Under each arm, a select of the same condition is known. Look through
 // single-use shifts so the two paths can shift independently by constants.
+static Inst* selectPred(Inst* c, u32& k) {
+  if ((c->op == Op::Eq || c->op == Op::Ne) && !c->imm && Opt::isK(c->args[1], 0)) {
+    if (c->op == Op::Eq)
+      k = 3 - k;
+    return c->args[0];
+  }
+  return c;
+}
+
+RIVR_NOINLINE static Inst* selectArm(Inst* c, u32 which, Inst* v) {
+  u32 j = which;
+  return v->op == Op::Select && selectPred(v->args[0], j) == c ? v->args[j] : v;
+}
+
 bool Opt::foldSelectArms(Inst* i) {
-  auto predicate = [](Inst* c, u32& k) {
-    if ((c->op == Op::Eq || c->op == Op::Ne) && !c->imm && isK(c->args[1], 0)) {
-      if (c->op == Op::Eq)
-        k = 3 - k;
-      return c->args[0];
-    }
-    return c;
-  };
   for (u32 k = 1; k < i->args.n; k++) {
     u32 which = k;
-    Inst* c = predicate(i->args[0], which);
-    auto arm = [&](Inst* v) {
-      u32 j = which;
-      return v->op == Op::Select && predicate(v->args[0], j) == c ? v->args[j] : v;
-    };
+    Inst* c = selectPred(i->args[0], which);
     Inst* v = i->args[k];
-    if (Inst* known = arm(v); known != v) {
+    if (Inst* known = selectArm(c, which, v); known != v) {
       setArg(i, k, known);
       changed = true;
       return true;
     }
     if ((v->op != Op::Shl && v->op != Op::ShrL && v->op != Op::ShrA) || v->bb != i->bb || realUsers(v) != 1)
       continue;
-    Inst *x = arm(v->args[0]), *n = v->args[1], *count = arm(n);
+    Inst *x = selectArm(c, which, v->args[0]), *n = v->args[1], *count = selectArm(c, which, n);
     if (x == v->args[0] && x->bb == i->bb && (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) && realUsers(x) == 1) {
-      Inst *a = arm(x->args[0]), *b = arm(x->args[1]);
+      Inst *a = selectArm(c, which, x->args[0]), *b = selectArm(c, which, x->args[1]);
       if (a != x->args[0] || b != x->args[1])
         x = insertAt(i->bb, indexOf(i->bb, i), x->op, x->ty, x->loc, a, b);
     }
     if (n->op == Op::Neg) {
-      Inst* a = arm(n->args[0]);
+      Inst* a = selectArm(c, which, n->args[0]);
       i64 r;
       if (a != n->args[0] && isC(a) && foldUnary(n->op, n->ty, a->ty, a->imm, n->imm, n->sign, M.wordBits, r))
         count = constBefore(i, r, n->ty);
@@ -2496,6 +2498,11 @@ RIVR_NOINLINE void Opt::foldSwitch(Block* b, Inst* t) {
 }
 
 // s's operations if it is a side from B to J that may run unconditionally
+RIVR_NOINLINE static bool ifcSafe(Inst* i) {
+  return i->op != Op::Phi && isPure(i) && i->op != Op::Load && i->op != Op::VLoad && !isVecTy(i->ty) &&
+         i->op != Op::DivS && i->op != Op::DivU && i->op != Op::RemS && i->op != Op::RemU;
+}
+
 RIVR_NOINLINE bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
   Inst* t = s->term();
   if (s->preds.n != 1 || s->preds[0] != B || !t || t->op != Op::Br || t->tgt[0] != J)
@@ -2503,8 +2510,7 @@ RIVR_NOINLINE bool Opt::side(Block* s, Block* B, Block* J, u32& cost) {
   for (Inst* i : s->insts) {
     if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
       continue;
-    if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
-        i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+    if (!ifcSafe(i) || ++cost > IFC_MAX)
       return false;
   }
   return true;
@@ -2557,8 +2563,7 @@ void Opt::ifConvert() {
           return false;
         continue;
       }
-      if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
-          i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+      if (!ifcSafe(i) || ++cost > IFC_MAX)
         return false;
     }
     return true;
@@ -2585,8 +2590,7 @@ void Opt::ifConvert() {
       for (Inst* i : s->insts) {
         if (i->dead || i == t || i->op == Op::DbgValue || isC(i))
           continue;
-        if (i->op == Op::Phi || !isPure(i) || i->op == Op::Load || i->op == Op::VLoad || isVecTy(i->ty) ||
-            i->op == Op::DivS || i->op == Op::DivU || i->op == Op::RemS || i->op == Op::RemU || ++cost > IFC_MAX)
+        if (!ifcSafe(i) || ++cost > IFC_MAX)
           return false;
       }
       hoistIt = true;

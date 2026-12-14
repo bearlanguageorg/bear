@@ -127,13 +127,25 @@ int main(int argc, char** argv) {
 #endif
   if (argc > 1 && std::string_view(argv[1]) == "--format")
     return formatMain(argc - 2, argv + 2);
-  const char* out = nullptr;
+  struct Cli {
+    const char *out = nullptr, *soname = nullptr, *manifest = nullptr, *icon = nullptr, *target = nullptr;
+    bool jit = false, object = false, shared = false, pic = false;
+    CompileOptions opt;
+  } cli;
   const char* host = hostTarget();
-  const char* target = host ? host : "rv64";
-  bool jit = false, haveBase = false, object = false, shared = false, pic = false;
-  const char *soname = nullptr, *manifest = nullptr, *icon = nullptr;
+  cli.target = host ? host : "rv64";
+  bool haveBase = false;
   u64 base = 0;
-  CompileOptions opt;
+  auto& out = cli.out;
+  auto& target = cli.target;
+  auto& jit = cli.jit;
+  auto& object = cli.object;
+  auto& shared = cli.shared;
+  auto& pic = cli.pic;
+  auto& soname = cli.soname;
+  auto& manifest = cli.manifest;
+  auto& icon = cli.icon;
+  auto& opt = cli.opt;
   Vec<const char*> inputs, mopts, cpuSpecs;
   int progArgs = argc;  // after --: the JIT program's arguments
   auto parseU64 = [](const char* s, int base, const char* flag) -> u64 {
@@ -146,6 +158,48 @@ int main(int argc, char** argv) {
       fatal("invalid number '%s' for %s", s, flag);
     return (u64)v;
   };
+  enum : u8 { CK_BOOL,
+              CK_STR,
+              CK_I8,
+              CK_OPT };
+  struct OptSpec {
+    const char* name;
+    u8 kind, v1, v2;
+    u16 off;
+  };
+  static const OptSpec optSpecs[] = {
+      {"--jit", CK_BOOL, 1, 0, (u16)offsetof(Cli, jit)},
+      {"-c", CK_BOOL, 1, 0, (u16)offsetof(Cli, object)},
+      {"-shared", CK_BOOL, 1, 0, (u16)offsetof(Cli, shared)},
+      {"--pic", CK_BOOL, 1, 0, (u16)offsetof(Cli, pic)},
+      {"-S", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpAsm)},
+      {"--dump-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpIr)},
+      {"--verify-ir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.verifyIr)},
+      {"--dump-mir", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.dumpMir)},
+      {"--sched-stats", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.schedStats)},
+      {"-g", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.debug)},
+      {"--free-at-exit", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.freeAtExit)},
+      {"-ffp-contract=fast", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.contract)},
+      {"-ffp-contract=off", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.contract)},
+      {"-ffast-math", CK_BOOL, 1, 0, (u16)offsetof(Cli, opt.fast)},
+      {"-fno-fast-math", CK_BOOL, 0, 0, (u16)offsetof(Cli, opt.fast)},
+      {"-o", CK_STR, 0, 0, (u16)offsetof(Cli, out)},
+      {"--soname", CK_STR, 0, 0, (u16)offsetof(Cli, soname)},
+      {"--win-manifest", CK_STR, 0, 0, (u16)offsetof(Cli, manifest)},
+      {"--win-icon", CK_STR, 0, 0, (u16)offsetof(Cli, icon)},
+      {"--target", CK_STR, 0, 0, (u16)offsetof(Cli, target)},
+      {"-fassociative-math", CK_I8, 1, 0, (u16)offsetof(Cli, opt.assoc)},
+      {"-fno-associative-math", CK_I8, 0, 0, (u16)offsetof(Cli, opt.assoc)},
+      {"-fstrict-aliasing", CK_I8, 1, 0, (u16)offsetof(Cli, opt.strictAlias)},
+      {"-fno-strict-aliasing", CK_I8, 0, 0, (u16)offsetof(Cli, opt.strictAlias)},
+      {"-O0", CK_OPT, 0, 0, 0},
+      {"-O1", CK_OPT, 1, 0, 0},
+      {"-O", CK_OPT, 2, 0, 0},
+      {"-O2", CK_OPT, 2, 0, 0},
+      {"-O3", CK_OPT, 3, 0, 0},
+      {"-Os", CK_OPT, 2, 1, 0},
+      {"-Oz", CK_OPT, 2, 2, 0},
+  };
   for (int i = 1; i < argc; i++) {
     std::string_view a = argv[i];
     auto need = [&](const char* flag) -> const char* {
@@ -157,38 +211,31 @@ int main(int argc, char** argv) {
       progArgs = i + 1;
       break;
     }
-    if (a == "-o")
-      out = need("-o");
-    else if (a == "--jit")
-      jit = true;
-    else if (a == "-c")
-      object = true;
-    else if (a == "-shared")
-      shared = true;
-    else if (a == "--soname")
-      soname = need("--soname");
-    else if (a == "--win-manifest")
-      manifest = need("--win-manifest");
-    else if (a == "--win-icon")
-      icon = need("--win-icon");
-    else if (a == "--pic")
-      pic = true;
-    else if (a == "--host-target") {
+    bool matched = false;
+    for (const OptSpec& o : optSpecs)
+      if (a == o.name) {
+        char* p = (char*)&cli + o.off;
+        if (o.kind == CK_BOOL)
+          *(bool*)p = o.v1 != 0;
+        else if (o.kind == CK_STR)
+          *(const char**)p = need(o.name);
+        else if (o.kind == CK_I8)
+          *(i8*)p = (i8)o.v1;
+        else {
+          opt.optLevel = o.v1;
+          opt.optSize = o.v2;
+        }
+        matched = true;
+        break;
+      }
+    if (matched)
+      continue;
+    if (a == "--host-target") {
       if (!host)
         return 1;
       puts(host);
       return 0;
-    } else if (a == "-S")
-      opt.dumpAsm = true;
-    else if (a == "--dump-ir")
-      opt.dumpIr = true;
-    else if (a == "--verify-ir")
-      opt.verifyIr = true;
-    else if (a == "--dump-mir")
-      opt.dumpMir = true;
-    else if (a == "--target")
-      target = need("--target");
-    else if (a == "-I")
+    } else if (a == "-I")
       opt.importDirs.push(need("-I"));
     else if (a == "--image-base") {
       base = parseU64(need("--image-base"), 0, "--image-base");
@@ -221,44 +268,12 @@ int main(int argc, char** argv) {
       if (k > 0xffffffffu)
         fatal("invalid number for --vec-regs");
       opt.vecRegs = (u32)k;
-    } else if (a == "--sched-stats")
-      opt.schedStats = true;
-    else if (a == "--error-limit") {
+    } else if (a == "--error-limit") {
       u64 k = parseU64(need("--error-limit"), 10, "--error-limit");
       if (k > 0xffffffffu)
         fatal("invalid number for --error-limit");
       setErrorLimit((u32)k);
-    } else if (a == "-g")
-      opt.debug = true;
-    else if (a == "--free-at-exit")
-      opt.freeAtExit = true;
-    else if (a == "-O0") {
-      opt.optLevel = 0;
-      opt.optSize = 0;
-    } else if (a == "-O1") {
-      opt.optLevel = 1;
-      opt.optSize = 0;
-    } else if (a == "-O" || a == "-O2") {
-      opt.optLevel = 2;
-      opt.optSize = 0;
-    } else if (a == "-O3") {
-      opt.optLevel = 3;
-      opt.optSize = 0;
-    } else if (a == "-Os") {
-      opt.optLevel = 2;
-      opt.optSize = 1;
-    } else if (a == "-Oz") {
-      opt.optLevel = 2;
-      opt.optSize = 2;
-    } else if (a == "-ffp-contract=fast" || a == "-ffp-contract=off")
-      opt.contract = a == "-ffp-contract=fast";
-    else if (a == "-fassociative-math" || a == "-fno-associative-math")
-      opt.assoc = a == "-fassociative-math" ? 1 : 0;
-    else if (a == "-fstrict-aliasing" || a == "-fno-strict-aliasing")
-      opt.strictAlias = a == "-fstrict-aliasing" ? 1 : 0;
-    else if (a == "-ffast-math" || a == "-fno-fast-math")
-      opt.fast = a == "-ffast-math";
-    else if (diagOption(a))
+    } else if (diagOption(a))
       continue;
     else if (a.size() > 2 && a[1] == 'm' && a[0] == '-')
       mopts.push(argv[i] + 2);

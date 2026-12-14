@@ -118,13 +118,7 @@ struct W {
   RIVR_NOINLINE void u32_(u64 v) { putN(b, v, 4, be); }
   RIVR_NOINLINE void addr(u64 v) { putN(b, v, asz, be); }
   RIVR_NOINLINE void str(const char* s) { putZStr(b, s); }
-  RIVR_NOINLINE void uleb(u64 v) {
-    do {
-      u8 c = v & 0x7f;
-      v >>= 7;
-      b.push((u8)(c | (v ? 0x80 : 0)));
-    } while (v);
-  }
+  void uleb(u64 v) { putULEB(b, v); }
   RIVR_NOINLINE void sleb(i64 v) {
     for (;;) {
       u8 c = v & 0x7f;
