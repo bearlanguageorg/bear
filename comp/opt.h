@@ -413,6 +413,7 @@ struct Opt : OptEpochs {
   // the address of a global, or of a slot with slot set; data: computed
   // from what a load of constant memory gave
   struct EVal {
+    static constexpr bool zeroInit = true;
     u8 k = 0;
     bool slot = false;
     bool data = false;
@@ -436,6 +437,7 @@ struct Opt : OptEpochs {
   // globals hold their initial data, unless code calls main.
   struct KnownMem {
     static constexpr bool relocatable = true;
+    static constexpr bool zeroInit = true;
     bool slot;
     u32 obj;
     bool ok;
@@ -732,6 +734,7 @@ struct Opt : OptEpochs {
   };
   struct Group {
     static constexpr bool relocatable = true;
+    static constexpr bool zeroInit = true;
     Inst* b;
     i64 m;
     u32 s;  // log2 of m, 64 if no power of two
@@ -808,6 +811,7 @@ struct Opt : OptEpochs {
   // one check: where it fails the original loop runs.
   struct Level {
     static constexpr bool relocatable = true;
+    static constexpr bool zeroInit = true;
     Loop L;
     Inst *i0, *n, *g;  // counted bounds; g: the condition entering the inner loop
     bool down;

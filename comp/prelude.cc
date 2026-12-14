@@ -653,7 +653,7 @@ void preludeFloat(StrBuf& s, bool sqrt, bool fma, bool round) {
     std::string_view q = softSqrt;
     // the bit casts once
     if (fma)
-      q = q.substr(q.find("fn f64 __rv_sqrt"));
+      q = svSub(q, q.find("fn f64 __rv_sqrt"));
     s.put(q);
   }
 }

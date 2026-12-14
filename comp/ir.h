@@ -332,6 +332,7 @@ struct DbgMember {
 };  // enumerators: off is the value
 struct DbgType {
   static constexpr bool relocatable = true;
+  static constexpr bool zeroInit = true;
   // Function: a subroutine type, result elem (when count is 1), the
   // parameters' types in members
   enum Kind : u8 { Base,
@@ -386,6 +387,7 @@ struct ArgLoc {
 // callee removes (i386: the hidden result pointer)
 struct CallSig {
   static constexpr bool relocatable = true;
+  static constexpr bool zeroInit = true;
   Vec<ArgLoc> locs, rets;
   Vec<u32> locFirst;
   Vec<u8> retTy;  // return piece types before legalization
@@ -762,6 +764,7 @@ enum AbiExt : u8 { ABI_EXT_TYPE,
 
 struct AsmBlob {
   static constexpr bool relocatable = true;
+  static constexpr bool zeroInit = true;
   Vec<u8> bytes;
   Vec<u32> outRegs, inRegs, clobRegs;
   Vec<u8> outTys;

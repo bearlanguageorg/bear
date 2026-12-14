@@ -33,7 +33,7 @@ struct Lower {
   Vec<Cluster> ranges, cls;
   Vec<Block*> made;
   // phi values of the switch block's targets, given again on new edges
-  Vec<std::pair<Inst*, Inst*>> phiVals;
+  Vec<Pair<Inst*, Inst*>> phiVals;
 
   Lower(IRModule& m, IRFunc* fn) : M(m), f(fn) {}
 
@@ -438,7 +438,7 @@ struct Lower {
         pk++;
       for (Inst* p : s->insts)
         if (!p->dead && p->op == Op::Phi)
-          phiVals.push(std::make_pair(p, p->args[pk]));
+          phiVals.push(makePair(p, p->args[pk]));
     }
     for (Block* s : ss)
       while (true) {

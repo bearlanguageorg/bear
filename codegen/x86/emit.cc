@@ -2001,18 +2001,18 @@ void X86::finalize(MFunc& f) {
       maxSlotAlign = s.align;
   }
   off = alignUp(off, W);
-  Vec<std::pair<u32, i64>> saved;
+  Vec<Pair<u32, i64>> saved;
   for (u32 r = 0; r < 16; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, off));
+      saved.push(makePair(r, off));
       off += W;
     }
   // Microsoft x64: the callee's xmm registers, 16 bytes each
-  Vec<std::pair<u32, i64>> savedX;
+  Vec<Pair<u32, i64>> savedX;
   for (u32 r = XMM0; !m32 && r < XMM0 + 16; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
       off = alignUp(off, 16);
-      savedX.push(std::make_pair(r, off));
+      savedX.push(makePair(r, off));
       off += 16;
     }
   i64 F = m32 ? ((f.hasCalls || maxSlotAlign > W) ? (i64)alignUp(off + W, 16) - W : off)

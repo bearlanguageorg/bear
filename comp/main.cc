@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
       std::string_view list = need("--no-feature");
       while (!list.empty()) {
         size_t c = list.find(',');
-        std::string_view n = list.substr(0, c);
+        std::string_view n = svSub(list, 0, c);
         u64 bit = 0;
         if (n == "all")
           bit = FT_ALL | FT_CRC32C | FT_CRC32 | FT_CTZ | FT_POPCNT | FT_BITREV | FT_CLMUL;
@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
         if (!bit)
           fatal("unknown feature '%.*s'", (int)n.size(), n.data());
         opt.noFeatures |= bit;
-        list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
+        list = c == std::string_view::npos ? std::string_view() : svSub(list, c + 1);
       }
     } else if (a == "--cpu") {
       cpuSpecs.push(need("--cpu"));
@@ -282,15 +282,15 @@ int main(int argc, char** argv) {
   for (std::string_view s : cpuSpecs) {
     size_t p = 0;
     for (; p < s.size(); p++)
-      if (s[p] == '+' || (s[p] == '-' && (!p || s.substr(0, p) == "generic" || cpuModel(s.substr(0, p), T->name, why))))
+      if (s[p] == '+' || (s[p] == '-' && (!p || svSub(s, 0, p) == "generic" || cpuModel(svSub(s, 0, p), T->name, why))))
         break;
     if (p)
-      cpuName = s.substr(0, p);
+      cpuName = svSub(s, 0, p);
     for (size_t q; p < s.size(); p = q) {
       q = s.find_first_of("+-", p + 1);
       if (q == std::string_view::npos)
         q = s.size();
-      ops.push(s.substr(p, q - p));
+      ops.push(svSub(s, p, q - p));
     }
   }
   if (!cpuName.empty()) {
@@ -313,13 +313,13 @@ int main(int argc, char** argv) {
   for (std::string_view e : {std::string_view(T->baseExts), std::string_view(named ? named->exts : "")})
     for (std::string_view list = e; !list.empty();) {
       size_t c = list.find(',');
-      std::string_view n = list.substr(0, c);
+      std::string_view n = svSub(list, 0, c);
       if (find(n) == exts.n)
         exts.push(n);
-      list = c == std::string_view::npos ? std::string_view() : list.substr(c + 1);
+      list = c == std::string_view::npos ? std::string_view() : svSub(list, c + 1);
     }
   for (std::string_view o : ops) {
-    std::string_view n = o.substr(1);
+    std::string_view n = svSub(o, 1);
     u32 k = find(n);
     if (o[0] == '+' && k == exts.n)
       exts.push(n);
@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
       std::string_view in = inputs[0];
       if (size_t sl = in.rfind('/'); sl != std::string_view::npos)
         in.remove_prefix(sl + 1);
-      if (in.size() > 3 && in.substr(in.size() - 3) == ".rv")
+      if (in.size() > 3 && svSub(in, in.size() - 3) == ".rv")
         in.remove_suffix(3);
       path.put(in).put(shared  ? (T->macho ? ".dylib" : T->pe ? ".dll"
                                                               : ".so")

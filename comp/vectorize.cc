@@ -1615,7 +1615,7 @@ struct Vectorizer : VecBase {
     for (; gi < M.globals.n; gi++) {
       const Global& o = M.globals[gi];
       bool eq = o.sect == Global::RODATA && o.align >= align && o.data.n == data.n &&
-                std::string_view(::S(o.name)).substr(0, pfx.size()) == pfx;
+                svSub(::S(o.name), 0, pfx.size()) == pfx;
       for (u32 k = 0; k < data.n && eq; k++)
         eq = o.data[k] == data[k];
       if (eq)

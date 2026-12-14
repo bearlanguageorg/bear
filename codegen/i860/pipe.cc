@@ -224,7 +224,7 @@ struct Pipeliner {
   Vec<i64> rootStep;  // per vreg: the step of a root, INT64_MIN none
   Vec<i32> rootDef;   // per vreg: the node defining a root in the loop, -1 invariant
   Vec<MDep> mdeps;
-  Vec<std::pair<u32, u32>> checks;  // roots whose ranges are checked at run time
+  Vec<Pair<u32, u32>> checks;  // roots whose ranges are checked at run time
   Vec<u32> pos, stage;
   Vec<u8> piped;
   Vec<u32> unitOps[U_COUNT];  // pipelined nodes per unit in kernel order
@@ -395,7 +395,7 @@ struct Pipeliner {
             for (auto& c : checks)
               dup |= (c.first == x.root && c.second == y.root) || (c.first == y.root && c.second == x.root);
             if (!dup)
-              checks.push(std::make_pair(x.root, y.root));
+              checks.push(makePair(x.root, y.root));
           }
           continue;
         } else if (x.kind == y.kind) {

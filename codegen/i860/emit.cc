@@ -316,7 +316,7 @@ void I860::finalize(MFunc& f) {
     s.offset = off;
     off += s.size;
   }
-  Vec<std::pair<u32, i64>> saved;
+  Vec<Pair<u32, i64>> saved;
   bool fpQuad = f.usedRegs.has(F0 + 4) && f.usedRegs.has(F0 + 6);
   for (u32 r = 0; r < NPHYS; r++) {
     if (!ri.calleeSaved.has(r) || !f.usedRegs.has(r))
@@ -324,7 +324,7 @@ void I860::finalize(MFunc& f) {
     u32 sz = ri.cls[r] == RC_FP ? 8 : 4;
     u32 al = fpQuad && r == F0 + 4 ? 16 : sz;
     off = alignUp(off, al);
-    saved.push(std::make_pair(r, off));
+    saved.push(makePair(r, off));
     off += sz;
   }
   i64 raOff = -1;
@@ -906,7 +906,7 @@ struct I860Emitter : Emitter {
     if (!nf)
       return;
     // pairs of FP and core nodes (-1: fnop, nop), each stream in order
-    Vec<std::pair<i32, i32>> pairs;
+    Vec<Pair<i32, i32>> pairs;
     for (u32 i = 0, j = 0; i < F.n || j < C.n;) {
       bool fOK = i < F.n, cOK = j < C.n;
       if (fOK)
@@ -922,13 +922,13 @@ struct I860Emitter : Emitter {
             break;
           }
       if (fOK && cOK && !conflict(acc[F[i]], acc[C[j]])) {
-        pairs.push(std::make_pair((i32)F[i++], (i32)C[j++]));
+        pairs.push(makePair((i32)F[i++], (i32)C[j++]));
         continue;
       }
       if (fOK && (!cOK || F[i] < C[j]))
-        pairs.push(std::make_pair((i32)F[i++], -1));
+        pairs.push(makePair((i32)F[i++], -1));
       else
-        pairs.push(std::make_pair(-1, (i32)C[j++]));
+        pairs.push(makePair(-1, (i32)C[j++]));
     }
     // bla with the last FP half alone, if independent
     bool joined = pairs.n && pairs.back().second < 0 && !conflict(acc[(u32)pairs.back().first], ab);

@@ -1266,7 +1266,7 @@ u32 Target::regByName(std::string_view n) const {
       continue;
     if (rn == n)
       return r;
-    if ((rn[0] == '%' || rn[0] == '$') && rn.substr(1) == n)
+    if ((rn[0] == '%' || rn[0] == '$') && svSub(rn, 1) == n)
       return r;
   }
   return ~0u;

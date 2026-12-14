@@ -2854,7 +2854,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
                                                                                               : 1;
   bool mis = M.features & FT_MISALIGNED;
   bool vec16 = (M.features & FT_VEC) && M.vec.bytes >= 16 && M.vec.regs >= 16 && !M.vec.realign && M.vec.caps[0];
-  Vec<std::pair<i64, u32>> plan;
+  Vec<Pair<i64, u32>> plan;
   for (u32 k = 0; k < bytes.n;) {
     if (bytes[k] < 0) {
       k++;
@@ -2865,7 +2865,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
       for (u32 q = 1; unif && q < 16; q++)
         unif = bytes[k + q] == bytes[k];
       if (unif) {
-        plan.push(std::make_pair((i64)k, 16u));
+        plan.push(makePair((i64)k, 16u));
         k += 16;
         continue;
       }
@@ -2880,7 +2880,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
       if (ok)
         break;
     }
-    plan.push(std::make_pair((i64)k, n));
+    plan.push(makePair((i64)k, n));
     k += n;
   }
   if (plan.n >= run.n)

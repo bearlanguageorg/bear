@@ -284,13 +284,13 @@ struct Fmt {
   RIVR_NOINLINE void flush(std::string_view cmt = {}) {
     std::string_view c = cur.sv();
     u32 start = 0, lind = curInd;
-    while (lind + width(c.substr(start)) > COLS) {
+    while (lind + width(svSub(c, start)) > COLS) {
       int best = -1, last = -1;
       for (u32 j = 0; j < brk.n; j++) {
         Brk& b = brk[j];
         if (b.pos <= start || b.pos >= c.size())
           continue;
-        u32 w = width(c.substr(start, b.pos - start));
+        u32 w = width(svSub(c, start, b.pos - start));
         if (lind + w > COLS) {
           last = last < 0 ? j : last;
           break;
@@ -302,11 +302,11 @@ struct Fmt {
       best = best < 0 ? last : best;
       if (best < 0)
         break;
-      pushLine(lind, c.substr(start, brk[best].pos - start), {});
+      pushLine(lind, svSub(c, start, brk[best].pos - start), {});
       start = brk[best].pos + (c[brk[best].pos] == ' ' ? 1 : 0);
       lind = curInd + (lineList ? 0 : 4u << lineHead);
     }
-    pushLine(lind, c.substr(start), cmt);
+    pushLine(lind, svSub(c, start), cmt);
     cur.clear();
     brk.clear();
     pend = false;
@@ -838,16 +838,16 @@ struct Fmt {
     for (u32 i = 0; i < lines.n;) {
       u32 j = i, w = 0;
       for (; j < lines.n && lines[j].t1 > lines[j].t0; j++)
-        w = std::max(w, lines[j].ind + width(cb.sv().substr(lines[j].c0, lines[j].c1 - lines[j].c0)));
+        w = std::max(w, lines[j].ind + width(svSub(cb.sv(), lines[j].c0, lines[j].c1 - lines[j].c0)));
       for (u32 k = i; k < std::max(j, i + 1); k++) {
         Line& l = lines[k];
-        std::string_view c = cb.sv().substr(l.c0, l.c1 - l.c0);
+        std::string_view c = svSub(cb.sv(), l.c0, l.c1 - l.c0);
         if (!c.empty() || l.t1 > l.t0)
           o.putN(' ', l.ind);
         o.put(c);
         if (l.t1 > l.t0) {
           o.putN(' ', w + 2 - l.ind - width(c));
-          o.put(tb.sv().substr(l.t0, l.t1 - l.t0));
+          o.put(svSub(tb.sv(), l.t0, l.t1 - l.t0));
         }
         o.put('\n');
       }

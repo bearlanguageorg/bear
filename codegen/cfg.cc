@@ -295,11 +295,11 @@ bool hasBackEdge(const MFunc& f) {
   if (!nb)
     return false;
   static Vec<u8> state;
-  static Vec<std::pair<u32, u32>> st;
+  static Vec<Pair<u32, u32>> st;
   state.resize(nb);
   memset(state.p, 0, nb);
   st.clear();
-  st.push(std::make_pair(0u, 0u));
+  st.push(makePair(0u, 0u));
   state[0] = 1;
   while (st.n) {
     auto& top = st.back();
@@ -313,7 +313,7 @@ bool hasBackEdge(const MFunc& f) {
       }
       if (!state[s]) {
         state[s] = 1;
-        st.push(std::make_pair(s, 0u));
+        st.push(makePair(s, 0u));
       }
     } else {
       state[top.first] = 2;
@@ -410,14 +410,14 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
   // iterative DFS; an edge to a block on the stack enters a loop header
   const u32 NONE = UINT32_MAX;
   static Vec<u8> state;  // 0 new, 1 on stack, 2 done
-  static Vec<std::pair<u32, u32>> st;
+  static Vec<Pair<u32, u32>> st;
   static Vec<u32> head, next, tail;
   state.assign(nb, 0);
   head.assign(nb, NONE);
   next.clear();
   tail.clear();
   st.clear();
-  st.push(std::make_pair(0u, 0u));
+  st.push(makePair(0u, 0u));
   state[0] = 1;
   while (st.n) {
     auto& top = st.back();
@@ -430,7 +430,7 @@ void loopDepth(const MFunc& f, Vec<u32>& depth) {
         head[s] = tail.n - 1;
       } else if (!state[s]) {
         state[s] = 1;
-        st.push(std::make_pair(s, 0u));
+        st.push(makePair(s, 0u));
       }
     } else {
       state[top.first] = 2;
@@ -893,7 +893,7 @@ void pushCfi(Vec<MInst>& out, u16 op, u32 dwarfReg, i64 cfaOffset, bool save) {
     markCfiRestore(c, dwarfReg);
 }
 
-void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need) {
+void Target::computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved, Vec<u8>& need) {
   RegSet regs;
   regs.set(sp);
   for (auto& s : saved)
@@ -950,7 +950,7 @@ void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
       u32 sz = ri.cls[r] == RC_VEC ? spec.vecSize : ri.cls[r] == RC_FP ? spec.fpSize
                                                                        : spec.intSize;
       off = alignUp(off, sz);
-      res.saved.push(std::make_pair(r, off));
+      res.saved.push(makePair(r, off));
       off += sz;
     }
   };

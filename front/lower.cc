@@ -694,7 +694,7 @@ struct Lower {
   };
   Vec<DefEnt> defTab;
   u32 defCount = 0;
-  Vec<Vec<std::pair<u32, Inst*>>> incomplete;
+  Vec<Vec<Pair<u32, Inst*>>> incomplete;
   RIVR_NOINLINE void ssaReset() {
     defCount = 0;
     if (!defTab.n)
@@ -756,7 +756,7 @@ struct Lower {
       val = newPhi(b, varTy[v]);
       if (incomplete.n <= b->id)
         incomplete.resize(b->id + 1);
-      incomplete[b->id].push(std::make_pair(v, val));
+      incomplete[b->id].push(makePair(v, val));
       dbgPhi(v, b, val);
     } else if (b->preds.n == 1) {
       val = readVar(v, b->preds[0]);
@@ -1926,7 +1926,7 @@ struct Lower {
 
   // a Switch terminator of cur on word v; an integer wider than the word
   // switches on its high half, then on the low half
-  typedef std::pair<i64, Block*> CaseTo;
+  typedef Pair<i64, Block*> CaseTo;
   RIVR_NOINLINE void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
     if (!cs.n) {
       br(def);

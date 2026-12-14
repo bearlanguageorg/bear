@@ -97,7 +97,7 @@ static void defaultLibDir(StrBuf& out) {
   if (exe.n) {
     std::string_view sv(exe.p, strlen(exe.p));
     size_t s = sv.rfind('/');
-    if (s != std::string_view::npos && tryDir(sv.substr(0, s)))
+    if (s != std::string_view::npos && tryDir(svSub(sv, 0, s)))
       return;
   }
 #else
@@ -108,7 +108,7 @@ static void defaultLibDir(StrBuf& out) {
     if ((size_t)n < exe.n) {
       std::string_view sv(exe.p, (size_t)n);
       size_t s = sv.rfind('/');
-      if (s != std::string_view::npos && tryDir(sv.substr(0, s)))
+      if (s != std::string_view::npos && tryDir(svSub(sv, 0, s)))
         return;
       break;
     }
@@ -140,7 +140,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
   defaultLibDir(libDir);
   std::string_view tn(targetName ? targetName : "");
   size_t dash = tn.rfind('-');
-  std::string_view os = dash == std::string_view::npos ? std::string_view() : tn.substr(dash + 1);
+  std::string_view os = dash == std::string_view::npos ? std::string_view() : svSub(tn, dash + 1);
   bool osDir = !libDir.empty() && (os == "krnl" || os == "windows");
   Vec<u8> libModLoaded;  // Sym of import path -> already loaded from lib/
   Vec<Import> ims;
@@ -153,7 +153,7 @@ static void loadImports(Module& m, const CompileOptions& opt, const char* target
       continue;
     std::string_view dir = from;
     size_t slash = dir.rfind('/');
-    dir = slash == std::string_view::npos ? std::string_view() : dir.substr(0, slash + 1);
+    dir = slash == std::string_view::npos ? std::string_view() : svSub(dir, 0, slash + 1);
     bool inLib = srcFromLib[f] != 0;
     for (Import& im : ims) {
       bool cachedLib = im.path < libModLoaded.n && libModLoaded[im.path];
@@ -846,7 +846,7 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
   }
   // the frame table where code refers to it, its words of code addresses
   // relocated; Harvard targets: an empty one, code is no data there
-  Vec<std::pair<u32, u32>> ehStarts;
+  Vec<Pair<u32, u32>> ehStarts;
   if (M.ehFrame >= 0 && keep[(u32)M.ehFrame]) {
     Global& g = M.globals[(u32)M.ehFrame];
     if (T.dataVA)

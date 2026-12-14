@@ -586,15 +586,15 @@ MInst HPPA::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 void HPPA::finalize(MFunc& f) {
   i64 x = 0, word = w64 ? 8 : 4, rpAt = w64 ? -16 : -20;
   u16 ld = w64 ? LDD : LDW, st = w64 ? STD : STW;
-  Vec<std::pair<u32, i64>> saved;
+  Vec<Pair<u32, i64>> saved;
   for (u32 r = F0; r < F0 + 32; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, x));
+      saved.push(makePair(r, x));
       x += 8;
     }
   for (u32 r = 0; r < 32; r++)
     if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, x));
+      saved.push(makePair(r, x));
       x += word;
     }
   for (MSlot& s : f.slots) {

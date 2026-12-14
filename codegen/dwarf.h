@@ -41,4 +41,4 @@ void buildDwarf(Obj& o, ObjTarget& T, const Layout& L, Vec<DebugSection>& out);
 // layout, terminated by a zero word, then a word for the address of an ELF
 // image with the symbols (the JIT's, 0: /proc/self/exe); starts: (offset,
 // function) of the words that take the functions' addresses
-void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts);
+void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& starts);

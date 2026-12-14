@@ -912,7 +912,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
             clearDbg(i->users[q]);
     }
   }
-  Vec<Vec<std::pair<Block*, Inst*>>> defs;
+  Vec<Vec<Pair<Block*, Inst*>>> defs;
   defs.resize(outsideUsed.n);
   Vec<i32>& slotOf = unrollSlotOf;
   if (slotOf.n < f->nextId)
@@ -960,7 +960,7 @@ RIVR_NOINLINE bool Opt::unroll(Block* H) {
         }
         map[i->id] = c;
         if (slotOf[i->id] >= 0)
-          defs[(u32)slotOf[i->id]].push(std::make_pair(nb, c));
+          defs[(u32)slotOf[i->id]].push(makePair(nb, c));
       }
       // the jump from the previous copy
       if (prev == P) {

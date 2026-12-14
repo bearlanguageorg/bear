@@ -5,6 +5,7 @@
 #include "codegen/isel.h"
 
 struct NeonShrn {
+  static constexpr bool zeroInit = true;
   Inst* src = nullptr;
   u8 shift = 0, round = 0, sat = 0;
 };

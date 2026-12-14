@@ -154,7 +154,7 @@ struct Inliner {
   u32 ccGen = 0;
   Vec<Block*> inlBm;
   Vec<Inst*> inlIm, inlPieces, inlSpliced;
-  Vec<std::pair<Block*, Inst*>> inlRets;
+  Vec<Pair<Block*, Inst*>> inlRets;
   bool hasBuildError = false;
   explicit Inliner(IRModule& m) : M(m) {}
 
@@ -412,7 +412,7 @@ struct Inliner {
       g->blocks[k]->id = k;
       bm.push(block(f));
     }
-    Vec<std::pair<Block*, Inst*>>& rets = inlRets;
+    Vec<Pair<Block*, Inst*>>& rets = inlRets;
     rets.clear();
     for (Block* gb : g->blocks) {
       Block* nb = bm[gb->id];
@@ -437,7 +437,7 @@ struct Inliner {
           Inst* j = make(f, nb, Op::Br, IT_VOID, loc);
           j->tgt[0] = cont;
           nb->insts.push(j);
-          rets.push(std::make_pair(nb, i));
+          rets.push(makePair(nb, i));
           continue;
         }
         Inst* c = make(f, nb, i->op, i->ty, loc);
@@ -519,11 +519,11 @@ struct Inliner {
     self.resize(n);
     index.fill(UINT32_MAX);
     u32 next = 0;
-    Vec<std::pair<u32, u32>> work;
+    Vec<Pair<u32, u32>> work;
     for (u32 r = 0; r < n; r++) {
       if (index[r] != UINT32_MAX)
         continue;
-      work.push(std::make_pair(r, 0u));
+      work.push(makePair(r, 0u));
       while (work.n) {
         u32 v = work.back().first;
         u32& e = work.back().second;
@@ -537,7 +537,7 @@ struct Inliner {
           if (w == v)
             self[v] = 1;
           if (index[w] == UINT32_MAX)
-            work.push(std::make_pair(w, 0u));
+            work.push(makePair(w, 0u));
           else if (on[w] && index[w] < low[v])
             low[v] = index[w];
           continue;
@@ -794,7 +794,7 @@ struct Inliner {
     clones.resize(origN);
     Vec<Binding> spec;
     Vec<u32> origins;
-    Vec<std::pair<Inst*, u32>> redirects;
+    Vec<Pair<Inst*, u32>> redirects;
     // Visit new clones with the same budgets. Keep the originals available
     // until all callers have supplied their own combinations of constants.
     for (u32 fi = 0; fi < M.funcs.n; fi++) {
@@ -871,7 +871,7 @@ struct Inliner {
               e.spec.push(kv);
             e.fn = nf;
           }
-          redirects.push(std::make_pair(call, nf->index));
+          redirects.push(makePair(call, nf->index));
         }
       }
     }

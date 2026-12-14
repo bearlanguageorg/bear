@@ -134,7 +134,7 @@ RIVR_NOINLINE void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, 
     if (r.skind == RS_IMPORT)
       used[r.sym] = 1;
   for (u32 i = 0; i < o.imports.n; i++) {
-    std::string_view n = S(o.imports[i]), d = n.substr(0, n.find('!'));
+    std::string_view n = S(o.imports[i]), d = svSub(n, 0, n.find('!'));
     u32 k = 0;
     while (k < dlls.n && dlls[k] != d)
       k++;
@@ -145,7 +145,7 @@ RIVR_NOINLINE void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, 
     if (k == dlls.n)
       dlls.push(d);
     put16(str, 0);
-    putZStr(str, n.substr(d.size() + 1));
+    putZStr(str, svSub(n, d.size() + 1));
     if (str.n & 1)
       put8(str, 0);
   }
@@ -617,7 +617,7 @@ void iconResources(Vec<Resource>& rs, Vec<u8>& group, std::string_view ico) {
     for (u32 j = 0; j < DESC; j++)
       put8(group, (u8)ico[e + j]);
     put16(group, k + 1);
-    rs.push(Resource{RES_ICON, k + 1, ico.substr(at, bytes)});
+    rs.push(Resource{RES_ICON, k + 1, svSub(ico, at, bytes)});
   }
   rs.push(Resource{RES_ICONS, 1, std::string_view((const char*)group.p, group.n)});
 }
@@ -678,16 +678,16 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   // each DLL's import library once; a program's stack as an executable's
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view dll = S(o.imports[k]);
-    dll = dll.substr(0, dll.find('!'));
+    dll = svSub(dll, 0, dll.find('!'));
     bool seen = false;
     for (u32 j = 0; j < k && !seen; j++) {
       std::string_view prev = S(o.imports[j]);
-      seen = prev.size() > dll.size() && prev.substr(0, dll.size()) == dll && prev[dll.size()] == '!';
+      seen = prev.size() > dll.size() && svSub(prev, 0, dll.size()) == dll && prev[dll.size()] == '!';
     }
     if (seen)
       continue;
     putStr(drectve, " /DEFAULTLIB:");
-    putStr(drectve, dll.substr(0, dll.rfind('.')));
+    putStr(drectve, svSub(dll, 0, dll.rfind('.')));
     putStr(drectve, ".lib");
   }
   if (o.startSize) {
@@ -699,7 +699,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   Vec<i32> popped;
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view f = S(o.imports[k]);
-    std::string_view fn = f.substr(f.find('!') + 1);
+    std::string_view fn = svSub(f, f.find('!') + 1);
     popped.push(!w64 && k < o.importArgs.n ? o.importArgs[k] : -1);
     if (popped[k] >= 0) {
       putStr(drectve, " /ALTERNATENAME:__imp_");
@@ -803,7 +803,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       symPre(pre, "", S(o.dataName[g]), -1, (u32)o.dataOff[g], sec[o.dataSec[g]], 0, SYM_EXTERNAL);
   for (u32 k = 0; k < o.imports.n; k++) {
     std::string_view f = S(o.imports[k]);
-    impSym.push(symPre("__imp_", pre, f.substr(f.find('!') + 1), popped[k], 0, 0, 0, SYM_EXTERNAL));
+    impSym.push(symPre("__imp_", pre, svSub(f, f.find('!') + 1), popped[k], 0, 0, 0, SYM_EXTERNAL));
   }
 
   // relocations: offset, symbol, type
@@ -946,7 +946,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   u64 pdataVA = alignUp(xdataVA + xdata.n, page), edataVA = alignUp(pdataVA + pdata.n, page);
   if (shared) {
     std::string_view name = path;
-    buildExports(edata, o, L, base, (u32)(edataVA - base), name.substr(name.find_last_of("/\\") + 1));
+    buildExports(edata, o, L, base, (u32)(edataVA - base), svSub(name, name.find_last_of("/\\") + 1));
   }
   // an executable's manifest, or the one given (empty: none); the icon
   Vec<Resource> res;

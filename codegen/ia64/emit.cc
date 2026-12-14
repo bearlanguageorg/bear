@@ -418,11 +418,11 @@ void IA64::finalize(MFunc& f) {
     s.offset = off;
     off += s.size;
   }
-  Vec<std::pair<u32, i64>> saved;
+  Vec<Pair<u32, i64>> saved;
   for (u32 r = F16; r <= F31; r++)
     if (f.usedRegs.has(r)) {
       off = alignUp(off, 16);
-      saved.push(std::make_pair(r, off));
+      saved.push(makePair(r, off));
       off += 16;
     }
   i64 F = alignUp(off, 16);
@@ -4171,7 +4171,7 @@ struct IaEmitter : Emitter {
     Vec<MInst> kAll = std::move(kOut);
     u32 sAll = sOut;
     Vec<SDep> dv;
-    Vec<std::pair<u32, u32>> pairs;
+    Vec<Pair<u32, u32>> pairs;
     Vec<Range> rs;
     for (SDep& d : deps) {
       if (!d.ver) {
@@ -4207,7 +4207,7 @@ struct IaEmitter : Emitter {
         dup |= pq.first == ri[0] && pq.second == ri[1];
       if (dup)
         continue;
-      pairs.push(std::make_pair(ri[0], ri[1]));
+      pairs.push(makePair(ri[0], ri[1]));
     }
     bool offsets = true;
     for (Range& r : rs)
@@ -4284,7 +4284,7 @@ struct IaEmitter : Emitter {
       else
         applyKernel(h, (u32)P, X, kAll, sAll, isWhile, wPred);
       Vec<Range> none;
-      Vec<std::pair<u32, u32>> nopairs;
+      Vec<Pair<u32, u32>> nopairs;
       version(h, (u32)P, X, orig, ver ? rs : none, ver ? pairs : nopairs, byCount ? minIter : 0, isWhile);
       return true;
     }
@@ -4506,7 +4506,7 @@ struct IaEmitter : Emitter {
   // ar.lc + 1 iterations are apart (r2 = iterations - 1, r3, r30, r31
   // scratch), else the original loop at a new block
   // minIter: fewer iterations (ar.lc + 1) run the original loop too
-  RIVR_NOINLINE void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs, u32 minIter, bool isWhile = false) {
+  RIVR_NOINLINE void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<Pair<u32, u32>>& pairs, u32 minIter, bool isWhile = false) {
     u32 F = f.blocks.n;
     MBlock& fb = f.blocks.add();
     for (const MInst& m : orig)

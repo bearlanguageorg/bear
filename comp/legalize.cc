@@ -15,6 +15,7 @@
 namespace {
 
 struct Pair {
+  static constexpr bool zeroInit = true;
   Inst* lo = nullptr;
   Inst* hi = nullptr;
 };

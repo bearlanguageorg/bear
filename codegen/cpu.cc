@@ -1152,9 +1152,9 @@ static const CpuModel models[] = {
 static bool inList(std::string_view list, std::string_view w) {
   while (!list.empty()) {
     size_t s = list.find(' ');
-    if (list.substr(0, s) == w)
+    if (svSub(list, 0, s) == w)
       return true;
-    list = s == std::string_view::npos ? std::string_view() : list.substr(s + 1);
+    list = s == std::string_view::npos ? std::string_view() : svSub(list, s + 1);
   }
   return false;
 }

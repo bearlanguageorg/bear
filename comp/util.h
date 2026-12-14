@@ -106,6 +106,18 @@ void trimVecTable(void* base, const TrimSlot* slots, u32 n, u32 maxBytes = 16384
 
 // growable array; T must be trivially relocatable (PODs, pointers, Vec),
 // which excludes std::string
+template <class A, class B>
+struct Pair {
+  A first;
+  B second;
+  bool operator==(const Pair& o) const { return first == o.first && second == o.second; }
+  bool operator!=(const Pair& o) const { return !(*this == o); }
+};
+template <class A, class B>
+inline Pair<A, B> makePair(A a, B b) {
+  return {a, b};
+}
+
 template <class T>
 struct Vec;
 template <class T, class = void>
@@ -113,10 +125,20 @@ struct IsRelocatable : std::is_trivially_copyable<T> {};
 template <class T>
 struct IsRelocatable<Vec<T>> : std::true_type {};
 template <class A, class B>
-struct IsRelocatable<std::pair<A, B>>
+struct IsRelocatable<Pair<A, B>>
     : std::integral_constant<bool, IsRelocatable<A>::value && IsRelocatable<B>::value> {};
 template <class T>
 struct IsRelocatable<T, std::enable_if_t<T::relocatable>> : std::true_type {};
+
+template <class T, class = void>
+struct IsZeroInit : std::is_trivially_default_constructible<T> {};
+template <class T>
+struct IsZeroInit<Vec<T>> : std::true_type {};
+template <class A, class B>
+struct IsZeroInit<Pair<A, B>>
+    : std::integral_constant<bool, IsZeroInit<A>::value && IsZeroInit<B>::value> {};
+template <class T>
+struct IsZeroInit<T, std::enable_if_t<T::zeroInit>> : std::true_type {};
 
 template <class T>
 struct IsPodVec : std::false_type {};
@@ -246,7 +268,7 @@ struct Vec {
     return p[n++];
   }
   T& add() {
-    if constexpr (std::is_trivially_default_constructible<T>::value)
+    if constexpr (IsZeroInit<T>::value)
       return *(T*)vecAddZeroRaw(raw(), sizeof(T));
     return addObj();
   }
@@ -264,7 +286,7 @@ struct Vec {
     n = m;
   }
   void resize(u32 m) {
-    if constexpr (std::is_trivially_default_constructible<T>::value && std::is_trivially_destructible<T>::value)
+    if constexpr (IsZeroInit<T>::value && std::is_trivially_destructible<T>::value)
       vecResizeZeroRaw(raw(), m, sizeof(T));
     else if constexpr (IsPodVec<T>::value)
       vecResizeVecRaw(raw(), m);
@@ -427,7 +449,7 @@ struct SmallVec {
     return p[n++];
   }
   void resize(u32 m) {
-    if constexpr (std::is_trivially_default_constructible<T>::value)
+    if constexpr (IsZeroInit<T>::value)
       smallVecResizeZeroRaw(raw(), (const void*)inl, m, sizeof(T));
     else {
       if (m < n) {
@@ -598,6 +620,14 @@ private:
 };
 extern StrTab strtab;
 inline const char* S(Sym s) { return strtab.str(s); }
+
+// clamped substring without std::string_view::substr's out_of_range throw stub
+inline std::string_view svSub(std::string_view s, size_t pos, size_t n = std::string_view::npos) {
+  if (pos >= s.size())
+    return {};
+  size_t rem = s.size() - pos;
+  return std::string_view(s.data() + pos, n < rem ? n : rem);
+}
 
 // out-of-line string builder (avoids inlined std::string concat/growth chains)
 struct StrBuf {

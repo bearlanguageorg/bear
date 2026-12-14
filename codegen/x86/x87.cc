@@ -526,9 +526,9 @@ struct Stackifier {
     Vec<u8> done;
     done.assign(nb, 0);
     // depth first, so a block's bundle is mostly fixed by a predecessor
-    Vec<std::pair<u32, u32>> st;
+    Vec<Pair<u32, u32>> st;
     if (nb)
-      st.push(std::make_pair(0u, 0u));
+      st.push(makePair(0u, 0u));
     if (nb)
       block(0, done);
     while (st.n) {
@@ -538,7 +538,7 @@ struct Stackifier {
         u32 s = mb.succs[top.second++];
         if (!done[s]) {
           block(s, done);
-          st.push(std::make_pair(s, 0u));
+          st.push(makePair(s, 0u));
         }
       } else {
         st.pop();
@@ -563,9 +563,9 @@ struct EmmsPlacer {
   X86& T;
   MFunc& f;
   u32 nb;
-  Vec<u8> needIn, needOut;      // i386: x87 stack code at a block's entry or exit (bundles with values)
-  Vec<u32> tail;                // a block's first jump, else its end
-  Vec<std::pair<u32, u32>> at;  // emms before instruction (block, index)
+  Vec<u8> needIn, needOut;  // i386: x87 stack code at a block's entry or exit (bundles with values)
+  Vec<u32> tail;            // a block's first jump, else its end
+  Vec<Pair<u32, u32>> at;   // emms before instruction (block, index)
   Vec<u32> uses, defs;
   enum : u8 { E_NONE,
               E_NEED,
@@ -658,7 +658,7 @@ struct EmmsPlacer {
           return;
         }
         if (e == E_NEED && last >= 0)
-          at.push(std::make_pair(b, (u32)last + 1));
+          at.push(makePair(b, (u32)last + 1));
         last = -1;
       });
       head[b] = h;
@@ -910,16 +910,16 @@ struct EmmsPlacer {
           sink[arcs[a].to] = 1;
           q.push(arcs[a].to);
         }
-    Vec<std::pair<u32, u32>> splits;
+    Vec<Pair<u32, u32>> splits;
     for (u32 a = 0; a < arcs.n; a += 2) {
       u32 from = arcs[a + 1].to, to = arcs[a].to;
       if (via[from] < 0 || via[to] >= 0 || !sink[to])
         continue;
       const Place& p = places[a / 2];
       if (p.split)
-        splits.push(std::make_pair(p.b, p.k));
+        splits.push(makePair(p.b, p.k));
       else
-        at.push(std::make_pair(p.b, p.k));
+        at.push(makePair(p.b, p.k));
     }
     for (auto& e : splits)
       split(e.first, e.second);
@@ -962,7 +962,7 @@ struct EmmsPlacer {
   }
   RIVR_NOINLINE void apply() {
     // by block, from its end, each point once
-    msort(at, [](const std::pair<u32, u32>& x, const std::pair<u32, u32>& y) { return x.first < y.first || (x.first == y.first && x.second > y.second); });
+    msort(at, [](const Pair<u32, u32>& x, const Pair<u32, u32>& y) { return x.first < y.first || (x.first == y.first && x.second > y.second); });
     for (u32 i = 0; i < at.n; i++) {
       if (i && at[i] == at[i - 1])
         continue;

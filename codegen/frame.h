@@ -64,7 +64,7 @@ struct FrameSpec {
 struct FrameResult {
   i64 F = 0;
   i64 raOff = -1;
-  Vec<std::pair<u32, i64>> saved;
+  Vec<Pair<u32, i64>> saved;
   Vec<u8> need;
 };
 

@@ -143,10 +143,10 @@ bool diagOption(std::string_view opt) {
   if (opt.size() < 3 || opt[0] != '-' || opt[1] != 'W')
     return false;
   bool on = true;
-  std::string_view name = opt.substr(2);
-  if (name.size() > 3 && name.substr(0, 3) == "no-") {
+  std::string_view name = svSub(opt, 2);
+  if (name.size() > 3 && svSub(name, 0, 3) == "no-") {
     on = false;
-    name = name.substr(3);
+    name = svSub(name, 3);
   }
   for (u32 i = 0; i < W_COUNT; i++)
     if (name == warnInfo[i].name) {

@@ -3467,12 +3467,12 @@ RIVR_NOINLINE void Opt::dominators() {
   domIn.fill(0);
   domOut.fill(0);
   if (rpo.n) {
-    static Vec<std::pair<u32, i32>> stk;
+    static Vec<Pair<u32, i32>> stk;
     stk.clear();
     u32 t = 1;
     u32 root = rpo[0]->id;
     domIn[root] = t++;
-    stk.push(std::make_pair(root, firstKid[root]));
+    stk.push(makePair(root, firstKid[root]));
     while (stk.n) {
       auto& top = stk.back();
       u32 u = top.first;
@@ -3480,7 +3480,7 @@ RIVR_NOINLINE void Opt::dominators() {
       if (v >= 0) {
         top.second = nextSib[v];
         domIn[v] = t++;
-        stk.push(std::make_pair((u32)v, firstKid[v]));
+        stk.push(makePair((u32)v, firstKid[v]));
       } else {
         domOut[u] = t;
         stk.pop();
@@ -5946,7 +5946,7 @@ void Opt::postDominators() {
       ipdomP[vertexP[w]] = (i32)vertexP[d];
     }
     static Vec<i32> pFirstKid, pNextSib;
-    static Vec<std::pair<u32, i32>> pStk;
+    static Vec<Pair<u32, i32>> pStk;
     pFirstKid.assign(nb + 1, -1);
     pNextSib.assign(nb + 1, -1);
     for (u32 w = N; w >= 2; w--) {
@@ -5958,7 +5958,7 @@ void Opt::postDominators() {
     pStk.clear();
     u32 t = 1;
     pdomIn[nb] = t++;
-    pStk.push(std::make_pair(nb, pFirstKid[nb]));
+    pStk.push(makePair(nb, pFirstKid[nb]));
     while (pStk.n) {
       auto& top = pStk.back();
       u32 u = top.first;
@@ -5966,7 +5966,7 @@ void Opt::postDominators() {
       if (v >= 0) {
         top.second = pNextSib[v];
         pdomIn[v] = t++;
-        pStk.push(std::make_pair((u32)v, pFirstKid[v]));
+        pStk.push(makePair((u32)v, pFirstKid[v]));
       } else {
         pdomOut[u] = t;
         pStk.pop();
@@ -7720,7 +7720,7 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
   Vec<u8> esc;
   stamp.assign(f->nextId, 0);
   head.assign(f->nextId, 0);
-  Vec<std::pair<u32, u32>> link;
+  Vec<Pair<u32, u32>> link;
   link.add();
   for (u32 k = 0; k < addrs.n; k++) {
     u32 s = (u32)addrs[k]->imm, mark = s + 1;
@@ -7750,7 +7750,7 @@ bool colorSlots(IRFunc* f, Vec<u8>& emptied) {
       for (u32 j = 1; j < u->args.n; j++)
         access &= stamp[u->args[j]->id] != mark;
       esc.back() |= !access;
-      link.push(std::make_pair(slot.n - 1, head[u->id]));
+      link.push(makePair(slot.n - 1, head[u->id]));
       head[u->id] = link.n - 1;
     }
     occs.clear();

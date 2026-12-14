@@ -938,12 +938,12 @@ void ARM32::finalize(MFunc& f) {
   patchFrame(f, F, MF_HERE | MF_DBG);
   if (F) {
     // runs of consecutive d registers, one vpush or vpop each
-    Vec<std::pair<u32, u32>> runs;
+    Vec<Pair<u32, u32>> runs;
     for (u32 k = 0; k < dregs.n; k++)
       if (runs.n && runs.back().first + runs.back().second == dregs[k])
         runs.back().second++;
       else
-        runs.push(std::make_pair(dregs[k], 1u));
+        runs.push(makePair(dregs[k], 1u));
     Vec<MInst> pro, epi;
     MInst& pu = pushP(pro, PUSH);
     pu.imm = mask;

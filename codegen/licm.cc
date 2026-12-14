@@ -43,7 +43,7 @@ struct LicmScratch {
   Vec<VReg> v;
   Vec<u8> in;
   Vec<u64> liveIn, live, inLoop, gen, kill;
-  Vec<std::pair<u32, u32>> cand;
+  Vec<Pair<u32, u32>> cand;
   Vec<u32> order;
   Vec<u32> nd, blk, first, last, cost, depth;
   Vec<u8> bad, rd, drop, preUse;
@@ -117,7 +117,7 @@ struct Licm {
   Vec<u64>& inLoop;
   Vec<u64>& gen;
   Vec<u64>& kill;
-  Vec<std::pair<u32, u32>>& cand;
+  Vec<Pair<u32, u32>>& cand;
 
   Licm(MFunc& fn, Target& t, LicmScratch& s)
       : f(fn), T(t), sc(s), nb(fn.blocks.n), nv(fn.nvregs - VREG0), W((nv + 63) / 64), idom(s.idom), place(s.place),
@@ -269,7 +269,7 @@ struct Licm {
           x.cost += T.rematCost(is[k]);
         }
         if (c)
-          cand.push(std::make_pair(b, k));
+          cand.push(makePair(b, k));
         for (u32 d : ds)
           if (!c && isVreg(d))
             v[d - VREG0].ok = false;

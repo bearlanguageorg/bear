@@ -92,6 +92,7 @@ struct VarRange {
 
 struct ObjFunc {
   static constexpr bool relocatable = true;
+  static constexpr bool zeroInit = true;
   Sym name = 0;
   u32 off = 0, size = 0;
   bool emitted = false;

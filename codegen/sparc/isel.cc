@@ -174,7 +174,7 @@ struct Sel : ISel {
   }
 
   // constant pool entry in read-only data, deduplicated by width and bits
-  Vec<std::pair<u64, u32>> pool;
+  Vec<Pair<u64, u32>> pool;
   RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
@@ -186,7 +186,7 @@ struct Sel : ISel {
     g.align = size;
     for (u32 k = 0; k < size; k++)
       g.data.push((u8)(bits >> (8 * (size - 1 - k))));
-    pool.push(std::make_pair(bits, M.globals.n - 1));
+    pool.push(makePair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
   // address of data or a function, some forms with a temporary

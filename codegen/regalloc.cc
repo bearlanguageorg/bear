@@ -319,7 +319,7 @@ struct Split {
   Vec<u8> isHome;   // by slot: a home slot, accessed by placeholder spill code
   Vec<i32> within;  // by vreg: the header of the loop a loop temporary holds it in, -1 none
 
-  Vec<std::pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
+  Vec<Pair<u32, double>> retry;  // vreg, minimum spill weight after freeing a register in its loop header
   u32 rounds = 0;
   u8 noTemps[RC_COUNT] = {};
 };
@@ -672,7 +672,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
         return true;
     return false;
   };
-  Vec<std::pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; promoted temps (temp, home)
+  Vec<Pair<u32, u32>> tm, promoted;  // vreg, its temporary in this instruction; promoted temps (temp, home)
   Vec<MInst> post;
   Vec<u32> lastT, lastP, lastG, us, ds;
   lastT.resize(nv);
@@ -724,7 +724,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
                    pos - lastP[cs - VREG0] <= 16) {
           u32 t = lastT[cs - VREG0];
           sp.temp[t - VREG0] = 0;
-          promoted.push(std::make_pair(t - VREG0, (u32)sp.home[cs - VREG0]));
+          promoted.push(makePair(t - VREG0, (u32)sp.home[cs - VREG0]));
           for (u32 j = m.nd; j < (u32)m.nd + m.nu; j++)
             if (m.r[j] == cs)
               m.r[j] = t;
@@ -756,7 +756,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
               defSame |= m.r[j] == r;
             if (!defSame) {
               lastP[x] = pos;
-              tm.push(std::make_pair(r, lastT[x]));
+              tm.push(makePair(r, lastT[x]));
               fresh = false;
               return lastT[x];
             }
@@ -767,7 +767,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
           while (sp.temp.n <= t - VREG0)
             sp.temp.push((u8)0);
           sp.temp[t - VREG0] = 1;
-          tm.push(std::make_pair(r, t));
+          tm.push(makePair(r, t));
           fresh = true;
           return t;
         };
@@ -2272,7 +2272,7 @@ void Allocator::rewriteLoopSpills(Vec<u8>& split) {
           rematDefs.push(ac.m);
           remat[y] = split[y] = 1;
           split[x] = 0;
-          sp.retry.push(std::make_pair(x, reload));
+          sp.retry.push(makePair(x, reload));
           break;
         }
       }
@@ -2971,7 +2971,7 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
     return;
   Vec<u32> at;
   Vec<i32> src;
-  Vec<std::pair<u32, u32>> cp;
+  Vec<Pair<u32, u32>> cp;
   Vec<u32> cpBlock;
   Holds h(f, T);
   for (u32 b = 0; b < nb; b++) {
@@ -2985,7 +2985,7 @@ static RIVR_NOINLINE void coalesceSlots(MFunc& f, Target& T, u32 first) {
       } else if (r >= 0) {
         c = h.slot[(u32)r];
         if (c >= 0 && c != s && f.slots[(u32)c].size == f.slots[(u32)s].size && f.slots[(u32)c].align == f.slots[(u32)s].align) {
-          cp.push(std::make_pair((u32)s - first, (u32)c - first));
+          cp.push(makePair((u32)s - first, (u32)c - first));
           cpBlock.push(b);
         }
         h.written(s);

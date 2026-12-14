@@ -62,13 +62,13 @@ struct Sel : ISel {
     for (u32 k = 0; k < n; k++)
       up[k] = k;
     auto find = [&](u32 x) { while (up[x] != x) x = up[x] = up[up[x]]; return x; };
-    Vec<std::pair<Inst*, Inst*>> pairs;
+    Vec<Pair<Inst*, Inst*>> pairs;
     auto access = [&](Inst* a, u32 size) {
       Addr r = address(a, size);
       if (!r.base)
         return;
       if (r.index && !r.shift) {
-        pairs.push(std::make_pair(r.base, r.index));
+        pairs.push(makePair(r.base, r.index));
         return;
       }
       want[r.base->id] = 1;

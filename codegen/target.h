@@ -90,7 +90,7 @@ struct Target : TargetCost, ObjTarget {
   void setScratch(u8 cls, u32 s0, u32 s1, u8 sFree = 0);
   void layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res);
   void emitStandardFrame(MFunc& f, const FrameResult& res, const StdFrameOps& ops);
-  void computeFrameNeed(MFunc& f, u32 sp, const Vec<std::pair<u32, i64>>& saved, Vec<u8>& need);
+  void computeFrameNeed(MFunc& f, u32 sp, const Vec<Pair<u32, i64>>& saved, Vec<u8>& need);
   void computeFrameNeedRegs(MFunc& f, u32 sp, const Vec<u32>& saved, const Vec<u32>* saved2, Vec<u8>& need);
   void markCalleeSavedDefs(MFunc& f, u32 watchReg = ~0u, bool* watchSeen = nullptr);
   // a target option -mNAME (as GCC's -m options); false if the target has none such

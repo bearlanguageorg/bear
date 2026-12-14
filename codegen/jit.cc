@@ -135,7 +135,7 @@ static void bindImports(const Obj& o, u8* iat) {
       std::string_view n(S(o.imports[k]));
       size_t bang = n.find('!');
       StrBuf dllName;
-      dllName.put(n.substr(0, bang));
+      dllName.put(svSub(n, 0, bang));
       void* dll = LoadLibraryA(dllName.c_str());
       void* f = dll ? GetProcAddress(dll, n.data() + bang + 1) : nullptr;
       if (!f)

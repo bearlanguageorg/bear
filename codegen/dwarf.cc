@@ -366,10 +366,10 @@ struct FuncInfo {
   const Vec<u32>& tref;
   const Vec<u32>& abstractRef;
   W& rw;
-  Vec<Vec<std::pair<u32, u32>>> ranges;  // by site: text covered, descendants included
-  Vec<Vec<u32>> kids;                    // by site (0 the function): inner sites
-  Vec<Vec<u32>> varRanges;               // by dbgVar: valid indices in f.vars
-  Vec<Vec<u32>> siteVars;                // by site: dbgVar indices
+  Vec<Vec<Pair<u32, u32>>> ranges;  // by site: text covered, descendants included
+  Vec<Vec<u32>> kids;               // by site (0 the function): inner sites
+  Vec<Vec<u32>> varRanges;          // by dbgVar: valid indices in f.vars
+  Vec<Vec<u32>> siteVars;           // by site: dbgVar indices
 
   // a range whose value is the address of data the program left out, or empty
   RIVR_NOINLINE bool gone(const VarRange& r) {
@@ -464,7 +464,7 @@ struct FuncInfo {
         if (v.n && v.back().second == r.start)
           v.back().second = r.end;
         else
-          v.push(std::make_pair(r.start, r.end));
+          v.push(makePair(r.start, r.end));
       }
     scope(0);
   }
@@ -494,8 +494,8 @@ void info(DebugSection& in, DebugSection& lc, DebugSection& rg, Ctx& c) {
   // types first; references are patched afterwards, as a struct may point
   // back to itself
   Vec<u32> tref;
-  Vec<std::pair<u32, u32>> refs;  // position, type index
-  auto ref = [&](u32 type) { refs.push(std::make_pair(w.b.n, type)); w.u32_(0); };
+  Vec<Pair<u32, u32>> refs;  // position, type index
+  auto ref = [&](u32 type) { refs.push(makePair(w.b.n, type)); w.u32_(0); };
   for (const DbgType& t : M.dbgTypes) {
     tref.push(w.b.n - len);
     switch (t.kind) {
@@ -707,7 +707,7 @@ void advance(W& w, u64 d) {
 // one CIE with the entry state, then an FDE per function from its events
 // (DWARF 4, 6.4 Call Frame Information); eh: the layout of .eh_frame (LSB
 // 5.0, "Exception Frames"), the functions' start words at eh's offsets
-RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* eh) {
+RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<Pair<u32, u32>>* eh) {
   u32 cie = w.lengthStart();
   w.u32_(eh ? 0 : 0xffffffff);  // CIE id
   bool v1 = eh && T.dwarfRA < 256;
@@ -736,7 +736,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* e
     u32 fde = w.lengthStart();
     if (eh) {
       w.u32_(w.b.n - cie);
-      eh->push(std::make_pair(w.b.n, fi));
+      eh->push(makePair(w.b.n, fi));
       w.addr(0);
     } else {
       w.secOff(cie, DS_FRAME);
@@ -794,7 +794,7 @@ RIVR_NOINLINE void frame(W& w, Obj& o, ObjTarget& T, Vec<std::pair<u32, u32>>* e
 
 }  // namespace
 
-void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<std::pair<u32, u32>>& starts) {
+void buildEhFrame(Obj& o, ObjTarget& T, Vec<u8>& out, Vec<Pair<u32, u32>>& starts) {
   W w{out, T.bigEndian, T.is64 ? 8u : 4u};
   frame(w, o, T, &starts);
 }

@@ -10,6 +10,7 @@ const u32 VREG0 = NPHYS;
 inline bool isVreg(u32 r) { return r >= VREG0; }
 
 struct RegSet {
+  static constexpr bool zeroInit = true;
   u64 w[NPHYS / 64] = {};
   void set(u32 r) {
     if (r < NPHYS)
@@ -121,6 +122,7 @@ struct VecForm {
 constexpr u32 MI_OPS = 5;
 
 struct MInst {
+  static constexpr bool zeroInit = true;
   i64 imm = 0;
   u32 r[MI_OPS] = {};
   u32 sym = 0;   // block, function, global or slot index
@@ -176,6 +178,7 @@ enum FrameAt : u8 { FA_OUT,
 
 struct MBlock {
   static constexpr bool relocatable = true;
+  static constexpr bool zeroInit = true;
   Vec<MInst> insts;
   Vec<u32> succs;
   Vec<double> weight;  // each successor edge's estimated frequency (Block::weight), empty: unknown
@@ -184,6 +187,7 @@ struct MBlock {
 
 // taken: its address is a value (else only frame accesses reach it)
 struct MSlot {
+  static constexpr bool zeroInit = true;
   u32 size, align;
   i64 offset;
   bool taken = false;
