@@ -40,15 +40,16 @@ inline bool sameBase(Inst* a, Inst* b) { return a == b || (a && b && sameAddr(a,
 
 // whether [offA, offA + szA) and [offB, offB + szB) overlap (0: unknown size)
 inline bool constOffsetsOverlap(i64 offA, u32 szA, i64 offB, u32 szB) {
-  return !szA || !szB || (offA < offB + (i64)szB && offB < offA + (i64)szA);
+  return !szA || !szB || ((__int128)offA < (__int128)offB + szB && (__int128)offB < (__int128)offA + szA);
 }
 
 // whether accesses of sizes szA and szB at offset difference dk = offA - offB
 // are provably disjoint modulo period > 0
 inline bool modDisjoint(i64 dk, u64 period, u32 szA, u32 szB) {
-  if (!szA || !szB || !period || period < (u64)szA + szB)
+  if (!szA || !szB || !period || period > (u64)INT64_MAX || period < (u64)szA + szB)
     return false;
-  u64 rd = (period & (period - 1)) == 0 ? (u64)dk & (period - 1) : (u64)((dk % (i64)period + (i64)period) % (i64)period);
+  i64 r = dk % (i64)period;
+  u64 rd = (period & (period - 1)) == 0 ? (u64)dk & (period - 1) : (u64)(r < 0 ? r + (i64)period : r);
   return rd >= szB && period - rd >= szA;
 }
 

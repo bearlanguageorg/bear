@@ -299,6 +299,10 @@ inline bool hasRealUser(const Inst* i) {
       return true;
   return false;
 }
+Inst* irSoleUser(const Inst* i);
+u32 irRealUsers(const Inst* i);
+void irCopyMeta(Inst* dst, const Inst* src);
+u32 irAccessBytes(const Inst* i);
 // a block's phis come first; ids are below IRFunc::nextId
 
 struct Block {

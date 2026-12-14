@@ -693,7 +693,7 @@ RIVR_NOINLINE bool Opt::foldMaskedCmp(Inst* i) {
         bool nat = bw == 8 || bw == 16 || bw == 32;
         u64 sbit = 1ull << (bw - 1), step = 1ull << shift;
         bool load = x->op == Op::Load && !x->sign && x->size * 8u == bw &&
-                    (realUsers(x) == 1 || (x->lowBits && x->lowBits <= bw));
+                    (irRealUsers(x) == 1 || (x->lowBits && x->lowBits <= bw));
         // single-bit MSB tests only sign-extend a matching load (which
         // narrowLoads flips to signed); other values stay unsigned
         if (nat && (c == sbit || c == sbit - step) && (shift < bw - 1 || load)) {
@@ -736,7 +736,7 @@ RIVR_NOINLINE bool Opt::foldRemZero(Inst* i) {
     return false;
   }
   if (!rem || (rem->op != Op::RemU && rem->op != Op::RemS) || rem->ty != IT_W || !isC(rem->args[1]) ||
-      realUsers(rem) != 1)
+      irRealUsers(rem) != 1)
     return false;
   if (i->op != Op::CondBr && i->imm && rem->imm != 32 && M.wordBits != 32)
     return false;
@@ -1174,10 +1174,10 @@ bool Opt::foldSelectArms(Inst* i) {
       changed = true;
       return true;
     }
-    if ((v->op != Op::Shl && v->op != Op::ShrL && v->op != Op::ShrA) || v->bb != i->bb || realUsers(v) != 1)
+    if ((v->op != Op::Shl && v->op != Op::ShrL && v->op != Op::ShrA) || v->bb != i->bb || irRealUsers(v) != 1)
       continue;
     Inst *x = selectArm(c, which, v->args[0]), *n = v->args[1], *count = selectArm(c, which, n);
-    if (x == v->args[0] && x->bb == i->bb && (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) && realUsers(x) == 1) {
+    if (x == v->args[0] && x->bb == i->bb && (x->op == Op::And || x->op == Op::Or || x->op == Op::Xor) && irRealUsers(x) == 1) {
       Inst *a = selectArm(c, which, x->args[0]), *b = selectArm(c, which, x->args[1]);
       if (a != x->args[0] || b != x->args[1])
         x = insertAt(i->bb, indexOf(i->bb, i), x->op, x->ty, x->loc, a, b);
@@ -1261,7 +1261,7 @@ bool Opt::simplifyInst(Inst* i) {
         replace(i, c);
         return true;
       }
-      if (isK(i->args[1], 0) && isK(i->args[2], 1) && (isCmp(c->op) || isFCmp(c->op)) && realUsers(c) == 1 && invert(c)) {
+      if (isK(i->args[1], 0) && isK(i->args[2], 1) && (isCmp(c->op) || isFCmp(c->op)) && irRealUsers(c) == 1 && invert(c)) {
         for (u32 k = c->users.n; k-- > 0;)
           if (c->users[k]->op == Op::DbgValue)
             clearDbg(c->users[k]);
@@ -1288,7 +1288,7 @@ bool Opt::simplifyInst(Inst* i) {
                (isC(v) && extConst(v->imm, (u32)eb, eop == Op::SExt) == v->imm);
       };
       if (eop != Op::Const && fitsExt(x) && fitsExt(y) &&
-          ((isExt(x) && realUsers(x) == 1) || (isExt(y) && realUsers(y) == 1))) {
+          ((isExt(x) && irRealUsers(x) == 1) || (isExt(y) && irRealUsers(y) == 1))) {
         Inst *ux = isExt(x) ? x->args[0] : x, *uy = isExt(y) ? y->args[0] : y;
         if (ux->ty == IT_W && uy->ty == IT_W) {
           u32 pos = 0;
@@ -1446,7 +1446,7 @@ bool Opt::simplifyInst(Inst* i) {
         bool rev = isK(a, 0) && b->op == Op::Sub;
         Inst* d = rev ? b : isK(b, 0) && a->op == Op::Sub ? a
                                                           : nullptr;
-        if (d && realUsers(d) == 1 && signWidth(d->args[0]) < w && signWidth(d->args[1]) < w) {
+        if (d && irRealUsers(d) == 1 && signWidth(d->args[0]) < w && signWidth(d->args[1]) < w) {
           Inst *x = d->args[rev], *y = d->args[!rev];
           setArg(i, 0, x);
           setArg(i, 1, y);
@@ -1560,7 +1560,7 @@ bool Opt::simplifyInst(Inst* i) {
       }
       // Cancel an exact right shift against a left shift, leaving the address scale.
       if (i->op == Op::Shl && i->ty == IT_W && isC(b) && (u64)b->imm < M.wordBits && a->op == Op::ShrL &&
-          a->ty == IT_W && isC(a->args[1]) && (u64)a->args[1]->imm <= (u64)b->imm && realUsers(a) == 1) {
+          a->ty == IT_W && isC(a->args[1]) && (u64)a->args[1]->imm <= (u64)b->imm && irRealUsers(a) == 1) {
         u32 n = (u32)a->args[1]->imm;
         if (n && (knownZeroBits(a->args[0], M.wordBits) & lowMask(n)) == lowMask(n)) {
           setArg(i, 0, a->args[0]);
@@ -1572,7 +1572,7 @@ bool Opt::simplifyInst(Inst* i) {
       // (x << c) >>u c -> ZExt/And, (x << c) >>s c -> SExt
       if (i->ty == IT_W && (i->op == Op::ShrL || i->op == Op::ShrA) && isC(b) && a->op == Op::Shl && a->ty == IT_W &&
           isC(a->args[1]) && a->args[1]->imm == b->imm && (u64)b->imm > 0 && (u64)b->imm < M.wordBits &&
-          realUsers(a) == 1) {
+          irRealUsers(a) == 1) {
         u32 rem = M.wordBits - (u32)b->imm;
         if (rem == 8 || rem == 16 || rem == 32) {
           removeUser(b, i);
@@ -1629,7 +1629,7 @@ bool Opt::simplifyInst(Inst* i) {
       // (x ^ c) >>u k -> (x >>u k) ^ (c >>u k) when xor has one user: smaller
       // constant and exposes (x >>u k) for CSE
       if (i->op == Op::ShrL && i->ty == IT_W && isC(b) && a->op == Op::Xor && a->ty == IT_W && isC(a->args[1]) &&
-          realUsers(a) == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
+          irRealUsers(a) == 1 && b->imm > 0 && b->imm < (i64)M.wordBits) {
         u32 W = M.wordBits, sh = (u32)b->imm;
         u64 wmask = W >= 64 ? ~0ull : (1ull << W) - 1;
         Inst* s = insertAt(i->bb, indexOf(i->bb, i), Op::ShrL, IT_W, i->loc, a->args[0], b);
@@ -1726,7 +1726,7 @@ bool Opt::simplifyInst(Inst* i) {
       }
       // !cmp: invert a compare with no other users
       if (((i->op == Op::Xor && isK(b, 1)) || (i->op == Op::Eq && isK(b, 0)) || (i->op == Op::Ne && isK(b, 1))) &&
-          (isCmp(a->op) || isFCmp(a->op)) && realUsers(a) == 1 && invert(a)) {
+          (isCmp(a->op) || isFCmp(a->op)) && irRealUsers(a) == 1 && invert(a)) {
         for (u32 k = a->users.n; k-- > 0;)
           if (a->users[k]->op == Op::DbgValue)
             clearDbg(a->users[k]);
@@ -2144,7 +2144,7 @@ RIVR_NOINLINE bool Opt::factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const L
   for (u32 p = 0; p < ls.n; p++)
     for (u32 q = p + 1; q < ls.n; q++) {
       Inst *x = ls[p], *y = ls[q];
-      if (x->op != y->op || x->ty != IT_W || y->ty != IT_W || !distributes(x->op, out) || realUsers(x) != 1 || realUsers(y) != 1)
+      if (x->op != y->op || x->ty != IT_W || y->ty != IT_W || !distributes(x->op, out) || irRealUsers(x) != 1 || irRealUsers(y) != 1)
         continue;
       for (u32 s = 0; s < 4; s++) {
         Inst* c = x->args[s >> 1];
@@ -2237,7 +2237,7 @@ bool Opt::reassociateByRank() {
       if (!innerOf(r->args[0], r) && !innerOf(r->args[1], r)) {
         Inst *a = r->args[0], *c = r->args[1];
         if (a->op != c->op || a->ty != IT_W || c->ty != IT_W || !distributes(a->op, r->op) ||
-            realUsers(a) != 1 || realUsers(c) != 1)
+            irRealUsers(a) != 1 || irRealUsers(c) != 1)
           continue;
       }
       // the leaves, in chain order when the tree is a chain
@@ -4841,12 +4841,8 @@ void Opt::threadEdge(Block* T, u32 k, Block* S) {
     if (i->dead || i->op == Op::Phi || i == T->term())
       continue;
     Inst* c = f->newInst(i->op, i->ty, Tp, i->loc);
-    c->size = i->size;
-    c->sign = i->sign;
-    c->ptr = i->ptr;
-    c->tc = i->tc;
+    irCopyMeta(c, i);
     c->imm = i->imm;
-    c->aux = i->aux;
     for (Inst* a : i->args)
       addArg(c, mapped(a));
     Tp->insts.push(c);
@@ -5042,13 +5038,8 @@ void Opt::dfaClone(Block* P, DfaPath& d) {
       if (x->dead || x->op == Op::Phi || x == t)
         continue;
       Inst* y = f->newInst(x->op, x->ty, c, x->loc);
-      y->size = x->size;
-      y->sign = x->sign;
-      y->vol = x->vol;
-      y->ptr = x->ptr;
-      y->tc = x->tc;
+      irCopyMeta(y, x);
       y->imm = x->imm;
-      y->aux = x->aux;
       for (Inst* a : x->args)
         addArg(y, mapped(a));
       c->insts.push(y);
@@ -5693,7 +5684,7 @@ void Opt::splitPhis(const Vec<u8>& dem) {
         replace(x, x->args[0]);
       else if (x->op == Op::Select)
         for (u32 k = 1; k <= 2; k++)
-          if (realUsers(x->args[k]) == 1)
+          if (irRealUsers(x->args[k]) == 1)
             self(x->args[k], self);
     };
     for (Inst* w : web)
@@ -7205,13 +7196,6 @@ bool Opt::factorAddShifts() {
     Inst *base, *orig;
     u32 sh;
   };
-  auto oneRealUse = [](Inst* x) {
-    u32 n = 0;
-    for (Inst* u : x->users)
-      if (!u->dead && u->op != Op::DbgValue && ++n > 1)
-        return false;
-    return n == 1;
-  };
   Vec<Term> terms;
   Vec<Inst*> work, created, consts, groups, items;
   Vec<u32> shifts;
@@ -7220,7 +7204,7 @@ bool Opt::factorAddShifts() {
       Inst* root = b->insts[idx];
       if (root->dead || root->op != Op::Add || isVecTy(root->ty) || isFloatTy(root->ty))
         continue;
-      auto isChildAdd = [&](Inst* x) { return x->op == Op::Add && x->ty == root->ty && x->bb == b && oneRealUse(x); };
+      auto isChildAdd = [&](Inst* x) { return x->op == Op::Add && x->ty == root->ty && x->bb == b && irSoleUser(x) != nullptr; };
       if (!isChildAdd(root->args[0]) && !isChildAdd(root->args[1]))
         continue;
       // Only process the top of an Add tree in this block
@@ -7238,12 +7222,12 @@ bool Opt::factorAddShifts() {
       while (work.n && terms.n < 32) {
         Inst* x = work.back();
         work.pop();
-        if (x->op == Op::Add && x->ty == root->ty && x->bb == b && (x == root || oneRealUse(x))) {
+        if (x->op == Op::Add && x->ty == root->ty && x->bb == b && (x == root || irSoleUser(x))) {
           work.push(x->args[1]);
           work.push(x->args[0]);
           continue;
         }
-        if (x->op == Op::Shl && x->ty == root->ty && x->bb == b && oneRealUse(x) && isC(x->args[1]) &&
+        if (x->op == Op::Shl && x->ty == root->ty && x->bb == b && irSoleUser(x) && isC(x->args[1]) &&
             x->args[1]->imm > 0 && x->args[1]->imm < (i64)M.wordBits)
           terms.push(Term{x->args[0], x, (u32)x->args[1]->imm});
         else

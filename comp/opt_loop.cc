@@ -311,12 +311,7 @@ bool Opt::strengthReduce() {
 
 RIVR_NOINLINE Inst* Opt::clone(Inst* i, Block* b) {
   Inst* c = f->newInst(i->op, i->ty, b, i->loc);
-  c->size = i->size;
-  c->sign = i->sign;
-  c->vol = i->vol;
-  c->ptr = i->ptr;
-  c->tc = i->tc;
-  c->aux = i->aux;
+  irCopyMeta(c, i);
   if (hasTgt(i->op))
     for (u32 t = 0; t < countof(c->tgt); t++)
       c->tgt[t] = i->tgt[t];
@@ -1481,18 +1476,11 @@ Inst* Opt::op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc) {
   return insertAt(b, j++, op, IT_W, loc, x, y);
 }
 
-u32 Opt::realUsers(Inst* x) {
-  u32 n = 0;
-  for (Inst* u : x->users)
-    n += !u->dead && u->op != Op::DbgValue;
-  return n;
-}
-
 // the leaves of the word sum at x: its operands that are no sums of one user in its block
 RIVR_NOINLINE void Opt::sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d) {
   depth = d > depth ? d : depth;
   for (Inst* a : x->args)
-    if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && realUsers(a) == 1)
+    if (a->op == Op::Add && a->ty == IT_W && a->bb == x->bb && irRealUsers(a) == 1)
       sumLeaves(a, out, depth, d + 1);
     else
       out.push(a);
@@ -1509,7 +1497,7 @@ bool Opt::balanceSums() {
       Inst* r = b->insts[k];
       if (r->dead || r->op != Op::Add || r->ty != IT_W)
         continue;
-      bool inner = realUsers(r) == 1;
+      bool inner = irRealUsers(r) == 1;
       for (Inst* u : r->users)
         inner &= u->op == Op::DbgValue || u->dead || (u->op == Op::Add && u->ty == IT_W && u->bb == b);
       u32 depth = 0, levels = 0;
@@ -1525,7 +1513,7 @@ bool Opt::balanceSums() {
         fuse.clear();
         rest.clear();
         for (Inst* x : items) {
-          bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && realUsers(x) == 1;
+          bool sh = x->op == Op::Shl && isC(x->args[1]) && (u64)x->args[1]->imm < 64 && (M.shAdd >> x->args[1]->imm & 1) && irRealUsers(x) == 1;
           (sh ? fuse : rest).push(x);
         }
         // constants last, where the sum adds them
@@ -1933,7 +1921,7 @@ bool Opt::hoistInvariants(bool pureOnly) {
             return false;
           continue;
         }
-        if (mayAlias(cl->args[0], accessBytes(cl), ad, ld->size, cl->bb, cl->tc, ld->tc))
+        if (mayAlias(cl->args[0], irAccessBytes(cl), ad, ld->size, cl->bb, cl->tc, ld->tc))
           return false;
       }
       return true;
@@ -2084,7 +2072,7 @@ RIVR_NOINLINE Inst* Opt::exitTest(const Loop& L, Inst* x, Inst*& n, bool& down, 
   i64 step = reg ? 0 : x->args[1]->imm;
   for (Block* b : L.blocks) {
     Inst* c = loopTest(L, b, multi && !reg);
-    if (!c || realUsers(c) != 1)
+    if (!c || irRealUsers(c) != 1)
       continue;
     if (c->op == Op::Ne) {
       if (step <= 0 || (c->args[0] != x && c->args[1] != x))
@@ -3462,6 +3450,9 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
     if (emit)
       tm1.push(sub(ls[l].down ? sub(i0, n) : sub(n, i0), K(1)));
   }
+  u64 wm = M.wordBits == 64 ? ~0ull : (1ull << M.wordBits) - 1;
+  bad = nullptr;
+  auto addBad = [&](Inst* c) { bad = bad ? op2(Op::Or, bad, c, G, j, loc) : c; };
   // the bytes [lo, lo + len) at x (size sz) over the iterations: each
   // step's distance d to the last iteration's, k its sign as a mask:
   // lo = a + the sum of d & k, len = the sum of |d| + sz
@@ -3473,14 +3464,28 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
     len = K(sz);
     for (u32 l = 0; l < m; l++)
       if (s[l]) {
-        Inst* d = op2(Op::Mul, tm1[l], s[l], G, j, loc);
-        Inst* k = isC(s[l]) ? K(s[l]->imm < 0 ? -1 : 0) : op2(Op::ShrA, d, K(M.wordBits - 1), G, j, loc);
-        lo = add(lo, op2(Op::And, d, k, G, j, loc));
-        len = add(len, sub(op2(Op::Xor, d, k, G, j, loc), k));
+        Inst* ad;
+        if (isC(s[l])) {
+          bool neg = s[l]->imm < 0;
+          u64 uas = (neg ? 0 - (u64)s[l]->imm : (u64)s[l]->imm) & wm;
+          ad = uas == 1 ? tm1[l] : op2(Op::Mul, tm1[l], K((i64)uas), G, j, loc);
+          if (uas > 1)
+            addBad(op2(Op::LtU, K((i64)(wm / uas)), tm1[l], G, j, loc));
+          if (neg)
+            lo = sub(lo, ad);
+        } else {
+          Inst* ks = op2(Op::ShrA, s[l], K(M.wordBits - 1), G, j, loc);
+          Inst* as = sub(op2(Op::Xor, s[l], ks, G, j, loc), ks);
+          ad = op2(Op::Mul, tm1[l], as, G, j, loc);
+          addBad(op2(Op::Ne, op2(Op::MulHU, tm1[l], as, G, j, loc), K(0), G, j, loc));
+          lo = sub(lo, op2(Op::And, ad, ks, G, j, loc));
+        }
+        Inst* nlen = add(len, ad);
+        addBad(op2(Op::LtU, nlen, len, G, j, loc));
+        len = nlen;
       }
     return true;
   };
-  bad = nullptr;
   for (const Promo& p : ps) {
     Inst *lx, *nx, *la, *na, *nx1 = nullptr;
     if (!p.cn)
@@ -3495,8 +3500,9 @@ RIVR_NOINLINE bool Opt::nestCheck(const Vec<Level>& ls, u32 m, const Vec<Promo>&
         return false;
       if (!emit)
         continue;
-      Inst* c = op2(Op::LtU, add(sub(lx, la), nx1), add(na, nx1), G, j, loc);
-      bad = bad ? op2(Op::Or, bad, c, G, j, loc) : c;
+      Inst* sum = add(na, nx1);
+      addBad(op2(Op::LtU, sum, na, G, j, loc));
+      addBad(op2(Op::LtU, add(sub(lx, la), nx1), sum, G, j, loc));
     }
   }
   return true;
@@ -3781,9 +3787,9 @@ bool Opt::sinkLoopStores() {
             if (!(base->op == Op::Slot && slotPrivateAt((u32)base->imm, b)))
               mr = mw = true;
           } else if (i->op == Op::Load || i->op == Op::VLoad) {
-            mr = mayAlias(X, sz, i->args[0], accessBytes(i), b, tc, i->tc);
+            mr = mayAlias(X, sz, i->args[0], irAccessBytes(i), b, tc, i->tc);
           } else if (i->op == Op::Store || i->op == Op::VStore) {
-            mw = mayAlias(i->args[0], accessBytes(i), X, sz, b, i->tc, tc);
+            mw = mayAlias(i->args[0], irAccessBytes(i), X, sz, b, i->tc, tc);
           }
           if (mr || mw) {
             if (needKill)
@@ -3824,7 +3830,7 @@ bool Opt::sinkLoopStores() {
             if (i->op == Op::Store && i->args[1] == l && i->bb == l->bb && i->size == l->size &&
                 sameAddr(addrBase(i->args[0], dst), base) && dst == off + sz)
               found = true;
-            else if (mayAlias(i->args[0], accessBytes(i), X, l->size, b))
+            else if (mayAlias(i->args[0], irAccessBytes(i), X, l->size, b))
               return false;
           }
         return found;
@@ -3954,7 +3960,7 @@ RIVR_NOINLINE bool Opt::carryLoads(Loop& L, const Vec<Inst*>& ivs, u32 budget) {
       continue;
     // Carry the last single-use transformation, saving its inputs too.
     Inst* x = i;
-    while (Inst* u = soleUser(x)) {
+    while (Inst* u = irSoleUser(x)) {
       if (u->bb != H || u->op == Op::Phi || !next[u->id])
         break;
       x = u;
@@ -5481,7 +5487,8 @@ bool Opt::recognizeMemLoops() {
     auto isScaled = [&](Inst* x) {
       if (sz == 1)
         return x == iv;
-      if (x->op == Op::Shl && x->args[0] == iv && x->args[1]->op == Op::Const && (1ull << x->args[1]->imm) == sz)
+      if (x->op == Op::Shl && x->args[0] == iv && x->args[1]->op == Op::Const &&
+          x->args[1]->imm >= 1 && x->args[1]->imm <= 3 && (1ull << x->args[1]->imm) == sz)
         return true;
       if (x->op == Op::Mul && ((x->args[0] == iv && isK(x->args[1], sz)) || (x->args[1] == iv && isK(x->args[0], sz))))
         return true;

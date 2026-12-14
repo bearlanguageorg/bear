@@ -572,6 +572,46 @@ void clearDbg(Inst* u) {
   u->args.clear();
 }
 
+Inst* irSoleUser(const Inst* i) {
+  Inst* x = nullptr;
+  for (Inst* u : i->users) {
+    if (u->dead || u->op == Op::DbgValue)
+      continue;
+    if (x)
+      return nullptr;
+    x = u;
+  }
+  return x;
+}
+
+u32 irRealUsers(const Inst* i) {
+  u32 n = 0;
+  for (const Inst* u : i->users)
+    n += !u->dead && u->op != Op::DbgValue;
+  return n;
+}
+
+void irCopyMeta(Inst* dst, const Inst* src) {
+  dst->size = src->size;
+  dst->sign = src->sign;
+  dst->vol = src->vol;
+  dst->ptr = src->ptr;
+  dst->tc = src->tc;
+  dst->aux = src->aux;
+}
+
+u32 irAccessBytes(const Inst* i) {
+  if (i->op == Op::Load || i->op == Op::Store)
+    return i->size;
+  if (i->op == Op::VLoad && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 2 &&
+      i->args[1]->op == Op::Const && i->args[1]->imm > 0 && i->args[1]->imm <= 64)
+    return (u32)i->args[1]->imm * (i->size ? i->size : laneBytes(i->ty));
+  if (i->op == Op::VStore && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 3 &&
+      i->args[2]->op == Op::Const && i->args[2]->imm > 0 && i->args[2]->imm <= 64)
+    return (u32)i->args[2]->imm * (i->size ? i->size : laneBytes(i->args[1]->ty));
+  return 0;
+}
+
 static bool isPtrRoot(Inst* p) {
   return p->op == Op::Slot || p->op == Op::Global || p->op == Op::Arg;
 }

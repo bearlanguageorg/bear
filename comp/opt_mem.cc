@@ -796,15 +796,21 @@ RIVR_NOINLINE bool Opt::mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at, u8 c
       Inst *ts = ps, *tl = pl;
       i64 tas = da, tbl = db;
       u32 shs = 0, shl = 0;
-      auto peelShl = [](Inst*& p, i64& off, u32& s) {
-        while (p->op == Op::Shl && isC(p->args[1]) && p->args[1]->imm > 0 && p->args[1]->imm < 32 &&
-               s + (u32)p->args[1]->imm < 32) {
-          s += (u32)p->args[1]->imm;
-          p = p->args[0];
-          if (p->op == Op::Add && isC(p->args[1]) && p->args[1]->imm >= -(1ll << 20) && p->args[1]->imm <= (1ll << 20)) {
-            off += (i64)((u64)p->args[1]->imm << s);
-            p = p->args[0];
+      auto peelShl = [&](Inst*& p, i64& off, u32& s) {
+        while (p->op == Op::Shl && isC(p->args[1]) && p->args[1]->imm > 0 && p->args[1]->imm <= 8 &&
+               s + (u32)p->args[1]->imm <= 8 && s + (u32)p->args[1]->imm < M.wordBits) {
+          u32 ns = s + (u32)p->args[1]->imm;
+          Inst* q = p->args[0];
+          if (q->op == Op::Add && isC(q->args[1])) {
+            __int128 sc = (__int128)q->args[1]->imm << ns;
+            __int128 lo = -((__int128)1 << (M.wordBits - 2)), hi = ((__int128)1 << (M.wordBits - 2)) - 1;
+            if (sc < lo || sc > hi)
+              break;
+            off += (i64)sc;
+            q = q->args[0];
           }
+          s = ns;
+          p = q;
         }
       };
       peelShl(ts, tas, shs);
@@ -1165,7 +1171,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
           continue;
         bool dropScalableVec = !M.vec.bytes && (isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm);
         bool vstore = i->vol && (i->op == Op::Store || i->op == Op::VStore);
-        u32 isz = vstore ? (fresh ? im.size : accessBytes(i)) : 0;
+        u32 isz = vstore ? (fresh ? im.size : irAccessBytes(i)) : 0;
         u32 w = 0;
         for (u32 k = 0; k < av.n; k++) {
           Inst* x = av[k];
@@ -1182,7 +1188,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
             oPriv = xm.priv;
           } else {
             o = addrObj(x->args[0]);
-            xsz = accessBytes(x);
+            xsz = irAccessBytes(x);
             ro = readOnly(o);
             oPriv = o && privateObject(o);
           }
@@ -1237,7 +1243,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
             bs = im.base;
             ds = im.off;
           } else {
-            isz = accessBytes(i);
+            isz = irAccessBytes(i);
             os = addrObj(sa);
             osPriv = os && privateObject(os);
             bs = addrBase(sa, ds);
@@ -1263,7 +1269,7 @@ RIVR_NOINLINE void Opt::transferLoads(Block* b, const MemOp* ops, u32 nops, Vec<
               xtc = xm.tc;
             } else {
               Inst* xa = x->args[0];
-              xsz = accessBytes(x);
+              xsz = irAccessBytes(x);
               ol = addrObj(xa);
               ro = readOnlyObject(M, ol);
               olPriv = ol && privateObject(ol);
@@ -1929,7 +1935,7 @@ RIVR_NOINLINE bool Opt::availLoads(Vec<Vec<Inst*>>& in, Vec<Vec<Inst*>>& out) {
         Inst* a = i->args[0];
         mo.obj = addrObj(a);
         mo.base = addrBase(a, mo.off);
-        mo.size = accessBytes(i);
+        mo.size = irAccessBytes(i);
         mo.tc = i->tc;
         mo.ro = readOnlyObject(M, mo.obj);
         mo.priv = mo.obj && privateObject(mo.obj);
@@ -2135,7 +2141,7 @@ bool Opt::loadPRE(bool haveAvail) {
       }
       bool aliased = false;
       for (Inst* s : stores)
-        if (mayAlias(s->args[0], accessBytes(s), ad, i->size, b, s->tc, i->tc)) {
+        if (mayAlias(s->args[0], irAccessBytes(s), ad, i->size, b, s->tc, i->tc)) {
           aliased = true;
           break;
         }
@@ -2273,16 +2279,8 @@ RIVR_NOINLINE Inst* Opt::accessAt(Inst* i, u32& key, i64& off, bool& exact, u32*
   if (!o)
     return nullptr;
   key = (u32)o->imm * 2 + (o->op == Op::Global);
-  u32 sz = i->size;
-  bool ok = i->op == Op::Load || i->op == Op::Store;
-  if (!ok && (i->op == Op::VLoad || i->op == Op::VStore) && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 2) {
-    Inst* vl = i->args.back();
-    if (isC(vl) && vl->imm > 0 && vl->imm <= 64) {
-      sz = (u32)vl->imm * i->size;
-      ok = true;
-    }
-  }
-  exact = ok && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
+  u32 sz = irAccessBytes(i);
+  exact = sz > 0 && addrBase(i->args[0], off) == o && off > INT64_MIN / 2 && off < INT64_MAX / 2;
   if (bytes)
     *bytes = sz;
   return o;
@@ -2356,7 +2354,7 @@ RIVR_NOINLINE bool Opt::overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp,
         return -1;
       if (i != s && i->op == Op::Store && i->args[0] == X && i->size >= s->size)
         return 1;
-      if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], accessBytes(i), nullptr, s->tc, i->tc))
+      if ((i->op == Op::Load || i->op == Op::VLoad) && mayAlias(X, s->size, i->args[0], irAccessBytes(i), nullptr, s->tc, i->tc))
         return -1;
     }
     return b->succs.n ? 0 : -1;
@@ -2571,17 +2569,21 @@ void Opt::deadStores() {
 
 // --- combining byte accesses ---
 
-// the only user besides debug markers
-Inst* Opt::soleUser(Inst* i) {
-  Inst* x = nullptr;
-  for (Inst* u : i->users) {
-    if (u->op == Op::DbgValue)
-      continue;
-    if (x)
-      return nullptr;
-    x = u;
+RIVR_NOINLINE u32 Opt::elemOrder(const i64* d, const u32* sh, u32 n, u32 es) {
+  u32 seen = 0, le = 1, be = 2;
+  for (u32 k = 0; k < n; k++) {
+    if (d[k] < 0 || d[k] % (i64)es != 0)
+      return 0;
+    i64 idx = d[k] / (i64)es;
+    if (idx >= (i64)n || (seen >> idx & 1))
+      return 0;
+    seen |= 1u << idx;
+    if (sh[k] != 8 * es * (u32)idx)
+      le = 0;
+    if (sh[k] != 8 * es * (n - 1 - (u32)idx))
+      be = 0;
   }
-  return x;
+  return le | be;
 }
 
 RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc, Inst* a, Inst* c, Inst* d) {
@@ -2593,28 +2595,12 @@ RIVR_NOINLINE Inst* Opt::insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc
 // load, byte swapped when byte order is not the target's (multi-byte elements
 // require native order); it may be misaligned (aux 1), which expansion handles
 RIVR_NOINLINE void Opt::combineLoads(Block* b) {
-  auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
-    u32 seen = 0, le = 1, be = 2;
-    for (u32 k = 0; k < n; k++) {
-      if (d[k] < 0 || d[k] % (i64)es != 0)
-        return 0;
-      i64 idx = d[k] / (i64)es;
-      if (idx >= (i64)n || (seen >> idx & 1))
-        return 0;
-      seen |= 1u << idx;
-      if (sh[k] != 8 * es * (u32)idx)
-        le = 0;
-      if (sh[k] != 8 * es * (n - 1 - (u32)idx))
-        be = 0;
-    }
-    return le | be;
-  };
   Vec<Inst*>&leaves = scrInsts, &stack = scrInsts2;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* r = b->insts[j];
     if (r->dead || r->op != Op::Or || r->ty != IT_W)
       continue;
-    Inst* top = soleUser(r);
+    Inst* top = irSoleUser(r);
     if (top && top->op == Op::Or && top->bb == b)
       continue;
     leaves.clear();
@@ -2623,7 +2609,7 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
     while (stack.n && leaves.n <= WIDE_BYTES) {
       Inst* x = stack.back();
       stack.pop();
-      if (x->op == Op::Or && (x == r || (soleUser(x) && x->bb == b))) {
+      if (x->op == Op::Or && (x == r || (irSoleUser(x) && x->bb == b))) {
         stack.push(x->args[0]);
         stack.push(x->args[1]);
       } else
@@ -2699,22 +2685,6 @@ RIVR_NOINLINE void Opt::combineLoads(Block* b) {
 // consecutive 1/2/4-byte stores of one value shifted by multiples of element
 // width are one wide store (byte swapped when es == 1 and order differs)
 RIVR_NOINLINE void Opt::combineStores(Block* b) {
-  auto elemOrder = [](const i64* d, const u32* sh, u32 n, u32 es) -> u32 {
-    u32 seen = 0, le = 1, be = 2;
-    for (u32 k = 0; k < n; k++) {
-      if (d[k] < 0 || d[k] % (i64)es != 0)
-        return 0;
-      i64 idx = d[k] / (i64)es;
-      if (idx >= (i64)n || (seen >> idx & 1))
-        return 0;
-      seen |= 1u << idx;
-      if (sh[k] != 8 * es * (u32)idx)
-        le = 0;
-      if (sh[k] != 8 * es * (n - 1 - (u32)idx))
-        be = 0;
-    }
-    return le | be;
-  };
   Vec<Inst*>& g = scrInsts;
   for (u32 j = 0; j < b->insts.n; j++) {
     Inst* s = b->insts[j];
@@ -2950,10 +2920,7 @@ bool Opt::fusable(u8 ty) {
 }
 
 bool Opt::single(Inst* x, Block* b) {
-  u32 n = 0;
-  for (Inst* u : x->users)
-    n += u->op != Op::DbgValue;
-  return n == 1 && x->bb == b;
+  return irRealUsers(x) == 1 && x->bb == b;
 }
 
 // x as a product of i's block used only by i, neg when negated

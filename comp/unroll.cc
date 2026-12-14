@@ -271,12 +271,7 @@ struct Unroller {
   Inst* k(Block* b, i64 v) { return f->emitConstEnd(b, canonW(v, M.wordBits), IT_W, loc); }
   RIVR_NOINLINE Inst* clone(Inst* i, Block* b) {
     Inst* c = make(b, i->op, i->ty);
-    c->size = i->size;
-    c->sign = i->sign;
-    c->vol = i->vol;
-    c->ptr = i->ptr;
-    c->tc = i->tc;
-    c->aux = i->aux;
+    irCopyMeta(c, i);
     c->loc = i->loc;
     if (hasTgt(i->op)) {
       c->tgt[0] = i->tgt[0];
@@ -377,24 +372,15 @@ struct Unroller {
     return c;
   }
 
-  RIVR_NOINLINE Inst* combineTree(Block* b, Op comb, u8 ty, const Vec<Inst*>& vals, bool atTop) {
+  RIVR_NOINLINE Inst* combineTree(Block* b, Op comb, u8 ty, const Vec<Inst*>& vals) {
     Vec<Inst*> cur;
     for (Inst* v : vals)
       cur.push(v);
-    u32 ins = 0;
-    if (atTop)
-      while (ins < b->insts.n && b->insts[ins]->op == Op::Phi)
-        ins++;
     while (cur.n > 1) {
       Vec<Inst*> next;
       for (u32 i = 0; i + 1 < cur.n; i += 2) {
         Inst* m = make(b, comb, ty, cur[i], cur[i + 1]);
-        if (atTop) {
-          b->insts.pop();
-          b->insts.insert(ins++, m);
-        } else {
-          before(b, m);
-        }
+        before(b, m);
         next.push(m);
       }
       if (cur.n & 1)
@@ -634,7 +620,7 @@ struct Unroller {
         for (u32 j = 0; j < K; j++)
           for (Block* p : H0->preds)
             addArg(accPhis[q][j], p == PE ? (j ? id : init) : accFin[q][j]);
-        fin = combineTree(R, redOp[q], x->ty, accFin[q], false);
+        fin = combineTree(R, redOp[q], x->ty, accFin[q]);
         redComb[x->args[lk]->id] = fin;
       } else {
         fin = mapped(x->args[lk]);
@@ -844,7 +830,7 @@ struct Unroller {
             addArg(accPhis[q][j], pi == pk ? accIds[q] : accFin[q][j]);
         for (Inst* ov : outs)
           if (ov == x->args[lk]) {
-            redComb[ov->id] = combineTree(X, redOp[q], x->ty, accFin[q], true);
+            redComb[ov->id] = combineTree(prevL, redOp[q], x->ty, accFin[q]);
             break;
           }
         continue;

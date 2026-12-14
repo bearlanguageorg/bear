@@ -37,6 +37,7 @@ struct Expander {
   IRModule& M;
   IRFunc* f;
   Vec<Inst*> out;   // rebuilt instruction list of the current block
+  Vec<Inst*> orig;  // original instructions of the current block before splits
   Vec<Inst*> dead;  // replaced instructions removed after the block walk
   Block* cur = nullptr;
   u32 curIdx = 0;
@@ -203,22 +204,11 @@ struct Expander {
     bool w = (m->op == Op::Load ? m->ty : m->args[1]->ty) == IT_W;
     return w && !m->vol && m->size > 1 && (v & (m->size - 1u) & mask(n));
   }
-  RIVR_NOINLINE static Inst* onlyUser(Inst* i) {
-    Inst* x = nullptr;
-    for (Inst* u : i->users) {
-      if (u->op == Op::DbgValue)
-        continue;
-      if (x)
-        return nullptr;
-      x = u;
-    }
-    return x;
-  }
   // a misaligned load that its byte swap reads in reversed order
   bool swappedLoad(Inst* ld, Inst* next) {
     if (ld->vol)
       return false;
-    Inst* u = onlyUser(ld);
+    Inst* u = irSoleUser(ld);
     return u && u == next && u->op == Op::Bswap && u->imm == ld->size * 8u;
   }
   RIVR_NOINLINE bool canSinkLoad(Inst* ld, Inst* use) {
@@ -336,6 +326,8 @@ struct Expander {
   // a constant divisor's quotient or remainder by shifts or a
   // multiplication, null for other divisors
   RIVR_NOINLINE Inst* divConst(Inst* i) {
+    if (i->imm)
+      return nullptr;
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
@@ -415,6 +407,12 @@ struct Expander {
   RIVR_NOINLINE Inst* divide(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
+    if (i->imm == 32 && W > 32) {
+      a = raw(sign ? Op::SExt : Op::ZExt, a, nullptr);
+      a->imm = 32;
+      b = raw(sign ? Op::SExt : Op::ZExt, b, nullptr);
+      b->imm = 32;
+    }
     if (Inst* r = divConst(i))
       return r;
     static const DivHelpers names[] = {
@@ -578,37 +576,10 @@ struct Expander {
     Inst* z = k(0);
     Inst* b0 = hi ? w(Op::ShrL, b, k(1)) : b;
     Inst* k0 = hi ? k(1) : nullptr;
-    auto mkBlk = [&]() { return f->newBlock(); };
     auto addInst = [&](Block* blk, Op op, Inst* x = nullptr, Inst* y = nullptr) {
-      return f->emitEnd(blk, op, IT_W, loc, x, y);
+      return addBlkInst(blk, op, IT_W, x, y);
     };
-    Block *pre = cur, *hdr = mkBlk(), *body = mkBlk(), *exit = mkBlk();
-    for (Block* s : pre->succs) {
-      exit->succs.push(s);
-      for (u32 p = 0; p < s->preds.n; p++)
-        if (s->preds[p] == pre)
-          s->preds[p] = exit;
-    }
-    pre->succs.clear();
-    pre->succs.push(hdr);
-    Inst* pbr = raw(Op::Br, nullptr, nullptr);
-    pbr->ty = IT_VOID;
-    pbr->tgt[0] = hdr;
-    pre->insts.clear();
-    for (Inst* x : out) {
-      x->bb = pre;
-      pre->insts.push(x);
-    }
-    out.clear();
-    doubled.clear();
-
-    hdr->preds.push(pre);
-    hdr->preds.push(body);
-    hdr->succs.push(body);
-    hdr->succs.push(exit);
-    body->preds.push(hdr);
-    body->succs.push(hdr);
-    exit->preds.push(hdr);
+    Block *hdr, *body, *exit = splitForLoop(hdr, body);
 
     Inst* pRes = addInst(hdr, Op::Phi);
     Inst* pB = addInst(hdr, Op::Phi);
@@ -812,12 +783,16 @@ struct Expander {
         return g;
     Global& g = M.globals.add();
     g.name = nm;
+    g.sect = Global::RODATA;
     g.align = 2;
     for (u32 d9 = 256; d9 < 512; d9++) {
       u32 v = 0x7fd00 / d9;
       g.data.push((u8)(M.bigEndian ? v >> 8 : v));
       g.data.push((u8)(M.bigEndian ? v : v >> 8));
     }
+    g.size = g.data.n;
+    if (M.escapes.n)
+      M.escapes.push((u8)0);
     return M.globals.n - 1;
   }
   // n / d or n % d of 64-bit words, branch free: d normalized by its leading
@@ -1013,8 +988,8 @@ struct Expander {
     if (!q) {
       q = raw(divOp, a, b);
       q->imm = i->imm;
-      for (u32 m = curIdx + 1; m < cur->insts.n; m++) {
-        Inst* x = cur->insts[m];
+      for (u32 m = curIdx + 1; m < orig.n; m++) {
+        Inst* x = orig[m];
         if (match(x)) {
           replaceAllUses(x, q);
           x->dead = true;
@@ -1041,7 +1016,7 @@ struct Expander {
         return nullptr;
       return rotate(i);
     case Op::Bswap:
-      if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && onlyUser(a) == i && canSinkLoad(a, i))
+      if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && irSoleUser(a) == i && canSinkLoad(a, i))
         return loadBytes(a->args[0], a->size, true);
       if (!has(FT_MISALIGNED) && swappedStores(i))
         return nullptr;
@@ -1280,7 +1255,6 @@ struct Expander {
           if ((i->op == Op::Load || i->op == Op::Store) && !i->dead && provablyMisaligned(i))
             i->aux = 1;
     u32 nb = f->blocks.n;
-    Vec<Inst*> orig;
     for (u32 bi = 0; bi < nb; bi++) {
       Block* b = f->blocks[bi];
       cur = b;
@@ -1350,23 +1324,11 @@ struct Expander {
 
 }  // namespace
 
-static Inst* nonDbgUser(Inst* i, u32& n) {
-  Inst* x = nullptr;
-  n = 0;
-  for (Inst* u : i->users)
-    if (u->op != Op::DbgValue) {
-      x = u;
-      n++;
-    }
-  return x;
-}
-
 RIVR_NOINLINE bool swapLoad(Inst* s) {
   Inst* a = s->args[0];
-  u32 n;
   if (a->op != Op::Load || a->vol || a->ty != IT_W || a->size * 8u != s->imm || a->bb != s->bb)
     return false;
-  if (nonDbgUser(a, n) != s || n != 1)
+  if (irSoleUser(a) != s)
     return false;
   // the load can move to its swap: nothing between them writes memory
   bool after = false;
@@ -1488,13 +1450,15 @@ void formCarries(IRModule& m, IRFunc* f) {
     return;
   u32 W = m.wordBits;
   bool any = false;
-  auto pos = [](Block* bb, Inst* i) {
-    for (u32 j = 0; j < bb->insts.n; j++)
-      if (bb->insts[j] == i)
-        return j;
-    return bb->insts.n;
-  };
-  for (Block* bb : f->blocks)
+  Vec<u32> instPos;
+  for (Block* bb : f->blocks) {
+    auto syncPos = [&](u32 from) {
+      if (instPos.n < f->nextId)
+        instPos.resize(f->nextId);
+      for (u32 k = from; k < bb->insts.n; k++)
+        instPos[bb->insts[k]->id] = k;
+    };
+    syncPos(0);
     for (u32 j = 0; j < bb->insts.n; j++) {
       Inst *c = bb->insts[j], *s = nullptr;
       bool eq0 = c->op == Op::Eq && c->args[1]->op == Op::Const && !c->args[1]->imm;
@@ -1516,9 +1480,8 @@ void formCarries(IRModule& m, IRFunc* f) {
             canonW((i64)(0 - (u64)yImm), W) == canonW(k->imm, W))
           s = w, sub = negK = true;
       }
-      u32 n;
-      Inst* u = s ? nonDbgUser(c, n) : nullptr;
-      if (!u || n != 1 || u->bb != bb || u->ty != IT_W || u->op != (sub ? Op::Sub : Op::Add) || u->args[0] == u->args[1] ||
+      Inst* u = s ? irSoleUser(c) : nullptr;
+      if (!u || u->bb != bb || u->ty != IT_W || u->op != (sub ? Op::Sub : Op::Add) || u->args[0] == u->args[1] ||
           (sub && u->args[1] != c) || s->ty != IT_W)
         continue;
       for (Inst* w : s->users)
@@ -1526,16 +1489,16 @@ void formCarries(IRModule& m, IRFunc* f) {
       if (!u)
         continue;
       Inst *p = u->args[u->args[0] == c ? 1 : 0], *a = p, *b = nullptr;
-      if (p->op == u->op && p->bb == bb && p->ty == IT_W && nonDbgUser(p, n) == u && n == 1) {
+      if (p->op == u->op && p->bb == bb && p->ty == IT_W && irSoleUser(p) == u) {
         a = p->args[0];
         b = p->args[1];
       }
-      u32 P = pos(bb, s), Q = pos(bb, u);
+      u32 P = instPos[s->id], Q = instPos[u->id], dirtyP = P;
       bool up = P < Q, down = P < Q;
       for (Inst* o : {a, b})
-        up &= !o || o->bb != bb || pos(bb, o) < P;
+        up &= !o || o->bb != bb || instPos[o->id] < P;
       for (Inst* w : s->users)
-        down &= w == c || w->op == Op::DbgValue || w->bb != bb || pos(bb, w) > Q;
+        down &= w == c || w->dead || w->op == Op::DbgValue || w->bb != bb || instPos[w->id] > Q;
       if (!up && !down)
         continue;
       if (!up) {
@@ -1571,9 +1534,11 @@ void formCarries(IRModule& m, IRFunc* f) {
       Inst* r = f->emitAt(bb, P + 1, sub ? Op::SubC : Op::AddC, IT_W, u->loc, a, b, s);
       r->lowBits = u->lowBits;
       replaceAllUses(u, r);
+      syncPos(dirtyP);
       any = true;
       j = P;
     }
+  }
   if (any)
     irCleanup(f);
 }

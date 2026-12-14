@@ -257,15 +257,18 @@ i64 loopStride(Inst* x, Block* H, const Vec<u8>& inLoop) {
   if (t->op != Op::Phi || t->bb != H)
     return 0;
   i64 step = 0;
+  bool have = false;
   for (Inst* v : t->args) {
     if (!inLoop[v->bb->id])
       continue;
     Inst* s = (v->op == Op::SExt || v->op == Op::ZExt) && v->imm == 32 ? v->args[0] : v;
-    if (s->op != Op::Add || s->args[0] != t || !isConst(s->args[1]) || (step && step != s->args[1]->imm))
+    if (s->op != Op::Add || s->args[0] != t || !isConst(s->args[1]) || !s->args[1]->imm ||
+        (have && step != s->args[1]->imm))
       return 0;
     step = s->args[1]->imm;
+    have = true;
   }
-  return step * scale;
+  return have ? step * scale : 0;
 }
 
 RIVR_NOINLINE bool noSlotRef(Inst* x) {

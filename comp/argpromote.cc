@@ -22,6 +22,7 @@ namespace {
 
 struct Promoter {
   IRModule& M;
+  Vec<Vec<Vec<Inst*>>> fnSlots;
   explicit Promoter(IRModule& m) : M(m) {}
 
   Inst* make(IRFunc* f, Block* b, Op op, u8 ty, Loc loc) { return f->newInst(op, ty, b, loc); }
@@ -72,20 +73,19 @@ struct Promoter {
     if (s->op != Op::Slot || f->slots[(u32)s->imm].size < a.size)
       return false;
     Acc ca = a;
-    for (Block* b : f->blocks)
-      for (Inst* x : b->insts) {
-        if (x->dead || x->op != Op::Slot || x->imm != s->imm)
+    for (Inst* x : fnSlots[f->index][(u32)s->imm]) {
+      if (x->dead)
+        continue;
+      for (Inst* u : x->users) {
+        if (u->op == Op::DbgValue || access(u, x, ca))
           continue;
-        for (Inst* u : x->users) {
-          if (u->op == Op::DbgValue || access(u, x, ca))
-            continue;
-          if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x)
+        if (u->op != Op::Call || u->imm != c->imm || u->args.n <= k || u->args[k] != x)
+          return false;
+        for (u32 j = 0; j < u->args.n; j++)
+          if (j != k && (u->args[j] == x || (u->args[j]->op == Op::Slot && u->args[j]->imm == s->imm)))
             return false;
-          for (u32 j = 0; j < u->args.n; j++)
-            if (j != k && (u->args[j] == x || (u->args[j]->op == Op::Slot && u->args[j]->imm == s->imm)))
-              return false;
-        }
       }
+    }
     return true;
   }
 
@@ -103,14 +103,22 @@ struct Promoter {
       for (GlobalRef& r : gl.refs)
         if (r.func)
           taken[r.index] = 1;
-    // the calls of each function, with their callers
+    // the calls of each function, with their callers, and each function's slots
     Vec<Vec<Site>> calls;
     calls.resize(nf);
-    for (IRFunc* f : M.funcs)
+    fnSlots.resize(nf);
+    for (IRFunc* f : M.funcs) {
+      fnSlots[f->index].resize(f->slots.n);
       for (Block* b : f->blocks)
-        for (Inst* i : b->insts)
-          if (!i->dead && i->op == Op::Call)
+        for (Inst* i : b->insts) {
+          if (i->dead)
+            continue;
+          if (i->op == Op::Call)
             calls[(u32)i->imm].push(Site{i, f});
+          else if (i->op == Op::Slot)
+            fnSlots[f->index][(u32)i->imm].push(i);
+        }
+    }
     Vec<u8> dirty;
     dirty.assign(nf, 0);
     bool any = false;
@@ -289,6 +297,7 @@ struct Promoter {
       addArg(st, a);
       entry->insts.insert(at++, s);
       entry->insts.insert(at++, st);
+      fnSlots[g->index].add().push(s);
       slots.push(s);
     }
     for (Inst* ret : rets) {

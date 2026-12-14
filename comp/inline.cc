@@ -247,12 +247,7 @@ struct Inliner {
 
   // replaces call in f by a copy of g's body; returns whether g can return
   RIVR_NOINLINE static void cloneInstMeta(Inst* c, Inst* i, const Vec<Block*>& bm) {
-    c->size = i->size;
-    c->sign = i->sign;
-    c->vol = i->vol;
-    c->ptr = i->ptr;
-    c->tc = i->tc;
-    c->aux = i->aux;
+    irCopyMeta(c, i);
     if (hasTgt(i->op))
       for (u32 t = 0; t < countof(c->tgt); t++)
         c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
@@ -377,12 +372,7 @@ struct Inliner {
           continue;
         }
         Inst* c = make(f, b, i->op, i->ty, loc);
-        c->size = i->size;
-        c->sign = i->sign;
-        c->vol = i->vol;
-        c->ptr = i->ptr;
-        c->tc = i->tc;
-        c->aux = i->aux;
+        irCopyMeta(c, i);
         c->imm = i->imm;
         if (i->op == Op::Slot || i->op == Op::SlotEnd)
           c->imm += slotBase;
@@ -1129,6 +1119,12 @@ struct Inliner {
               allMapped &= im[a->id] != nullptr;
             if (!allMapped)
               continue;
+          }
+          if (i->op == Op::Phi) {
+            for (u32 k = 0; k < i->args.n && k < sb->preds.n; k++)
+              if (inSlow[sb->preds[k]->id])
+                addArg(c, im[i->args[k]->id]);
+            continue;
           }
           for (Inst* a : i->args)
             addArg(c, im[a->id]);

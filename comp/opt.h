@@ -124,7 +124,7 @@ struct Opt : OptEpochs {
   void outerLoops();
   void feeds(Inst* r, Vec<Inst*>& wl);
   // x is an inner node of r's tree: of its operation, its one user in the tree
-  static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && realUsers(x) == 1; }
+  static bool innerOf(Inst* x, Inst* r) { return x->op == r->op && x->ty == r->ty && x->bb == r->bb && irRealUsers(x) == 1; }
   bool factor(Op out, Vec<Inst*>& ls, Block* b, u32& j, const Loc& loc);
   void place(Block* b, u32 lo, u32 from, u32 to);
   u32 liveLeaves(const Vec<Inst*>& xs, Block* b, u32 lo, u32 k, bool chain);
@@ -503,17 +503,6 @@ struct Opt : OptEpochs {
   }
   bool readOnly(Inst* obj) { return readOnlyObject(M, obj); }
   bool mayAlias(Inst* s, u32 n, Inst* l, u32 m, Block* at = nullptr, u8 cs = TC_ANY, u8 cl = TC_ANY);
-  static u32 accessBytes(Inst* i) {
-    if (i->op == Op::Load || i->op == Op::Store)
-      return i->size;
-    if (i->op == Op::VLoad && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 2 &&
-        i->args[1]->op == Op::Const && i->args[1]->imm > 0 && i->args[1]->imm <= 64)
-      return (u32)i->args[1]->imm * (i->size ? i->size : laneBytes(i->ty));
-    if (i->op == Op::VStore && !i->imm && (i->aux == 0 || i->aux == 2) && i->args.n >= 3 &&
-        i->args[2]->op == Op::Const && i->args[2]->imm > 0 && i->args[2]->imm <= 64)
-      return (u32)i->args[2]->imm * (i->size ? i->size : laneBytes(i->args[1]->ty));
-    return 0;
-  }
   // whether available access a stands for load l: what may write l's
   // bytes also ended a (a of any class or of l's)
   bool covers(Inst* a, Inst* l) { return !M.strictAlias || !a->tc || a->tc == l->tc; }
@@ -603,26 +592,13 @@ struct Opt : OptEpochs {
   bool overwritten(Inst* s, u32 pos, Vec<u32>& mark, u32 stamp, Vec<Block*>& work);
   void deadStoresTo();
   void deadStores();
-  static Inst* soleUser(Inst* i);
   Inst* insertAt(Block* b, u32 at, Op op, u8 ty, const Loc& loc,
                  Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr);
   static bool clobbers(Inst* i) { return i->op == Op::Store || i->op == Op::VStore || isMemWrite(i->op) || isCall(i->op) || i->op == Op::Syscall || i->op == Op::Asm || i->vol; }
   static constexpr u32 WIDE_BYTES = 8;  // of the widest word a combined access fills
-  // byte offsets d[k] cover 0..n-1 once each, shifts are little (8 d) or big
-  // endian (8 (n - 1 - d)); order 1 for little, 2 for big endian
-  static u32 byteOrder(const i64* d, const u32* sh, u32 n) {
-    u32 seen = 0, le = 1, be = 2;
-    for (u32 k = 0; k < n; k++) {
-      if (d[k] < 0 || d[k] >= (i64)n || (seen >> d[k] & 1))
-        return 0;
-      seen |= 1u << d[k];
-      if (sh[k] != 8 * d[k])
-        le = 0;
-      if (sh[k] != 8 * (n - 1 - d[k]))
-        be = 0;
-    }
-    return le | be;
-  }
+  // element offsets d[k] (multiple of es) cover 0..n-1 once each, shifts are
+  // little (8*es*idx) or big endian (8*es*(n - 1 - idx)); 1: LE, 2: BE
+  static u32 elemOrder(const i64* d, const u32* sh, u32 n, u32 es);
   void combineLoads(Block* b);
   void combineStores(Block* b);
 
@@ -688,7 +664,6 @@ struct Opt : OptEpochs {
   static bool addressOnly(Inst* a, bool fp = false, bool vec = false);
   Inst* addK(Inst* x, i64 k, Block* b, u32& j, const Loc& loc);
   Inst* op2(Op op, Inst* x, Inst* y, Block* b, u32& j, const Loc& loc);
-  static u32 realUsers(Inst* x);
   void sumLeaves(Inst* x, Vec<Inst*>& out, u32& depth, u32 d = 1);
   bool balanceSums();
   Inst* scaleK(Inst* x, i64 m, Block* b, u32& j, const Loc& loc);

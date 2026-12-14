@@ -5302,12 +5302,7 @@ struct EarlyExit : VecBase {
           continue;
         Inst* y = make(d, x->op, x->ty);
         y->imm = x->imm;
-        y->size = x->size;
-        y->sign = x->sign;
-        y->aux = x->aux;
-        y->vol = x->vol;
-        y->ptr = x->ptr;
-        y->tc = x->tc;
+        irCopyMeta(y, x);
         y->loc = x->loc;
         for (Inst* a : x->args)
           addArg(y, mapped(a));
@@ -5615,16 +5610,6 @@ struct SLP {
     return mayAliasBlock(M, B, a, szA, tcA, b, szB, tcB);
   }
 
-  RIVR_NOINLINE static u32 accessBytes(Inst* m) {
-    if (m->op == Op::Load || m->op == Op::Store)
-      return m->size;
-    if (m->op == Op::VLoad)
-      return isC(m->args[1]) ? (u32)m->args[1]->imm * laneBytes(m->ty) : 0;
-    if (m->op == Op::VStore)
-      return isC(m->args[2]) ? (u32)m->args[2]->imm * laneBytes(m->args[1]->ty) : 0;
-    return 0;
-  }
-
   // whether any instruction strictly between lo and hi blocks moving acc across it
   RIVR_NOINLINE bool memBlocked(u32 lo, u32 hi, Inst* acc, bool accIsStore, Inst* const* skip = nullptr, u32 nskip = 0) const {
     for (u32 k = lo + 1; k < hi; k++) {
@@ -5644,7 +5629,7 @@ struct SLP {
       bool isSt = m->op == Op::Store || m->op == Op::VStore;
       bool isLd = m->op == Op::Load || m->op == Op::VLoad;
       if (isSt || (accIsStore && isLd)) {
-        u32 msz = accessBytes(m);
+        u32 msz = irAccessBytes(m);
         if (!msz || mayAlias(acc->args[0], acc->size, acc->tc, m->args[0], msz, m->tc))
           return true;
       }
