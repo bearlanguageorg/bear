@@ -1560,6 +1560,57 @@ void Sema::finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool 
   }
 }
 
+Var* Sema::checkMovedTarget(Expr* l, bool compound) {
+  if (!compound && l->k == EK::Name)
+    return nullptr;
+  Var* v = rootVar(l);
+  if (v && moveState(v) != 0)
+    errorAt(l->loc, "use of moved variable '%s'", S(v->name));
+  return v;
+}
+
+RIVR_NOINLINE Sema::LoopState* Sema::findBreakTarget(Stmt* s, bool check) {
+  if (s->name) {
+    for (u32 k = breakStack.n; k-- > 0;)
+      if (breakStack[k]->stmt && breakStack[k]->stmt->name == s->name) {
+        if (check)
+          s->then_ = breakStack[k]->stmt;
+        return breakStack[k];
+      }
+    if (check)
+      errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
+    return nullptr;
+  }
+  if (s->k == SK::Break) {
+    if (check && !breaks) {
+      errorAt(s->loc, "'break' outside of a loop or switch");
+      return nullptr;
+    }
+    return breakStack.n ? breakStack.back() : nullptr;
+  }
+  if (check && !loops) {
+    errorAt(s->loc, "'continue' outside of a loop");
+    return nullptr;
+  }
+  for (u32 k = breakStack.n; k-- > 0;)
+    if (breakStack[k]->stmt)
+      return breakStack[k];
+  return nullptr;
+}
+
+RIVR_NOINLINE void Sema::recordJumpMoves(Stmt* s, LoopState* target) {
+  if (!target)
+    return;
+  Vec<u8> saved = saveMoved();
+  if (!deferDepth)
+    runDeferMoves(target->defers);
+  if (s->k == SK::Break)
+    joinMovedInto(target->breakMoved, moved, target->hasBreak);
+  else
+    joinMovedInto(target->contMoved, moved, target->hasCont);
+  restoreMoved(saved);
+}
+
 // move-state pass for deferred statements, run at scope exit in LIFO order
 RIVR_NOINLINE void Sema::checkMovesExpr(Expr* e) {
   if (!e)
@@ -1634,6 +1685,47 @@ static bool hasWhile(const Vec<Sema::LoopState*>& bs) {
   return false;
 }
 
+RIVR_NOINLINE void Sema::finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>& before, const Vec<u8>& afterCond,
+                                          u32 outerVars, bool movesOnly, u32 lmark) {
+  bool hasNext = false;
+  Vec<u8> nextIter;
+  if (!terminates(s->then_))
+    joinMovedInto(nextIter, moved, hasNext);
+  if (ls.hasCont)
+    joinMovedInto(nextIter, ls.contMoved, hasNext);
+  if (movesOnly)
+    for (u32 k = lmark; k < moveLocals.n; k++) {
+      u32 id = moveLocals[k];
+      if (id < nextIter.n)
+        nextIter[id] = 0;
+      if (id < ls.breakMoved.n)
+        ls.breakMoved[id] = 0;
+    }
+  if (s->else_) {
+    if (hasNext)
+      restoreMoved(nextIter);
+    if (movesOnly)
+      checkMovesStmt(s->else_);
+    else
+      stmt(s->else_);
+    if (hasNext)
+      nextIter = saveMoved();
+  }
+  if (hasNext) {
+    u32 lim = outerVars < nextIter.n ? outerVars : nextIter.n;
+    for (u32 k = 0; k < lim; k++)
+      if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
+        errorAt(s->loc, "variable '%s' moved in loop", S(fn->vars[k]->name));
+  }
+  restoreMoved(afterCond);
+  if (hasNext)
+    joinMoved(nextIter);
+  if (ls.hasBreak)
+    joinMoved(ls.breakMoved);
+  if (movesOnly && !hasWhile(breakStack))
+    moveLocals.resize(lmark);
+}
+
 RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
   if (!s)
     return;
@@ -1657,10 +1749,7 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     if (s->list.n && s->op == T_ASSIGN) {
       for (Expr* l : s->list) {
         checkMovesLval(l);
-        if (l->k != EK::Name)
-          if (Var* v = rootVar(l))
-            if (moveState(v) != 0)
-              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
+        checkMovedTarget(l);
       }
       checkMovesExpr(s->e);
       for (Expr* l : s->list)
@@ -1670,19 +1759,13 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
       checkMovesExpr(s->e);
       for (Expr* l : s->list) {
         checkMovesLval(l);
-        if (l->k != EK::Name)
-          if (Var* v = rootVar(l))
-            if (moveState(v) != 0)
-              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
+        checkMovedTarget(l);
         if (l->k == EK::Name && l->var && !l->var->global)
           setMoveState(l->var, 0);
       }
     } else {
       checkMovesLval(s->lhs);
-      if (s->op != T_EOF || s->lhs->k != EK::Name)
-        if (Var* v = rootVar(s->lhs))
-          if (moveState(v) != 0)
-            errorAt(s->lhs->loc, "use of moved variable '%s'", S(v->name));
+      checkMovedTarget(s->lhs, s->op != T_EOF);
       checkMovesExpr(s->e);
       if (s->lhs->k == EK::Name && s->op == T_EOF && s->lhs->var && !s->lhs->var->global)
         setMoveState(s->lhs->var, 0);
@@ -1715,44 +1798,7 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     breakStack.push(&ls);
     checkMovesStmt(s->then_);
     breakStack.pop();
-    bool bodyFalls = !terminates(s->then_);
-    bool hasNext = false;
-    Vec<u8> nextIter;
-    if (bodyFalls)
-      joinMovedInto(nextIter, moved, hasNext);
-    if (ls.hasCont)
-      joinMovedInto(nextIter, ls.contMoved, hasNext);
-    for (u32 k = lmark; k < moveLocals.n; k++) {
-      u32 id = moveLocals[k];
-      if (id < nextIter.n)
-        nextIter[id] = 0;
-      if (id < ls.breakMoved.n)
-        ls.breakMoved[id] = 0;
-    }
-    if (s->else_) {
-      if (hasNext) {
-        restoreMoved(nextIter);
-        checkMovesStmt(s->else_);
-        nextIter = saveMoved();
-      } else {
-        checkMovesStmt(s->else_);
-      }
-    }
-    if (hasNext) {
-      u32 lim = fn->vars.n < nextIter.n ? fn->vars.n : nextIter.n;
-      for (u32 k = 0; k < lim; k++) {
-        Var* v = fn->vars[k];
-        if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
-          errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
-      }
-    }
-    restoreMoved(afterCond);
-    if (hasNext)
-      joinMoved(nextIter);
-    if (ls.hasBreak)
-      joinMoved(ls.breakMoved);
-    if (!hasWhile(breakStack))
-      moveLocals.resize(lmark);
+    finishWhileMoves(s, ls, before, afterCond, fn->vars.n, true, lmark);
     break;
   }
   case SK::Inline: {
@@ -1787,35 +1833,7 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
     break;
   }
   case SK::Break:
-  case SK::Continue: {
-    LoopState* target = nullptr;
-    if (s->name) {
-      for (u32 k = breakStack.n; k-- > 0;)
-        if (breakStack[k]->stmt && breakStack[k]->stmt->name == s->name) {
-          target = breakStack[k];
-          break;
-        }
-    } else if (s->k == SK::Break) {
-      if (breakStack.n)
-        target = breakStack.back();
-    } else {
-      for (u32 k = breakStack.n; k-- > 0;)
-        if (breakStack[k]->stmt) {
-          target = breakStack[k];
-          break;
-        }
-    }
-    if (target) {
-      Vec<u8> saved = saveMoved();
-      runDeferMoves(target->defers);
-      if (s->k == SK::Break)
-        joinMovedInto(target->breakMoved, moved, target->hasBreak);
-      else
-        joinMovedInto(target->contMoved, moved, target->hasCont);
-      restoreMoved(saved);
-    }
-    break;
-  }
+  case SK::Continue: recordJumpMoves(s, findBreakTarget(s, false)); break;
   case SK::Block: {
     u32 dmark = defers.n;
     bool dead = false;
@@ -1842,10 +1860,7 @@ RIVR_NOINLINE void Sema::checkMovesStmt(Stmt* s) {
       checkMovesExpr(o.e);
     for (const AsmOp& o : s->asm_->outs) {
       checkMovesLval(o.e);
-      if (o.e->k != EK::Name)
-        if (Var* v = rootVar(o.e))
-          if (moveState(v) != 0)
-            errorAt(o.e->loc, "use of moved variable '%s'", S(v->name));
+      checkMovedTarget(o.e);
       if (o.e->k == EK::Name && o.e->var && !o.e->var->global)
         setMoveState(o.e->var, 0);
     }
@@ -1937,11 +1952,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
         Expr* l = s->list[k];
         Type* lt = lvalue(l);
         assignable(l);
-        if (l->k != EK::Name) {
-          if (Var* v = rootVar(l))
-            if (moveState(v) != 0)
-              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
-        }
+        checkMovedTarget(l);
         if (lt->kind == Type::Array) {
           errorAt(l->loc, "cannot assign whole arrays");
           lt = types.terr;
@@ -1976,11 +1987,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
           continue;
         Type* lt = lvalue(l);
         assignable(l);
-        if (l->k != EK::Name) {
-          if (Var* v = rootVar(l))
-            if (moveState(v) != 0)
-              errorAt(l->loc, "use of moved variable '%s'", S(v->name));
-        }
+        checkMovedTarget(l);
         if (rt)
           same(l->loc, rt->params[k], lt);
         if (l->k == EK::Name && l->var && !l->var->global) {
@@ -1992,14 +1999,8 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     } else {
       Type* lt = lvalue(s->lhs);
       assignable(s->lhs);
-      if (s->op != T_EOF || s->lhs->k != EK::Name) {
-        if (Var* v = rootVar(s->lhs)) {
-          if (moveState(v) != 0)
-            errorAt(s->lhs->loc, "use of moved variable '%s'", S(v->name));
-          if (s->op != T_EOF)
-            v->read = true;
-        }
-      }
+      if (Var* v = checkMovedTarget(s->lhs, s->op != T_EOF); v && s->op != T_EOF)
+        v->read = true;
       if (lt->kind == Type::Array) {
         errorAt(s->lhs->loc, "cannot assign whole arrays");
         lt = types.terr;
@@ -2068,35 +2069,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     ls.stmt = s;
     ls.defers = defers.n;
     loopBody(s, s->then_, &ls);
-    bool bodyFalls = !terminates(s->then_);
-    bool hasNext = false;
-    Vec<u8> nextIter;
-    if (bodyFalls)
-      joinMovedInto(nextIter, moved, hasNext);
-    if (ls.hasCont)
-      joinMovedInto(nextIter, ls.contMoved, hasNext);
-    if (s->else_) {
-      if (hasNext) {
-        restoreMoved(nextIter);
-        stmt(s->else_);
-        nextIter = saveMoved();
-      } else {
-        stmt(s->else_);
-      }
-    }
-    if (hasNext) {
-      u32 lim = outerVars < nextIter.n ? outerVars : nextIter.n;
-      for (u32 k = 0; k < lim; k++) {
-        Var* v = fn->vars[k];
-        if ((k < before.n ? before[k] : 0) == 0 && nextIter[k] != 0)
-          errorAt(s->loc, "variable '%s' moved in loop", S(v->name));
-      }
-    }
-    restoreMoved(afterCond);
-    if (hasNext)
-      joinMoved(nextIter);
-    if (ls.hasBreak)
-      joinMoved(ls.breakMoved);
+    finishWhileMoves(s, ls, before, afterCond, outerVars, false);
     break;
   }
   case SK::Inline: {
@@ -2152,44 +2125,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
     }
     break;
   case SK::Break:
-  case SK::Continue: {
-    LoopState* target = nullptr;
-    if (s->name) {
-      for (u32 k = breakStack.n; k-- > 0;)
-        if (breakStack[k]->stmt && breakStack[k]->stmt->name == s->name) {
-          target = breakStack[k];
-          s->then_ = target->stmt;
-          break;
-        }
-      if (!target)
-        errorAt(s->loc, "no enclosing loop is labelled '%s'", S(s->name));
-    } else if (s->k == SK::Break) {
-      if (!breaks)
-        errorAt(s->loc, "'break' outside of a loop or switch");
-      else if (breakStack.n)
-        target = breakStack.back();
-    } else {
-      if (!loops)
-        errorAt(s->loc, "'continue' outside of a loop");
-      else
-        for (u32 k = breakStack.n; k-- > 0;)
-          if (breakStack[k]->stmt) {
-            target = breakStack[k];
-            break;
-          }
-    }
-    if (target) {
-      Vec<u8> saved = saveMoved();
-      if (!deferDepth)
-        runDeferMoves(target->defers);
-      if (s->k == SK::Break)
-        joinMovedInto(target->breakMoved, moved, target->hasBreak);
-      else
-        joinMovedInto(target->contMoved, moved, target->hasCont);
-      restoreMoved(saved);
-    }
-    break;
-  }
+  case SK::Continue: recordJumpMoves(s, findBreakTarget(s, true)); break;
   case SK::Block: block(s, false, nullptr); break;
   // the deferred statement runs on leaving: no return, and no break or
   // continue past its own loops
@@ -2310,11 +2246,7 @@ RIVR_NOINLINE void Sema::stmt(Stmt* s) {
       AsmOp& o = a->outs[k];
       Type* lt = lvalue(o.e);
       assignable(o.e);
-      if (o.e->k != EK::Name) {
-        if (Var* v = rootVar(o.e))
-          if (moveState(v) != 0)
-            errorAt(o.e->loc, "use of moved variable '%s'", S(v->name));
-      }
+      checkMovedTarget(o.e);
       if (o.reg && checkReg(o.reg, o.loc, lt, o.phys))
         for (u32 j = 0; j < k; j++)
           if (a->outs[j].reg && a->outs[j].phys == o.phys) {

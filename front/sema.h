@@ -191,6 +191,11 @@ struct Sema {
   static void joinMovedInto(Vec<u8>& dst, const Vec<u8>& src, bool& init);
   void joinIfMoved(const Vec<u8>& first, bool firstDead, bool secondDead);
   void finishSwitchMoved(const Vec<u8>& before, const Vec<u8>& joined, bool anyLive, bool exhaustive);
+  Var* checkMovedTarget(Expr* l, bool compound = false);
+  LoopState* findBreakTarget(Stmt* s, bool check);
+  void recordJumpMoves(Stmt* s, LoopState* target);
+  void finishWhileMoves(Stmt* s, LoopState& ls, const Vec<u8>& before, const Vec<u8>& afterCond, u32 outerVars,
+                        bool movesOnly, u32 lmark = 0);
   static bool isMoveVal(Expr* e);
   static bool isMoveValStmt(Stmt* s);
   static Var* localAddr(Expr* e);

@@ -1,0 +1,38 @@
+// struct copies through union members must use TC_ANY for TBAA
+struct S {
+    f32 a, b;
+}
+
+union U {
+    S s;
+    i32 i;
+}
+
+fn i32 writeStructReadInt(*U u, *i32 ip, S v) {
+    *ip = 0x12345678;
+    u.s = v;
+    *ip
+}
+
+fn S writeIntReadStruct(*U u, *i32 ip, i32 bits) {
+    S prev = u.s;
+    *ip = bits;
+    S cur = u.s;
+    if (prev.a == 999.0)
+        return prev;
+    cur
+}
+
+fn isize main() {
+    U u;
+    u.s = { 0.0, 0.0 };
+    volatile fn i32(*U, *i32, S) f1 = writeStructReadInt;
+    volatile fn S(*U, *i32, i32) f2 = writeIntReadStruct;
+    S v = { 1.0, 2.0 };
+    if (f1(&u, &u.i, v) != 0x3f800000)
+        return 1;
+    S r = f2(&u, &u.i, 0x40000000);
+    if (r.a != 2.0 || r.b != 2.0)
+        return 2;
+    0
+}

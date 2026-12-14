@@ -419,6 +419,12 @@ struct SoftFP {
     fatal("internal: soft-float helper '%s' missing", name);
   }
 
+  RIVR_NOINLINE Inst* fcmp(bool is32, Inst* a, Inst* b) {
+    u8 rt = M.wordBits == 16 ? (u8)IT_I32 : (u8)IT_W;
+    Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", rt, a, b);
+    return M.wordBits == 16 ? mk(Op::Trunc64, IT_W, c) : c;
+  }
+
   Inst* lower(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
@@ -431,6 +437,11 @@ struct SoftFP {
       }
       return nullptr;
     case Op::Bitcast:
+      if (M.wordBits == 64 && (i->ty == IT_F32 || arg0Orig[i->id] == IT_F32)) {
+        Inst* z = mk(Op::ZExt, IT_W, a);
+        z->imm = 32;
+        return z;
+      }
       return a;
     case Op::FNeg:
       return mk(Op::Xor, wt, a, kc(wt, i->ty == IT_F32 ? (i64)0x80000000u : (i64)0x8000000000000000ull));
@@ -456,8 +467,7 @@ struct SoftFP {
     case Op::FMin:
     case Op::FMax: {
       // a < b ? a : b (or a > b ? a : b); note: compares are already lowered
-      bool is32 = i->ty == IT_F32;
-      Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", IT_W, a, b);
+      Inst* c = fcmp(i->ty == IT_F32, a, b);
       Inst* cond = mk(Op::Eq, IT_W, c, kc(IT_W, i->op == Op::FMin ? 0 : 2));
       Inst* sel = mk(Op::Select, wt, cond, a);
       addArg(sel, b);
@@ -468,8 +478,7 @@ struct SoftFP {
     case Op::FLt:
     case Op::FLe: {
       u8 ot = arg0Orig[i->id];
-      bool is32 = ot != IT_F64 && ot != IT_I64;
-      Inst* c = call(is32 ? "__rv_fcmpf" : "__rv_fcmp", IT_W, a, b);
+      Inst* c = fcmp(ot != IT_F64 && ot != IT_I64, a, b);
       if (i->op == Op::FEq)
         return mk(Op::Eq, IT_W, c, kc(IT_W, 1));
       if (i->op == Op::FNe)
@@ -489,6 +498,8 @@ struct SoftFP {
       const char* h = to64 ? (from32 ? (i->sign ? "__fixsfdi" : "__fixunssfdi") : (i->sign ? "__fixdfdi" : "__fixunsdfdi"))
                            : (from32 ? (i->sign ? "__rv_f32_to_i32" : "__rv_f32_to_u32")
                                      : (i->sign ? "__rv_f64_to_i32" : "__rv_f64_to_u32"));
+      if (!to64 && M.wordBits == 16 && i->ty == IT_W)
+        return mk(Op::Trunc64, IT_W, call(h, IT_I32, a));
       return call(h, i->ty, a);
     }
     case Op::IToF: {
@@ -498,6 +509,11 @@ struct SoftFP {
       const char* h = from64 ? (to32 ? (i->sign ? "__floatdisf" : "__floatundisf") : (i->sign ? "__floatdidf" : "__floatundidf"))
                              : (to32 ? (i->sign ? "__rv_i32_to_f32" : "__rv_u32_to_f32")
                                      : (i->sign ? "__rv_i32_to_f64" : "__rv_u32_to_f64"));
+      if (!from64 && M.wordBits == 16 && ot == IT_W) {
+        Inst* e = mk(Op::Ext64, IT_I32, a);
+        e->sign = i->sign;
+        a = e;
+      }
       return call(h, wt, a);
     }
     default:

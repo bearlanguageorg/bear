@@ -1003,16 +1003,16 @@ struct Lower {
     return true;
   }
   // the pieces of a returned aggregate at address src
-  RIVR_NOINLINE void retPieces(Inst* src, Type* t, Type* from) {
+  RIVR_NOINLINE void retPieces(Inst* src, Type* t, Type* from, bool srcUnion = false) {
     AbiSig& s = sigOf(fn);
     if (s.sret) {
-      copyMem(sretPtr, src, t, from);
+      copyMem(sretPtr, src, t, from, false, srcUnion);
       Inst* r = s.retPtr ? emit(Op::Ret, sretPtr) : emit(Op::Ret);
       r->ty = IT_VOID;
       return;
     }
     Inst* tmp = slotAt(newSlot(t));
-    copyMem(tmp, src, t, from);
+    copyMem(tmp, src, t, from, false, srcUnion);
     Vec<Inst*> vs;
     for (const AbiPiece& x : s.ret.pieces)
       vs.push(loadPiece(tmp, x));
@@ -1100,14 +1100,14 @@ struct Lower {
   }
   // a value of t into memory at a (aligned to al); of a literal the values
   // given, the elements and fields left out zeroed
-  RIVR_NOINLINE void storeLit(Inst* a, Expr* e, Type* t, u32 al) {
+  RIVR_NOINLINE void storeLit(Inst* a, Expr* e, Type* t, u32 al, bool dstUnion = false) {
     auto at = [&](u64 o) { return o ? bin(Op::Add, a, cnst((i64)o)) : a; };
     Type* p = t->plain();
     bool vol = t->anyVol();
     if (e->k == EK::ArrayLit) {
       u64 es = p->elem->size();
       for (u32 k = 0; k < e->args.n; k++)
-        storeLit(at(k * es), e->args[k], p->elem, subAlign(al, k * es));
+        storeLit(at(k * es), e->args[k], p->elem, subAlign(al, k * es), dstUnion);
       zeroRange(a, e->args.n * es, p->size(), al, vol);
       return;
     }
@@ -1119,7 +1119,7 @@ struct Lower {
       for (u32 k = 0; k < fs.n; k++) {
         if (p->sd->isUnion) {
           if (e->args[k]) {
-            storeLit(a, e->args[k], fs[k].ty, al);
+            storeLit(a, e->args[k], fs[k].ty, al, true);
             lo = fs[k].ty->size();
           }
           continue;
@@ -1132,13 +1132,13 @@ struct Lower {
         }
         zeroRange(a, lo, hi, al, vol);
         lo = hi = 0;
-        storeLit(at(fs[k].off), e->args[k], fs[k].ty, subAlign(al, fs[k].off));
+        storeLit(at(fs[k].off), e->args[k], fs[k].ty, subAlign(al, fs[k].off), dstUnion);
       }
       zeroRange(a, lo, hi, al, vol);
       return;
     }
     if (p->kind == Type::Struct) {
-      storeStruct(a, e, t, al);
+      storeStruct(a, e, t, al, dstUnion);
       return;
     }
     store(a, rval(e), (u32)t->size(), t->vol);
@@ -1187,13 +1187,13 @@ struct Lower {
   }
   // of the lvalue e: a union's member (also within its fields and array
   // elements) accesses anything
-  RIVR_NOINLINE static u8 lvClass(Expr* e) {
+  RIVR_NOINLINE static bool inUnion(Expr* e) {
     for (Expr* x = e;;) {
       if (x->k == EK::Field) {
         bool ptr = x->a->ty->kind == Type::Ptr;
         Type* c = ptr ? x->a->ty->elem : x->a->ty;
         if (c->sd && c->sd->isUnion)
-          return TC_ANY;
+          return true;
         if (ptr)
           break;
         x = x->a;
@@ -1203,8 +1203,9 @@ struct Lower {
         break;
       }
     }
-    return typeClass(e->ty);
+    return false;
   }
+  static u8 lvClass(Expr* e) { return inUnion(e) ? (u8)TC_ANY : typeClass(e->ty); }
   // a volatile access is never forwarded or removed, and nothing is
   // forwarded across it (like a call)
   RIVR_NOINLINE Inst* load(Inst* a, Type* t, u8 tc) {
@@ -1646,7 +1647,7 @@ struct Lower {
 
   // struct copy in chunks of its alignment, at most a word; struct sizes
   // are multiples of their alignment; volatile parts make all accesses so
-  RIVR_NOINLINE void copyMem(Inst* dst, Inst* src, Type* t, Type* from) {
+  RIVR_NOINLINE void copyMem(Inst* dst, Inst* src, Type* t, Type* from, bool dstUnion = false, bool srcUnion = false) {
     bool dv = t->anyVol(), sv = from->anyVol();
     if (!dv && !sv && t->size() > 64 && wantMemOp(M, Op::MemCopy, (i64)t->size())) {
       memSync();
@@ -1667,7 +1668,7 @@ struct Lower {
       Inst* s = off ? bin(Op::Add, src, cnst((i64)off)) : src;
       Inst* d = off ? bin(Op::Add, dst, cnst((i64)off)) : dst;
       u8 tc = classAt(t, off, chunk);
-      store(d, load(s, ct, tc), chunk, dv, tc);
+      store(d, load(s, ct, srcUnion ? (u8)TC_ANY : tc), chunk, dv, dstUnion ? (u8)TC_ANY : tc);
     }
   }
   // the TypeClass of the scalar field of t at exactly bytes [off, off + n),
@@ -1819,13 +1820,18 @@ struct Lower {
     return nullptr;
   }
 
-  // value of a valued Block, If or tail expression; null if it diverges
-  RIVR_NOINLINE Inst* valueOf(Stmt* s) {
+  // value of a valued Block, If, Switch or tail Expr, or store its struct
+  // result into dst (aligned to dstAl); null if it diverges or stores
+  RIVR_NOINLINE Inst* evalStmt(Stmt* s, Inst* dst = nullptr, Type* dstTy = nullptr, u32 dstAl = 0) {
     switch (s->k) {
     case SK::Expr: {
       curLoc = s->loc;
       u32 tm = tempDtors.n;
-      Inst* v = rval(s->e);
+      Inst* v = nullptr;
+      if (dst)
+        storeStruct(dst, s->e, dstTy, dstAl);
+      else
+        v = rval(s->e);
       runTempDtors(tm);
       return v;
     }
@@ -1833,8 +1839,8 @@ struct Lower {
       Inst* v = nullptr;
       u32 smark = scoped.n, mark = defers.n;
       for (u32 k = 0; k < s->body.n; k++)
-        if (k + 1 == s->body.n && s->tail)
-          v = valueOf(s->body[k]);
+        if (k + 1 == s->body.n && s->tail && (!dst || s->body[k]->ty))
+          v = evalStmt(s->body[k], dst, dstTy, dstAl);
         else
           stmt(s->body[k]);
       runDefers(mark);
@@ -1846,64 +1852,7 @@ struct Lower {
     case SK::If: {
       // the branch values meet in a temporary, like those of && and ||
       curLoc = s->loc;
-      u32 tv = newTemp(ity(s->ty));
-      Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
-      branch(s->e, th, el);
-      seal(th);
-      seal(el);
-      for (int k = 0; k < 2; k++) {
-        cur = k ? el : th;
-        if (Inst* v = valueOf(k ? s->else_ : s->then_))
-          writeVar(tv, cur, v);
-        br(join);
-      }
-      seal(join);
-      cur = join;
-      return readVar(tv, join);
-    }
-    case SK::Switch: return switchStmt(s, true);
-    default: fatal("internal: statement has no value");
-    }
-  }
-
-  // store a struct expression into an unaliased destination at dst (aligned to al)
-  RIVR_NOINLINE void storeStruct(Inst* dst, Expr* e, Type* t, u32 al) {
-    if (e->k == EK::StructLit)
-      storeLit(dst, e, t, al);
-    else if (e->k == EK::Ctor)
-      constructAt(dst, e, al);
-    else if (e->k == EK::Call)
-      copyMem(dst, call(e), t, e->ty);
-    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
-      storeStmt(dst, e->st, t, al);
-    else
-      copyMem(dst, addr(e), t, e->ty);
-  }
-  // store the struct result of a valued Block, If, Switch or tail Expr into dst
-  RIVR_NOINLINE void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) {
-    switch (s->k) {
-    case SK::Expr: {
-      curLoc = s->loc;
-      u32 tm = tempDtors.n;
-      storeStruct(dst, s->e, t, al);
-      runTempDtors(tm);
-      break;
-    }
-    case SK::Block: {
-      u32 smark = scoped.n, mark = defers.n;
-      for (u32 k = 0; k < s->body.n; k++)
-        if (k + 1 == s->body.n && s->tail && s->body[k]->ty)
-          storeStmt(dst, s->body[k], t, al);
-        else
-          stmt(s->body[k]);
-      runDefers(mark);
-      defers.resize(mark);
-      endSlots(smark, false);
-      scoped.resize(smark);
-      break;
-    }
-    case SK::If: {
-      curLoc = s->loc;
+      u32 tv = dst ? 0 : newTemp(ity(s->ty));
       Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
       branch(s->e, th, el);
       seal(th);
@@ -1911,20 +1860,42 @@ struct Lower {
       for (int k = 0; k < 2; k++) {
         cur = k ? el : th;
         Stmt* arm = k ? s->else_ : s->then_;
-        if (arm->ty) {
-          storeStmt(dst, arm, t, al);
-          br(join);
+        if (dst) {
+          if (arm->ty) {
+            evalStmt(arm, dst, dstTy, dstAl);
+            br(join);
+          } else {
+            stmt(arm);
+          }
         } else {
-          stmt(arm);
+          if (Inst* v = evalStmt(arm))
+            writeVar(tv, cur, v);
+          br(join);
         }
       }
       seal(join);
       cur = join;
-      break;
+      return dst ? nullptr : readVar(tv, join);
     }
-    case SK::Switch: switchStmt(s, true, dst, t, al); break;
+    case SK::Switch: return switchStmt(s, true, dst, dstTy, dstAl);
     default: fatal("internal: statement has no value");
     }
+  }
+  Inst* valueOf(Stmt* s) { return evalStmt(s); }
+  void storeStmt(Inst* dst, Stmt* s, Type* t, u32 al) { evalStmt(s, dst, t, al); }
+
+  // store a struct expression into an unaliased destination at dst (aligned to al)
+  RIVR_NOINLINE void storeStruct(Inst* dst, Expr* e, Type* t, u32 al, bool dstUnion = false) {
+    if (e->k == EK::StructLit)
+      storeLit(dst, e, t, al, dstUnion);
+    else if (e->k == EK::Ctor)
+      constructAt(dst, e, al);
+    else if (e->k == EK::Call)
+      copyMem(dst, call(e), t, e->ty, dstUnion, false);
+    else if (e->k == EK::If || e->k == EK::Block || e->k == EK::Switch)
+      storeStmt(dst, e->st, t, al);
+    else
+      copyMem(dst, addr(e), t, e->ty, dstUnion, inUnion(e));
   }
 
   // --- statements ---
@@ -2225,8 +2196,9 @@ struct Lower {
       if (s->list.n && s->op == T_ASSIGN) {
         if (s->e->ty->kind == Type::Struct) {
           Inst* src = addr(s->e);
+          bool su = inUnion(s->e);
           for (u32 k = s->list.n; k--;)
-            copyMem(addr(s->list[k]), src, s->list[k]->ty, s->e->ty);
+            copyMem(addr(s->list[k]), src, s->list[k]->ty, s->e->ty, inUnion(s->list[k]), su);
         } else {
           Inst* val = rval(s->e);
           for (u32 k = s->list.n; k--;) {
@@ -2274,7 +2246,7 @@ struct Lower {
         dbgValue(l->var->id, val);
       } else if (l->ty->kind == Type::Struct) {
         Inst* src = addr(s->e);
-        copyMem(addr(l), src, l->ty, s->e->ty);
+        copyMem(addr(l), src, l->ty, s->e->ty, inUnion(l), inUnion(s->e));
       } else {
         Inst* a = addr(l);
         Inst* val;
