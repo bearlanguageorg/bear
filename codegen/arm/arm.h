@@ -241,6 +241,7 @@ enum Op : u16 {
   VCMGT,
   VCMHI,
   ZCMPGT,  // d, n, m: lanes n > m as masks (SVE through p1, like ZCMPEQ)
+  ZCMPHI,  // d, n, m: unsigned lanes n > m as masks (SVE through p1)
   ZRED,    // d, n: uaddv, eorv, orv, andv (aux 0 to 3) of n's lanes under p0
   ZFADDV,  // d, n: the float sum of n's lanes under p0 (any order)
   ZINDEX,  // d, n: lane j is n + j (index zd.T, n, #1)
@@ -259,6 +260,7 @@ enum Op : u16 {
   VFMLA,   // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
   VFMLAL,  // d, d, n, m: FEAT_FHM f16->f32 widening FMA; imm = q | (sub << 4)
   ZFMLA,   // d, d, n, m under p0: fmla, fmls, fnmla, fnmls by imm >> 4 as FMADD
+  ZMLA,    // d, d, n, m under p0: integer mla, mls by imm >> 4
   // TSTI rn, imm (N:immr:imms of logImm) and TST rn, rm: the flags of rn & imm
   TSTI,
   TST,

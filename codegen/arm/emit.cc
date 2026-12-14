@@ -211,6 +211,7 @@ static constexpr char names[] =
     "cmgt.v\0"
     "cmhi.v\0"
     "cmpgt.z\0"
+    "cmphi.z\0"
     "red.z\0"
     "faddv.z\0"
     "index.z\0"
@@ -225,6 +226,7 @@ static constexpr char names[] =
     "fmla.v\0"
     "fmlal.v\0"
     "fmla.z\0"
+    "mla.z\0"
     "tsti\0"
     "tst\0"
     "csinc\0"
@@ -551,11 +553,13 @@ void ARM::schedInfo(const MInst& m, SchedInfo& s) {
       {ZFNEG, scOp(OC_VFP, 2, 0)},
       {ZFABS, scOp(OC_VFP, 2, 0)},
       {ZFMLA, scOp(OC_VFP, 2, 0)},
+      {ZMLA, scOp(OC_VMUL, 2, 0)},
       {ZFADDV, scOp(OC_VFP, 2, 0)},
       {CNTP, scOp(OC_ALU, 2, 0)},
       {PTRUE, scOp(OC_VALU, 0, 2)},
       {ZCMPEQ, scOp(OC_VALU, 2, 5)},
       {ZCMPGT, scOp(OC_VALU, 2, 5)},
+      {ZCMPHI, scOp(OC_VALU, 2, 5)},
       {ZALL, scOp(OC_VALU, 2, 5)},
       {ZFIRST, scOp(OC_VALU, 2, 5)},
       {ZTEST, scOp(OC_VALU, 2, 5)},
@@ -794,7 +798,7 @@ bool ARM::enableExt(std::string_view name) {
   vec.ff = true;
   vec.exact = true;
   for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
   vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED;
   vec.caps[6] = VC_FLOAT | VC_FMA;
   return true;
@@ -884,6 +888,57 @@ void ARM::afterAlloc(MFunc& f) {
     }
   } cf(*this);
   foldCmpZero(*this, f, FLAGS, cf);
+  if (ext & EXT_SVE) {
+    // Forward dataflow on p0 (known ptrue lane size 0..3) and self-movprfx elision
+    const int TOP = -2, UNK = -1;
+    Vec<int> pin;
+    pin.resize(f.blocks.n);
+    for (int& x : pin)
+      x = TOP;
+    if (f.blocks.n)
+      pin[0] = UNK;
+    auto stepP0 = [](const MInst& m, int st) -> int {
+      if (m.op == PTRUE)
+        return (int)m.imm;
+      if ((m.op == WHILELT && !m.aux) || m.op == ZRDFFR || m.op == P_CALL || m.op == P_CALLR || m.op == SVC ||
+          m.op == OP_ASM)
+        return UNK;
+      return st;
+    };
+    bool chg = true;
+    while (chg) {
+      chg = false;
+      for (u32 bi = 0; bi < f.blocks.n; bi++) {
+        int st = pin[bi];
+        if (st == TOP)
+          continue;
+        for (const MInst& m : f.blocks[bi].insts)
+          st = stepP0(m, st);
+        for (u32 s : f.blocks[bi].succs) {
+          int cur = pin[s], nxt = cur == TOP ? st : (cur == st ? cur : UNK);
+          if (nxt != cur) {
+            pin[s] = nxt;
+            chg = true;
+          }
+        }
+      }
+    }
+    for (u32 bi = 0; bi < f.blocks.n; bi++) {
+      MBlock& mb = f.blocks[bi];
+      int st = pin[bi] == TOP ? UNK : pin[bi];
+      u32 w = 0;
+      for (u32 j = 0; j < mb.insts.n; j++) {
+        const MInst& m = mb.insts[j];
+        if (m.op == MOVPRFX && m.r[0] == m.r[1])
+          continue;
+        if (m.op == PTRUE && st == (int)m.imm)
+          continue;
+        st = stepP0(m, st);
+        mb.insts[w++] = m;
+      }
+      mb.insts.n = w;
+    }
+  }
 }
 
 RIVR_NOINLINE static void pairLoadsStores(ARM& T, MFunc& f, MBlock& b, Vec<MInst>& out, Vec<u32>& uses, Vec<u32>& defs, Vec<u8>& consumed) {
@@ -1414,6 +1469,7 @@ struct A64Emitter : Emitter {
         {ZRDFFR, 0x2518F000, EF_RAW},
         {SETFFR, 0x252C9000, EF_RAW},
         {ZCMPGT, 0x24008011, EF_ZCMP},
+        {ZCMPHI, 0x24000011, EF_ZCMP},
         {ZCMPEQ, 0x2400A001, EF_ZCMP},
         {ZLSL, 0x04209C00, EF_ZSH},
         {ZLSR, 0x04209400, EF_ZSH},
@@ -1744,12 +1800,12 @@ struct A64Emitter : Emitter {
       b32(0x2518F001);
       b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
       break;
-    // cmpeq/cmpne/cmpge/cmpgt p1.T, p0/z, zn, zm [; brkb; cntp]
+    // cmpeq/cmpne/cmpge/cmpgt/cmphs/cmphi p1.T, p0/z, zn, zm [; brkb; cntp]
     case ZTEST:
     case ZFIRSTC: {
-      static const u32 cmp[] = {0x2400A001, 0x2400A011, 0x24008001, 0x24008011};
+      static const u32 cmp[] = {0x2400A001, 0x2400A011, 0x24008001, 0x24008011, 0x24000001, 0x24000011};
       u32 x = m.op == ZFIRSTC;
-      b32(cmp[m.aux & 3] | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
+      b32(cmp[m.aux & 7] | (u32)m.imm << 22 | E(m.r[x + 1]) << 16 | E(m.r[x]) << 5);
       if (x) {
         b32(0x25904021);
         b32(0x25208020 | (u32)m.imm << 22 | E(m.r[0]));
@@ -1787,6 +1843,9 @@ struct A64Emitter : Emitter {
       b32(0x65200000 | (u32)(m.imm & 3) << 22 | E(m.r[3]) << 16 | opc << 13 | E(m.r[2]) << 5 | E(m.r[0]));
       break;
     }
+    case ZMLA:
+      b32(0x04004000u | (u32)(m.imm & 3) << 22 | E(m.r[3]) << 16 | (u32)(m.imm >> 4 & 1) << 13 | E(m.r[2]) << 5 | E(m.r[0]));
+      break;
     case FCMP: b32(0x1E202000 | (u32)(m.imm & 3) << 22 | (m.nu == 1 ? 8u : E(m.r[1]) << 16) | E(m.r[0]) << 5); break;
     case FCVT: b32(0x1E224000 | (u32)((m.imm >> 4) & 3) << 22 | (u32)(m.imm & 3) << 15 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case FMOVI: b32(0x1E201000 | (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 0xff) << 13 | E(m.r[0])); break;

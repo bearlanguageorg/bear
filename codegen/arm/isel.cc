@@ -595,6 +595,35 @@ struct Sel : ISel {
     analyzeNeonPairs();
     analyzeNeonBsl();
   }
+  RIVR_NOINLINE void analyzeSve() {
+    vmulFused.resize(f.nextId);
+    vmlaMul.resize(f.nextId);
+    Vec<u32> epoch;
+    epoch.resize(f.nextId);
+    for (Block* b : f.blocks) {
+      u32 vlenEpoch = 0;
+      for (Inst* i : b->insts) {
+        if (i->op == ::Op::VLen)
+          vlenEpoch++;
+        epoch[i->id] = vlenEpoch;
+      }
+      for (Inst* s : b->insts) {
+        if (s->dead || (s->op != ::Op::Add && s->op != ::Op::Sub))
+          continue;
+        if (!isVecTy(s->ty) || isVecFloat(s->ty))
+          continue;
+        for (u32 k = s->op == ::Op::Sub ? 1 : 0; k < 2; k++) {
+          Inst* m = s->args[k];
+          if (m->op != ::Op::Mul || m->ty != s->ty || m->bb != b || epoch[m->id] != epoch[s->id] ||
+              realUsers(m) != 1 || vmulFused[m->id])
+            continue;
+          vmulFused[m->id] = 1;
+          vmlaMul[s->id] = m;
+          break;
+        }
+      }
+    }
+  }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
   bool ffr = false;  // setffr done for the first-faulting loads since the last VLen
@@ -1445,7 +1474,7 @@ struct Sel : ISel {
     return true;
   }
   RIVR_NOINLINE bool fusedEq(Inst* e) {
-    if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS) || !isVecTy(e->ty) || isVecFloat(e->ty))
+    if (!sve || (e->op != ::Op::Eq && e->op != ::Op::LtS && e->op != ::Op::LtU) || !isVecTy(e->ty) || isVecFloat(e->ty))
       return false;
     for (Inst* u : e->users)
       if (u->op != ::Op::DbgValue && u->op != ::Op::VAll && u->op != ::Op::VFirst && !(u->op == ::Op::Not && tests(u)))
@@ -1453,15 +1482,16 @@ struct Sel : ISel {
     return true;
   }
   // for mask x (a fused compare or its not): the compare of the lanes that
-  // stop x (eq: ne/eq; lts: ge/gt with swapped operands)
+  // stop x (eq: ne/eq; lts: ge/gt; ltu: hs/hi with swapped operands)
   RIVR_NOINLINE MInst stopCompare(u16 op, Inst* x) {
     bool nx = x->op == ::Op::Not;
     Inst* e = nx ? x->args[0] : x;
     MInst m = mP(op);
     m.imm = lg(laneBytes(e->ty));
     u32 ra = reg(e->args[0]), rb = reg(e->args[1]);
-    if (e->op == ::Op::LtS) {
-      m.aux = nx ? 3 : 2;
+    if (e->op == ::Op::LtS || e->op == ::Op::LtU) {
+      u32 base = e->op == ::Op::LtU ? 4u : 2u;
+      m.aux = (u16)(base + (nx ? 1u : 0u));
       m.r[m.nd] = nx ? rb : ra;
       m.r[m.nd + 1] = nx ? ra : rb;
     } else {
@@ -1863,7 +1893,7 @@ struct Sel : ISel {
         vmove(vr[i->id], rb);
       return;
     }
-    if (!sve && vshrnSkip.n && (vshrnSkip[i->id] || vmulFused[i->id]))
+    if ((!sve && vshrnSkip.n && vshrnSkip[i->id]) || (vmulFused.n && vmulFused[i->id]))
       return;
     if (!sve && vbsl.n && vbsl[i->id].m) {
       const Bsl& bs = vbsl[i->id];
@@ -1877,15 +1907,19 @@ struct Sel : ISel {
       putVm(VMULL, v(i), reg(a), reg(b), (sz - 1) | uns << 2 | q << 3);
       return;
     }
-    if (!sve && vmlaMul.n && vmlaMul[i->id]) {
+    if (vmlaMul.n && vmlaMul[i->id]) {
       Inst* m = vmlaMul[i->id];
       Inst* o = m == b ? a : b;
       u32 sz = lg(laneBytes(i->ty));
       bool sub = i->op == ::Op::Sub;
       vmove(v(i), reg(o));
-      u32 wm = wmul[m->id], uns = (wm & 3) == 1 ? 1u : 0u, q = wm >> 2 & 1;
-      putR3(wm ? VMLAL : VMLA, v(i), v(i), reg(m->args[0]), reg(m->args[1])).imm =
-          wm ? ((sz - 1) | uns << 2 | (u32)sub << 3 | q << 4) : (sz | (u32)sub << 4);
+      if (sve) {
+        putR3(ZMLA, v(i), v(i), reg(m->args[0]), reg(m->args[1])).imm = sz | (u32)sub << 4;
+      } else {
+        u32 wm = wmul[m->id], uns = (wm & 3) == 1 ? 1u : 0u, q = wm >> 2 & 1;
+        putR3(wm ? VMLAL : VMLA, v(i), v(i), reg(m->args[0]), reg(m->args[1])).imm =
+            wm ? ((sz - 1) | uns << 2 | (u32)sub << 3 | q << 4) : (sz | (u32)sub << 4);
+      }
       return;
     }
     if (!sve && wadd.n && wadd[i->id]) {
@@ -2159,8 +2193,10 @@ struct Sel : ISel {
       break;
     }
     case ::Op::LtU: {
+      if (fusedEq(i))
+        break;  // compared again by VAll and VFirst
       u32 ra = reg(a), rb = reg(b);
-      putVm(VCMHI, v(i), rb, ra, sz);
+      putVm(sve ? ZCMPHI : VCMHI, v(i), rb, ra, sz);
       break;
     }
     case ::Op::FNe: {
@@ -2861,8 +2897,12 @@ void ARM::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   }
   Sel s(m, f, mf, ext);
   s.tgt = this;
-  if (vec && !(ext & EXT_SVE))
-    s.analyzeNeon();
+  if (vec) {
+    if (ext & EXT_SVE)
+      s.analyzeSve();
+    else
+      s.analyzeNeon();
+  }
   s.run();
 }
 
