@@ -784,6 +784,22 @@ struct M68kEmitter : Emitter {
         {FMULM, 0x23, 11},
         {FDIVM, 0x20, 11},
         {FCMPM, 0x38, 11},
+        {MULS, 0x0802, 12},
+        {DIVS, 0x0840, 12},
+        {DIVU, 0x0040, 12},
+        {DIVSL, 0x0841, 12},
+        {DIVUL, 0x0041, 12},
+        {MULUL, 0x0401, 12},
+        {ZEXTB, 0x00ff, 13},
+        {ZEXTW, 0xffff, 13},
+        {BFINS, 0xEFC0, 14},
+        {BFEXTU, 0xE9C0, 14},
+        {BFEXTS, 0xEBC0, 14},
+        {TST, 0x4A80, 15},
+        {FLDS, 0x4400, 16},
+        {FLDD, 0x5400, 16},
+        {FSTS, 0x6400, 16},
+        {FSTD, 0x7400, 16},
     };
     u32 d = m.r[0], a = m.r[1], s = m.r[2];
     if (u8 ef = encTab.fmt[m.op]) {
@@ -814,33 +830,37 @@ struct M68kEmitter : Emitter {
         ext(x);
         break;
       }
+      case 12:
+        b16((0x4C00 | (op & 0x40)) | eaR(op & 1 ? m.r[3] : s));
+        b16((op & 1 ? a : d) << 12 | (op & 0x0C00) | (op & 2 ? 0u : d));
+        break;
+      case 13:
+        b16(0x0280 | d);
+        b32(op);
+        break;
+      case 14:
+        b16(op | (m.op == BFINS ? d : a));
+        b16((m.op == BFINS ? s : d) << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
+        break;
+      case 15: b16(op | eaR(d)); break;
+      case 16: {
+        bool st = (op & 0x2000) != 0;
+        Mem x = mem(m, st ? 0 : 1);
+        x.upd = m.aux >> 29 & 3;
+        u32 r = st ? (x.upd ? m.r[2] : m.r[m.flags & MF_DATA ? 0 : 1]) : d;
+        b16(0xF200 | ea(x));
+        b16(op | reg(r) << 7);
+        ext(x);
+        break;
+      }
       }
       return;
     }
     switch (m.op) {
-    case MULS:
-      b16(0x4C00 | eaR(s));
-      b16(d << 12 | 0x0800);
-      break;
     case MULSI:
       b16(0x4C3C);
       b16(d << 12 | 0x0800);
       b32((u32)m.imm);
-      break;
-    case DIVS:
-    case DIVU:
-      b16(0x4C40 | eaR(s));
-      b16(d << 12 | (m.op == DIVS ? 0x0800 : 0) | d);
-      break;
-    // tdivs.l / tdivu.l s, r:q; mulu.l s, h:l
-    case DIVSL:
-    case DIVUL:
-      b16(0x4C40 | eaR(m.r[3]));
-      b16(a << 12 | (m.op == DIVSL ? 0x0800 : 0) | d);
-      break;
-    case MULUL:
-      b16(0x4C00 | eaR(m.r[3]));
-      b16(a << 12 | 0x0400 | d);
       break;
     case ADDI: addImm(d, m.imm); break;
     case SUBI: addImm(d, -m.imm); break;
@@ -857,14 +877,6 @@ struct M68kEmitter : Emitter {
       b32(k);
       break;
     }
-    case ZEXTB:
-      b16(0x0280 | d);
-      b32(0xff);
-      break;
-    case ZEXTW:
-      b16(0x0280 | d);
-      b32(0xffff);
-      break;
     case BSWAP16:
       b16(0xE158 | d);
       b16(0x0280 | d);
@@ -880,16 +892,6 @@ struct M68kEmitter : Emitter {
     case ASRI:
     case ROLI:
     case RORI: shiftImm(m.op, d, (u32)m.imm & 31); break;
-    // bfins s, d{o:w}; bfextu / bfexts a{o:w}, d (width 32 as 0)
-    case BFINS:
-      b16(0xEFC0 | d);
-      b16(s << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
-      break;
-    case BFEXTU:
-    case BFEXTS:
-      b16((m.op == BFEXTU ? 0xE9C0 : 0xEBC0) | a);
-      b16(d << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
-      break;
     case CMPI: {
       i64 v = (i32)(u32)m.imm;
       if (isA(d) && fits16(v)) {
@@ -905,7 +907,6 @@ struct M68kEmitter : Emitter {
       }
       break;
     }
-    case TST: b16(0x4A80 | eaR(d)); break;
     case SCC:
       b16(0x50C0 | (u32)m.imm << 8 | d);
       b16(0x49C0 | d);
@@ -1018,28 +1019,6 @@ struct M68kEmitter : Emitter {
         b32(v);
       else
         b16(k ? v & 0xffff : v & 0xff);
-      ext(x);
-      break;
-    }
-    // 68881 general format: source specifier 1 single, 5 double
-    case FLDS:
-    case FLDD: {
-      Mem x = mem(m, 1);
-      x.upd = m.aux >> 29 & 3;
-      b16(0xF200 | ea(x));
-      b16(0x4000 | (m.op == FLDS ? 1u : 5u) << 10 | reg(d) << 7);
-      ext(x);
-      break;
-    }
-    case FSTS:
-    case FSTD: {
-      Mem x = mem(m, 0);
-      u32 v = m.r[m.flags & MF_DATA ? 0 : 1];
-      x.upd = m.aux >> 29 & 3;
-      if (x.upd)
-        v = m.r[2];
-      b16(0xF200 | ea(x));
-      b16(0x6000 | (m.op == FSTS ? 1u : 5u) << 10 | reg(v) << 7);
       ext(x);
       break;
     }

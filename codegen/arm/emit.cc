@@ -1320,6 +1320,11 @@ struct A64Emitter : Emitter {
     EF_VXTN,
     EF_ZCMP,
     EF_ZSH,
+    EF_PAIR,
+    EF_BFM,
+    EF_LOGI,
+    EF_RN0,
+    EF_RD_RM1,
   };
 
   void encode(const MInst& m, u8 st, i64 here) override {
@@ -1402,6 +1407,7 @@ struct A64Emitter : Emitter {
         {VSRI, 0x6F004400, EF_VSHR},
         {VXTN, 0x0E212800, EF_VXTN},
         {VUQXTN, 0x2E214800, EF_VXTN},
+        {VFCVTN, 0x0E216800, EF_VXTN},
         {CNTV, 0x0420E3E0, EF_RD_SZ},
         {CNTP, 0x25208000, EF_RD_SZ},
         {PTRUE, 0x2518E3E0, EF_IMM22},
@@ -1452,6 +1458,27 @@ struct A64Emitter : Emitter {
         {FMOV_FX, 0x1E270000, EF_FMOV},
         {FMOV_XF, 0x1E260000, EF_FMOV},
         {P_FMV, 0x1E604000, EF_RD_RN},
+        {P_RET, 0xD65F03C0, EF_RAW},
+        {P_CALLR, 0xD63F0000, EF_RN0},
+        {BRR, 0xD61F0000, EF_RN0},
+        {P_MV, 0xAA0003E0, EF_RD_RM1},
+        {ANDI, 0x92000000, EF_LOGI},
+        {ORRI, 0xB2000000, EF_LOGI},
+        {EORI, 0xD2000000, EF_LOGI},
+        {TSTI, 0xF200001F, EF_LOGI},
+        {UBFM, 0xD3400000, EF_BFM},
+        {SBFM, 0x93400000, EF_BFM},
+        {BFM, 0xB3400000, EF_BFM},
+        {LDPW, 0x29400000, EF_PAIR},
+        {LDPX, 0xA9400000, EF_PAIR},
+        {LDPS, 0x2D400000, EF_PAIR},
+        {LDPD, 0x6D400000, EF_PAIR},
+        {LDPQ, 0xAD400000, EF_PAIR},
+        {STPW, 0x29000000, EF_PAIR},
+        {STPX, 0xA9000000, EF_PAIR},
+        {STPS, 0x2D000000, EF_PAIR},
+        {STPD, 0x6D000000, EF_PAIR},
+        {STPQ, 0xAD000000, EF_PAIR},
     };
     if (m.op < OP_COUNT && encTab.fmt[m.op]) {
       u32 w = encTab.base[m.op];
@@ -1495,6 +1522,27 @@ struct A64Emitter : Emitter {
         w |= (v >> 5) << 22 | (v & 31) << 16 | E(m.r[m.op == ZSRI || m.op == ZXAR ? 2 : 1]) << 5 | E(m.r[0]);
         break;
       }
+      case EF_PAIR: {
+        if ((m.aux & 3) == 1)
+          w ^= 0x01800000u;
+        u32 sh = 2 + ((w >> 26 & 1) ? (w >> 30) : (w >> 31));
+        bool ld = w >> 22 & 1;
+        w |= (((u32)(m.imm >> sh)) & 0x7fu) << 15 | E(m.r[ld ? 1 : 2]) << 10 | E(m.r[ld ? 2 : 0]) << 5 |
+             E(m.r[ld ? 0 : 1]);
+        break;
+      }
+      case EF_BFM:
+        w = (m.aux ? w & ~0x80400000u : w) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 |
+            E(m.r[m.op == BFM ? 2 : 1]) << 5 | E(m.r[0]);
+        break;
+      case EF_LOGI: {
+        u32 sf = m.op == ANDI && (m.aux & 2) ? 0x60000000u : 0u;
+        w = ((w | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 |
+            (m.op == TSTI ? E(m.r[0]) << 5 : (m.nu ? E(m.r[1]) : 31u) << 5 | E(m.r[0]));
+        break;
+      }
+      case EF_RN0: w |= E(m.r[0]) << 5; break;
+      case EF_RD_RM1: w |= E(m.r[1]) << 16 | E(m.r[0]); break;
       }
       b32(w);
       return;
@@ -1507,21 +1555,6 @@ struct A64Emitter : Emitter {
     }
     case ADDI:
     case SUBI: addImm(m.op == SUBI, E(m.r[0]), E(m.r[1]), m.imm, m.aux & 1, m.aux & 2); break;
-    case ANDI:
-    case ORRI:
-    case EORI: {
-      static const u32 base[] = {0x92000000, 0xB2000000, 0xD2000000};
-      u32 sf = m.op == ANDI && (m.aux & 2) ? 0x60000000u : 0u;
-      b32(((base[m.op - ANDI] | sf) & (m.aux & 1 ? 0x7fffffffu : ~0u)) | (u32)m.imm << 10 | (m.nu ? E(m.r[1]) : 31u) << 5 | E(m.r[0]));
-      break;
-    }
-    case UBFM:
-    case SBFM:
-      b32((m.aux ? (m.op == UBFM ? 0x53000000 : 0x13000000) : m.op == UBFM ? 0xD3400000
-                                                                           : 0x93400000) |
-          (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[1]) << 5 | E(m.r[0]));
-      break;
-    case BFM: b32((m.aux ? 0x33000000 : 0xB3400000) | (u32)(m.imm & 63) << 16 | (u32)((m.imm >> 8) & 63) << 10 | E(m.r[2]) << 5 | E(m.r[0])); break;
     case VADDV:
       b32(0x0E31B800u | (u32)(m.imm >> 2 & 1) << 30 | (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
@@ -1546,9 +1579,7 @@ struct A64Emitter : Emitter {
       break;
     }
     case CSET: b32(0x9A9F07E0 | (u32)(m.imm ^ 1) << 12 | E(m.r[0])); break;
-    // and, orr, eor, ands (tst into xzr) of a bitmask immediate; orr without rn from xzr
     // ands into xzr
-    case TSTI: b32((m.aux ? 0x7200001Fu : 0xF200001Fu) | (u32)m.imm << 10 | E(m.r[0]) << 5); break;
     case TST: b32((m.aux ? 0x6A00001F : 0xEA00001F) | E(m.r[1]) << 16 | E(m.r[0]) << 5); break;
     case LDRB:
     case LDRH:
@@ -1571,28 +1602,6 @@ struct A64Emitter : Emitter {
     case STRHF:
       ldst(m);
       break;
-    case LDPW:
-    case LDPX:
-    case LDPS:
-    case LDPD:
-    case LDPQ: {
-      static const u32 base[] = {0x29400000u, 0xA9400000u, 0x2D400000u, 0x6D400000u, 0xAD400000u};
-      static const u8 sh[] = {2, 3, 2, 3, 4};
-      u32 k = m.op - LDPW, b = (m.aux & 3) == 1 ? base[k] ^ 0x01800000u : base[k];
-      b32(b | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[1]) << 10 | E(m.r[2]) << 5 | E(m.r[0]));
-      break;
-    }
-    case STPW:
-    case STPX:
-    case STPS:
-    case STPD:
-    case STPQ: {
-      static const u32 base[] = {0x29000000u, 0xA9000000u, 0x2D000000u, 0x6D000000u, 0xAD000000u};
-      static const u8 sh[] = {2, 3, 2, 3, 4};
-      u32 k = m.op - STPW, b = (m.aux & 3) == 1 ? base[k] ^ 0x01800000u : base[k];
-      b32(b | (((u32)(m.imm >> sh[k])) & 0x7fu) << 15 | E(m.r[2]) << 10 | E(m.r[0]) << 5 | E(m.r[1]));
-      break;
-    }
     // immh:immb is lane bits + count left, 2 * lane bits - count right
     case VSHL: b32(0x4F005400 | (m.aux + (u32)m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
     case VDUPR: b32(0x4E000C00 | (1u << m.imm) << 16 | E(m.r[1]) << 5 | E(m.r[0])); break;
@@ -1706,13 +1715,8 @@ struct A64Emitter : Emitter {
       b32((m.aux ? 0x0F00A400u : 0x2F00A400u) | q << 30 | ((1u << (3 + s)) + sh) << 16 | E(m.r[1]) << 5 | E(m.r[0]));
       break;
     }
-    // Arm ARM C7.2: FCVTL/FCVTL2 Vd.4S, Vn.4H/8H; FCVTN/FCVTN2 Vd.4H/8H, Vn.4S
+    // Arm ARM C7.2: FCVTL/FCVTL2 Vd.4S, Vn.4H/8H
     case VFCVTL: b32(0x0E217800u | (u32)(m.imm & 1) << 30 | E(m.r[1]) << 5 | E(m.r[0])); break;
-    case VFCVTN: {
-      u32 q = m.nu == 2;
-      b32(0x0E216800u | q << 30 | E(m.r[1 + q]) << 5 | E(m.r[0]));
-      break;
-    }
     case ZRED: {
       static const u32 base[] = {0x04012000, 0x04192000, 0x04182000, 0x041A2000};
       b32(base[m.aux & 3] | (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]));
@@ -1821,8 +1825,6 @@ struct A64Emitter : Emitter {
       } else
         b32(0xD4000001);
       break;
-    case P_MV: b32(0xAA0003E0 | E(m.r[1]) << 16 | E(m.r[0])); break;
-    case P_CALLR: b32(0xD63F0000 | E(m.r[0]) << 5); break;
     case P_ADRP:
       reloc(REL_ADRP, RS_DATA, m.sym, m.imm);
       b32(0x90000000 | E(m.r[0]));
@@ -1841,7 +1843,6 @@ struct A64Emitter : Emitter {
       b32(0x10000000 | ((u32)d & 3) << 29 | ((u32)(d >> 2) & 0x7ffff) << 5 | E(m.r[0]));
       break;
     }
-    case BRR: b32(0xD61F0000 | E(m.r[0]) << 5); break;
     case PRFM: ldst(m, 0xF9800000, 8, true, true); break;
     case MOPSCOPY:
       for (u32 s = 0; s < 3; s++)
@@ -1859,7 +1860,6 @@ struct A64Emitter : Emitter {
       reloc(REL_JUMP26, RS_FUNC, m.sym);
       b32(0x14000000);
       break;
-    case P_RET: b32(0xD65F03C0); break;
     case P_ENTRY: break;
     }
   }

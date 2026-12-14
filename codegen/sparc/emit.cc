@@ -429,8 +429,11 @@ void SPARC::schedInfo(const MInst& m, SchedInfo& s) {
       {FPACK16, scOp(OC_VALU, 2, 0)},
       {BICC, scOp(OC_NONE, 1, 0)},
   };
-  if (applySched(m, s, tbl.e, OP_COUNT))
+  if (applySched(m, s, tbl.e, OP_COUNT)) {
+    if (m.op <= XNOR && (m.aux & 1))
+      s.defs.push(RES0);
     return;
+  }
   if (m.op == P_LA || m.op == P_LAF || m.op == P_LAB) {
     if (!pic)
       s.cls = OC_ALU;
@@ -480,6 +483,72 @@ MInst SPARC::addIndex(u32 d, u32 base, u32 index, u32 shift) {
 // outs. Others save a window at the entry: the save renames the registers,
 // so it cannot move to a later save point (no shrink-wrapping).
 void SPARC::finalize(MFunc& f) {
+  const u32 CCR = RES0;
+  struct Fold : CmpFold {
+    SPARC& T;
+    SchedInfo si;
+    bool allEqNe = false, allSignedOrEq = false;
+    Fold(SPARC& t) : T(t) {}
+    bool isCmp(const MBlock& mb, u32 k, u32& r0, u32& r1) override {
+      const MInst& m = mb.insts[k];
+      if (m.op != CMP)
+        return false;
+      allEqNe = allSignedOrEq = true;
+      for (u32 t = k + 1; t < mb.insts.n; t++) {
+        const MInst& u = mb.insts[t];
+        if (u.flags & MF_DBG)
+          continue;
+        si = SchedInfo{};
+        T.schedInfo(u, si);
+        if (hasSchedRes(si.uses, CCR)) {
+          u8 cc = 0xff;
+          if ((u.op == BICC || u.op == SETCC || u.op == MOVCC || u.op == FMOVCC) && !(u.imm & CC_F))
+            cc = (u8)(u.imm & 15);
+          if (cc != C_E && cc != C_NE)
+            allEqNe = false;
+          if (cc != C_E && cc != C_NE && cc != C_L && cc != C_GE && cc != C_LE && cc != C_G)
+            allSignedOrEq = false;
+        }
+        if (hasSchedRes(si.defs, CCR) || u.op == P_CALL || u.op == P_CALLR || u.op == TA || u.op == P_TAIL ||
+            u.op == P_RET)
+          break;
+      }
+      r0 = m.r[0];
+      if (m.nu == 2)
+        r1 = m.r[1];
+      return true;
+    }
+    bool isBarrier(u16 op) override {
+      return op == P_CALL || op == P_CALLR || op == TA || op == P_TAIL || op == P_RET || op == P_J || op == BICC ||
+             op == BPR || op == CBCOND || op == P_JR;
+    }
+    int tryFold(MBlock& mb, const Vec<u8>&, u32 j, u32 k, bool defsFlags) override {
+      if (defsFlags)
+        return -1;
+      MInst& p = mb.insts[j];
+      const MInst& m = mb.insts[k];
+      bool ok = p.nd == 1 && p.op <= XNOR && p.r[0] != G0 && p.r[0] != SP && p.r[1] != SP && !(p.flags & MF_FRAME);
+      bool p1 = false, p2 = false;
+      if (ok && m.nu == 1 && m.imm == 0 && p.r[0] == m.r[0]) {
+        if ((p.op == ADD || p.op == SUB) && allEqNe)
+          p1 = true;
+        else if (p.op >= AND && p.op <= XNOR && allSignedOrEq)
+          p1 = true;
+      }
+      if (!p1 && ok && p.op == SUB) {
+        if (m.nu == 2 && p.nu == 2 && p.r[1] == m.r[0] && p.r[2] == m.r[1] && p.r[0] != m.r[0] && p.r[0] != m.r[1])
+          p2 = true;
+        else if (m.nu == 1 && p.nu == 1 && p.r[1] == m.r[0] && p.imm == m.imm && p.r[0] != m.r[0])
+          p2 = true;
+      }
+      if (p1 || p2) {
+        p.aux |= 1;
+        return 1;
+      }
+      return 0;
+    }
+  } cf(*this);
+  foldCmpZero(*this, f, CCR, cf);
   RegSet used;
   Vec<u32> uses, defs;
   bool clob;
@@ -619,7 +688,8 @@ struct SparcEmitter : Emitter {
     bool clob;
     T.operands(m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == FCMP || m.op == TA || m.op == CBCOND || m.op == MULSCC)
+    if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
+        m.op == CBCOND || m.op == MULSCC)
       d.defs.push(CC);
     if (m.op == MULSCC)
       d.uses.push(CC);
@@ -920,7 +990,7 @@ struct SparcEmitter : Emitter {
     if (m.op < OP_COUNT && encTab.fmt[m.op]) {
       u32 v = encTab.base[m.op];
       switch (encTab.fmt[m.op]) {
-      case EF_ALU: alu(v & 0xff, m, v & ~0xffu); break;
+      case EF_ALU: alu((v & 0xff) | (m.op <= XNOR && (m.aux & 1) ? 0x10u : 0u), m, v & ~0xffu); break;
       case EF_LD: ld(v & 0xff, m, (v >> 8) != 0); break;
       case EF_ST: sto(v & 0xff, m, (v >> 8) != 0); break;
       case EF_FOP2: b32(fpop(0x34, v + !m.imm, fr(d), fr(a), fr(b))); break;
