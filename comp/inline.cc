@@ -18,7 +18,7 @@ const u32 GROWTH = 4000;        // a caller grows to at most this cost
 const u32 HINT_GROWTH = 20000;  // and for 'inline' hints
 const u32 SIZE_SMALL = 8;       // -Os: about what a call sequence costs
 const u32 TINY_SMALL = 5;       // -Oz: only trivial getters/wrappers
-const u32 SPEC_MAX = 400;       // max callee cost for constant function-pointer specialization
+const u32 SPEC_MAX = 400;       // max callee cost for specialization
 const u32 SPEC_CLONES = 4;      // max specialized clones per callee
 
 bool isTailCall(Inst* call) {
@@ -132,9 +132,17 @@ u32 cost(const IRModule& M, IRFunc* f) {
   return c;
 }
 
+struct Binding {
+  u32 param;
+  Op op;
+  i64 value;
+
+  bool operator==(const Binding& b) const { return param == b.param && op == b.op && value == b.value; }
+};
+
 struct SpecEntry {
   static constexpr bool relocatable = true;
-  Vec<std::pair<u32, u32>> spec;
+  Vec<Binding> spec;
   IRFunc* fn = nullptr;
 };
 
@@ -151,8 +159,8 @@ struct Inliner {
   explicit Inliner(IRModule& m) : M(m) {}
 
   // cost of g's blocks reachable under call's constant arguments
-  RIVR_NOINLINE u32 callCost(IRFunc* g, Inst* call, u32 full) {
-    if (g->blocks.n <= 1 || full <= TINY_SMALL || full > 8 * SMALL)
+  RIVR_NOINLINE u32 callCost(IRFunc* g, Inst* call, u32 full, u64 params = 0) {
+    if (g->blocks.n <= 1 || full <= TINY_SMALL || (!params && full > 8 * SMALL))
       return full;
     bool hasConst = false;
     for (Inst* a : call->args)
@@ -194,7 +202,8 @@ struct Inliner {
         if (i->op == Op::Const) {
           ccKnown[i->id] = gen;
           ccVal[i->id] = i->imm;
-        } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const) {
+        } else if (i->op == Op::Arg && (u64)i->imm < call->args.n && call->args[(u32)i->imm]->op == Op::Const &&
+                   (!params || ((u64)i->imm < 64 && (params >> i->imm & 1)))) {
           ccKnown[i->id] = gen;
           ccVal[i->id] = call->args[(u32)i->imm]->imm;
         } else if (i->args.n == 1 && ccKnown[i->args[0]->id] == gen) {
@@ -612,9 +621,8 @@ struct Inliner {
     return true;
   }
 
-  // clones g with each (paramIdx, funcIdx) in spec replaced by Op::Func(funcIdx)
-  // and direct CallInds on those parameters devirtualized to Op::Call
-  RIVR_NOINLINE IRFunc* cloneFunc(IRFunc* g, const Vec<std::pair<u32, u32>>& spec, u32 id) {
+  // Keep the original ABI, replacing bound parameters only inside the clone.
+  RIVR_NOINLINE IRFunc* cloneFunc(IRFunc* g, const Vec<Binding>& spec, u32 id) {
     IRFunc* nf = M.A.make<IRFunc>();
     nf->name = strtab.internf("%s$s%u", strtab.str(g->name), id);
     nf->loc = g->loc;
@@ -644,15 +652,15 @@ struct Inliner {
     nf->inlineHint = g->inlineHint;
     nf->exported = false;
     nf->sret = g->sret;
+    nf->cConv = g->cConv;
     M.funcs.push(nf);
 
-    auto specOf = [&](u32 p, u32& fnIdx) {
-      for (auto& kv : spec)
-        if (kv.first == p) {
-          fnIdx = kv.second;
-          return true;
-        }
-      return false;
+    auto binding = [&](Inst* arg) -> const Binding* {
+      if (arg->op == Op::Arg)
+        for (const Binding& b : spec)
+          if (b.param == (u32)arg->imm)
+            return &b;
+      return nullptr;
     };
 
     Vec<Block*> bm;
@@ -676,18 +684,17 @@ struct Inliner {
       for (Inst* i : gb->insts) {
         if (i->dead)
           continue;
-        u32 fnIdx = 0;
+        const Binding* bound = binding(i->op == Op::CallInd && i->args.n ? i->args[0] : i);
         Inst* c = nullptr;
-        if (i->op == Op::Arg && specOf((u32)i->imm, fnIdx)) {
-          c = make(nf, nb, Op::Func, IT_W, i->loc);
-          c->imm = fnIdx;
-        } else if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg &&
-                   specOf((u32)i->args[0]->imm, fnIdx)) {
+        if (i->op == Op::Arg && bound) {
+          c = make(nf, nb, bound->op, i->ty, i->loc);
+          c->imm = bound->value;
+        } else if (i->op == Op::CallInd && bound && bound->op == Op::Func) {
           c = make(nf, nb, Op::Call, i->ty, i->loc);
           c->size = i->size;
           c->sign = i->sign;
           c->aux = i->aux;
-          c->imm = fnIdx;
+          c->imm = bound->value;
         } else {
           c = make(nf, nb, i->op, i->ty, i->loc);
           c->size = i->size;
@@ -701,11 +708,11 @@ struct Inliner {
               c->tgt[t] = i->tgt[t] ? bm[i->tgt[t]->id] : nullptr;
           } else {
             c->imm = i->imm;
-            // specialize recursive self-calls that forward the same function-pointer args
+            // specialize recursive self-calls that forward the same arguments
             if (i->op == Op::Call && (u32)i->imm == g->index) {
               bool same = true;
               for (auto& kv : spec)
-                same &= kv.first < i->args.n && i->args[kv.first]->op == Op::Arg && (u32)i->args[kv.first]->imm == kv.first;
+                same &= kv.param < i->args.n && i->args[kv.param]->op == Op::Arg && (u32)i->args[kv.param]->imm == kv.param;
               if (same)
                 c->imm = nf->index;
             }
@@ -732,21 +739,29 @@ struct Inliner {
     return nf;
   }
 
-  // specializes callees whose function-pointer parameters are called via
-  // CallInd when call sites pass a constant Op::Func, exposing direct calls
-  // for the inliner that follows
+  // Look through ABI normalization of integer and boolean branch arguments.
+  static u64 paramBit(Inst* i) {
+    while (i->op == Op::SExt || i->op == Op::ZExt || i->op == Op::Ext64 || i->op == Op::Trunc64)
+      i = i->args[0];
+    return i->op == Op::Arg && (u64)i->imm < 64 ? 1ull << i->imm : 0;
+  }
+
   RIVR_NOINLINE void specializeCalls() {
     if (M.size || M.level < 2)
       return;
     u32 origN = M.funcs.n;
-    Vec<u64> calledMask;
-    calledMask.resize(origN);
+    struct Candidate {
+      u64 calls, branches, forwarded;
+      u32 cost;
+    };
+    Vec<Candidate> candidates;
+    candidates.resize(origN);
     for (u32 gi = 0; gi < origN; gi++) {
       IRFunc* g = M.funcs[gi];
       u32 gc = cost(M, g);
       if (gc <= SMALL || gc > SPEC_MAX)
         continue;
-      u64 mask = 0;
+      u64 mask = 0, branches = 0, forwarded = 0;
       bool bsp = false;
       for (Block* b : g->blocks)
         for (Inst* i : b->insts) {
@@ -756,13 +771,26 @@ struct Inliner {
             bsp = true;
           if (i->op == Op::CallInd && i->args.n && i->args[0]->op == Op::Arg && (u64)i->args[0]->imm < 64)
             mask |= 1ull << (u32)i->args[0]->imm;
+          if (i->op == Op::CondBr || i->op == Op::Switch) {
+            Inst* cond = i->args[0];
+            if (isCmp(cond->op)) {
+              if (cond->args[1]->op == Op::Const)
+                cond = cond->args[0];
+              else if (cond->args[0]->op == Op::Const)
+                cond = cond->args[1];
+            }
+            branches |= paramBit(cond);
+          }
+          if (i->op == Op::Call && M.funcs[(u32)i->imm]->inlineHint)
+            for (Inst* a : i->args)
+              forwarded |= paramBit(a);
         }
       if (!bsp)
-        calledMask[gi] = mask;
+        candidates[gi] = {mask, branches, forwarded, gc};
     }
     Vec<Vec<SpecEntry>> clones;
     clones.resize(origN);
-    Vec<std::pair<u32, u32>> spec;
+    Vec<Binding> spec;
     for (u32 fi = 0; fi < origN; fi++) {
       IRFunc* f = M.funcs[fi];
       for (Block* b : f->blocks) {
@@ -772,12 +800,23 @@ struct Inliner {
           if (call->dead || call->op != Op::Call)
             continue;
           u32 gi = (u32)call->imm;
-          if (gi >= origN || !calledMask[gi])
+          if (gi >= origN)
+            continue;
+          Candidate candidate = candidates[gi];
+          if (!candidate.calls && !candidate.branches)
             continue;
           spec.clear();
-          for (u32 k = 0; k < call->args.n && k < 64; k++)
-            if ((calledMask[gi] >> k & 1) && call->args[k]->op == Op::Func && (u64)call->args[k]->imm < origN)
-              spec.push(std::make_pair(k, (u32)call->args[k]->imm));
+          u64 constants = 0;
+          for (u32 k = 0; k < call->args.n && k < 64; k++) {
+            Inst* a = call->args[k];
+            if (candidate.calls) {
+              if ((candidate.calls >> k & 1) && a->op == Op::Func && (u64)a->imm < origN)
+                spec.push(Binding{k, a->op, a->imm});
+            } else if ((candidate.branches >> k & 1) && a->op == Op::Const) {
+              constants |= 1ull << k;
+              spec.push(Binding{k, a->op, a->imm});
+            }
+          }
           if (!spec.n)
             continue;
           IRFunc* nf = nullptr;
@@ -795,6 +834,16 @@ struct Inliner {
           if (!nf) {
             if (clones[gi].n >= SPEC_CLONES)
               continue;
+            if (constants) {
+              // Bound total scalar cloning per callee before any helper inlining.
+              u32 full = candidate.cost;
+              if ((clones[gi].n + 1) * full > SPEC_MAX)
+                continue;
+              // Leave cheap paths to the inliner. Inline helpers can expose further dead paths.
+              u32 remaining = callCost(M.funcs[gi], call, full, constants);
+              if (remaining <= SMALL || (!(constants & candidate.forwarded) && full - remaining < full / 3))
+                continue;
+            }
             nf = cloneFunc(M.funcs[gi], spec, clones[gi].n);
             SpecEntry& e = clones[gi].add();
             for (auto& kv : spec)

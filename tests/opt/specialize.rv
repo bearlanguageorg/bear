@@ -1,0 +1,48 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// ir-target: x86-64
+// ir: call fold$s2
+
+// The keys agree in their low word. Forward both constants through recursion.
+inline fn u64 mix(u64 x, u64 k) {
+    ((x ^ k) * 17) >>> 7
+}
+
+fn u64 fold(u64 x, u64 key, bool reverse, i32 n) {
+    if (n == 0)
+        return x;
+    if key == 1 {
+        x = mix(x, key);
+        x ^= (x << 3) + (x >> 5);
+    } else {
+        x = mix(x, key);
+        x += (x >> 4) ^ (x << 9);
+    }
+    if reverse {
+        x = mix(x, key + 2);
+        x ^= (x >> 6) + (x << 5);
+    } else {
+        x = mix(x, key - 1);
+        x += (x << 4) ^ (x >> 7);
+    }
+    x = mix(x, key + 3);
+    x = mix(x, key + 5);
+    x = mix(x, key + 7);
+    x = mix(x, key + 11);
+    fold(x, key, reverse, n - 1)
+}
+
+volatile u64 high = 0x100000001;
+volatile u64 low = 1;
+volatile bool flag = true;
+
+fn isize main() {
+    if (fold(7, 1, true, 4) != fold(7, low, flag, 4))
+        return 1;
+    if (fold(7, 0x100000001, true, 4) != fold(7, high, flag, 4))
+        return 2;
+    if (fold(7, 1, false, 4) != fold(7, low, !flag, 4))
+        return 3;
+    0
+}
