@@ -1413,9 +1413,10 @@ struct Sel : ISel {
               ok = false;
               break;
             }
-            if (x->op == ::Op::VLen)
+            if (x->op == ::Op::VLen && !loadedLen(x->args[0]))
               sawVLen = true;
-            else if (!sawVLen && (isVecTy(x->ty) || x->op == ::Op::VStore))
+            else if (!sawVLen && (isVecTy(x->ty) || x->op == ::Op::VStore || x->op == ::Op::VAll ||
+                                  x->op == ::Op::VFirst || x->op == ::Op::VRed || x->op == ::Op::VLen))
               ok = false;
             if (x == dst && !sawVLen)
               ok = false;

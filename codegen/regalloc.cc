@@ -664,7 +664,7 @@ void spillEverywhere(MFunc& f, Target& T, Split& sp, const Vec<u8>& out, const V
     if (m.nd || !(m.flags & MF_FRAME) || !isAccess(f, T, m))
       return false;
     for (u32 j = 0; j < m.nu; j++)
-      if (in(m.r[j]) && (i32)m.sym == sp.home[m.r[j] - VREG0])
+      if (in(m.r[j]) && !remat[m.r[j] - VREG0] && (i32)m.sym == sp.home[m.r[j] - VREG0])
         return true;
     return false;
   };

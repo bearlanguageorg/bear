@@ -1008,7 +1008,6 @@ struct I860Emitter : Emitter {
         {SHL, (u16)(O_SHL >> 26), 1},
         {SHR, (u16)(O_SHR >> 26), 1},
         {SHRA, (u16)(O_SHRA >> 26), 1},
-        {LDLX, (u16)(O_LDL >> 26), 1},
         {SHLI, (u16)(O_SHL >> 26), 3},
         {SHRI, (u16)(O_SHR >> 26), 3},
         {SHRAI, (u16)(O_SHRA >> 26), 3},
@@ -1067,6 +1066,7 @@ struct I860Emitter : Emitter {
       b32(rri(O_AND, 0xffff, d, d));
       break;
     case LDL: mem(m, O_LDL, d, a, 4, 1, false); break;
+    case LDLX: b32(rrr(O_LDL, b, a, d)); break;
     case FLDL: mem(m, O_FLDL, fr(m.r[0]), a, 4, 2, false); break;
     case FLDD: mem(m, O_FLDD, fr(m.r[0]), a, 8, 0, false); break;
     case FLDQ: mem(m, O_FLDQ, fr(m.r[0]), a, 16, 4, false); break;
