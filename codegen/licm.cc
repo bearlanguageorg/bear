@@ -186,6 +186,17 @@ struct Licm {
       if (is[k].flags & MF_DBG)
         continue;
       ops(is[k]);
+      if (!(is[k].flags & (MF_VOL | MF_SIDE | MF_HERE)) && is[k].op != OP_ASM && !clob && ds.n &&
+          T.symKind(is[k].op) != SYM_BLOCK) {
+        bool allDead = true;
+        for (u32 d : ds)
+          if (!isVreg(d) || (live[(d - VREG0) >> 6] >> ((d - VREG0) & 63) & 1)) {
+            allDead = false;
+            break;
+          }
+        if (allDead)
+          continue;
+      }
       for (u32 d : ds)
         if (isVreg(d))
           set(d - VREG0, false);

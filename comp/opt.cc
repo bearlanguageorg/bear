@@ -4261,9 +4261,19 @@ void Opt::dominatingConditions() {
     u32 mark = fs.n;
     u32 eqMark = eqs.n;
     depthStart.push(mark);
-    if (d > 0 && b->preds.n == 1) {
-      Block* p = b->preds[0];
-      Inst* q = p->term();
+    if (d > 0 && b->preds.n) {
+      Block* p = nullptr;
+      bool uniq = true;
+      for (Block* pr : b->preds) {
+        if (order[pr->id] < 0 || dominates(b, pr))
+          continue;
+        if (p) {
+          uniq = false;
+          break;
+        }
+        p = pr;
+      }
+      Inst* q = uniq && p ? p->term() : nullptr;
       if (q && q->op == Op::CondBr && q->tgt[0] != q->tgt[1]) {
         auto recordCond = [&](auto&& self, Inst* cond, bool taken, u32 depth) -> void {
           if (cond->dead || cond->ty != IT_W || isC(cond))

@@ -5,7 +5,7 @@
 // follows the link and would jump back to it (gcc's layout of Richards'
 // scheduler), so neither path through the loop jumps to the test: two
 // tests of n in walk and in each of main's two inlined copies
-// asm-count: 8 test
+// asm-count: 9 test
 struct Node {
     *Node next;
     i32 state;

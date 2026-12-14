@@ -594,8 +594,17 @@ struct Unroller {
     Inst* more = down ? make(prevL, Op::LtU, IT_W, limit, mapped(down)) : make(prevL, Op::LtU, IT_W, u1, m);
     condbr(prevL, more, H0, R);
     condbr(PE, enter, H0, RJ);
+    // closed-form exit value of the counted IV after m unrolled iterations
+    Inst* iExit = nullptr;
+    if (!down && !inc->imm) {
+      Inst* delta = step == 1 ? make(R, Op::And, IT_W, tc, k(R, -(i64)K))
+                              : make(R, Op::Shl, IT_W, m, k(R, log2u(K) + log2u((u64)step)));
+      iExit = make(R, Op::Add, IT_W, iv->args[pk], delta);
+    }
     if (grd)
       br(R, RJ);
+    else if (iExit)
+      condbr(R, make(R, lt, IT_W, iExit, n), RJ, XE);
     else if (cont)
       condbr(R, mapped(cmp), RJ, XE);
     else
@@ -615,6 +624,8 @@ struct Unroller {
     }
     Vec<Inst*> redComb;
     redComb.assign(f->nextId, nullptr);
+    if (iExit)
+      redComb[inc->id] = iExit;
     for (u32 q = 0; q < hphis.n; q++) {
       Inst *x = hphis[q], *init = x->args[pk], *fin = nullptr;
       if (redOp[q] != Op::Const) {
@@ -628,6 +639,8 @@ struct Unroller {
         fin = mapped(x->args[lk]);
         for (Block* p : H0->preds)
           addArg(phis0[q], p == PE ? init : fin);
+        if (x == iv && iExit)
+          fin = iExit;
       }
       Inst* r = make(RJ, Op::Phi, x->ty);
       for (Block* p : RJ->preds)

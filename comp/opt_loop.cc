@@ -2111,9 +2111,11 @@ RIVR_NOINLINE bool Opt::guarded(Block* P, Inst* c, Inst* a, Inst* b, Block* to, 
         ((g->op == Op::Ne && gt->tgt[0] == to) || (g->op == Op::Eq && gt->tgt[1] == to)) &&
         ((g->args[0] == b && isK(g->args[1], 0)) || (g->args[1] == b && isK(g->args[0], 0))))))
     return true;
-  // d >=u (1 << s) implies 0 <u (d >> s)
-  if (g && g->imm == c->imm && c->op == Op::LtU && isK(a, 0) && b->op == Op::ShrL && isC(b->args[1])) {
-    u32 w = c->imm ? (u32)c->imm : M.wordBits;
+  // d >=u (1 << s) implies 0 <u (d >> s); a 32-bit unsigned lower bound on d
+  // also lower-bounds the full word since upper bits can only add >= 0
+  if (g && (g->imm == c->imm || (!c->imm && g->imm == 32)) && c->op == Op::LtU && isK(a, 0) && b->op == Op::ShrL &&
+      isC(b->args[1])) {
+    u32 w = g->imm ? (u32)g->imm : M.wordBits;
     if ((u64)b->args[1]->imm < w) {
       u64 thr = 1ull << (u64)b->args[1]->imm;
       u64 mask = ~0ull >> (64 - w);
