@@ -77,6 +77,9 @@ struct Target : TargetCost, ObjTarget {
   const char* argsFn = nullptr;
   // --- register file and codegen hooks ---
   RegInfo ri;
+  const IRModule* poolMod = nullptr;
+  Vec<Pair<u64, u32>> pool;
+  u32 poolEntry(IRModule& M, u64 bits, u32 size);
   Target();
   virtual ~Target();
   // enables an optional ISA extension by name ("all" for every one), with

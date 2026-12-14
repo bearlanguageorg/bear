@@ -612,7 +612,7 @@ struct Sel : ISel {
       u32 n = 0;
       liGen((u64)c->imm, [&](u16, u32, u32) { n++; });
       if (n >= 3 && logImm((u64)c->imm, false) < 0) {
-        u32 sym = static_cast<ARM*>(tgt)->poolEntry(M, (u64)c->imm, 8), base = newV();
+        u32 sym = tgt->poolEntry(M, (u64)c->imm, 8), base = newV();
         putSym(P_ADRP, base, sym);
         MInst& m = putI(LDRD, d, base, 0);
         m.flags = MF_DATA;
@@ -1347,18 +1347,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, X0 + k - 1, av[k]);
-    putI(P_MV, tgt->macho ? X16 : X8, av[0]);
-    MInst& c = putP(SVC);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), X0);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, SVC, P_MV, tgt->macho ? X16 : X8, X0, nullptr, 6); }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || scalarFCmp(c) || c->op == ::Op::VAll; }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || scalarFCmp(c); }

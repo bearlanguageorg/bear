@@ -310,18 +310,7 @@ struct Sel : ISel {
 
   // trap with the number in r28, arguments in r16-r21, the result in r16;
   // the number goes in last (r28 is a spill scratch register)
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putMov(R16 + k - 1, av[k], false);
-    putMov(R28, av[0], false);
-    MInst& c = putP(SYSCALL);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putMov(v(i), R16, false);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, SYSCALL, P_MV, R28, R16, nullptr, 6); }
 
   RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();

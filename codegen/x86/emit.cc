@@ -3032,25 +3032,21 @@ struct X64Emitter : Emitter {
       break;
     case MOVRI: movImm(r0, m.imm); break;
     case STI8:
-      tail = 1;
-      rm(0, false, 0xC6, 0, r0, m.imm);
-      b8(m.aux);
-      break;
     case STI16:
-      tail = 2;
-      rm(0x66, false, 0xC7, 0, r0, m.imm);
-      b16(m.aux);
-      break;
     case STI32:
-      tail = 4;
-      rm(0, false, 0xC7, 0, r0, m.imm);
-      b32(m.aux);
+    case STI64: {
+      static const u8 sz[] = {1, 2, 4, 4};
+      u32 k = m.op - STI8;
+      tail = sz[k];
+      rm(k == 1 ? 0x66 : 0, k == 3, k == 0 ? 0xC6 : 0xC7, 0, r0, m.imm);
+      if (k == 0)
+        b8(m.aux);
+      else if (k == 1)
+        b16(m.aux);
+      else
+        b32(m.aux);
       break;
-    case STI64:
-      tail = 4;
-      rm(0, true, 0xC7, 0, r0, m.imm);
-      b32(m.aux);
-      break;
+    }
     case PREFETCH: rm(0, false, ((u32)(0x0F) << 8 | (u8)((u8)(m.aux & 8 ? 0x0D : 0x18))), m.aux & 7, r0, m.imm); break;
     case MOVBE_LD: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F0, r0, r1, m.imm); break;
     case MOVBE_ST: rm(m.msize == 2 ? 0x66 : 0, m.msize == 8, 0x0F38F1, r1, r0, m.imm); break;

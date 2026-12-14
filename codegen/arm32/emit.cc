@@ -1316,7 +1316,8 @@ struct A32Emitter : Emitter {
                 EF_SS,
                 EF_NQ_N,
                 EF_CARRYR,
-                EF_CARRYI };
+                EF_CARRYI,
+                EF_NSH };
     static constexpr EncTable<OP_COUNT> encTab = {
         {MUL, 0x00000090, EF_MUL},
         {SDIV, 0x0710F010, EF_MUL},
@@ -1416,6 +1417,10 @@ struct A32Emitter : Emitter {
         {SUBSI, DP_SUB | 16, EF_CARRYI},
         {ADCI, DP_ADC, EF_CARRYI},
         {SBCI, DP_SBC, EF_CARRYI},
+        {NSHL, 0xF2800510, EF_NSH},
+        {NSHRU, 0xF3800010, EF_NSH},
+        {NSHRS, 0xF2800010, EF_NSH},
+        {NSRI, 0xF3800410, EF_NSH},
     };
     if (m.op < OP_COUNT && encTab.fmt[m.op]) {
       u32 base = encTab.base[m.op];
@@ -1451,6 +1456,9 @@ struct A32Emitter : Emitter {
       case EF_NQ_N: b32(base | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
       case EF_CARRYR: dpr(base & 15, d, a, b, (u32)m.imm, AL, base >> 4); break;
       case EF_CARRYI: dpi(base & 15, d, a, (u32)armImm((u32)m.imm), AL, base >> 4); break;
+      case EF_NSH:
+        nshift(base, d, m.op == NSRI ? b : a, (m.op == NSHL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm));
+        break;
       }
       return;
     }
@@ -1517,10 +1525,6 @@ struct A32Emitter : Emitter {
         w(cc, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
       break;
     }
-    case NSHL: nshift(0xF2800510, d, a, m.aux + (u32)m.imm); break;
-    case NSHRU:
-    case NSHRS: nshift(m.op == NSHRU ? 0xF3800010 : 0xF2800010, d, a, 2 * m.aux - (u32)m.imm); break;
-    case NSRI: nshift(0xF3800410, d, b, 2 * m.aux - (u32)m.imm); break;
     // B:E 10 bytes, 01 halves, 00 words
     case NDUP: w(AL, 0x0EA00B10 | (m.imm == 0) << 22 | (m.imm == 1) << 5 | dn(qLow(d)) | a << 12); break;
     case NDUPS: b32(0xF3B40C40 | dd(qLow(d)) | dm(a)); break;

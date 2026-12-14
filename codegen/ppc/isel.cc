@@ -410,22 +410,6 @@ struct Sel : ISel {
     putR(ADD, v(i), u2, ga);
   }
 
-  // constant pool entry in read-only data, deduplicated by width and bits
-  Vec<Pair<u64, u32>> pool;
-  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
-    for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size)
-        return p.second;
-    Global& g = M.globals.add();
-    char nm[32];
-    snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
-    g.name = strtab.intern(nm);
-    g.align = size;
-    for (u32 k = 0; k < size; k++)
-      g.data.push((u8)(bits >> (8 * (be ? size - 1 - k : k))));
-    pool.push(makePair(bits, M.globals.n - 1));
-    return M.globals.n - 1;
-  }
   // the table holds the targets' offsets from its start; its address is
   // TOC-relative (64-bit) or comes from LR, saved like for calls
   RIVR_NOINLINE void jumpTable(Inst* i) {
@@ -453,7 +437,7 @@ struct Sel : ISel {
       mf.hasCalls = true;
   }
   RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
-    u32 g = poolEntry(bits, single ? 4 : 8);
+    u32 g = T.poolEntry(M, bits, single ? 4 : 8);
     u16 op = single ? LFS : LFD;
     if (!w32) {
       MInst& m = putIA(op, d, R2, 0, 1);

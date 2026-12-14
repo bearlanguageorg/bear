@@ -718,48 +718,6 @@ struct Sel : ISel {
                                               : r == FP0  ? B_FP0
                                                           : B_FP1; }
 
-  RIVR_NOINLINE void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? ar(i->args[0]) : 0;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    Vec<u32> regs;
-    for (u32 k = first; k < i->args.n; k++) {
-      const ArgLoc& l = g.locs[k - first];
-      Inst* x = i->args[k];
-      if (!l.stack) {
-        regs.push(reg(x));
-        continue;
-      }
-      if (isFloatTy(x->ty)) {
-        putS(x->ty == IT_F32 ? FSTS : FSTD, SP, reg(x), l.off);
-        continue;
-      }
-      if (isC(x)) {
-        auto _h0 = (u32)x->imm;
-        MInst& s = putS(STI32, SP, 0, l.off);
-        s.nu = 1;
-        s.aux = _h0;
-        continue;
-      }
-      putS(ST32, SP, reg(x), l.off);
-    }
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 r : regs) {
-      putI(P_MV, A1, r);
-      c.aux |= B_A1;
-    }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      putMov(v(i), retReg(g.rets[0]));
-  }
-
   u32 abiArgBit(const ArgLoc&) override { return B_A1; }
   u32 abiReg(Inst* x) override { return reg(x); }
   void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
@@ -769,22 +727,22 @@ struct Sel : ISel {
       s.flags = MF_INARG;
   }
   void abiMoveArg(const ArgLoc&, u32 val, u8, bool) override { putI(P_MV, A1, val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
+  void abiCallInd(MInst& c, u32 tgt) override {
+    if (rc(tgt) != RC_ADDR) {
+      u32 t = newV(RC_ADDR);
+      putI(P_MV, t, tgt);
+      tgt = t;
+    }
+    c.nu = 1;
+    c.r[0] = tgt;
+  }
+  RIVR_NOINLINE void call(Inst* i) { stdCall(i, P_CALL, P_CALLR); }
   bool tailOk(Inst*) override { return true; }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, sysRegs[k - 1], av[k]);
-    putI(P_MV, D0, av[0]);
-    MInst& c = putP(TRAP);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), D0);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, TRAP, P_MV, D0, D0, sysRegs, countof(sysRegs)); }
 
   // bfins of y's low bits, a field of y elsewhere extracted first (bfextu);
   // constants stay andi and ori, as short

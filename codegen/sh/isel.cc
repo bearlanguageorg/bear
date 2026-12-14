@@ -284,38 +284,24 @@ struct Sel : ISel {
   // pair, before fr2k+1 takes its own
   static u32 order(const ArgLoc& l) { return l.fp ? 16 + l.reg : l.reg; }
 
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
+    MInst& s = putS(stackOp(ty, false), SP, val, l.off);
+    if (tail)
+      s.flags = MF_INARG;
+  }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
+    bool single = ty == IT_F32;
+    putMov(argReg(l, single), val, single);
+  }
+  bool abiSortArgs() override { return true; }
+  u32 abiArgOrder(const ArgLoc& l) override { return order(l); }
+
   RIVR_NOINLINE void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        putS(stackOp(i->args[k + first]->ty, false), SP, av[k], al[k].off);
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    Vec<u32> regs;
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack)
-        regs.push(k);
-    msort(regs, [&](u32 x, u32 y) { return order(al[x]) < order(al[y]); });
-    for (u32 k : regs) {
-      bool single = i->args[k + first]->ty == IT_F32;
-      putMov(argReg(al[k], single), av[k], single);
-      c.aux |= argBit(al[k]);
-    }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
+    stdCall(i, P_CALL, P_CALLR);
     // the results at once: r0 first (later copies may take r0 as a
     // temporary), r1, then the floats
+    const CallSig& g = callSig(i);
     Vec<Inst*> rs;
     if (i->ty != IT_VOID && realUsers(i))
       rs.push(i);
@@ -332,50 +318,10 @@ struct Sel : ISel {
 
   bool tailOk(Inst*) override { return true; }
   bool tailStack() override { return true; }
-  void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    const Vec<ArgLoc>& al = g.locs;
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) {
-        MInst& s = putS(stackOp(i->args[k]->ty, false), SP, av[k], al[k].off);
-        s.flags = MF_INARG;
-      }
-    MInst c = mP(P_TAIL);
-    Vec<u32> regs;
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack)
-        regs.push(k);
-    msort(regs, [&](u32 x, u32 y) { return order(al[x]) < order(al[y]); });
-    for (u32 k : regs) {
-      bool single = i->args[k]->ty == IT_F32;
-      putMov(argReg(al[k], single), av[k], single);
-      c.aux |= argBit(al[k]);
-    }
-    c.sym = (u32)i->imm;
-    put(c);
-  }
+  void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // r0 last, the copies before may take it as a temporary
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    if (av.n > countof(sysRegs) + 1)
-      fatal("system call with more than six arguments");
-    for (u32 k = av.n; k-- > 1;)
-      if (sysRegs[k - 1] != R0)
-        putMov(sysRegs[k - 1], av[k], false);
-    putMov(R3, av[0], false);
-    if (av.n > 5)
-      putMov(R0, av[5], false);
-    MInst& c = putP(TRAPA);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putMov(v(i), R0, false);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, TRAPA, P_MV, R3, R0, sysRegs, countof(sysRegs), R0); }
 
   RIVR_NOINLINE void branch(Inst* t) {
     auto _h0 = test(t->args[0]);

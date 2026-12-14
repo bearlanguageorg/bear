@@ -322,12 +322,7 @@ bool M68K::isCopy(const MInst& m, u32& d, u32& s) {
 // address registers (movem), the saved float registers (fmovem, 12 bytes
 // each); the return address above, the CFA 4 bytes higher
 void M68K::finalize(MFunc& f) {
-  for (MBlock& b : f.blocks)
-    for (MInst& m : b.insts)
-      for (u32 j = 0; j < (u32)m.nd + m.nu; j++)
-        for (u32 s : {D6, D7, A5, A6, FP6, FP7})
-          if (m.r[j] == s && !(m.flags & MF_DBG))
-            f.usedRegs.set(s);
+  markCalleeSavedDefs(f);
   i64 off = alignUp(f.outArgs, 4);
   for (MSlot& s : f.slots) {
     off = alignUp(off, s.align);
@@ -776,6 +771,19 @@ struct M68kEmitter : Emitter {
         {FCMP, 0x38, 7},
         {TRAP, 0x4E40, 8},
         {P_RET, 0x4E75, 8},
+        {ADD, 0xD080, 9},
+        {SUB, 0x9080, 9},
+        {CMP, 0xB080, 9},
+        {ADDM, 0xD080, 10},
+        {SUBM, 0x9080, 10},
+        {ANDM, 0xC080, 10},
+        {ORM, 0x8080, 10},
+        {CMPM, 0xB080, 10},
+        {FADDM, 0x22, 11},
+        {FSUBM, 0x28, 11},
+        {FMULM, 0x23, 11},
+        {FDIVM, 0x20, 11},
+        {FCMPM, 0x38, 11},
     };
     u32 d = m.r[0], a = m.r[1], s = m.r[2];
     if (u8 ef = encTab.fmt[m.op]) {
@@ -792,12 +800,24 @@ struct M68kEmitter : Emitter {
       case 6: fgen(op, d, s); break;
       case 7: fgen(op, d, a); break;
       case 8: b16(op); break;
+      case 9: b16((isA(d) ? op + 0x140u : op) | reg(d) << 9 | eaR(m.op == CMP ? a : s)); break;
+      case 10: {
+        Mem x = mem(m, m.op == CMPM ? 1 : 2);
+        b16((isA(d) ? op + 0x140u : op) | reg(d) << 9 | ea(x));
+        ext(x);
+        break;
+      }
+      case 11: {
+        Mem x = mem(m, m.op == FCMPM ? 1 : 2);
+        b16(0xF200 | ea(x));
+        b16(0x4000 | (m.msize == 4 ? 1u : 5u) << 10 | reg(d) << 7 | op);
+        ext(x);
+        break;
+      }
       }
       return;
     }
     switch (m.op) {
-    case ADD: b16((isA(d) ? 0xD1C0u : 0xD080u) | reg(d) << 9 | eaR(s)); break;
-    case SUB: b16((isA(d) ? 0x91C0u : 0x9080u) | reg(d) << 9 | eaR(s)); break;
     case MULS:
       b16(0x4C00 | eaR(s));
       b16(d << 12 | 0x0800);
@@ -870,7 +890,6 @@ struct M68kEmitter : Emitter {
       b16((m.op == BFEXTU ? 0xE9C0 : 0xEBC0) | a);
       b16(d << 12 | ((u32)m.imm & 31) << 6 | ((u32)m.imm >> 8 & 31));
       break;
-    case CMP: b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | eaR(a)); break;
     case CMPI: {
       i64 v = (i32)(u32)m.imm;
       if (isA(d) && fits16(v)) {
@@ -1108,16 +1127,6 @@ struct M68kEmitter : Emitter {
       break;
     }
     // memory operands: the register forms with <ea> as the source
-    case ADDM:
-    case SUBM:
-    case ANDM:
-    case ORM: {
-      static const u32 dn[] = {0xD080, 0x9080, 0xC080, 0x8080}, an[] = {0xD1C0, 0x91C0, 0, 0};
-      Mem x = mem(m, 2);
-      b16((isA(d) ? an[m.op - ADDM] : dn[m.op - ADDM]) | reg(d) << 9 | ea(x));
-      ext(x);
-      break;
-    }
     case MULSM: {
       Mem x = mem(m, 2);
       b16(0x4C00 | ea(x));
@@ -1130,24 +1139,6 @@ struct M68kEmitter : Emitter {
       Mem x = mem(m, 2);
       b16(0x4C40 | ea(x));
       b16(d << 12 | (m.op == DIVSM ? 0x0800 : 0) | d);
-      ext(x);
-      break;
-    }
-    case FADDM:
-    case FSUBM:
-    case FMULM:
-    case FDIVM:
-    case FCMPM: {
-      static const u32 op[] = {0x22, 0x28, 0x23, 0x20, 0x38};
-      Mem x = mem(m, m.op == FCMPM ? 1 : 2);
-      b16(0xF200 | ea(x));
-      b16(0x4000 | (m.msize == 4 ? 1u : 5u) << 10 | reg(d) << 7 | op[m.op == FCMPM ? 4 : m.op - FADDM]);
-      ext(x);
-      break;
-    }
-    case CMPM: {
-      Mem x = mem(m, 1);
-      b16((isA(d) ? 0xB1C0u : 0xB080u) | reg(d) << 9 | ea(x));
       ext(x);
       break;
     }

@@ -350,21 +350,6 @@ ARM::ARM(bool macos, bool krnl) {
   setScratch(RC_VEC, V30, V31, 3);
 }
 
-u32 ARM::poolEntry(IRModule& M, u64 bits, u32 size) {
-  for (const PoolEntry& p : pool)
-    if (p.bits == bits && M.globals[p.sym].data.n == size)
-      return p.sym;
-  Global& g = M.globals.add();
-  char nm[32];
-  snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
-  g.name = strtab.intern(nm);
-  g.align = size;
-  for (u32 k = 0; k < size; k++)
-    g.data.push((u8)(bits >> (8 * k)));
-  pool.push(PoolEntry{bits, M.globals.n - 1});
-  return M.globals.n - 1;
-}
-
 void ARM::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) {
   // aux: bits 0-7 for x0-x7, bits 8-15 for v0-v7, bit 16 for x8
   static constexpr u8 regs[] = {X0, X0 + 1, X0 + 2, X0 + 3, X0 + 4, X0 + 5, X0 + 6, X0 + 7,

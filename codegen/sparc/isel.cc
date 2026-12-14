@@ -173,22 +173,6 @@ struct Sel : ISel {
     return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s, fp(d) && ty == IT_F32 ? FMV_SINGLE : 0);
   }
 
-  // constant pool entry in read-only data, deduplicated by width and bits
-  Vec<Pair<u64, u32>> pool;
-  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
-    for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size)
-        return p.second;
-    Global& g = M.globals.add();
-    char nm[32];
-    snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
-    g.name = strtab.intern(nm);
-    g.align = size;
-    for (u32 k = 0; k < size; k++)
-      g.data.push((u8)(bits >> (8 * (size - 1 - k))));
-    pool.push(makePair(bits, M.globals.n - 1));
-    return M.globals.n - 1;
-  }
   // address of data or a function, some forms with a temporary
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     MInst m = mP(func ? P_LAF : P_LA);
@@ -200,7 +184,7 @@ struct Sel : ISel {
     put(m);
   }
   RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
-    u32 sym = poolEntry(bits, single ? 4 : 8);
+    u32 sym = T.poolEntry(M, bits, single ? 4 : 8);
     if (foldsData) {
       MInst& m = putI(single ? LDF : LDDF, d, G0, 0);
       m.flags = MF_DATA;
@@ -798,18 +782,8 @@ struct Sel : ISel {
     }
   }
 
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, O0 + k - 1, av[k], 0);
-    putI(P_MV, G1, av[0], 0);
-    MInst& c = putP(TA);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), O0, 0);
-  }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, TA, P_MV, G1, O0, nullptr, 6); }
 
   RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];

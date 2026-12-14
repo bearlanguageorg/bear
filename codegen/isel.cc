@@ -348,11 +348,7 @@ void ISel::stdCall(Inst* i, u16 opCall, u16 opCallR) {
   for (u32 k = 0; k < av.n; k++)
     if (al[k].stack)
       abiStoreArg(al[k], av[k], i->args[k + first]->ty, false);
-  for (u32 k = 0; k < av.n; k++)
-    if (!al[k].stack) {
-      abiMoveArg(al[k], av[k], i->args[k + first]->ty, false);
-      c.aux |= abiArgBit(al[k]);
-    }
+  c.aux = abiMoveArgs(i, first, av, al, false);
   if (first)
     abiCallInd(c, tgt);
   else
@@ -372,12 +368,7 @@ void ISel::stdTailCall(Inst* i, u16 opTail) {
   for (u32 k = 0; k < av.n; k++)
     if (al[k].stack)
       abiStoreArg(al[k], av[k], i->args[k]->ty, true);
-  u32 aux = 0;
-  for (u32 k = 0; k < av.n; k++)
-    if (!al[k].stack) {
-      abiMoveArg(al[k], av[k], i->args[k]->ty, true);
-      aux |= abiArgBit(al[k]);
-    }
+  u32 aux = abiMoveArgs(i, 0, av, al, true);
   MInst& c = putP(opTail);
   c.aux = aux;
   c.sym = (u32)i->imm;
@@ -2169,4 +2160,69 @@ void ISel::run() {
               setDbgKind(m, k, DK_NONE);
           }
       }
+}
+
+u32 ISel::abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>& al, bool tail) {
+  u32 aux = 0;
+  if (abiSortArgs()) {
+    Vec<u32> regs;
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack)
+        regs.push(k);
+    msort(regs, [&](u32 x, u32 y) { return abiArgOrder(al[x]) < abiArgOrder(al[y]); });
+    for (u32 k : regs) {
+      abiMoveArg(al[k], av[k], i->args[k + first]->ty, tail);
+      aux |= abiArgBit(al[k]);
+    }
+  } else {
+    for (u32 k = 0; k < av.n; k++)
+      if (!al[k].stack) {
+        abiMoveArg(al[k], av[k], i->args[k + first]->ty, tail);
+        aux |= abiArgBit(al[k]);
+      }
+  }
+  return aux;
+}
+
+void ISel::stdSyscall(Inst* i, u16 op, u16 mvOp, u32 nrReg, u32 retReg, const u32* sysRegs, u32 nRegs, u32 lastReg) {
+  Vec<u32> av;
+  for (Inst* a : i->args)
+    av.push(abiReg(a));
+  if (av.n > nRegs + 1)
+    fatal("system call with more than %u arguments", nRegs);
+  u32 lastIdx = ~0u;
+  for (u32 k = 1; k < av.n; k++) {
+    u32 r = sysRegs ? sysRegs[k - 1] : retReg + k - 1;
+    if (r == lastReg) {
+      lastIdx = k;
+      continue;
+    }
+    putI(mvOp, r, av[k]);
+  }
+  putI(mvOp, nrReg, av[0]);
+  if (lastIdx != ~0u)
+    putI(mvOp, lastReg, av[lastIdx]);
+  MInst& c = putP(op);
+  c.aux = av.n - 1;
+  if (hasRealUser(i))
+    putI(mvOp, v(i), retReg);
+}
+
+u32 Target::poolEntry(IRModule& M, u64 bits, u32 size) {
+  if (poolMod != &M || (pool.n && pool.back().second >= M.globals.n)) {
+    pool.clear();
+    poolMod = &M;
+  }
+  for (auto& p : pool)
+    if (p.first == bits && M.globals[p.second].data.n == size)
+      return p.second;
+  Global& g = M.globals.add();
+  char nm[32];
+  snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
+  g.name = strtab.intern(nm);
+  g.align = size;
+  for (u32 k = 0; k < size; k++)
+    g.data.push((u8)(bits >> (8 * (M.bigEndian ? size - 1 - k : k))));
+  pool.push(makePair(bits, M.globals.n - 1));
+  return M.globals.n - 1;
 }

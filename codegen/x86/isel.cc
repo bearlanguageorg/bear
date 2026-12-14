@@ -1300,33 +1300,22 @@ struct Sel : ISel {
       x87 |= l.fp;
     return !T->pic && !x87;
   }
+  u32 abiArgBit(const ArgLoc& l) override { return argBit(argReg(l)); }
+  u32 abiReg(Inst* x) override { return reg(x); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
+    MInst& s = putSt(m32 ? ST32 : ST64, RSP, val, (tail ? (m32 ? 4 : 8) : 0) + l.off);
+    if (fp(val)) {
+      s.op = STF;
+      s.aux = fprec(ty);
+    }
+    if (tail)
+      s.flags = MF_INARG;
+  }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
     endVec();
-    // stack arguments over the incoming ones, above the return address
-    for (u32 k = 0; k < av.n; k++)
-      if (g.locs[k].stack) {
-        MInst& s = putSt(m32 ? ST32 : ST64, RSP, av[k], (m32 ? 4 : 8) + g.locs[k].off);
-        if (fp(av[k])) {
-          s.op = STF;
-          s.aux = fprec(i->args[k]->ty);
-        }
-        s.flags = MF_INARG;
-      }
-    u32 aux = 0;
-    for (u32 k = 0; k < av.n; k++) {
-      if (g.locs[k].stack)
-        continue;
-      putMov(argReg(g.locs[k]), av[k]);
-      aux |= argBit(argReg(g.locs[k]));
-    }
-    MInst& c = putP(P_TAIL);
-    c.aux = aux;
-    c.sym = (u32)i->imm;
+    stdTailCall(i, P_TAIL);
   }
   // d = result l of type ty
   RIVR_NOINLINE void retCopy(u32 d, const ArgLoc& l, u8 ty) {
@@ -1389,29 +1378,10 @@ struct Sel : ISel {
       call(i, g, WINCALL, (u32)i->imm, s.argStack);
       return;
     }
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    if (m32) {
-      putMv(RAX, av[0]);
-      for (u32 k = 1; k < av.n; k++)
-        putMv(sysRegs32[k - 1], av[k]);
-      MInst& c = putP(INT80);
-      c.aux = av.n - 1;
-      if (hasRealUser(i))
-        putMv(v(i), RAX);
-      return;
-    }
-    putMv(RAX, av[0]);
-    for (u32 k = 1; k < av.n; k++)
-      if (k != 4)
-        putMv(sysRegs[k - 1], av[k]);
-    if (av.n > 4)
-      putMv(R10, av[4]);
-    MInst& c = putP(SYSCALL);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putMv(v(i), RAX);
+    if (m32)
+      stdSyscall(i, INT80, P_MV, RAX, RAX, sysRegs32, countof(sysRegs32));
+    else
+      stdSyscall(i, SYSCALL, P_MV, RAX, RAX, sysRegs, countof(sysRegs), R10);
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || sseCmp(c) || x87Cmp(c) || pairOf(c, pr); }

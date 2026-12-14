@@ -86,22 +86,6 @@ struct Sel : ISel {
     m.imm = off;
   }
 
-  // constant pool entry in read-only data, deduplicated by width and bits
-  Vec<Pair<u64, u32>> pool;
-  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
-    for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size)
-        return p.second;
-    Global& g = M.globals.add();
-    char nm[32];
-    snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
-    g.name = strtab.intern(nm);
-    g.align = size;
-    for (u32 k = 0; k < size; k++)
-      g.data.push((u8)(bits >> (8 * (be ? size - 1 - k : k))));
-    pool.push(makePair(bits, M.globals.n - 1));
-    return M.globals.n - 1;
-  }
   RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     MInst m;
     m.op = func ? P_LAF : P_LA;
@@ -123,7 +107,7 @@ struct Sel : ISel {
         putI(CVT, d, d, FMT_D | FMT_W << 8);
         return;
       }
-      u32 sym = poolEntry(bits, 8);
+      u32 sym = tgt->poolEntry(M, bits, 8);
       if (foldsData) {
         MInst& m = putI(LDC1, d, ZERO, 0);
         m.flags = MF_DATA;
@@ -1041,6 +1025,7 @@ void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // pic long jumps keep ra in t8
   ri.scratchFree[RC_INT] = pic ? 2 : 3;
   Sel s(m, f, mf, w64, bigEndian, ext & EXT_R1, ext & EXT_R2, pic);
+  s.tgt = this;
   s.run();
   // pic: the function's address from t9, which calls set (the MIPS ABI's
   // convention), after P_ENTRY

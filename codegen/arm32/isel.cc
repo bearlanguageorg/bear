@@ -740,18 +740,7 @@ struct Sel : ISel {
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // the number in r7, arguments in r0-r5
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, R0 + k - 1, av[k], 0);
-    putI(P_MV, R7, av[0], 0);
-    MInst& c = putP(SVC);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), R0, 0);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, SVC, P_MV, R7, R0, nullptr, 6); }
 
   // fold condbr of And/Or trees of integer compares (including 64-bit
   // legalized Or(c1, And(c2, c3))) into sequential cmp + b.cc

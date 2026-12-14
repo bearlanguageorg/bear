@@ -77,7 +77,7 @@ struct Sel : ISel {
     Vec<MInst> t;
     li(t, d, v);
     if (t.n > 3) {
-      auto _h0 = poolEntry((u64)v, 8);
+      auto _h0 = tgt->poolEntry(M, (u64)v, 8);
       MInst& m = putI(LDQ, d, gp(), 0);
       m.flags = MF_DATA;
       m.aux = 1;
@@ -116,26 +116,10 @@ struct Sel : ISel {
     atSlot(putI(LDQ, d, SP, 0));
   }
 
-  // constant pool entry in read-only data, deduplicated by width and bits
-  Vec<Pair<u64, u32>> pool;
-  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
-    for (auto& p : pool)
-      if (p.first == bits && M.globals[p.second].data.n == size)
-        return p.second;
-    Global& g = M.globals.add();
-    char nm[32];
-    snprintf(nm, sizeof nm, ".Lfp%u", M.globals.n - 1);
-    g.name = strtab.intern(nm);
-    g.align = size;
-    for (u32 k = 0; k < size; k++)
-      g.data.push((u8)(bits >> (8 * k)));
-    pool.push(makePair(bits, M.globals.n - 1));
-    return M.globals.n - 1;
-  }
   // singles load in S format (lds widens them to the register format)
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u32 sz = c->ty == IT_F32 ? 4 : 8;
-    auto _h0 = poolEntry(sz == 4 ? (u64)c->imm & 0xffffffff : (u64)c->imm, sz);
+    auto _h0 = tgt->poolEntry(M, sz == 4 ? (u64)c->imm & 0xffffffff : (u64)c->imm, sz);
     MInst& m = putI(sz == 4 ? LDS : LDT, d, gp(), 0);
     m.flags = MF_DATA;
     m.aux = 1;
@@ -511,16 +495,8 @@ struct Sel : ISel {
 
   // number in v0, arguments in a0-a5
   RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, A0 + k - 1, av[k]);
-    putI(P_MV, V0, av[0]);
-    MInst& c = putP(P_SYS);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), V0);
+    static constexpr u32 sysRegs[] = {A0, A0 + 1, A0 + 2, A0 + 3, A0 + 4, A0 + 5};
+    stdSyscall(i, P_SYS, P_MV, V0, V0, sysRegs, countof(sysRegs));
   }
 
   bool foldsBranch(Inst* c) override {
@@ -941,6 +917,7 @@ struct Sel : ISel {
 
 void Alpha::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   Sel s(m, f, mf, ext, ieee);
+  s.tgt = this;
   s.run();
   // gp for the function's addresses, computed once at the entry
   if (s.gpv) {

@@ -425,10 +425,14 @@ struct ISel {
     c.r[0] = tgt;
   }
   virtual void abiCallDir(MInst& c, u32 sym) { c.sym = sym; }
+  virtual bool abiSortArgs() { return false; }
+  virtual u32 abiArgOrder(const ArgLoc&) { return 0; }
+  u32 abiMoveArgs(Inst* i, u32 first, const Vec<u32>& av, const Vec<ArgLoc>& al, bool tail);
   void stdEntry(u16 opEntry);
   void stdCall(Inst* i, u16 opCall, u16 opCallR);
   void stdTailCall(Inst* i, u16 opTail);
   void stdRet(Inst* i, u16 opRet);
+  void stdSyscall(Inst* i, u16 op, u16 mvOp, u32 nrReg, u32 retReg, const u32* sysRegs, u32 nRegs, u32 lastReg = ~0u);
   // a condition its branch computes itself (compares; targets add theirs)
   virtual bool foldsBranch(Inst* c) { return isCmp(c->op); }
   // a condition its select computes itself (targets with select instructions)

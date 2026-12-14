@@ -405,12 +405,6 @@ struct ARM : Target {
     bool imm = op == ::Op::Add ? v > -4096 && v < 4096 : logImm((u64)v, false) >= 0;
     return imm ? 0 : constCost(v);
   }
-  struct PoolEntry {
-    u64 bits;
-    u32 sym;
-  };
-  Vec<PoolEntry> pool;
-  u32 poolEntry(IRModule& M, u64 bits, u32 size);
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

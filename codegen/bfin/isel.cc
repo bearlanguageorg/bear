@@ -670,17 +670,9 @@ struct Sel : ISel {
     case ::Op::CallInd:
       stdCall(i, CALL, CALLR);
       break;
-    case ::Op::Syscall: {
-      u32 nargs = i->args.n - 1;
-      for (u32 k = 0; k < nargs; k++)
-        copyTo(sysRegs[k], i->args[k + 1]);
-      copyTo(P0, a);
-      MInst& m = putP(EXCPT);
-      m.aux = nargs;
-      if (i->ty != IT_VOID)
-        putI(P_MV, v(i), R0);
+    case ::Op::Syscall:
+      stdSyscall(i, EXCPT, P_MV, P0, R0, nullptr, 6);
       break;
-    }
     case ::Op::Br:
       emitJump(i->tgt[0]->id);
       break;

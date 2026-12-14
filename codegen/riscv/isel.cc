@@ -845,18 +845,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  RIVR_NOINLINE void syscall(Inst* i) {
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    for (u32 k = 1; k < av.n; k++)
-      putI(P_MV, A0 + k - 1, av[k]);
-    putI(P_MV, A7, av[0]);
-    MInst& c = putP(ECALL);
-    c.aux = av.n - 1;
-    if (hasRealUser(i))
-      putI(P_MV, v(i), A0);
-  }
+  RIVR_NOINLINE void syscall(Inst* i) { stdSyscall(i, ECALL, P_MV, A7, A0, nullptr, 6); }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::FNe; }
   bool foldsSelect(Inst* c) override {
