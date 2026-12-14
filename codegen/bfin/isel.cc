@@ -49,7 +49,7 @@ struct Sel : ISel {
     }
   }
 
-  void classify() {
+  RIVR_NOINLINE void classify() {
     u32 n = f.nextId;
     inP.resize(n);
     inP.fill(0);
@@ -90,7 +90,7 @@ struct Sel : ISel {
     }
   }
 
-  u32 toR(Inst* x) {
+  RIVR_NOINLINE u32 toR(Inst* x) {
     if (isC(x)) {
       u32 d = newV(RC_INT);
       putU(LI, d, (i32)x->imm);
@@ -104,7 +104,7 @@ struct Sel : ISel {
     return d;
   }
 
-  u32 toP(Inst* x) {
+  RIVR_NOINLINE u32 toP(Inst* x) {
     if (isC(x)) {
       u32 d = newV(RC_ADDR);
       putU(LI, d, (i32)x->imm);
@@ -134,7 +134,7 @@ struct Sel : ISel {
     putBr(P_J, b);
   }
 
-  void emitFrameAddr(u32 d, u32 slot, i64 disp, bool inarg = false) {
+  RIVR_NOINLINE void emitFrameAddr(u32 d, u32 slot, i64 disp, bool inarg = false) {
     MInst& m = putP(LEA);
     m.nd = 1;
     m.r[0] = d;
@@ -151,7 +151,7 @@ struct Sel : ISel {
   }
 
   // up: the access steps its base (r is unused)
-  void emitLoad(u32 d, const Addr& r, u32 size, bool sgn, bool vol, const Update* up = nullptr) {
+  RIVR_NOINLINE void emitLoad(u32 d, const Addr& r, u32 size, bool sgn, bool vol, const Update* up = nullptr) {
     Op op = size == 1 ? (sgn ? LD8S : LD8U) : size == 2 ? (sgn ? LD16S : LD16U)
                                                         : LD32;
     u32 ldDst = (op != LD32 && rc(d) != RC_INT) ? newV(RC_INT) : d;
@@ -178,7 +178,7 @@ struct Sel : ISel {
       putI(P_MV, d, ldDst);
   }
 
-  void emitStore(const Addr& r, Inst* val, u32 size, bool vol, const Update* up = nullptr) {
+  RIVR_NOINLINE void emitStore(const Addr& r, Inst* val, u32 size, bool vol, const Update* up = nullptr) {
     Op op = size == 1 ? ST8 : size == 2 ? ST16
                                         : ST32;
     u32 vr = op == ST32 ? (isC(val) ? toR(val) : v(val)) : toR(val);
@@ -204,7 +204,7 @@ struct Sel : ISel {
   }
 
   // Emit comparison setting CC; returns sense (1 = IF CC, 0 = IF !CC)
-  u8 emitCmp(Inst* cond) {
+  RIVR_NOINLINE u8 emitCmp(Inst* cond) {
     Inst* a = cond->args[0];
     Inst* b = cond->args[1];
     u8 cc = CC_EQ, sense = 1;
@@ -246,7 +246,7 @@ struct Sel : ISel {
     return sense;
   }
 
-  u8 emitCond(Inst* c) {
+  RIVR_NOINLINE u8 emitCond(Inst* c) {
     if (isCmp(c->op))
       return emitCmp(c);
     u32 r = isC(c) ? toR(c) : v(c);
@@ -285,7 +285,7 @@ struct Sel : ISel {
   Vec<Term> terms;
   Vec<Inst*> inner;
 
-  bool macTerms(Inst* i, bool& sgn) {
+  RIVR_NOINLINE bool macTerms(Inst* i, bool& sgn) {
     terms.clear();
     inner.clear();
     if (!M.level || i->ty != IT_W || inP[i->id])
@@ -349,7 +349,7 @@ struct Sel : ISel {
   // the sum prepare found: its products, with only constants and copies
   // between the accumulator's instructions, then the other operands. Two
   // constant factors share a register, the second in its high half
-  void mac(Inst* i) {
+  RIVR_NOINLINE void mac(Inst* i) {
     bool sgn;
     macTerms(i, sgn);
     u32 np = 0, first = 0;
@@ -412,7 +412,7 @@ struct Sel : ISel {
   // SIGNBITS counts a word's sign bits less one, the leading zeros of half its
   // value: a narrower field goes to the top with a one below it, so that 0
   // counts its width; a whole word's 0 is counted by a compare
-  void clz(Inst* i) {
+  RIVR_NOINLINE void clz(Inst* i) {
     u32 n = (u32)i->imm, x = toR(i->args[0]), t = newV(), c = newV();
     putI(P_MV, t, x);
     if (n < 32) {

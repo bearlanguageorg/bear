@@ -1080,94 +1080,180 @@ struct PpcEmitter : Emitter {
     if ((m.aux & AUX_UPD) && (m.op == STB || m.op == STH || m.op == STW || m.op == STD || m.op == STFS || m.op == STFD))
       a = m.r[2];
     u32 rc = m.aux & 1u;
-    struct XEnc {
-      u16 op, xo;
-      u8 fl;  // 1: rc, 2: swap(a,d), 4: unary(b=0)
+    enum : u8 { EF_X = 1,
+                EF_MEM,
+                EF_D,
+                EF_DSWAP,
+                EF_DI,
+                EF_DCMP,
+                EF_FP1,
+                EF_VX };
+    auto px = [](u32 xo, u32 fl) constexpr -> u32 { return xo | fl << 10; };
+    auto pm = [](u32 xop, u32 dop, u32 ds, u32 lo, u32 fl) constexpr -> u32 {
+      return xop | dop << 10 | ds << 16 | lo << 17 | fl << 19;
     };
-    static const XEnc xtab[] = {
-        {ADD, 266, 1},
-        {SUBF, 40, 1},
-        {MULLD, 233, 1},
-        {DIVD, 489, 0},
-        {DIVDU, 457, 0},
-        {MODSD, 777, 0},
-        {MODUD, 265, 0},
-        {AND, 28, 3},
-        {OR, 444, 3},
-        {XOR, 316, 3},
-        {NOR, 124, 3},
-        {ANDC, 60, 3},
-        {ORC, 412, 3},
-        {EQV, 284, 3},
-        {NAND, 476, 3},
-        {SLD, 27, 3},
-        {SRD, 539, 3},
-        {SRAD, 794, 3},
-        {NEG, 104, 5},
-        {CNTLZW, 26, 7},
-        {CNTLZD, 58, 7},
-        {POPCNTW, 378, 6},
-        {POPCNTD, 506, 6},
-        {SUBFC, 8, 1},
-        {SUBFE, 136, 1},
-        {ADDE, 138, 1},
-        {ADDZE, 202, 5},
-        {ADDC, 10, 1},
-        {ADDME, 234, 5},
-        {EXTSB, 954, 7},
-        {EXTSH, 922, 7},
-        {EXTSW, 986, 7},
-        {MULLW, 235, 1},
-        {DIVW, 491, 0},
-        {DIVWU, 459, 0},
-        {MODSW, 779, 0},
-        {MODUW, 267, 0},
-        {MULHWU, 11, 1},
-        {MULHW, 75, 1},
-        {MULHDU, 9, 1},
-        {MULHD, 73, 1},
-        {SLW, 24, 3},
-        {SRW, 536, 3},
-        {SRAW, 792, 3},
+    static constexpr EncTable<OP_COUNT> encTab = {
+        {ADD, px(266, 1), EF_X},
+        {SUBF, px(40, 1), EF_X},
+        {MULLD, px(233, 1), EF_X},
+        {DIVD, px(489, 0), EF_X},
+        {DIVDU, px(457, 0), EF_X},
+        {MODSD, px(777, 0), EF_X},
+        {MODUD, px(265, 0), EF_X},
+        {AND, px(28, 3), EF_X},
+        {OR, px(444, 3), EF_X},
+        {XOR, px(316, 3), EF_X},
+        {NOR, px(124, 3), EF_X},
+        {ANDC, px(60, 3), EF_X},
+        {ORC, px(412, 3), EF_X},
+        {EQV, px(284, 3), EF_X},
+        {NAND, px(476, 3), EF_X},
+        {SLD, px(27, 3), EF_X},
+        {SRD, px(539, 3), EF_X},
+        {SRAD, px(794, 3), EF_X},
+        {NEG, px(104, 5), EF_X},
+        {CNTLZW, px(26, 7), EF_X},
+        {CNTLZD, px(58, 7), EF_X},
+        {POPCNTW, px(378, 6), EF_X},
+        {POPCNTD, px(506, 6), EF_X},
+        {SUBFC, px(8, 1), EF_X},
+        {SUBFE, px(136, 1), EF_X},
+        {ADDE, px(138, 1), EF_X},
+        {ADDZE, px(202, 5), EF_X},
+        {ADDC, px(10, 1), EF_X},
+        {ADDME, px(234, 5), EF_X},
+        {EXTSB, px(954, 7), EF_X},
+        {EXTSH, px(922, 7), EF_X},
+        {EXTSW, px(986, 7), EF_X},
+        {MULLW, px(235, 1), EF_X},
+        {DIVW, px(491, 0), EF_X},
+        {DIVWU, px(459, 0), EF_X},
+        {MODSW, px(779, 0), EF_X},
+        {MODUW, px(267, 0), EF_X},
+        {MULHWU, px(11, 1), EF_X},
+        {MULHW, px(75, 1), EF_X},
+        {MULHDU, px(9, 1), EF_X},
+        {MULHD, px(73, 1), EF_X},
+        {SLW, px(24, 3), EF_X},
+        {SRW, px(536, 3), EF_X},
+        {SRAW, px(792, 3), EF_X},
+        {LBZ, pm(87, 34, 0, 0, 0), EF_MEM},
+        {LHZ, pm(279, 40, 0, 0, 0), EF_MEM},
+        {LHA, pm(343, 42, 0, 0, 0), EF_MEM},
+        {LWZ, pm(23, 32, 0, 0, 0), EF_MEM},
+        {LWA, pm(341, 58, 1, 2, 0), EF_MEM},
+        {LD, pm(21, 58, 1, 0, 0), EF_MEM},
+        {STB, pm(215, 38, 0, 0, 1), EF_MEM},
+        {STH, pm(407, 44, 0, 0, 1), EF_MEM},
+        {STW, pm(151, 36, 0, 0, 1), EF_MEM},
+        {STD, pm(149, 62, 1, 0, 1), EF_MEM},
+        {STDU, pm(181, 62, 1, 1, 1), EF_MEM},
+        {LFS, pm(535, 48, 0, 0, 2), EF_MEM},
+        {LFD, pm(599, 50, 0, 0, 2), EF_MEM},
+        {STFS, pm(663, 52, 0, 0, 3), EF_MEM},
+        {STFD, pm(727, 54, 0, 0, 3), EF_MEM},
+        {SUBFIC, 8, EF_D},
+        {ADDIS, 15, EF_D},
+        {MULLI, 7, EF_D},
+        {XORI, 26, EF_DSWAP},
+        {ANDI, 28, EF_DSWAP},
+        {ORI, 24, EF_DSWAP},
+        {ORIS, 25, EF_DSWAP},
+        {LI, 14, EF_DI},
+        {LIS, 15, EF_DI},
+        {CMPDI, 11, EF_DCMP},
+        {CMPLDI, 10, EF_DCMP},
+        {FNEG, 40, EF_FP1},
+        {FABS, 264, EF_FP1},
+        {FRSP, 12, EF_FP1},
+        {P_FMV, 72, EF_FP1},
+        {VADDUBM, 0, EF_VX},
+        {VADDUHM, 64, EF_VX},
+        {VADDUWM, 128, EF_VX},
+        {VADDUDM, 192, EF_VX},
+        {VSUBUBM, 1024, EF_VX},
+        {VSUBUHM, 1088, EF_VX},
+        {VSUBUWM, 1152, EF_VX},
+        {VSUBUDM, 1216, EF_VX},
+        {VAND, 1028, EF_VX},
+        {VOR, 1156, EF_VX},
+        {VXOR, 1220, EF_VX},
+        {VNOR, 1284, EF_VX},
+        {VMULUWM, 137, EF_VX},
+        {VSLB, 260, EF_VX},
+        {VSLH, 324, EF_VX},
+        {VSLW, 388, EF_VX},
+        {VSLD, 1476, EF_VX},
+        {VSRB, 516, EF_VX},
+        {VSRH, 580, EF_VX},
+        {VSRW, 644, EF_VX},
+        {VSRD, 1732, EF_VX},
+        {VSRAB, 772, EF_VX},
+        {VSRAH, 836, EF_VX},
+        {VSRAW, 900, EF_VX},
+        {VSRAD, 964, EF_VX},
+        {VRLB, 4, EF_VX},
+        {VRLH, 68, EF_VX},
+        {VRLW, 132, EF_VX},
+        {VRLD, 196, EF_VX},
+        {VMRGHB, 12, EF_VX},
+        {VMRGHH, 76, EF_VX},
+        {VMRGHW, 140, EF_VX},
+        {VMRGLB, 268, EF_VX},
+        {VMRGLH, 332, EF_VX},
+        {VMRGLW, 396, EF_VX},
+        {VPKUHUM, 14, EF_VX},
+        {VPKUWUM, 78, EF_VX},
+        {VPKUDUM, 1102, EF_VX},
+        {VMULOUH, 72, EF_VX},
+        {VMULOSH, 328, EF_VX},
+        {VADDUBS, 512, EF_VX},
+        {VADDUHS, 576, EF_VX},
+        {VADDUWS, 640, EF_VX},
+        {VMINSB, 770, EF_VX},
+        {VMINSH, 834, EF_VX},
+        {VMINSW, 898, EF_VX},
+        {VMINSD, 962, EF_VX},
+        {VMAXSB, 258, EF_VX},
+        {VMAXSH, 322, EF_VX},
+        {VMAXSW, 386, EF_VX},
+        {VMAXSD, 450, EF_VX},
+        {VMINUB, 514, EF_VX},
+        {VMINUH, 578, EF_VX},
+        {VMINUW, 642, EF_VX},
+        {VMINUD, 706, EF_VX},
+        {VMAXUB, 2, EF_VX},
+        {VMAXUH, 66, EF_VX},
+        {VMAXUW, 130, EF_VX},
+        {VMAXUD, 194, EF_VX},
+        {VBPERMQ, 1356, EF_VX},
+        {VSUM4UBS, 1544, EF_VX},
+        {VSUMSWS, 1928, EF_VX},
     };
-    for (u32 k = 0; k < countof(xtab); k++)
-      if (xtab[k].op == m.op) {
-        u8 fl = xtab[k].fl;
-        b32(xform(fl & 2 ? a : d, fl & 2 ? d : a, fl & 4 ? 0 : b, xtab[k].xo) | (fl & 1 ? rc : 0));
-        return;
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_X: {
+        u32 fl = v >> 10;
+        b32(xform(fl & 2 ? a : d, fl & 2 ? d : a, fl & 4 ? 0 : b, v & 1023) | (fl & 1 ? rc : 0));
+        break;
       }
-    struct MEnc {
-      u16 op, xop;
-      u8 dop, ds, lo, fl;  // fl: 1: store, 2: fp
-    };
-    static const MEnc mtab[] = {
-        {LBZ, 87, 34, 0, 0, 0},
-        {LHZ, 279, 40, 0, 0, 0},
-        {LHA, 343, 42, 0, 0, 0},
-        {LWZ, 23, 32, 0, 0, 0},
-        {LWA, 341, 58, 1, 2, 0},
-        {LD, 21, 58, 1, 0, 0},
-        {STB, 215, 38, 0, 0, 1},
-        {STH, 407, 44, 0, 0, 1},
-        {STW, 151, 36, 0, 0, 1},
-        {STD, 149, 62, 1, 0, 1},
-        {STDU, 181, 62, 1, 1, 1},
-        {LFS, 535, 48, 0, 0, 2},
-        {LFD, 599, 50, 0, 0, 2},
-        {STFS, 663, 52, 0, 0, 3},
-        {STFD, 727, 54, 0, 0, 3},
-    };
-    for (u32 k = 0; k < countof(mtab); k++)
-      if (mtab[k].op == m.op) {
-        const MEnc& e = mtab[k];
-        u32 r = e.fl & 1 ? a : d;
-        mem(e.dop, e.ds != 0, e.lo, e.xop, e.fl & 2 ? r & 31 : r, e.fl & 1 ? d : a, m.imm);
-        return;
+      case EF_MEM: {
+        u32 fl = v >> 19, r = fl & 1 ? a : d;
+        mem((v >> 10) & 63, (v >> 16) & 1, (v >> 17) & 3, v & 1023, fl & 2 ? r & 31 : r, fl & 1 ? d : a, m.imm);
+        break;
       }
+      case EF_D: b32(dform(v, d, a, m.imm)); break;
+      case EF_DSWAP: b32(dform(v, a, d, m.imm)); break;
+      case EF_DI: b32(dform(v, d, 0, m.imm)); break;
+      case EF_DCMP: b32(dform(v, 1, d, m.imm)); break;
+      case EF_FP1: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | v << 1); break;
+      case EF_VX: b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | v); break;
+      }
+      return;
+    }
     switch (m.op) {
     case ADDIC: b32(dform(rc ? 13 : 12, d, a, m.imm)); break;
-    case SUBFIC: b32(dform(8, d, a, m.imm)); break;
-    case XORI: b32(dform(26, a, d, m.imm)); break;
     // TH (CT on Book E) 0: into the L1 cache; RA 0 reads as zero
     case DCBT: b32(31u << 26 | (m.index ? d : 0) << 16 | (m.index ? m.r[m.index] : d) << 11 | (m.aux ? 246u : 278u) << 1); break;
     case ADDI:
@@ -1178,12 +1264,6 @@ struct PpcEmitter : Emitter {
         b32(xform(d, a, R0, 266));
       }
       break;
-    case ADDIS: b32(dform(15, d, a, m.imm)); break;
-    case ANDI: b32(dform(28, a, d, m.imm)); break;
-    case ORI: b32(dform(24, a, d, m.imm)); break;
-    case ORIS: b32(dform(25, a, d, m.imm)); break;
-    case LI: b32(dform(14, d, 0, m.imm)); break;
-    case LIS: b32(dform(15, d, 0, m.imm)); break;
     case SLDI: b32(rld(1, a, d, (u32)m.imm, 63 - (u32)m.imm) | rc); break;
     case SRDI: b32(rld(0, a, d, 64 - (u32)m.imm, (u32)m.imm) | rc); break;
     case SRADI: {
@@ -1194,8 +1274,6 @@ struct PpcEmitter : Emitter {
     case CLRLDI: b32(rld(0, a, d, (u32)(m.imm >> 8) & 63, (u32)m.imm & 63) | rc); break;
     case CMPD: b32(xform(1, d, a, 0)); break;  // L=1, cr0
     case CMPLD: b32(xform(1, d, a, 32)); break;
-    case CMPDI: b32(dform(11, 1, d, m.imm)); break;
-    case CMPLDI: b32(dform(10, 1, d, m.imm)); break;
     case SETCR:
       if (m.imm & 0x20)
         b32(19u << 26 | CR_EQ << 21 | CR_LT << 16 | CR_EQ << 11 | 449u << 1);  // cror eq, lt, eq
@@ -1214,15 +1292,12 @@ struct PpcEmitter : Emitter {
       break;
     }
     case FMUL: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 6 | 25u << 1); break;
-    case FNEG: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 40u << 1); break;
     case FSQRT: b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | 22u << 1); break;
-    case FABS: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 264u << 1); break;
     case FRI: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | (392u + 32u * (u32)m.imm) << 1); break;
     // frD = frA * frC + frB
     case FMADD:
       b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | (29u - m.aux) << 1);
       break;
-    case FRSP: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 12u << 1); break;
     case FCMPU: b32(63u << 26 | (d & 31) << 16 | (a & 31) << 11); break;  // cr0
     case FCFID: b32((m.imm & 1 ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 974u : 846u) << 1); break;
     case FCTIDZ: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | (m.imm & 2 ? 943u : 815u) << 1); break;
@@ -1232,8 +1307,6 @@ struct PpcEmitter : Emitter {
       break;
     }
     case MFVSRD: b32(31u << 26 | (a & 31) << 21 | d << 16 | 51u << 1 | vsr(a) >> 5); break;
-    case P_FMV: b32(63u << 26 | (d & 31) << 21 | (a & 31) << 11 | 72u << 1); break;
-    case MULLI: b32(dform(7, d, a, m.imm)); break;
     case SLWI: b32(rlwinm(a, d, (u32)m.imm, 0, 31 - (u32)m.imm) | rc); break;
     case SRWI: b32(rlwinm(a, d, 32 - (u32)m.imm, (u32)m.imm, 31) | rc); break;
     case SRAWI: b32(xform(a, d, (u32)m.imm & 31, 824) | rc); break;
@@ -1252,79 +1325,6 @@ struct PpcEmitter : Emitter {
     case LDBRX: {
       static const u32 xo[] = {790, 534, 532};
       b32(xform(d, m.index ? a : 0, m.index ? m.r[m.index] : a, xo[m.op - LHBRX]));
-      break;
-    }
-    // VMX: VX-form 4 | d | a | b | xo on v registers
-    case VADDUBM:
-    case VADDUHM:
-    case VADDUWM:
-    case VADDUDM:
-    case VSUBUBM:
-    case VSUBUHM:
-    case VSUBUWM:
-    case VSUBUDM:
-    case VAND:
-    case VOR:
-    case VXOR:
-    case VNOR:
-    case VMULUWM:
-    case VSLB:
-    case VSLH:
-    case VSLW:
-    case VSLD:
-    case VSRB:
-    case VSRH:
-    case VSRW:
-    case VSRD:
-    case VSRAB:
-    case VSRAH:
-    case VSRAW:
-    case VSRAD:
-    case VRLB:
-    case VRLH:
-    case VRLW:
-    case VRLD:
-    case VMRGHB:
-    case VMRGHH:
-    case VMRGHW:
-    case VMRGLB:
-    case VMRGLH:
-    case VMRGLW:
-    case VPKUHUM:
-    case VPKUWUM:
-    case VPKUDUM:
-    case VMULOUH:
-    case VMULOSH:
-    case VADDUBS:
-    case VADDUHS:
-    case VADDUWS:
-    case VMINSB:
-    case VMINSH:
-    case VMINSW:
-    case VMINSD:
-    case VMAXSB:
-    case VMAXSH:
-    case VMAXSW:
-    case VMAXSD:
-    case VMINUB:
-    case VMINUH:
-    case VMINUW:
-    case VMINUD:
-    case VMAXUB:
-    case VMAXUH:
-    case VMAXUW:
-    case VMAXUD:
-    case VBPERMQ:
-    case VSUM4UBS:
-    case VSUMSWS: {
-      static const u16 xo[] = {0, 64, 128, 192, 1024, 1088, 1152, 1216, 1028, 1156, 1220, 1284, 137, 260, 324,
-                               388, 1476, 516, 580, 644, 1732, 772, 836, 900, 964, 4, 68, 132, 196, 12, 76,
-                               140, 268, 332, 396, 14, 78, 1102, 72, 328, 512, 576, 640,
-                               770, 834, 898, 962, 258, 322, 386, 450, 514, 578, 642, 706, 2, 66, 130, 194};
-      u32 vx = m.op == VBPERMQ ? 1356u : m.op == VSUM4UBS ? 1544u
-                                     : m.op == VSUMSWS    ? 1928u
-                                                          : xo[m.op - VADDUBM];
-      b32(4u << 26 | (d & 31) << 21 | (a & 31) << 16 | (b & 31) << 11 | vx);
       break;
     }
     // VC-form, Rc (bit 21) for the record form

@@ -110,12 +110,7 @@ struct Resource {
   std::string_view data;
 };
 
-void putStr(Vec<u8>& b, std::string_view s) {
-  for (char c : s)
-    put8(b, (u8)c);
-}
-
-void putU32Dec(Vec<u8>& b, u32 v) {
+RIVR_NOINLINE void putU32Dec(Vec<u8>& b, u32 v) {
   char buf[16];
   u32 n = 0;
   do {
@@ -124,11 +119,6 @@ void putU32Dec(Vec<u8>& b, u32 v) {
   } while (v);
   while (n--)
     put8(b, (u8)buf[n]);
-}
-
-void add(Vec<u8>& b, std::string_view s) {
-  putStr(b, s);
-  put8(b, 0);
 }
 
 // the import tables at rva, of the imports the emitted code refers to: the
@@ -155,13 +145,13 @@ void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, u32& iat) {
     if (k == dlls.n)
       dlls.push(d);
     put16(str, 0);
-    add(str, n.substr(d.size() + 1));
+    putZStr(str, n.substr(d.size() + 1));
     if (str.n & 1)
       put8(str, 0);
   }
   for (std::string_view d : dlls) {
     dllAt.push(str.n);
-    add(str, d);
+    putZStr(str, d);
   }
   o.iatSlot.resize(o.imports.n);
   u32 words = 0;
@@ -192,8 +182,7 @@ void buildImports(Vec<u8>& out, Obj& o, u32 rva, u32 w, u32& dir, u32& iat) {
     put32(out, rva + w * first[d]);
   }
   out.resize(out.n + DIR_ENTRY);
-  for (u8 c : str)
-    put8(out, c);
+  appendBytes(out, str);
 }
 
 // Microsoft x64 unwind data ("x64 exception handling", Microsoft Learn)
@@ -439,8 +428,7 @@ void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 
   if (o.startSize)
     u.function(o.startOff, o.startSize, o.startCfi);
   msort(u.ranges, [](const Unwind::Range& a, const Unwind::Range& b) { return a.begin < b.begin; });
-  for (u8 c : u.infos)
-    put8(infos, c);
+  appendBytes(infos, u.infos);
   for (u32 c : u.chains)
     if (chains)
       chains->push(c);
@@ -453,21 +441,16 @@ void buildUnwind(Vec<u8>& infos, Vec<u8>& table, const Obj& o, u32 textRva, u32 
 
 namespace {
 
-void pad(Vec<u8>& b, u64 n) {
-  if (b.n < n)
-    b.resize((u32)n);
-}
-
-void putSectName(Vec<u8>& img, Vec<u8>& strs, std::string_view name) {
+RIVR_NOINLINE void putSectName(Vec<u8>& img, Vec<u8>& strs, std::string_view name) {
   u32 at = img.n;
   if (name.size() > NAME_BYTES) {
     put8(img, '/');
     putU32Dec(img, strs.n);
-    add(strs, name);
+    putZStr(strs, name);
   } else {
     putStr(img, name);
   }
-  pad(img, at + NAME_BYTES);
+  padTo(img, at + NAME_BYTES);
 }
 
 // the functions' symbols as a minimal ELF64 image (gABI: header, symbol
@@ -483,7 +466,7 @@ void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = n
   for (const ObjFunc& f : o.funcs)
     if (f.emitted) {
       put32(sym, str.n);
-      add(str, S(f.name));
+      putZStr(str, S(f.name));
       put8(sym, 0x12);  // STB_GLOBAL, STT_FUNC
       put8(sym, 0);
       put16(sym, 1);
@@ -497,7 +480,7 @@ void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = n
   put8(out, 2);  // ELFCLASS64, little endian, version 1
   put8(out, 1);
   put8(out, 1);
-  pad(out, 16);
+  padTo(out, 16);
   put16(out, 2);   // ET_EXEC
   put16(out, 62);  // EM_X86_64
   put32(out, 1);
@@ -511,11 +494,9 @@ void buildSyms(Vec<u8>& out, const Obj& o, const Layout& L, Vec<u32>* values = n
   put16(out, SECTION);
   put16(out, 3);
   put16(out, 2);
-  for (u8 c : sym)
-    put8(out, c);
-  for (u8 c : str)
-    put8(out, c);
-  pad(out, shOff + SECTION);
+  appendBytes(out, sym);
+  appendBytes(out, str);
+  padTo(out, shOff + SECTION);
   auto section = [&](u32 type, u64 off, u64 size, u32 link, u64 ent) {
     put32(out, 0);
     put32(out, type);
@@ -561,9 +542,9 @@ void buildExports(Vec<u8>& out, const Obj& o, const Layout& L, u64 base, u32 rva
   }
   for (u32 k = 0; k < ex.n; k++)
     put16(out, k);
-  add(out, name);
+  putZStr(out, name);
   for (const Export& e : ex)
-    add(out, e.name);
+    putZStr(out, e.name);
 }
 
 // the resource section at rva: a table of the types, one of each type's
@@ -583,7 +564,7 @@ void buildResources(Vec<u8>& out, Vec<Resource>& rs, u32 rva) {
   for (u32 k = 0; k < rs.n; k += same(k))
     types++;
   auto table = [&](u32 entries) {
-    pad(out, out.n + TABLE - 2);
+    padTo(out, out.n + TABLE - 2);
     put16(out, entries);
   };
   u32 ids = TABLE + ENTRY * types, langs = ids + TABLE * types + ENTRY * rs.n, entries = langs + (TABLE + ENTRY) * rs.n;
@@ -611,9 +592,8 @@ void buildResources(Vec<u8>& out, Vec<Resource>& rs, u32 rva) {
     bytes = alignUp(bytes + r.data.size(), 4);
   }
   for (const Resource& r : rs) {
-    for (char c : r.data)
-      put8(out, (u8)c);
-    pad(out, alignUp(out.n, 4));
+    putStr(out, r.data);
+    padTo(out, alignUp(out.n, 4));
   }
 }
 
@@ -654,7 +634,7 @@ void buildBaseRelocs(Vec<u8>& out, Vec<u32>& sites, u32 type) {
     put32(out, 0);
     for (; k < sites.n && (sites[k] & ~(BASED_PAGE - 1)) == page; k++)
       put16(out, type << 12 | (sites[k] - page));
-    pad(out, alignUp(out.n, 4));
+    padTo(out, alignUp(out.n, 4));
     setN(&out[at + 4], out.n - at, 4, false);
   }
 }
@@ -800,7 +780,7 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
   };
   auto symbol = [&](std::string_view name, u32 value, u32 sect, u32 type, u32 cls) {
     u32 off = strs.n;
-    add(strs, name);
+    putZStr(strs, name);
     return symbolOff(off, value, sect, type, cls);
   };
   auto symPre = [&](std::string_view p1, std::string_view p2, std::string_view name, i32 atVal,
@@ -926,21 +906,18 @@ bool writePeObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
     off += raw + (s.nrel + many) * RELOC_BYTES;
   }
   for (ObjSect& s : secs) {
-    for (u32 k = 0; s.raw && k < s.size; k++)
-      put8(img, (*s.raw)[k]);
+    if (s.raw && s.size)
+      appendBytes(img, s.raw->p, s.size);
     if (s.nrel > RELOCS_MAX) {
       put32(img, s.nrel + 1);
       put32(img, 0);
       put16(img, 0);
     }
-    for (u8 c : s.rel)
-      put8(img, c);
+    appendBytes(img, s.rel);
   }
   setN(strs.p, strs.n, 4, false);
-  for (u8 c : syms)
-    put8(img, c);
-  for (u8 c : strs)
-    put8(img, c);
+  appendBytes(img, syms);
+  appendBytes(img, strs);
   return writeFile(path, img, false);
 }
 
@@ -1009,12 +986,10 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     buildDwarf(o, T, L, dbg);
 
   // the read-only data with its relocated part as one section
-  for (u8 c : o.rodata)
-    put8(ro, c);
+  appendBytes(ro, o.rodata);
   if (o.relro.n)
-    pad(ro, L.relroVA - L.roVA);
-  for (u8 c : o.relro)
-    put8(ro, c);
+    padTo(ro, L.relroVA - L.roVA);
+  appendBytes(ro, o.relro);
   Vec<Sect> secs;
   secs.push(Sect{".text", L.textVA, o.text.n, &o.text, SCN_CODE | SCN_EXEC | SCN_READ});
   if (ro.n)
@@ -1063,7 +1038,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
   auto sym = [&](const char* name, u32 at, u32 cls) {
     put32(syms, 0);
     put32(syms, strs.n);
-    add(strs, name);
+    putZStr(strs, name);
     put32(syms, at);
     put16(syms, 1);
     put16(syms, SYM_FUNCTION);
@@ -1077,7 +1052,7 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     if (f.emitted)
       sym(S(f.name), f.off, f.local ? SYM_STATIC : SYM_EXTERNAL);
   put16(img, 0x5A4D);  // MZ, at 0x3C the offset of the PE header
-  pad(img, 0x3C);
+  padTo(img, 0x3C);
   put32(img, 0x40);
   put32(img, 0x4550);                // PE\0\0
   put16(img, w64 ? 0x8664 : 0x14C);  // x86-64, i386
@@ -1164,16 +1139,13 @@ static bool writeImage(const char* path, Obj& o, ObjTarget& T, u64 base, bool de
     put32(img, s.flags);
   }
   for (u32 k = 0; k < secs.n; k++) {
-    pad(img, offs[k] ? offs[k] : img.n);
-    for (u8 c : *secs[k].raw)
-      put8(img, c);
+    padTo(img, offs[k] ? offs[k] : img.n);
+    appendBytes(img, *secs[k].raw);
   }
-  pad(img, off);
+  padTo(img, off);
   setN(strs.p, strs.n, 4, false);
-  for (u8 c : syms)
-    put8(img, c);
-  for (u8 c : strs)
-    put8(img, c);
+  appendBytes(img, syms);
+  appendBytes(img, strs);
 
   return writeFile(path, img, true);
 }

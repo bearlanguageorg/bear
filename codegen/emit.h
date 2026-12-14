@@ -135,4 +135,20 @@ struct EncTable {
     }
   }
 };
+struct EncPair16 {
+  u16 op;
+  u16 base;
+  u8 fmt;
+};
+template <u32 N>
+struct EncTable16 {
+  u16 base[N] = {};
+  u8 fmt[N] = {};
+  constexpr EncTable16(std::initializer_list<EncPair16> init) {
+    for (EncPair16 p : init) {
+      base[p.op] = p.base;
+      fmt[p.op] = p.fmt;
+    }
+  }
+};
 void foldCmpZero(Target& t, MFunc& f, u32 flagsRes, CmpFold& cf);

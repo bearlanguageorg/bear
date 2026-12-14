@@ -65,7 +65,7 @@ struct Sel : ISel {
   // sdivx on doublewords in %g and %o (RegInfo::sub[1]); wideHi: by Call
   // id, the high word of the result for its CallRes
   Vec<u32> wideHi;
-  bool wideCall(Inst* i) {
+  RIVR_NOINLINE bool wideCall(Inst* i) {
     if (!(M.features & FT_MULDIV64) || i->op != ::Op::Call)
       return false;
     std::string_view n = S(M.funcs[(u32)i->imm]->name);
@@ -97,7 +97,7 @@ struct Sel : ISel {
     return r;
   }
   // the doubleword hi:lo
-  u32 dword(Inst* lo, Inst* hi) {
+  RIVR_NOINLINE u32 dword(Inst* lo, Inst* hi) {
     u32 l = wideV();
     putI(SRL, l, reg(lo), 0);
     if (isC(hi) && !hi->imm)
@@ -126,7 +126,7 @@ struct Sel : ISel {
   void toSlot(u16 op, u32 r, i64 off = 0) { put(atSlot(mS(op, SP, r, 0), off)); }
   void fromSlot(u16 op, u32 d, i64 off = 0) { put(atSlot(mI(op, d, SP, 0), off)); }
 
-  void sethi(u32 d, u64 v) {
+  RIVR_NOINLINE void sethi(u32 d, u64 v) {
     MInst& m = putP(SETHI);
     m.nd = 1;
     m.r[0] = d;
@@ -176,7 +176,7 @@ struct Sel : ISel {
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
-  u32 poolEntry(u64 bits, u32 size) {
+  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
         return p.second;
@@ -191,7 +191,7 @@ struct Sel : ISel {
     return M.globals.n - 1;
   }
   // address of data or a function, some forms with a temporary
-  void la(u32 d, u32 sym, bool func = false) {
+  RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     MInst m = mP(func ? P_LAF : P_LA);
     m.nd = T.laTemp() ? 2 : 1;
     m.r[0] = d;
@@ -200,7 +200,7 @@ struct Sel : ISel {
     m.sym = sym;
     put(m);
   }
-  void poolLoad(u32 d, u64 bits, bool single) {
+  RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
     u32 sym = poolEntry(bits, single ? 4 : 8);
     if (foldsData) {
       MInst m = mI(single ? LDF : LDDF, d, G0, 0);
@@ -270,7 +270,7 @@ struct Sel : ISel {
 
   // d = a op b, a constant b as simm13; vol keeps an addcc or subcc whose
   // carry only the addx or subx after it reads
-  void alu(u16 op, u32 d, Inst* a, Inst* b, bool commutes, bool vol = false) {
+  RIVR_NOINLINE void alu(u16 op, u32 d, Inst* a, Inst* b, bool commutes, bool vol = false) {
     if (commutes && isC(a) && !isC(b))
       std::swap(a, b);
     u32 ra = reg(a);
@@ -291,7 +291,7 @@ struct Sel : ISel {
     default: return c;
     }
   }
-  void cmpOp(u32 a, Inst* b) {
+  RIVR_NOINLINE void cmpOp(u32 a, Inst* b) {
     MInst m = mP(CMP);
     m.r[0] = a;
     if (isC(b) && fits13(b->imm)) {
@@ -303,7 +303,7 @@ struct Sel : ISel {
     }
     put(m);
   }
-  u32 compare(Inst* c) {
+  RIVR_NOINLINE u32 compare(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return cc;
@@ -392,7 +392,7 @@ struct Sel : ISel {
 
   // 32-bit: equality and unsigned order from the carry (Hacker's Delight
   // 2-12, also V8+); V8 has no conditional moves, signed order flips the sign bits
-  void setcc(Inst* i) {
+  RIVR_NOINLINE void setcc(Inst* i) {
     u32 cond;
     if (!v9 && (i->op == ::Op::Eq || i->op == ::Op::Ne)) {
       Inst *a = i->args[0], *b = i->args[1];
@@ -494,7 +494,7 @@ struct Sel : ISel {
     m.r[baseIdx] = reg(a);
   }
 
-  void load(Inst* i, u32 dst = 0, bool rev = false) {
+  RIVR_NOINLINE void load(Inst* i, u32 dst = 0, bool rev = false) {
     u16 op;
     if (isFloatTy(i->ty))
       op = i->size == 4 ? LDF : LDDF;
@@ -515,7 +515,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void store(Inst* i, bool rev = false) {
+  RIVR_NOINLINE void store(Inst* i, bool rev = false) {
     Inst* val = rev ? i->args[1]->args[0] : i->args[1];
     bool f = !rev && isFloatTy(val->ty);
     u16 op = f ? (i->size == 4 ? STF : STDF) : i->size == 1 ? STB
@@ -545,7 +545,7 @@ struct Sel : ISel {
   }
   // a value into a float location, halves of one double merge (the
   // second one written keeps the first); written: the doubles so far
-  void toFp(const ArgLoc& l, u32 r, u8 ty, u32& written) {
+  RIVR_NOINLINE void toFp(const ArgLoc& l, u32 r, u8 ty, u32& written) {
     u32 d = fpReg(l), bit = 1u << (l.reg / 2);
     u32 fl = ty == IT_F32 ? FMV_SINGLE : 0;
     if (l.reg & 1)
@@ -559,7 +559,7 @@ struct Sel : ISel {
     return mI(P_FMV, d, fpReg(l), (ty == IT_F32 ? FMV_SINGLE : 0) | (l.reg & 1 ? FMV_ODDSRC : 0));
   }
 
-  void packArgs(Inst* i, u32 first, Vec<u32>& av, Vec<u8>& aty) {
+  RIVR_NOINLINE void packArgs(Inst* i, u32 first, Vec<u32>& av, Vec<u8>& aty) {
     // a value per location: V8 helper calls after the lowering pass floats
     // as their words (a double's low word location first)
     for (u32 k = first; k < i->args.n; k++) {
@@ -612,7 +612,7 @@ struct Sel : ISel {
     put(c);
   }
 
-  void call(Inst* i) {
+  RIVR_NOINLINE void call(Inst* i) {
     if (wideCall(i))
       return;
     const CallSig& g = callSig(i);
@@ -656,7 +656,7 @@ struct Sel : ISel {
   }
 
   // 2^52 + x as a double from its two words, minus 2^52: x exactly
-  void u32ToF(Inst* i, u32 x) {
+  RIVR_NOINLINE void u32ToF(Inst* i, u32 x) {
     u32 hi = newV();
     li(hi, 0x43300000);
     toSlot(STW, hi, 0);
@@ -698,7 +698,7 @@ struct Sel : ISel {
     fromSlot(LDDF, t);
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 single = a->ty == IT_F32;
@@ -798,7 +798,7 @@ struct Sel : ISel {
     }
   }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));

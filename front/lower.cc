@@ -103,7 +103,7 @@ struct Lower {
     b->reachable = false;
     return b;
   }
-  void toEnd(Block* b) {
+  RIVR_NOINLINE void toEnd(Block* b) {
     u32 k = 0;
     while (f->blocks[k] != b)
       k++;
@@ -111,7 +111,7 @@ struct Lower {
     f->blocks.push(b);
   }
   // a new block placed right after block 'after', for a fall-through layout
-  Block* newBlockAfter(Block* after) {
+  RIVR_NOINLINE Block* newBlockAfter(Block* after) {
     Block* b = newBlock(false);
     f->blocks.pop();
     u32 k = 0;
@@ -237,7 +237,7 @@ struct Lower {
   // word constants are kept sign extended from the word size
   i64 canon(i64 v) { return canonW(v, M.wordBits); }
   RIVR_NOINLINE Inst* cnst(i64 v) { return vnEmit(Op::Const, nullptr, nullptr, IT_W, canon(v)); }
-  Inst* icnst(i64 v, u8 ty) {
+  RIVR_NOINLINE Inst* icnst(i64 v, u8 ty) {
     if (!isWideTy(ty))
       return cnst(v);
     return vnEmit(Op::Const, nullptr, nullptr, ty, canonTy(v, ty, M.wordBits));
@@ -262,7 +262,7 @@ struct Lower {
     }
     return vnEmit(op, a, b, isCmp(op) ? (u8)IT_W : a->ty, 0, 0, false, aux);
   }
-  Inst* un(Op op, Inst* a) {
+  RIVR_NOINLINE Inst* un(Op op, Inst* a) {
     i64 r;
     if (isC(a) && foldUnary(op, a->ty, a->ty, a->imm, 0, false, M.wordBits, r))
       return icnst(r, a->ty);
@@ -291,21 +291,21 @@ struct Lower {
   bool mainVoid = false;
   Inst* fconst(double v, u8 ty) { return fcnst((u64)encodeFloat(ty, v), ty); }
   static bool foldable(Inst* c) { return isC(c) && (c->ty == IT_F16 || c->ty == IT_F32 || c->ty == IT_F64); }
-  Inst* fbin(Op op, Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* fbin(Op op, Inst* a, Inst* b) {
     u8 ty = a->ty;
     i64 r;
     if (foldable(a) && foldable(b) && foldBinary(op, ty, a->imm, b->imm, M.wordBits, r))
       return isFCmp(op) ? cnst(r) : fcnst((u64)r, ty);
     return vnEmit(op, a, b, isFCmp(op) ? (u8)IT_W : ty);
   }
-  Inst* fneg(Inst* a) {
+  RIVR_NOINLINE Inst* fneg(Inst* a) {
     if (foldable(a))
       return fcnst((u64)a->imm ^ 1ull << (floatBits(a->ty) - 1), a->ty);
     if (a->op == Op::FNeg)
       return a->args[0];
     return vnEmit(Op::FNeg, a, nullptr, a->ty);
   }
-  Inst* farith(Tok op, Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* farith(Tok op, Inst* a, Inst* b) {
     switch (op) {
     case T_PLUS: return fbin(Op::FAdd, a, b);
     case T_MINUS: return fbin(Op::FSub, a, b);
@@ -315,7 +315,7 @@ struct Lower {
     }
   }
   // x where c holds, else y, by a branch and a temporary
-  Inst* branchSelect(Inst* c, Inst* x, Inst* y, u8 ty) {
+  RIVR_NOINLINE Inst* branchSelect(Inst* c, Inst* x, Inst* y, u8 ty) {
     u32 tv = newTemp(ty);
     Block *th = newBlock(false), *el = newBlock(false), *join = newBlock(false);
     condbr(c, th, el);
@@ -331,7 +331,7 @@ struct Lower {
     cur = join;
     return readVar(tv, join);
   }
-  Inst* select(Inst* c, Inst* x, Inst* y, u8 ty) {
+  RIVR_NOINLINE Inst* select(Inst* c, Inst* x, Inst* y, u8 ty) {
     if (isC(c))
       return c->imm ? x : y;
     Inst* i = emit(Op::Select, c, x);
@@ -340,7 +340,7 @@ struct Lower {
     return i;
   }
   // integer and float of one size: the Bitcast op, folded for constants
-  Inst* bitcast(Expr* e) {
+  RIVR_NOINLINE Inst* bitcast(Expr* e) {
     Type *from = e->args[0]->ty->plain(), *to = e->ty->plain();
     Inst* a = rval(e->args[0]);
     if (from->isFloat() == to->isFloat())
@@ -356,7 +356,7 @@ struct Lower {
   }
 
   // sqrt, abs, min, max and fma: float operations, integers by selects
-  Inst* builtin(Expr* e) {
+  RIVR_NOINLINE Inst* builtin(Expr* e) {
     if (e->builtin == BI_BITCAST)
       return bitcast(e);
     if (e->builtin == BI_BUILD_ERROR) {
@@ -511,7 +511,7 @@ struct Lower {
                                                                : conv(Op::Trunc64, v, IT_W, false); }
 
   // canonical register form of a narrow integer: sign or zero extended
-  Inst* normBits(Inst* v, u32 bits, bool sign) {
+  RIVR_NOINLINE Inst* normBits(Inst* v, u32 bits, bool sign) {
     if (bits >= M.wordBits)
       return v;
     Op op = sign ? Op::SExt : Op::ZExt;
@@ -532,7 +532,7 @@ struct Lower {
   static bool half(Type* t) { return t->isFloat() && t->bits == 16; }
   // a narrow argument or result in the calling convention's form to rivr's
   // (f16 passes as its bits in a word)
-  Inst* fromAbi(Inst* v, Type* t) {
+  RIVR_NOINLINE Inst* fromAbi(Inst* v, Type* t) {
     if (half(t))
       return conv(Op::Bitcast, v, IT_F16, false);
     if (rvU32(t))
@@ -543,7 +543,7 @@ struct Lower {
       return ext(Op::ZExt, v, 8);
     return norm(v, t);
   }
-  Inst* toAbi(Inst* v, Type* t) {
+  RIVR_NOINLINE Inst* toAbi(Inst* v, Type* t) {
     if (half(t))
       return conv(Op::Bitcast, v, IT_W, false);
     return rvU32(t) ? ext(Op::SExt, v, 32) : v;
@@ -659,7 +659,7 @@ struct Lower {
   }
   bool described(u32 v) { return M.debug && v < fn->vars.n && !fn->vars[v]->mem && fn->vars[v]->name; }
   // the variable v has the value val from here on
-  void dbgValue(u32 v, Inst* val) {
+  RIVR_NOINLINE void dbgValue(u32 v, Inst* val) {
     if (!described(v))
       return;
     Inst* d = emit(Op::DbgValue, val);
@@ -667,7 +667,7 @@ struct Lower {
     d->imm = v;
   }
   // the marker of a phi follows the phis of its block
-  void dbgPhi(u32 v, Block* b, Inst* phi) {
+  RIVR_NOINLINE void dbgPhi(u32 v, Block* b, Inst* phi) {
     if (!described(v))
       return;
     Inst* d = mk(Op::DbgValue, b);
@@ -821,7 +821,7 @@ struct Lower {
   }
 
   // --- memory ---
-  Inst* slotAddr(Var* v) {
+  RIVR_NOINLINE Inst* slotAddr(Var* v) {
     if (v->global)
       return vnEmit(Op::Global, nullptr, nullptr, IT_W, v->id);
     return slotAt(slotOf[v->id]);
@@ -902,7 +902,7 @@ struct Lower {
   // the signature of calls through a function type, its locations in
   // M.sigs; arena allocated, nested calls add more while one is in use
   Vec<AbiSig*> typeSigs;
-  u32 sigOfType(Type* ft) {
+  RIVR_NOINLINE u32 sigOfType(Type* ft) {
     if (!ft->sigIndex) {
       AbiSig& s = *M.A.make<AbiSig>();
       typeSigs.push(&s);
@@ -925,7 +925,7 @@ struct Lower {
     return ft->sigIndex - 1;
   }
   // a piece of the aggregate at a, and back
-  Inst* loadPiece(Inst* a, const AbiPiece& x) {
+  RIVR_NOINLINE Inst* loadPiece(Inst* a, const AbiPiece& x) {
     memSync();
     memReadAll();
     Inst* i = emit(Op::Load, x.off ? bin(Op::Add, a, cnst(x.off)) : a);
@@ -934,7 +934,7 @@ struct Lower {
     i->ty = x.ty;
     return x.shift ? bin(Op::ShrL, i, cnst(x.shift)) : i;
   }
-  void storePiece(Inst* a, Inst* v, const AbiPiece& x) {
+  RIVR_NOINLINE void storePiece(Inst* a, Inst* v, const AbiPiece& x) {
     if (x.shift)
       v = bin(Op::Shl, v, cnst(x.shift));
     store(x.off ? bin(Op::Add, a, cnst(x.off)) : a, v, x.size);
@@ -947,7 +947,7 @@ struct Lower {
     return loadPiece(a, x);
   }
   // the pieces of an argument of type t from expression e
-  void argPieces(Expr* e, Type* t, const AbiPart& p, Vec<Inst*>& out) {
+  RIVR_NOINLINE void argPieces(Expr* e, Type* t, const AbiPart& p, Vec<Inst*>& out) {
     if (t->kind != Type::Struct) {
       Inst* v = toAbi(rval(e), t);
       const AbiPiece& x = p.pieces[0];
@@ -971,7 +971,7 @@ struct Lower {
     return load(fl.off ? bin(Op::Add, src, cnst((i64)fl.off)) : src, fl.ty, typeClass(fl.ty));
   }
   // a new scalar variable v with its first value
-  void bind(Var* v, Inst* val) {
+  RIVR_NOINLINE void bind(Var* v, Inst* val) {
     if (v->mem) {
       varSlot(v);
       store(slotAddr(v), val, (u32)v->ty->size(), v->ty->vol, typeClass(v->ty));
@@ -1000,7 +1000,7 @@ struct Lower {
     return true;
   }
   // the pieces of a returned aggregate at address src
-  void retPieces(Inst* src, Type* t, Type* from) {
+  RIVR_NOINLINE void retPieces(Inst* src, Type* t, Type* from) {
     AbiSig& s = sigOf(fn);
     if (s.sret) {
       copyMem(sretPtr, src, t, from);
@@ -1059,7 +1059,7 @@ struct Lower {
   // module variables: const ones read-only (relocated with addresses),
   // initialized ones writable, the rest zeroed; numbered first, as data may
   // hold the address of a later one
-  void globals(Module& m) {
+  RIVR_NOINLINE void globals(Module& m) {
     for (Stmt* s : m.globals)
       if (s->var) {
         s->var->id = M.globals.n;
@@ -1099,7 +1099,7 @@ struct Lower {
   }
   // a value of t into memory at a (aligned to al); of a literal the values
   // given, the elements and fields left out zeroed
-  void storeLit(Inst* a, Expr* e, Type* t, u32 al) {
+  RIVR_NOINLINE void storeLit(Inst* a, Expr* e, Type* t, u32 al) {
     auto at = [&](u64 o) { return o ? bin(Op::Add, a, cnst((i64)o)) : a; };
     Type* p = t->plain();
     bool vol = t->anyVol();
@@ -1149,7 +1149,7 @@ struct Lower {
   }
   // zeros over [lo, hi) of a (aligned to al): the widest aligned stores, a
   // loop over a long run of words
-  void zeroRange(Inst* a, u64 lo, u64 hi, u32 al, bool vol) {
+  RIVR_NOINLINE void zeroRange(Inst* a, u64 lo, u64 hi, u32 al, bool vol) {
     u32 wb = M.wordBits / 8;
     while (lo < hi) {
       Inst* p = lo ? bin(Op::Add, a, cnst((i64)lo)) : a;
@@ -1271,7 +1271,7 @@ struct Lower {
     if (known)
       mem.push(MemEnt{sl, off, size, v, i});
   }
-  u32 newSlot(Type* t) {
+  RIVR_NOINLINE u32 newSlot(Type* t) {
     u32 sz = (u32)alignUp(t->size(), 8), al = t->align() > 8 ? t->align() : 8;
     f->slots.push(Slot{sz, al});
     isVar.push((u8)0);
@@ -1279,7 +1279,7 @@ struct Lower {
       scoped.push(f->slots.n - 1);
     return f->slots.n - 1;
   }
-  void varSlot(Var* v) {
+  RIVR_NOINLINE void varSlot(Var* v) {
     slotOf[v->id] = newSlot(v->ty);
     isVar.back() = 1;
     if (M.debug)
@@ -1290,7 +1290,7 @@ struct Lower {
   // their statement (C11 6.2.4)
   Vec<u32> scoped;
   Vec<u8> isVar;  // by slot
-  void endSlots(u32 from, bool temps = false) {
+  RIVR_NOINLINE void endSlots(u32 from, bool temps = false) {
     u32 k = from;
     for (u32 j = from; j < scoped.n; j++) {
       if (temps && isVar[scoped[j]]) {
@@ -1305,7 +1305,7 @@ struct Lower {
       scoped.resize(k);
   }
   // word sized stores, slot sizes are multiples of 8
-  void zeroMem(Inst* a, u32 size, bool vol) {
+  RIVR_NOINLINE void zeroMem(Inst* a, u32 size, bool vol) {
     u32 wb = M.wordBits / 8;
     if (!vol && size > 64 && wantMemOp(M, Op::MemSet, (i64)size)) {
       memSync();
@@ -1342,7 +1342,7 @@ struct Lower {
     seal(exit);
     cur = exit;
   }
-  u32 strIndex(Sym s) {
+  RIVR_NOINLINE u32 strIndex(Sym s) {
     if (strGlobal.n <= s)
       strGlobal.resize(s + 1);
     if (!strGlobal[s]) {
@@ -1381,7 +1381,7 @@ struct Lower {
 
   // rotate of the type's width, the count is taken modulo the width;
   // targets without it get shifts from the generic expansion
-  Inst* rot(Op op, Inst* a, Inst* b, Type* t) {
+  RIVR_NOINLINE Inst* rot(Op op, Inst* a, Inst* b, Type* t) {
     u32 w = t->bits;
     b = toWord(b);
     Simplified s;
@@ -1392,7 +1392,7 @@ struct Lower {
 
   // branches on condition e: && and || short-circuit into the targets
   // without a boolean value, ! swaps them
-  void branch(Expr* e, Block* t, Block* el) {
+  RIVR_NOINLINE void branch(Expr* e, Block* t, Block* el) {
     if (e->k == EK::Binary && (e->op == T_ANDAND || e->op == T_OROR)) {
       Block* mid = newBlockAfter(cur);
       if (e->op == T_ANDAND)
@@ -1414,7 +1414,7 @@ struct Lower {
     condbr(v, t, el);
   }
 
-  Inst* logic(Expr* e) {
+  RIVR_NOINLINE Inst* logic(Expr* e) {
     u32 tv = newTemp(IT_W);
     Inst* a = rval(e->a);
     writeVar(tv, cur, a);
@@ -1447,7 +1447,7 @@ struct Lower {
   }
 
   // only u64 needs the unsigned conversion, narrower ints are exact in i64
-  Inst* fcast(Inst* v, Type* from, Type* to) {
+  RIVR_NOINLINE Inst* fcast(Inst* v, Type* from, Type* to) {
     if (from->isFloat() && to->isFloat()) {
       // the same type: a rounding where values may hold more
       if (from->bits == to->bits)
@@ -1480,7 +1480,7 @@ struct Lower {
     return norm(conv(Op::FToI, v, ity(to), !uns), to);
   }
 
-  Inst* binary(Expr* e) {
+  RIVR_NOINLINE Inst* binary(Expr* e) {
     if (e->op == T_ANDAND || e->op == T_OROR)
       return logic(e);
     Type* t = e->a->ty;
@@ -1614,7 +1614,7 @@ struct Lower {
     return res;
   }
 
-  Inst* cast(Expr* e) {
+  RIVR_NOINLINE Inst* cast(Expr* e) {
     Type *from = e->a->ty, *to = e->ty;
     Inst* v = rval(e->a);
     if (from->isFloat() || to->isFloat())
@@ -1819,7 +1819,7 @@ struct Lower {
   }
 
   // value of a valued Block, If or tail expression; null if it diverges
-  Inst* valueOf(Stmt* s) {
+  RIVR_NOINLINE Inst* valueOf(Stmt* s) {
     switch (s->k) {
     case SK::Expr: {
       curLoc = s->loc;
@@ -1866,7 +1866,7 @@ struct Lower {
   }
 
   // store a struct expression into an unaliased destination at dst (aligned to al)
-  void storeStruct(Inst* dst, Expr* e, Type* t, u32 al) {
+  RIVR_NOINLINE void storeStruct(Inst* dst, Expr* e, Type* t, u32 al) {
     if (e->k == EK::StructLit)
       storeLit(dst, e, t, al);
     else if (e->k == EK::Ctor)
@@ -1932,7 +1932,7 @@ struct Lower {
   // a Switch terminator of cur on word v; an integer wider than the word
   // switches on its high half, then on the low half
   typedef std::pair<i64, Block*> CaseTo;
-  void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
+  RIVR_NOINLINE void switchTo(Inst* v, Vec<CaseTo>& cs, Block* def) {
     if (!cs.n) {
       br(def);
       return;
@@ -1971,7 +1971,7 @@ struct Lower {
       edge(cur, cs[k].second);
     }
   }
-  void cmpStrBytes(Inst* ptr, const char* lit, u32 off, u32 len, bool nul, Block* hit, Block* miss) {
+  RIVR_NOINLINE void cmpStrBytes(Inst* ptr, const char* lit, u32 off, u32 len, bool nul, Block* hit, Block* miss) {
     u32 end = len + (nul ? 1 : 0);
     if (off >= end) {
       br(hit);
@@ -2161,7 +2161,7 @@ struct Lower {
     return val && !dst && s->ty ? readVar(tv, join) : nullptr;
   }
 
-  void stmt(Stmt* s) {
+  RIVR_NOINLINE void stmt(Stmt* s) {
     u32 mark = scoped.n;
     if (s->k != SK::Block)
       curLoc = s->loc;

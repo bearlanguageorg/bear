@@ -840,27 +840,50 @@ struct BfinEmit : Emitter {
   }
 
   void encode(const MInst& m, u8 st, i64 here) override {
-    switch (m.op) {
-    case ADD:
-    case SUB:
-    case AND:
-    case OR:
-    case XOR:
-    case PADD:
-    case PADD1:
-    case PADD2: {
-      u32 opc = m.op - ADD;
-      e16((u16)(0x5000 | (opc << 9) | ((m.r[0] & 7) << 6) | ((m.r[2] & 7) << 3) | (m.r[1] & 7)));
-      break;
+    enum : u8 { EF_ALU3 = 1,
+                EF_ALU2,
+                EF_UN,
+                EF_R0 };
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {ADD, 0x5000, EF_ALU3},
+        {SUB, 0x5200, EF_ALU3},
+        {AND, 0x5400, EF_ALU3},
+        {OR, 0x5600, EF_ALU3},
+        {XOR, 0x5800, EF_ALU3},
+        {PADD, 0x5A00, EF_ALU3},
+        {PADD1, 0x5C00, EF_ALU3},
+        {PADD2, 0x5E00, EF_ALU3},
+        {SHRA, 0x4000, EF_ALU2},
+        {SHRL, 0x4040, EF_ALU2},
+        {SHL, 0x4080, EF_ALU2},
+        {MUL, 0x40C0, EF_ALU2},
+        {PSUB, 0x4400, EF_ALU2},
+        {SEXTW, 0x4280, EF_UN},
+        {ZEXTW, 0x42C0, EF_UN},
+        {SEXTB, 0x4300, EF_UN},
+        {ZEXTB, 0x4340, EF_UN},
+        {NEG, 0x4380, EF_UN},
+        {NOT, 0x43C0, EF_UN},
+        {CC2D, 0x0200, EF_R0},
+        {JMPX, 0x0050, EF_R0},
+        {CALLR, 0x0060, EF_R0},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_ALU3: e16((u16)(v | ((m.r[0] & 7) << 6) | ((m.r[2] & 7) << 3) | (m.r[1] & 7))); break;
+      case EF_ALU2: e16((u16)(v | ((m.r[2] & 7) << 3) | (m.r[0] & 7))); break;
+      case EF_UN: e16((u16)(v | ((m.r[1] & 7) << 3) | (m.r[0] & 7))); break;
+      case EF_R0: e16((u16)(v | (m.r[0] & 7))); break;
+      }
+      return;
     }
+    switch (m.op) {
     case ADDI: {
       u32 grp = isP(m.r[0]) ? 1 : 0;
       e16((u16)((grp ? 0x6C00 : 0x6400) | ((m.imm & 0x7F) << 3) | (m.r[0] & 7)));
       break;
     }
-    case MUL:
-      e16((u16)(0x4000 | (3 << 6) | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
-      break;
     case MUL16: {
       // Dreg = Dreg_lo_hi * Dreg_lo_hi (FU) or (IS): MAC1 writes the odd
       // registers, its half selects in bits 15 and 14; MAC0's in 10 and 9
@@ -904,14 +927,6 @@ struct BfinEmit : Emitter {
       mac(1, 1, 1, true);
       break;
     }
-    case SHRA:
-    case SHRL:
-    case SHL: {
-      u32 opc = m.op == SHRA ? 0 : m.op == SHRL ? 1
-                                                : 2;
-      e16((u16)(0x4000 | (opc << 6) | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    }
     case SHRAI:
     case SHRLI:
     case SHLI: {
@@ -925,27 +940,6 @@ struct BfinEmit : Emitter {
                           (m.r[1] & 7)));
       break;
     }
-    case PSUB:
-      e16((u16)(0x4400 | ((m.r[2] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case NEG:
-      e16((u16)(0x4000 | (14 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case NOT:
-      e16((u16)(0x4000 | (15 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case SEXTW:
-      e16((u16)(0x4000 | (10 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case ZEXTW:
-      e16((u16)(0x4000 | (11 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case SEXTB:
-      e16((u16)(0x4000 | (12 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
-    case ZEXTB:
-      e16((u16)(0x4000 | (13 << 6) | ((m.r[1] & 7) << 3) | (m.r[0] & 7)));
-      break;
     case SIGNBITS:
       e32(0xC605, (u16)(((m.r[0] & 7) << 9) | (m.r[1] & 7)));
       break;
@@ -1009,9 +1003,6 @@ struct BfinEmit : Emitter {
       e16((u16)(0x0C00 | ((m.aux & 7) << 7) | (G << 6) | (((u32)m.imm & 7) << 3) | (m.r[0] & 7)));
       break;
     }
-    case CC2D:
-      e16((u16)(0x0200 | (m.r[0] & 7)));
-      break;
     case CCNOT:
       e16(0x0218);
       break;
@@ -1045,15 +1036,9 @@ struct BfinEmit : Emitter {
       }
       break;
     }
-    case JMPX:
-      e16((u16)(0x0050 | (m.r[0] & 7)));
-      break;
     case CALL:
       reloc(RK_PCREL24, RS_FUNC, m.sym, 0);
       e32(0xE300, 0x0000);
-      break;
-    case CALLR:
-      e16((u16)(0x0060 | (m.r[0] & 7)));
       break;
     case EXCPT:
       e16(0x00A0);

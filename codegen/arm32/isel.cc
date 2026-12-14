@@ -97,7 +97,7 @@ struct Sel : ISel {
       analyzeNeon();
   }
 
-  void analyzeNeon() {
+  RIVR_NOINLINE void analyzeNeon() {
     bool any = false;
     for (Block* b : f.blocks)
       for (Inst* i : b->insts)
@@ -495,7 +495,7 @@ struct Sel : ISel {
     return reg(b->args[0]);
   }
   // d = a op b, b an immediate, a shifted or a plain register
-  void alu(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void alu(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
     if (isC(b) && armImm((u32)b->imm) >= 0) {
       putI(iop, v(i), reg(a), (u32)b->imm);
       return;
@@ -507,7 +507,7 @@ struct Sel : ISel {
   }
   // adds and subs setting the carry of the AddC or SubC after them (kept
   // though nothing else reads them), adc and sbc: a + k + c is a - ~k - !c
-  void carry(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
     if (isC(a) && (rop == ADDSR || rop == ADCR))
       std::swap(a, b);
     i64 k = isC(b) ? (i64)(u32)b->imm : 0;
@@ -522,7 +522,7 @@ struct Sel : ISel {
     put(m);
   }
   // commutative: a constant or a shifted operand second
-  void comm(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void comm(u16 rop, u16 iop, Inst* i, Inst* a, Inst* b) {
     if (isC(a) || (!isC(b) && !shifted(b, i) && shifted(a, i)))
       std::swap(a, b);
     alu(rop, iop, i, a, b);
@@ -672,7 +672,7 @@ struct Sel : ISel {
     return true;
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     bool half = i->ty == IT_F16;
     MInst m = mI(LDR, half ? newV() : v(i), 0, 0);
     Form form = FW;
@@ -692,7 +692,7 @@ struct Sel : ISel {
     if (half)
       putI(VMOVSR, v(i), m.r[0], 0);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* x = i->args[1];
     u32 val = reg(x);
     if (x->ty == IT_F16) {
@@ -740,7 +740,7 @@ struct Sel : ISel {
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
   // the number in r7, arguments in r0-r5
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -802,7 +802,7 @@ struct Sel : ISel {
     last = c;
     return cmp(c);
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tBlk = t->tgt[0]->id, fBlk = t->tgt[1]->id;
     if (folded[c->id] && (c->op == ::Op::And || c->op == ::Op::Or)) {
@@ -832,7 +832,7 @@ struct Sel : ISel {
   }
 
   // the table holds the targets' offsets from its start
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), e = newV(), q = newV();
     putSym(P_LAB, t, table(i->bb));
     MInst& ld = putR(LDR, e, t, reg(i->args[0]));
@@ -845,7 +845,7 @@ struct Sel : ISel {
     j.r[0] = q;
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;

@@ -90,7 +90,7 @@ struct Sel : ISel {
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
-  u32 poolEntry(u64 bits, u32 size) {
+  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
         return p.second;
@@ -104,7 +104,7 @@ struct Sel : ISel {
     pool.push(std::make_pair(bits, M.globals.n - 1));
     return M.globals.n - 1;
   }
-  void la(u32 d, u32 sym, bool func = false) {
+  RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     MInst m;
     m.op = func ? P_LAF : P_LA;
     m.nd = 1;
@@ -116,7 +116,7 @@ struct Sel : ISel {
 
   // n64 moves the bits through an integer register; o32 doubles (two FPRs
   // in the FR=0 mode of MIPS II) come from the pool, +0.0 converted from 0
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     bool single = c->ty == IT_F32;
     u64 bits = single ? (u64)(u32)c->imm : (u64)c->imm;
     if (!single && !w64) {
@@ -206,7 +206,7 @@ struct Sel : ISel {
     bool div = x->op == ::Op::DivS || x->op == ::Op::RemS || (uns && x->lowBits && x->lowBits <= 32);
     return w64 && div && x->imm == 32;
   }
-  u32 sext32(Inst* x) {
+  RIVR_NOINLINE u32 sext32(Inst* x) {
     u32 r = reg(x);
     if (isSext32(x))
       return r;
@@ -239,7 +239,7 @@ struct Sel : ISel {
   }
 
   // d = a op b, op with a 16-bit immediate where b (or a, commutative) fits
-  void rri(u16 opr, u16 opi, Inst* d, Inst* a, Inst* b, bool commut, bool uimm) {
+  RIVR_NOINLINE void rri(u16 opr, u16 opi, Inst* d, Inst* a, Inst* b, bool commut, bool uimm) {
     auto ok = [&](Inst* c) { return cI(c) && (uimm ? fitsU16(cv(c)) : fits16(cv(c))); };
     if (commut && ok(a) && !ok(b))
       std::swap(a, b);
@@ -266,7 +266,7 @@ struct Sel : ISel {
     return n;
   }
   // the low n bits of a, zero extended
-  void zext(u32 d, u32 a, u32 n) {
+  RIVR_NOINLINE void zext(u32 d, u32 a, u32 n) {
     if (n <= 16) {
       putI(ANDI, d, a, (1 << n) - 1);
       return;
@@ -283,7 +283,7 @@ struct Sel : ISel {
     putI(SLL, t, a, W() - n);
     putI(SRL, d, t, W() - n);
   }
-  void sext(u32 d, u32 a, u32 n) {
+  RIVR_NOINLINE void sext(u32 d, u32 a, u32 n) {
     if (n >= W()) {
       putI(P_MV, d, a);
       return;
@@ -303,7 +303,7 @@ struct Sel : ISel {
 
   // the register of compare c and whether it holds when that is nonzero
   // (else when it is zero)
-  u32 condReg(Inst* c, bool& nz) {
+  RIVR_NOINLINE u32 condReg(Inst* c, bool& nz) {
     Inst *a = c->args[0], *b = c->args[1];
     u32 t = newV();
     nz = true;
@@ -360,7 +360,7 @@ struct Sel : ISel {
     default: fatal("internal: bad compare");
     }
   }
-  void setcc(Inst* i) {
+  RIVR_NOINLINE void setcc(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     u32 d = v(i);
     if (i->op == ::Op::Eq || i->op == ::Op::Ne) {
@@ -409,7 +409,7 @@ struct Sel : ISel {
   // negate the rounded sum, which signed zeros (c - a * b) do not permit for a negated product
   u32 fmaNegs(u8 ty) override { return w64 || r2 ? 2 : 0; }
   bool fmaNegSum(u8 ty) override { return w64 || r2; }
-  void madd(Inst* d, Inst* f, bool negSum) {
+  RIVR_NOINLINE void madd(Inst* d, Inst* f, bool negSum) {
     u32 neg = 0, ra = reg(fmaArg(f, 0, neg)), rb = reg(fmaArg(f, 1, neg)), rc = reg(fmaArg(f, 2, neg));
     MInst& m = putR((u16)(FMADD + (negSum ? 2 : 0) + (neg >> 1)), v(d), ra, rb);
     m.nu = 3;

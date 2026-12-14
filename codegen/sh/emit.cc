@@ -1077,20 +1077,69 @@ struct ShEmitter : Emitter {
     }
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     bool dbl = m.imm & 1;
-    switch (m.op) {
-    // commutative: d = a op b in whatever order fits
-    case ADD:
-    case AND:
-    case OR:
-    case XOR: {
-      static const u32 code[] = {0x300C, 0x3008, 0x2009, 0x200B, 0x200A};
-      u32 c = code[m.op - ADD];
-      if (d == b)
-        std::swap(a, b);
-      mov(d, a);
-      h(c | d << 8 | b << 4);
-      break;
+    enum : u8 { EF_COMM = 1,
+                EF_IMMI,
+                EF_UN,
+                EF_CMP,
+                EF_CMPZ,
+                EF_FP1,
+                EF_FCMP };
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {ADD, 0x300C, EF_COMM},
+        {AND, 0x2009, EF_COMM},
+        {OR, 0x200B, EF_COMM},
+        {XOR, 0x200A, EF_COMM},
+        {ANDI, 0xC900, EF_IMMI},
+        {ORI, 0xCB00, EF_IMMI},
+        {XORI, 0xCA00, EF_IMMI},
+        {NEG, 0x600B, EF_UN},
+        {NOT, 0x6007, EF_UN},
+        {EXTSB, 0x600E, EF_UN},
+        {EXTSW, 0x600F, EF_UN},
+        {EXTUB, 0x600C, EF_UN},
+        {EXTUW, 0x600D, EF_UN},
+        {SWAPB, 0x6008, EF_UN},
+        {SWAPW, 0x6009, EF_UN},
+        {CMPEQ, 0x3000, EF_CMP},
+        {CMPHS, 0x3002, EF_CMP},
+        {CMPGE, 0x3003, EF_CMP},
+        {CMPHI, 0x3006, EF_CMP},
+        {CMPGT, 0x3007, EF_CMP},
+        {TST, 0x2008, EF_CMP},
+        {CMPPZ, 0x4011, EF_CMPZ},
+        {CMPPL, 0x4015, EF_CMPZ},
+        {FNEG, 0xF04D, EF_FP1},
+        {FABS, 0xF05D, EF_FP1},
+        {FSQRT, 0xF06D, EF_FP1},
+        {FCMPEQ, 0xF004, EF_FCMP},
+        {FCMPGT, 0xF005, EF_FCMP},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_COMM:
+        if (d == b)
+          std::swap(a, b);
+        mov(d, a);
+        h(v | d << 8 | b << 4);
+        break;
+      case EF_IMMI:
+        mov(R0, a);
+        h(v | ((u32)m.imm & 0xff));
+        mov(d, R0);
+        break;
+      case EF_UN:
+      case EF_CMP: h(v | d << 8 | a << 4); break;
+      case EF_CMPZ: h(v | d << 8); break;
+      case EF_FP1:
+        fmovr(d, a, dbl);
+        h(v | frOf(d) << 8);
+        break;
+      case EF_FCMP: h(v | frOf(d) << 8 | frOf(a) << 4); break;
+      }
+      return;
     }
+    switch (m.op) {
     case SUB:
       if (d == b && d != a) {
         h(0x600B | d << 8 | d << 4);
@@ -1110,27 +1159,6 @@ struct ShEmitter : Emitter {
       litLoad(R0, false);
       h(0x300C | d << 8);
       break;
-    case ANDI:
-    case ORI:
-    case XORI: {
-      static const u32 code[] = {0xC900, 0xCB00, 0xCA00};
-      mov(R0, a);
-      h(code[m.op - ANDI] | ((u32)m.imm & 0xff));
-      mov(d, R0);
-      break;
-    }
-    case NEG:
-    case NOT:
-    case EXTSB:
-    case EXTSW:
-    case EXTUB:
-    case EXTUW:
-    case SWAPB:
-    case SWAPW: {
-      static const u32 code[] = {0xB, 0x7, 0xE, 0xF, 0xC, 0xD, 0x8, 0x9};
-      h(0x6000 | d << 8 | a << 4 | code[m.op - NEG]);
-      break;
-    }
     case MUL:
       h(0x0007 | b << 8 | a << 4);
       h(0x001A | d << 8);
@@ -1176,18 +1204,6 @@ struct ShEmitter : Emitter {
       h((m.op == SHRA ? 0x400C : 0x400D) | d << 8);
       break;
     }
-    case CMPEQ:
-    case CMPHS:
-    case CMPGE:
-    case CMPHI:
-    case CMPGT: {
-      static const u32 code[] = {0x3000, 0x3002, 0x3003, 0x3006, 0x3007};
-      h(code[m.op - CMPEQ] | d << 8 | a << 4);
-      break;
-    }
-    case TST: h(0x2008 | d << 8 | a << 4); break;
-    case CMPPZ: h(0x4011 | d << 8); break;
-    case CMPPL: h(0x4015 | d << 8); break;
     case CMPEQI:
       mov(R0, d);
       h(0x8800 | ((u32)m.imm & 0xff));
@@ -1314,16 +1330,6 @@ struct ShEmitter : Emitter {
       break;
     case VLD:
     case VST: vmem(m); break;
-    case FNEG:
-    case FABS:
-    case FSQRT: {
-      static const u32 code[] = {0xF04D, 0xF05D, 0xF06D};
-      fmovr(d, a, dbl);
-      h(code[m.op - FNEG] | frOf(d) << 8);
-      break;
-    }
-    case FCMPEQ: h(0xF004 | frOf(d) << 8 | frOf(a) << 4); break;
-    case FCMPGT: h(0xF005 | frOf(d) << 8 | frOf(a) << 4); break;
     // b > a, else a == b
     case FCMPLE:
       h(0xF005 | frOf(a) << 8 | frOf(d) << 4);

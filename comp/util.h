@@ -574,6 +574,13 @@ void putN(Vec<u8>& b, u64 v, u32 bytes, bool be);
 void put16(Vec<u8>& b, u64 v);
 void put32(Vec<u8>& b, u64 v);
 void put64(Vec<u8>& b, u64 v);
+void appendBytes(Vec<u8>& dst, const void* src, u32 n);
+inline void appendBytes(Vec<u8>& dst, const Vec<u8>& src) { appendBytes(dst, src.p, src.n); }
+void putStr(Vec<u8>& b, std::string_view s);
+u32 putZStr(Vec<u8>& b, const char* s);
+u32 putZStr(Vec<u8>& b, std::string_view s);
+void putPad(Vec<u8>& b, u32 n);
+void padTo(Vec<u8>& b, u64 n);
 inline u64 getN(const u8* p, u32 bytes, bool be) {
   u64 v = 0;
   for (u32 i = 0; i < bytes; i++)
@@ -583,13 +590,6 @@ inline u64 getN(const u8* p, u32 bytes, bool be) {
 inline void setN(u8* p, u64 v, u32 bytes, bool be) {
   for (u32 i = 0; i < bytes; i++)
     p[i] = (u8)(v >> (8 * (be ? bytes - 1 - i : i)));
-}
-inline void padTo(Vec<u8>& b, u64 n) {
-  if (b.n < n) {
-    b.reserve((u32)n);
-    memset(b.p + b.n, 0, (size_t)(n - b.n));
-    b.n = (u32)n;
-  }
 }
 inline u64 alignUp(u64 v, u64 a) { return (v + a - 1) & ~(a - 1); }
 inline bool isPow2(u64 v) { return v && !(v & (v - 1)); }

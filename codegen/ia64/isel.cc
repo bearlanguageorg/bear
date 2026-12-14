@@ -49,7 +49,7 @@ struct Sel : ISel {
   RIVR_NOINLINE MInst& putMov(u32 d, u32 s) { return putI(fp(d) ? (u16)P_FMV : (u16)P_MV, d, s); }
   void li(u32 d, i64 v) { putU(MOVI, d, v); }
   static u8 pc(u8 ty) { return ty == IT_F32 ? PC_S : PC_D; }
-  void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
+  RIVR_NOINLINE void fma(u16 op, u32 d, u32 a, u32 b, u32 c, u8 p) {
     putR3(op, d, a, b, c).imm = p;
   }
 
@@ -226,7 +226,7 @@ struct Sel : ISel {
     }
     return any;
   }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[] = {LD1, LD2, LD4, LD8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -245,7 +245,7 @@ struct Sel : ISel {
       putI(EXTR, v(i), v(i), (i64)(8 * i->size) << 8);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {ST1, ST2, ST4, ST8};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -287,40 +287,18 @@ struct Sel : ISel {
     return load ? LD8 : ST8;
   }
 
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool) override {
+    putS(stackOp(ty, false), SP, val, 16 + l.off);
+  }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
   void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack)
-        putS(stackOp(i->args[k + first]->ty, false), SP, av[k], 16 + al[k].off);
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        putMov(argReg(al[k], true), av[k]);
-        c.aux |= argBit(al[k]);
-      }
-    if (first) {
-      c.nu = 1;
-      c.r[0] = tgt;
-    } else
-      c.sym = (u32)i->imm;
     // the callee's descriptor sets gp in pic/object code; static images share one gp
-    bool gpSave = first && saveGp;
-    u32 gp = gpSave ? newV() : 0;
-    if (gpSave)
+    u32 gp = i->op == ::Op::CallInd && saveGp ? newV() : 0;
+    if (gp)
       putMov(gp, GP);
-    put(c);
-    if (gpSave)
+    stdCall(i, P_CALL, P_CALLR);
+    if (gp)
       putMov(GP, gp);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      putMov(v(i), retReg(g.rets[0]));
   }
 
   u32 abiArgBit(const ArgLoc& l) override { return argBit(l); }

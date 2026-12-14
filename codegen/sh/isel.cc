@@ -22,7 +22,7 @@ struct Sel : ISel {
     MInst& m = putI(P_LI, d, 0, (i32)(u32)v);
     m.nu = 0;
   }
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     bool single = c->ty == IT_F32;
     MInst m = mI(P_FLI, d, 0, single ? (i64)(u32)c->imm : c->imm);
     m.nu = 0;
@@ -79,7 +79,7 @@ struct Sel : ISel {
 
   // d = a op b in two-address form: a copy of a, then the operation; of a
   // commutative one, the operand that dies here is copied
-  void two(u16 op, Inst* i, Inst* a, Inst* b, bool commut, i64 imm = 0) {
+  RIVR_NOINLINE void two(u16 op, Inst* i, Inst* a, Inst* b, bool commut, i64 imm = 0) {
     if (commut && realUsers(b) == 1 && b->bb == i->bb && (realUsers(a) > 1 || a->bb != i->bb))
       std::swap(a, b);
     u32 rb = reg(b);
@@ -90,19 +90,19 @@ struct Sel : ISel {
   }
   // clrt and addc or subc setting T for the AddC or SubC after them (kept
   // though nothing else reads them)
-  void carry(u16 op, Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(u16 op, Inst* i, Inst* a, Inst* b) {
     MInst& c = putP(CLRT);
     c.flags |= MF_VOL;
     two(op, i, a, b, op == ADDC);
     cb->insts.back().flags |= MF_VOL;
   }
-  void twoImm(u16 op, Inst* i, Inst* a, i64 imm) {
+  RIVR_NOINLINE void twoImm(u16 op, Inst* i, Inst* a, i64 imm) {
     copyTo(v(i), a);
     put2i(op, v(i), imm);
   }
 
   // --- compares set T; the sense is 1 when T holds for c, 0 when !T does ---
-  u32 cmp(Inst* c) {
+  RIVR_NOINLINE u32 cmp(Inst* c) {
     u8 cc;
     if (flagsHold(c, cc))
       return cc;
@@ -206,7 +206,7 @@ struct Sel : ISel {
   }
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
   bool foldsSelect(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  void setT(Inst* i) {
+  RIVR_NOINLINE void setT(Inst* i) {
     u32 sense = cmp(i);
     MInst s = mP(MOVT);
     s.nd = 1;
@@ -246,7 +246,7 @@ struct Sel : ISel {
     m.aux = AUX_UPD;
     return true;
   }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     MInst m = mI(LDL, v(i), 0, 0);
     if (isFloatTy(i->ty))
       m.op = i->size == 4 ? FLDS : FLDD;
@@ -258,7 +258,7 @@ struct Sel : ISel {
       addrMode(i->args[0], m, 1, i->size);
     put(m);
   }
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* x = i->args[1];
     MInst m = mS(STL, 0, reg(x), 0);
     if (isFloatTy(x->ty))
@@ -288,7 +288,7 @@ struct Sel : ISel {
   // pair, before fr2k+1 takes its own
   static u32 order(const ArgLoc& l) { return l.fp ? 16 + l.reg : l.reg; }
 
-  void call(Inst* i) {
+  RIVR_NOINLINE void call(Inst* i) {
     const CallSig& g = callSig(i);
     u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
     Vec<u32> av;
@@ -363,7 +363,7 @@ struct Sel : ISel {
   }
 
   // r0 last, the copies before may take it as a temporary
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -382,7 +382,7 @@ struct Sel : ISel {
       putMov(v(i), R0, false);
   }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     MInst b = mP(BCC);
     b.imm = test(t->args[0]);
     b.sym = t->tgt[0]->id;
@@ -391,7 +391,7 @@ struct Sel : ISel {
   }
 
   // the table holds the targets' offsets from its start
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     MInst l = mP(P_LAB);
     l.nd = 1;
@@ -410,7 +410,7 @@ struct Sel : ISel {
   }
 
   bool dot(Inst* x) { return x->op == ::Op::VDot && x->id < dotQ.n && dotQ[x->id]; }
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 dbl = a->ty == IT_F64;

@@ -69,7 +69,7 @@ struct Sel : ISel {
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
-  u32 poolEntry(u64 bits, u32 size) {
+  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
         return p.second;
@@ -101,7 +101,7 @@ struct Sel : ISel {
     g.refs.push(GlobalRef{0, true, fn, 0});
     return M.globals.n - 1;
   }
-  void la(u32 d, u32 sym, bool func = false) {
+  RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     if (func && w64 && sym != FUNC_HERE) {
       MInst m = mI(LDD, d, R0, 0);
       m.flags = MF_DATA;
@@ -165,7 +165,7 @@ struct Sel : ISel {
       putMov(dst, reg(a));
   }
 
-  void rr(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void rr(u16 op, Inst* d, Inst* a, Inst* b) {
     u32 ra = reg(a), rb = reg(b);
     putR(op, v(d), ra, rb);
   }
@@ -173,7 +173,7 @@ struct Sel : ISel {
   // add, addi, sub and subi setting the carry of the AddC or SubC after them
   // (kept though nothing else reads them); a - k is addi -k, whose carry is
   // sub's (no borrow) for k != 0
-  void carry(Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(Inst* d, Inst* a, Inst* b) {
     bool sub = d->op == ::Op::Sub;
     MInst m;
     if (sub && isC(a) && fits11(cval(a)))
@@ -257,7 +257,7 @@ struct Sel : ISel {
   static u32 sizeIdx(u32 size) { return size == 1 ? 0 : size == 2 ? 1
                                                     : size == 4   ? 2
                                                                   : 3; }
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     bool f = isFloatTy(i->ty);
     u16 op = f ? (u16)(i->size == 4 ? FLDW : FLDD) : (u16)(LDB + sizeIdx(i->size));
     MInst m = mI(op, v(i), 0, 0);
@@ -274,7 +274,7 @@ struct Sel : ISel {
       putI(EXTRS, v(i), v(i), (W - 1) | (8 * i->size) << 8);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     bool f = isFloatTy(i->args[1]->ty);
     MInst m = mS(f ? (u16)(i->size == 4 ? FSTW : FSTD) : (u16)(STB + sizeIdx(i->size)), 0, 0, 0);
     m.r[1] = reg(i->args[1]);
@@ -310,40 +310,41 @@ struct Sel : ISel {
   // sp. hppa64: the argument block of argStack bytes below the 48-byte
   // frame marker, its slot k at 8k, the argument pointer r29 64 bytes into
   // it (for stack arguments and calls through function values)
-  void call(Inst* i) {
-    const CallSig& g = callSig(i);
-    u32 first = i->op == ::Op::CallInd ? 1 : 0, tgt = first ? reg(i->args[0]) : 0;
-    Vec<u32> av;
-    for (u32 k = first; k < i->args.n; k++)
-      av.push(reg(i->args[k]));
-    const Vec<ArgLoc>& al = g.locs;
-    if (g.argStack > mf.outArgs)
-      mf.outArgs = g.argStack;
-    MInst c = mP(first ? P_CALLR : P_CALL);
-    i64 block = w64 ? -48 - (i64)g.argStack : 0;
-    bool stack = false;
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) {
-        putS(stOp(i->args[k + first]->ty), SP, av[k], block + al[k].off);
-        stack = true;
-      }
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        putMov(argReg(al[k]), av[k]);
-        c.aux |= mask(argReg(al[k]));
-      }
-    if (w64 && (stack || first)) {
-      putI(LDO, RET1, SP, block + 64);
+  i64 callBlock = 0;
+  bool callStack = false;
+  u32 abiArgBit(const ArgLoc& l) override { return mask(argReg(l)); }
+  u32 abiReg(Inst* a) override { return reg(a); }
+  void abiStoreArg(const ArgLoc& l, u32 val, u8 ty, bool tail) override {
+    callStack = true;
+    if (tail)
+      if (w64)
+        putS(stOp(ty), ap, val, l.off - 64);
+      else
+        putS(stOp(ty), SP, val, l.off).flags = MF_INARG;
+    else
+      putS(stOp(ty), SP, val, callBlock + l.off);
+  }
+  void abiMoveArg(const ArgLoc& l, u32 val, u8, bool) override { putMov(argReg(l), val); }
+  void abiMoveRet(u32 dst, const ArgLoc& l, u8) override { putMov(dst, retReg(l)); }
+  void abiCallInd(MInst& c, u32 tgt) override {
+    if (w64) {
+      putI(LDO, RET1, SP, callBlock + 64);
       c.aux |= mask(RET1);
     }
-    if (first)
-      putI(P_MV, w64 ? R31 : R22, tgt);
-    else
-      c.sym = (u32)i->imm;
-    put(c);
-    mf.hasCalls = true;
-    if (i->ty != IT_VOID && hasRealUser(i))
-      putMov(v(i), retReg(g.rets[0]));
+    putI(P_MV, w64 ? R31 : R22, tgt);
+  }
+  void abiCallDir(MInst& c, u32 sym) override {
+    if (w64 && callStack) {
+      putI(LDO, RET1, SP, callBlock + 64);
+      c.aux |= mask(RET1);
+    }
+    c.sym = sym;
+  }
+  void call(Inst* i) {
+    const CallSig& g = callSig(i);
+    callBlock = w64 ? -48 - (i64)g.argStack : 0;
+    callStack = false;
+    stdCall(i, P_CALL, P_CALLR);
   }
 
   bool tailOk(Inst* i) override {
@@ -351,34 +352,15 @@ struct Sel : ISel {
   }
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override {
-    const CallSig& g = callSig(i);
-    Vec<u32> av;
-    for (Inst* a : i->args)
-      av.push(reg(a));
-    const Vec<ArgLoc>& al = g.locs;
-    bool stack = false;
-    for (u32 k = 0; k < av.n; k++)
-      if (al[k].stack) {
-        if (w64) {
-          putS(stOp(i->args[k]->ty), ap, av[k], al[k].off - 64);
-        } else {
-          MInst& s = putS(stOp(i->args[k]->ty), SP, av[k], al[k].off);
-          s.flags = MF_INARG;
-        }
-        stack = true;
-      }
-    MInst c = mP(P_TAIL);
-    for (u32 k = 0; k < av.n; k++)
-      if (!al[k].stack) {
-        putMov(argReg(al[k]), av[k]);
-        c.aux |= mask(argReg(al[k]));
-      }
-    if (w64 && stack) {
+    callStack = false;
+    stdTailCall(i, P_TAIL);
+    if (w64 && callStack) {
+      MInst tc = cb->insts.back();
+      cb->insts.pop();
       putI(P_MV, RET1, ap);
-      c.aux |= mask(RET1);
+      tc.aux |= mask(RET1);
+      put(tc);
     }
-    c.sym = (u32)i->imm;
-    put(c);
   }
 
   // the other word of the same product later in the block (legalized
@@ -1083,17 +1065,12 @@ struct Sel : ISel {
   }
 
   void entry() override {
-    MInst e = mP(P_ENTRY);
+    stdEntry(P_ENTRY);
     bool stack = false;
-    for (ArgLoc& l : f.abi.locs) {
-      if (!l.stack)
-        e.aux |= mask(argReg(l));
+    for (ArgLoc& l : f.abi.locs)
       stack |= l.stack;
-    }
-    if (w64 && stack)
-      e.aux |= mask(RET1);
-    put(e);
     if (w64 && stack) {
+      cb->insts.back().aux |= mask(RET1);
       ap = newV();
       putI(P_MV, ap, RET1);
     }

@@ -145,7 +145,7 @@ struct Sel : ISel {
   }
   static u32 narrowQ(Inst* x) { return x->op == ::Op::VUnpack ? (u32)x->imm & 1u : 0u; }
   static bool isSplatConst(Inst* x, u32 bits, u64 want) { return neonSplatConst(x, bits, want); }
-  void analyzeNeon() {
+  RIVR_NOINLINE void analyzeNeon() {
     vnarrow.resize(f.nextId);
     wmul.resize(f.nextId);
     wadd.resize(f.nextId);
@@ -622,7 +622,7 @@ struct Sel : ISel {
   // arguments and results: x0-x7 (x8), v0-v7; P_RET aux bits 0-1 x, 8-11 v
   static u32 argReg(const ArgLoc& l) { return l.fp ? V0 + l.reg : X0 + l.reg; }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 t = ftype(a->ty);
@@ -708,7 +708,7 @@ struct Sel : ISel {
   }
 
   // operand positions where encoding 31 means SP must not get XZR
-  u32 regN(Inst* i) {
+  RIVR_NOINLINE u32 regN(Inst* i) {
     u32 r = reg(i);
     if (r != XZR)
       return r;
@@ -746,7 +746,7 @@ struct Sel : ISel {
   bool insertOk(const Insert& r) override {
     return (r.bits == 64 || r.up0) && (r.y || logImm((u64)r.k << r.lsb, false) < 0);
   }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : XZR, off = r.off, n = r.bits;
     if (!r.y && r.k) {
       s = newV();
@@ -1074,7 +1074,7 @@ struct Sel : ISel {
   bool absorbed(Inst* x) override {
     return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x) || fusedSelOp(x);
   }
-  void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
+  RIVR_NOINLINE void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
     if (Inst* m = fusedProduct(d)) {
       Inst* o = m == b ? a : b;
@@ -1106,7 +1106,7 @@ struct Sel : ISel {
     putR(sub ? SUB : ADD, v(d), ra, rb);
   }
 
-  void testAnd(Inst* t, bool w) {
+  RIVR_NOINLINE void testAnd(Inst* t, bool w) {
     Inst *x = t->args[0], *y = t->args[1];
     if (isC(x) && !isC(y))
       std::swap(x, y);
@@ -1290,7 +1290,7 @@ struct Sel : ISel {
     return true;
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRSW, LDRX}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -1304,7 +1304,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STRB, STRH, STRW, STRX};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -1337,7 +1337,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -1475,7 +1475,7 @@ struct Sel : ISel {
     return m;
   }
   bool fusedMask(Inst* x) { return fusedEq(x->op == ::Op::Not ? x->args[0] : x); }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     if (folded[c->id] && c->op == ::Op::VAll && fusedMask(c->args[0])) {
       put(stopCompare(ZTEST, c->args[0]));
@@ -1596,7 +1596,7 @@ struct Sel : ISel {
   }
 
   // an SVE access: [xn, xm, lsl #size] when the address has that form, else [xn]
-  void zmem(MInst& m, Inst* a, u32 bytes, u32 baseIdx) {
+  RIVR_NOINLINE void zmem(MInst& m, Inst* a, u32 bytes, u32 baseIdx) {
     Addr r = address(a, bytes);
     if (r.base && r.index && r.shift == lg(bytes) && !r.disp) {
       m.r[baseIdx] = reg(r.base);
@@ -1612,7 +1612,7 @@ struct Sel : ISel {
 
   // NEON narrower elements: ldr b, h, s or d, then ushll/sshll #0 a lane
   // width at a time; stores shrn/rshrn or xtn a width at a time, then str
-  void neonExtLoad(Inst* i, Inst* a, u32 L) {
+  RIVR_NOINLINE void neonExtLoad(Inst* i, Inst* a, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s), end = vnarrow.n && vnarrow[i->id] ? L - 1 : L;
     u32 cur = s == end ? v(i) : newV(RC_VEC);
     MInst m = mI(VLDN, cur, 0, 0);
@@ -1630,7 +1630,7 @@ struct Sel : ISel {
       cur = d;
     }
   }
-  u32 neonNarrowOne(Inst* val, u32 L, u32 dstFinal, bool hi) {
+  RIVR_NOINLINE u32 neonNarrowOne(Inst* val, u32 L, u32 dstFinal, bool hi) {
     bool f = isVecFloat(val->ty);
     Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
     u32 rv = (sh.shift || sh.sat) ? reg(sh.src) : reg(val);
@@ -1647,7 +1647,7 @@ struct Sel : ISel {
     }
     return d;
   }
-  u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal, bool hi = false) {
+  RIVR_NOINLINE u32 neonNarrow(Inst* val, u32 L, u32 s, u32 dstFinal, bool hi = false) {
     bool f = isVecFloat(val->ty);
     Shrn sh = vshrnInfo.n ? vshrnInfo[val->id] : Shrn{};
     u32 rv = (sh.shift || sh.sat) ? reg(sh.src) : reg(val);
@@ -1668,7 +1668,7 @@ struct Sel : ISel {
     }
     return rv;
   }
-  void neonNarrowGrp(Inst* i) {
+  RIVR_NOINLINE void neonNarrowGrp(Inst* i) {
     u32 gid = vstoreGid[i->id] - 1, pos = vstoreGpos[i->id], len = vstoreGlen[i->id];
     StoreGrp& g = vstoreGrps[gid];
     u32 n = i->imm >= 2 ? (u32)i->imm : 1;
@@ -1714,7 +1714,7 @@ struct Sel : ISel {
       put(m);
     }
   }
-  void neonTruncStore(Inst* i, Inst* a, Inst* val, u32 L) {
+  RIVR_NOINLINE void neonTruncStore(Inst* i, Inst* a, Inst* val, u32 L) {
     u32 s = lg(i->size), bytes = 16u >> (L - s);
     if (vstoreGid.n && vstoreGid[i->id]) {
       neonNarrowGrp(i);
@@ -1742,7 +1742,7 @@ struct Sel : ISel {
     put(w);
     return 1;
   }
-  void segAccess(Inst* i, bool st, u32 n, u32 s, u32 L) {
+  RIVR_NOINLINE void segAccess(Inst* i, bool st, u32 n, u32 s, u32 L) {
     Inst* a = i->args[0];
     if (sve) {
       u32 pg = segPred(i->args[st ? n + 1 : 1], s, L);
@@ -1769,7 +1769,7 @@ struct Sel : ISel {
     for (u32 k = 0; k < bytes >> s; k++)
       putIA(st ? VSTSEGL : VLDSEGL, t, t, n, s | k << 2);
   }
-  void segLoad(Inst* i) {
+  RIVR_NOINLINE void segLoad(Inst* i) {
     u32 n = (u32)i->imm, s = lg(i->size), L = lg(laneBytes(i->ty));
     segAccess(i, false, n, s, L);
     for (Inst* f : i->users) {
@@ -1789,7 +1789,7 @@ struct Sel : ISel {
       }
     }
   }
-  void segStore(Inst* i) {
+  RIVR_NOINLINE void segStore(Inst* i) {
     if (!sve && vstoreGid.n && vstoreGid[i->id]) {
       neonNarrowGrp(i);
       return;
@@ -1842,7 +1842,7 @@ struct Sel : ISel {
       m.imm = isVecFloat(i->ty) && !sve ? (sz == 1 ? 3 : sz - 2) : sz;
     put(m);
   }
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     // in the rotate's xar, compared again by VAll and VFirst, or fused in NEON

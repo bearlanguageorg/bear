@@ -333,7 +333,7 @@ struct Sched {
 
   // registers live out of each block (calls are barriers: their clobbers
   // need not kill), then the defs nothing reads before the next one
-  void liveness() {
+  RIVR_NOINLINE void liveness() {
     u32 nb = f.blocks.n;
     Vec<u64>& gen = lGen;
     Vec<u64>& kill = lKill;
@@ -391,7 +391,7 @@ struct Sched {
     stamp[r] = region;
     lastLive[r] = useHead[r] = deadHead[r] = lastDef[r] = NONE;
   }
-  void edge(u32 from, u32 to, u32 lat) {
+  RIVR_NOINLINE void edge(u32 from, u32 to, u32 lat) {
     if (from == to)
       return;
     u32 h = T.hazard(&(*blk)[nodes[from].pos], &(*blk)[nodes[to].pos]);
@@ -404,7 +404,7 @@ struct Sched {
       return true;
     return !a.bytes || !b.bytes || (a.off < b.off + b.bytes && b.off < a.off + a.bytes);
   }
-  bool mayAlias(const Node& a, const Node& b) {
+  RIVR_NOINLINE bool mayAlias(const Node& a, const Node& b) {
     if (a.vol || b.vol)
       return true;
     if (a.ro || b.ro)
@@ -440,7 +440,7 @@ struct Sched {
   }
 
   // the dependence DAG of nodes [s, e)
-  void build(u32 s, u32 e, u32 region) {
+  RIVR_NOINLINE void build(u32 s, u32 e, u32 region) {
     edges.clear();
     brks.clear();
     evs.clear();
@@ -640,8 +640,8 @@ struct Sched {
     return t + (x.lat ? x.lat : 1);
   }
   // the model's cycles to run the region's nodes in order from group G
-  u32 simGroups(const Vec<u32>& order, u32 s, Grp& G, const Vec<u32>& succ0, const Vec<Edge>& es,
-                const Vec<Edge>& bk) {
+  RIVR_NOINLINE u32 simGroups(const Vec<u32>& order, u32 s, Grp& G, const Vec<u32>& succ0, const Vec<Edge>& es,
+                              const Vec<Edge>& bk) {
     Vec<u32>& ready = simReady;
     Vec<u8>& done = simDone;
     ready.resize(order.n);
@@ -659,8 +659,8 @@ struct Sched {
   }
   // list scheduling for dispatch groups: each slot takes the candidate that
   // fits it without a flush and starts first, ties by height, then order
-  void groupSchedule(u32 s, u32 n, const Vec<u32>& succ0, Vec<u32>& npred, const Vec<Edge>& es,
-                     const Vec<Edge>& bk, const Vec<u32>& height, Vec<u32>& order, u32& before, u32& after) {
+  RIVR_NOINLINE void groupSchedule(u32 s, u32 n, const Vec<u32>& succ0, Vec<u32>& npred, const Vec<Edge>& es,
+                                   const Vec<Edge>& bk, const Vec<u32>& height, Vec<u32>& order, u32& before, u32& after) {
     gid.resize(n);
     gpos.resize(n);
     lhs0.resize(n + 1);
@@ -739,7 +739,7 @@ struct Sched {
   }
 
   // nodes [s, e) in a new order, with the cycle estimates before and after
-  void listSchedule(u32 s, u32 e, Vec<u32>& order, u32& before, u32& after) {
+  RIVR_NOINLINE void listSchedule(u32 s, u32 e, Vec<u32>& order, u32& before, u32& after) {
     u32 n = e - s;
     msort(edges, [](const Edge& a, const Edge& b) { return a.from < b.from; });
     Vec<u32>& succ0 = scSucc0;
@@ -892,7 +892,7 @@ struct Sched {
 
   // out of order, a loop's next pass waits on the values carried into it
   // rather than on its branch: live-out defs of registers the region reads first
-  void recurrences(u32 b, u32 e) {
+  RIVR_NOINLINE void recurrences(u32 b, u32 e) {
     carried.clear();
     if (!C.ooo || !exposed.n)
       return;

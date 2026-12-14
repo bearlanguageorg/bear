@@ -877,30 +877,83 @@ struct SparcEmitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
-    switch (m.op) {
-    case ADD:
-    case SUB:
-    case AND:
-    case OR:
-    case XOR:
-    case ANDN:
-    case ORN:
-    case XNOR:
-    case SLL:
-    case SRL:
-    case SRA:
-    case SLLX:
-    case SRLX:
-    case SRAX:
-    case UMUL:
-    case SMUL:
-    case MULX:
-    case UDIVX:
-    case SDIVX: {
-      static const u8 op3[] = {0x00, 0x04, 0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x25, 0x26, 0x27, 0x25, 0x26, 0x27, 0x0a, 0x0b, 0x09, 0x0d, 0x2d};
-      alu(op3[m.op - ADD], m, m.op >= SLLX && m.op <= SRAX ? 1u << 12 : 0);
-      break;
+    enum : u8 { EF_ALU = 1,
+                EF_LD,
+                EF_ST,
+                EF_FOP2,
+                EF_FOP1,
+                EF_VIS3,
+                EF_VIS_G0 };
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {ADD, 0x00, EF_ALU},
+        {SUB, 0x04, EF_ALU},
+        {AND, 0x01, EF_ALU},
+        {OR, 0x02, EF_ALU},
+        {XOR, 0x03, EF_ALU},
+        {ANDN, 0x05, EF_ALU},
+        {ORN, 0x06, EF_ALU},
+        {XNOR, 0x07, EF_ALU},
+        {SLL, 0x25, EF_ALU},
+        {SRL, 0x26, EF_ALU},
+        {SRA, 0x27, EF_ALU},
+        {SLLX, 0x25 | 1u << 12, EF_ALU},
+        {SRLX, 0x26 | 1u << 12, EF_ALU},
+        {SRAX, 0x27 | 1u << 12, EF_ALU},
+        {UMUL, 0x0a, EF_ALU},
+        {SMUL, 0x0b, EF_ALU},
+        {MULX, 0x09, EF_ALU},
+        {UDIVX, 0x0d, EF_ALU},
+        {SDIVX, 0x2d, EF_ALU},
+        {ADDCC, 0x10, EF_ALU},
+        {SUBCC, 0x14, EF_ALU},
+        {ADDX, 0x08, EF_ALU},
+        {SUBX, 0x0c, EF_ALU},
+        {LDUB, 0x01, EF_LD},
+        {LDSB, 0x09, EF_LD},
+        {LDUH, 0x02, EF_LD},
+        {LDSH, 0x0a, EF_LD},
+        {LDUW, 0x00, EF_LD},
+        {LDSW, 0x08, EF_LD},
+        {LDX, 0x0b, EF_LD},
+        {LDF, 0x20 | 0x100, EF_LD},
+        {LDDF, 0x23 | 0x100, EF_LD},
+        {STB, 0x05, EF_ST},
+        {STH, 0x06, EF_ST},
+        {STW, 0x04, EF_ST},
+        {STX, 0x0e, EF_ST},
+        {STF, 0x24 | 0x100, EF_ST},
+        {STDF, 0x27 | 0x100, EF_ST},
+        {FADD, 0x41, EF_FOP2},
+        {FSUB, 0x45, EF_FOP2},
+        {FMUL, 0x49, EF_FOP2},
+        {FDIV, 0x4d, EF_FOP2},
+        {FSQRT, 0x29 | 0x2a << 8, EF_FOP1},
+        {FITO, 0xc4 | 0xc8 << 8, EF_FOP1},
+        {FXTO, 0x84 | 0x88 << 8, EF_FOP1},
+        {FTOI, 0xd1 | 0xd2 << 8, EF_FOP1},
+        {FTOX, 0x81 | 0x82 << 8, EF_FOP1},
+        {FSTOD, 0xc9 | 0xc9 << 8, EF_FOP1},
+        {FDTOS, 0xc6 | 0xc6 << 8, EF_FOP1},
+        {FALIGNDATA, 0x048, EF_VIS3},
+        {FPMERGE, 0x04b, EF_VIS3},
+        {BSHUFFLE, 0x04c, EF_VIS3},
+        {ALIGNADDR, 0x018, EF_VIS_G0},
+        {BMASK, 0x019, EF_VIS_G0},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_ALU: alu(v & 0xff, m, v & ~0xffu); break;
+      case EF_LD: ld(v & 0xff, m, (v >> 8) != 0); break;
+      case EF_ST: sto(v & 0xff, m, (v >> 8) != 0); break;
+      case EF_FOP2: b32(fpop(0x34, v + !m.imm, fr(d), fr(a), fr(b))); break;
+      case EF_FOP1: b32(fpop(0x34, m.imm ? v & 0xff : v >> 8, fr(d), 0, fr(a))); break;
+      case EF_VIS3: b32(fpop(0x36, v, fr(d), fr(a), fr(b))); break;
+      case EF_VIS_G0: b32(fpop(0x36, v, G0, d, G0)); break;
+      }
+      return;
     }
+    switch (m.op) {
     // %y is the upper dividend word; V7 and V8 write it three instructions ahead
     case UDIV:
     case SDIV:
@@ -933,14 +986,6 @@ struct SparcEmitter : Emitter {
       else
         b32(f3i(2, G0, 0x14, d, m.imm));
       break;
-    case ADDCC:
-    case SUBCC:
-    case ADDX:
-    case SUBX: {
-      static const u8 op3[] = {0x10, 0x14, 0x08, 0x0c};
-      alu(op3[m.op - ADDCC], m);
-      break;
-    }
     // V9 conditional moves; V8 equality and unsigned order from the carry,
     // the rest over a branch whose delay slot sets 1
     case SETCC: {
@@ -1026,30 +1071,7 @@ struct SparcEmitter : Emitter {
       fmovcc(fd, c, fa, s);
       break;
     }
-    case LDUB:
-    case LDSB:
-    case LDUH:
-    case LDSH:
-    case LDUW:
-    case LDSW:
-    case LDX: {
-      static const u8 op3[] = {0x01, 0x09, 0x02, 0x0a, 0x00, 0x08, 0x0b};
-      ld(op3[m.op - LDUB], m, false);
-      break;
-    }
     case PREFETCH: mem(0x2d, m.aux, m.r[0], m); break;
-    case STB:
-    case STH:
-    case STW:
-    case STX: {
-      static const u8 op3[] = {0x05, 0x06, 0x04, 0x0e};
-      sto(op3[m.op - STB], m, false);
-      break;
-    }
-    case LDF: ld(0x20, m, true); break;
-    case LDDF: ld(0x23, m, true); break;
-    case STF: sto(0x24, m, true); break;
-    case STDF: sto(0x27, m, true); break;
     // Oracle SPARC Architecture 2011, CBcond: c_hi (29), 1 (28), c_lo
     // (27:25), op2 3, cc2 (21: xcc), d10 (20:19, 12:5), rs1, i, rs2 or simm5
     case CBCOND: {
@@ -1100,14 +1122,6 @@ struct SparcEmitter : Emitter {
       ba(dd - 8, !(m.ds & DS_SLOT));
       break;
     }
-    case FADD:
-    case FSUB:
-    case FMUL:
-    case FDIV: {
-      static const u32 opf[] = {0x41, 0x45, 0x49, 0x4d};
-      b32(fpop(0x34, opf[m.op - FADD] + !m.imm, fr(d), fr(a), fr(b)));
-      break;
-    }
     // FMAf (Oracle SPARC Architecture 2011): op3 0x37, rs3 (13:9), opf_low (8:5)
     case FMADD: {
       u32 neg = (u32)m.imm >> 1, hi = (neg & 1) << 1 | (neg >> 1);
@@ -1117,19 +1131,12 @@ struct SparcEmitter : Emitter {
     }
     case FNEG: funary(0x05, m); break;
     case FABS: funary(0x09, m); break;
-    case FSQRT: b32(fpop(0x34, m.imm ? 0x29 : 0x2a, fr(d), 0, fr(a))); break;
     // V8 needs an instruction between fcmp and the branch on its result
     case FCMP:
       b32(fpop(0x35, m.imm ? 0x51 : 0x52, 0, fr(d), fr(a)));
       if (!isa9)
         b32(NOP);
       break;
-    case FITO: b32(fpop(0x34, m.imm ? 0xc4 : 0xc8, fr(d), 0, fr(a))); break;
-    case FXTO: b32(fpop(0x34, m.imm ? 0x84 : 0x88, fr(d), 0, fr(a))); break;
-    case FTOI: b32(fpop(0x34, m.imm ? 0xd1 : 0xd2, fr(d), 0, fr(a))); break;
-    case FTOX: b32(fpop(0x34, m.imm ? 0x81 : 0x82, fr(d), 0, fr(a))); break;
-    case FSTOD: b32(fpop(0x34, 0xc9, fr(d), 0, fr(a))); break;
-    case FDTOS: b32(fpop(0x34, 0xc6, fr(d), 0, fr(a))); break;
     // Linux: the carry flags an error with a positive errno, negated in
     // the annulled delay slot of the branch taken on errors only (V9 64-bit
     // processes: the carry of xcc, as glibc tests it)
@@ -1248,8 +1255,6 @@ struct SparcEmitter : Emitter {
     }
     case P_ENTRY: break;
     case FPCMP: b32(fpop(0x36, (u32)m.imm, d, fr(a), fr(b))); break;
-    case ALIGNADDR: b32(fpop(0x36, 0x018, G0, d, G0)); break;
-    case FALIGNDATA: b32(fpop(0x36, 0x048, fr(d), fr(a), fr(b))); break;
     // fmovrdz / fmovrdnz (rcond 1 / 5, opf_low 6)
     case FMOVRZ: {
       u32 fd = fr(d), fx = fr(a), fy = fr(b), k = m.r[3];
@@ -1265,7 +1270,6 @@ struct SparcEmitter : Emitter {
     case WRGSR: b32(f3i(2, 19, 0x30, G0, m.imm)); break;
     case FEXPAND: b32(fpop(0x36, 0x04d, fr(d), 0, fr(a, m.imm != 0))); break;
     case FPACK16: b32(fpop(0x36, 0x03b, fr(d, m.imm != 0), 0, fr(a))); break;
-    case FPMERGE: b32(fpop(0x36, 0x04b, fr(d), fr(a), fr(b))); break;
     case FSLL16:
     case FSRL16:
     case FSRA16:
@@ -1279,8 +1283,6 @@ struct SparcEmitter : Emitter {
     case LZCNT: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, 0, a)); break;
     case POPC: b32(2u << 30 | d << 25 | 0x2eu << 19 | a); break;
     case UMULXHI: b32(fpop(0x36, vis3Opf[m.op - FSLL16], d, a, b)); break;
-    case BMASK: b32(fpop(0x36, 0x019, G0, d, G0)); break;
-    case BSHUFFLE: b32(fpop(0x36, 0x04c, fr(d), fr(a), fr(b))); break;
     case FZERO: b32(fpop(0x36, 0x060 + (u32)m.imm, fr(d), 0, 0)); break;
     default:
       b32(fpop(0x36, visOpf[m.op - FPADD16], fr(d), fr(a), m.op >= FNOT1 ? 0 : fr(b)));

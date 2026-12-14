@@ -523,7 +523,7 @@ struct Sel : ISel {
   static bool cImm(Inst* i) { return isC(i) && !isFloatTy(i->ty) && fits32(i->imm); }
 
   // d = a op b in two-address form
-  void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut) {
     if (commut && cImm(a) && !cImm(b))
       std::swap(a, b);
     // the 32-bit form (narrow32, fuse32) takes the constant's low 32 bits
@@ -547,7 +547,7 @@ struct Sel : ISel {
 
   // add and sub setting the carry of the AddC or SubC after them (kept
   // though nothing else reads them), adc and sbb
-  void carry(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
     bool lo = rr == ADD || rr == SUB;
     if (!(lo && aluMem(rr == ADD ? ADDM : SUBM, d, a, b, rr == ADD)))
       alu(rr, ri, d, a, b, rr == ADD || rr == ADC);
@@ -564,7 +564,7 @@ struct Sel : ISel {
       return cw == 32 ? (i32)x->imm >= 0 : x->imm >= 0;
     return x->zeroAbove && x->zeroAbove < cw;
   }
-  u8 cmp(Inst* c, bool cmov = false) {
+  RIVR_NOINLINE u8 cmp(Inst* c, bool cmov = false) {
     if (c->op == ::Op::Or)
       return pairCmp(c);
     // (x & y) == 0 as test x, y, x & y as a condition (prepare) != 0; a
@@ -626,7 +626,7 @@ struct Sel : ISel {
     return cc;
   }
   // the flags of a - b, of a - k without b
-  void cmpOps(Inst* a, Inst* b, i64 k, bool w32) {
+  RIVR_NOINLINE void cmpOps(Inst* a, Inst* b, i64 k, bool w32) {
     // a folded load: cmp a, [m]; cmp [m], b; cmp [m], imm
     if (b && memLoad(b)) {
       MInst m = mP(CMPM);
@@ -671,7 +671,7 @@ struct Sel : ISel {
   // Compare c as the carry flag (CF = c, or !c with inv): LtU as it is,
   // LeU and ==/!= 0 (x <u 1) through the constant plus one, else swapped;
   // non-negative signed compares as unsigned, SSE FLe by ucomis b, a (CF = !(a <= b))
-  bool carryOf(Inst* c, bool& inv, Inst*& x, Inst*& y, i64& k) {
+  RIVR_NOINLINE bool carryOf(Inst* c, bool& inv, Inst*& x, Inst*& y, i64& k) {
     if (c->op == ::Op::FLe) {
       if (!sseCmp(c))
         return false;
@@ -730,7 +730,7 @@ struct Sel : ISel {
     return (isCmp(c->op) || c->op == ::Op::FLe) && carryOf(c, inv, x, y, k);
   }
   // the flags of carry form c, its operands read first (reg)
-  void carryCmp(Inst* c) {
+  RIVR_NOINLINE void carryCmp(Inst* c) {
     if (c->op == ::Op::FLe) {
       ucomi(c->args[1], c->args[0], fprec(c->args[0]->ty));
       return;
@@ -1034,7 +1034,7 @@ struct Sel : ISel {
     return true;
   }
   // the store of u as one instruction on its memory
-  void update(Inst* s, Inst* u) {
+  RIVR_NOINLINE void update(Inst* s, Inst* u) {
     Inst* x = rmwOperand(u);
     bool imm = isC(x) && (s->size < 8 || fits32(x->imm));
     MInst m = rmwInst(s, u, imm);
@@ -1051,7 +1051,7 @@ struct Sel : ISel {
       flagsSet(u, CNE);
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LD8U, LD16U, LD32U, LD64}, {LD8S, LD16S, LD32S, LD64}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -1092,7 +1092,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {ST8, ST16, ST32, ST64};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -1170,7 +1170,7 @@ struct Sel : ISel {
   static bool sameOpnd(Inst* x, Inst* y) {
     return x == y || (isC(x) && isC(y) && x->ty == y->ty && x->imm == y->imm);
   }
-  void divide(Inst* i, bool sign, bool rem) {
+  RIVR_NOINLINE void divide(Inst* i, bool sign, bool rem) {
     if (blkDone[i->id])
       return;
     // share one DIV/IDIV with a matching quotient/remainder later in the block
@@ -1215,7 +1215,7 @@ struct Sel : ISel {
   // the call c of i's arguments by g. i386 Windows: the callee (stdcall) or
   // nobody (the C convention) pops them, unknown of a pointer's and an
   // imported function: esp is kept in ebx over their calls
-  void call(Inst* i, const CallSig& g, MInst c) {
+  RIVR_NOINLINE void call(Inst* i, const CallSig& g, MInst c) {
     // an indirect call's target comes first
     u32 first = i->op == ::Op::CallInd ? 1 : 0;
     bool callMem = first && memLoad(i->args[0]);
@@ -1353,7 +1353,7 @@ struct Sel : ISel {
     m.aux = aux;
     return m;
   }
-  void xfer(u32 d, u32 s, u8 ty) {
+  RIVR_NOINLINE void xfer(u32 d, u32 s, u8 ty) {
     u32 k = ty == IT_F32 ? XK_F32 : XK_F64, p = fprec(ty);
     u32 ts = tmpSlot();
     putSlotSt(x87(s) ? (u16)XST : (u16)STF, s, ts, 0, x87(s) ? k : p);
@@ -1362,7 +1362,7 @@ struct Sel : ISel {
 
   // r10 is a spill scratch register too, so it is written last; i386: int
   // 0x80 with the arguments in ebx, ecx, edx, esi, edi, ebp
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     // Windows: a call of the imported function, its arguments as the
     // system's convention places words and floats
     if (T->pe) {
@@ -1527,7 +1527,7 @@ struct Sel : ISel {
     }
   }
   // a <= b as b >= a: the flags of b - a
-  u8 pairCmp(Inst* c) {
+  RIVR_NOINLINE u8 pairCmp(Inst* c) {
     Pair p;
     pairOf(c, p);
     Inst *xl = p.al, *yl = p.bl, *xh = p.ah, *yh = p.bh;
@@ -1558,7 +1558,7 @@ struct Sel : ISel {
     }
   }
   // d = x + c or x - c (sub), -c without x: CF = c, or !c with inv
-  void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
+  RIVR_NOINLINE void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
     bool inv;
     carry(c, inv);
     u32 rx = x ? reg(x) : 0;
@@ -1576,7 +1576,7 @@ struct Sel : ISel {
   }
   // select(c, k, 0) and select(c, 0, k) as the mask -CF (sbb d, d), its
   // inverse, and k (LLVM's X86 SETCC_CARRY); low bits k has set need no and
-  bool maskSelect(Inst* i) {
+  RIVR_NOINLINE bool maskSelect(Inst* i) {
     Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
     bool inv;
     if (!folded[c->id] || !carry(c, inv) || !cImm(x) || !cImm(y) || (x->imm && y->imm))
@@ -1593,7 +1593,7 @@ struct Sel : ISel {
     return true;
   }
   // select(c, x +/- 1, x) or select(c, x, x +/- 1) by adc $0 / sbb $-1 when c is CF
-  bool incSelect(Inst* i) {
+  RIVR_NOINLINE bool incSelect(Inst* i) {
     Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
     bool inv;
     if (i->ty != IT_W || !folded[c->id] || !carry(c, inv))
@@ -1628,7 +1628,7 @@ struct Sel : ISel {
     return true;
   }
   // select(x == 0, alt, x - 1) as sub $1, x; cmovb alt, x (CF iff x == 0)
-  bool decWrapSelect(Inst* i) {
+  RIVR_NOINLINE bool decWrapSelect(Inst* i) {
     Inst *c = i->args[0], *x = i->args[1], *y = i->args[2];
     if (i->ty != IT_W || !folded[c->id] || (c->op != ::Op::Eq && c->op != ::Op::Ne))
       return false;
@@ -1679,7 +1679,7 @@ struct Sel : ISel {
     return nullptr;
   }
   // BMI1's andn: no copy, no not
-  bool andn(Inst* i) {
+  RIVR_NOINLINE bool andn(Inst* i) {
     Inst* y;
     bool w32;
     Inst* z = notOf(i, y, w32);
@@ -1698,7 +1698,7 @@ struct Sel : ISel {
   // x & ((1 << n) - 1) by BMI2's bzhi for n below the word (from 64 on bzhi
   // keeps every bit, the IR's shift by n % 64 none), of 32 bits for a mask
   // zero-extended from them
-  bool bzhi(Inst* i) {
+  RIVR_NOINLINE bool bzhi(Inst* i) {
     u32 W = M.wordBits;
     if (!bmi2() || i->op != ::Op::And)
       return false;
@@ -1731,7 +1731,7 @@ struct Sel : ISel {
   // Below 32 bits x shifted to the top over a sentinel bit (31 - n, n's
   // index for 0); 0 of a word takes 2n - 1 by cmov (LLVM's ctlz), without
   // cmov -1 by an or of -(x == 0) from sbb, n - 1 - -1 = n
-  void clzBsr(u32 d, u32 x, u32 n) {
+  RIVR_NOINLINE void clzBsr(u32 d, u32 x, u32 n) {
     MInst b = mRR(BSR, d, d);
     b.aux = n <= 32;
     if (n < 32) {
@@ -1792,7 +1792,7 @@ struct Sel : ISel {
   }
   // the flags of bit r of x: CF by bt, ZF by test for a bit an imm32 takes
   // or by blsr, blsi, blsmsk; the condition of a set bit (a non-zero result)
-  u8 bitTest(const Bit& r) {
+  RIVR_NOINLINE u8 bitTest(const Bit& r) {
     if (r.kind >= Bit::LCLR) {
       lowBitOp(newV(), r);
       cb->insts.back().flags |= MF_VOL;  // for its flags
@@ -1812,7 +1812,7 @@ struct Sel : ISel {
   }
   // i = x with the bit set, cleared or inverted (extended from r.ext bits),
   // or the bit itself
-  void bitOp(Inst* i, const Bit& r) {
+  RIVR_NOINLINE void bitOp(Inst* i, const Bit& r) {
     if (r.kind >= Bit::LCLR) {
       lowBitOp(v(i), r);
       if (r.sgn && !(i->lowBits && i->lowBits <= 32))
@@ -1839,7 +1839,7 @@ struct Sel : ISel {
   bool sseCmp(Inst* c) { return isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && sseF(c->args[0]->ty); }
   bool x87Cmp(Inst* c) { return m32 && isFCmp(c->op) && (c->args[0]->ty == IT_F32 || c->args[0]->ty == IT_F64) && !sseF(c->args[0]->ty); }
   // x87 float compare c: flags of fucomi (EXT_CMOV) or fnstsw+ahop, and condition of its result
-  u8 xfcmp(Inst* c) {
+  RIVR_NOINLINE u8 xfcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     if (c->op == ::Op::FLt || c->op == ::Op::FLe) {
       xcmp(b, a);
@@ -1859,7 +1859,7 @@ struct Sel : ISel {
     return c->op == ::Op::FEq ? CE : CNE;
   }
   // the flags of float compare c (ucomis) and the condition of its result
-  u8 fcmp(Inst* c) {
+  RIVR_NOINLINE u8 fcmp(Inst* c) {
     Inst *a = c->args[0], *b = c->args[1];
     u32 p = fprec(a->ty);
     if (c->op == ::Op::FLt || c->op == ::Op::FLe) {
@@ -1890,7 +1890,7 @@ struct Sel : ISel {
     return any;
   }
   // VAll: the flags and the condition that holds when every lane is set
-  u8 allLanes(Inst* c, u32 g) {
+  RIVR_NOINLINE u8 allLanes(Inst* c, u32 g) {
     Inst* x = c->args[0];
     vfl = isVecFloat(x->ty);
     lane = lgBytes(laneBytes(x->ty));
@@ -1960,7 +1960,7 @@ struct Sel : ISel {
     return CE;
   }
 
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst j = mP(JCC);
     j.sym = t->tgt[0]->id;
@@ -1991,7 +1991,7 @@ struct Sel : ISel {
     jj.sym = t->tgt[1]->id;
   }
 
-  void ext(Inst* i, bool sign) {
+  RIVR_NOINLINE void ext(Inst* i, bool sign) {
     u32 bits = (u32)i->imm, ra = reg(i->args[0]);
     u16 op = sign ? (bits == 8 ? MOVSX8R : bits == 16 ? MOVSX16R
                                                       : MOVSXDR)
@@ -2192,7 +2192,7 @@ struct Sel : ISel {
   bool mul16(Inst* i, Inst* a, Inst* b) const {
     return (i->aux & 1) || (isU15(a) && isS16(b)) || (isU15(b) && isS16(a));
   }
-  void mul32(Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void mul32(Inst* i, Inst* a, Inst* b) {
     if (mul16(i, a, b)) {
       bool ma = memLoad(a), mb = !ma && memLoad(b);
       MInst m = mRR(PMADDWD, v(i), ma ? 0 : reg(a));
@@ -2283,7 +2283,7 @@ struct Sel : ISel {
       return false;
     return true;
   }
-  u32 splatPool(Inst* x) {
+  RIVR_NOINLINE u32 splatPool(Inst* x) {
     u8 d[16];
     u32 lb = laneBytes(x->ty);
     u64 val = m32 && x->ty == IT_V64 ? (u64)(u32)x->args[0]->imm : (u64)x->args[0]->imm;
@@ -2378,7 +2378,7 @@ struct Sel : ISel {
   // 3DNow!'s estimates of each lane (AMD 21928, chapter 2: pfrcp and pfrsqrt
   // take the low lane): the high lane by pswapd (3dnowext, AMD 22466) or a
   // shift, punpckldq joins them
-  u32 estimate(u16 op, u32 b) {
+  RIVR_NOINLINE u32 estimate(u16 op, u32 b) {
     u32 e = newV(RC_VEC), h = newV(RC_VEC);
     putVmRR(op, e, b);
     if (unit & EXT_3DNOWEXT)
@@ -2475,7 +2475,7 @@ struct Sel : ISel {
     default: return 0;
     }
   }
-  void emitTernlog(Inst* i, Inst* c) {
+  RIVR_NOINLINE void emitTernlog(Inst* i, Inst* c) {
     Inst* leaf[3] = {};
     u32 nl = 0;
     auto collect = [&](Inst* x) {
@@ -2519,7 +2519,7 @@ struct Sel : ISel {
     m.imm = imm8;
     put(m);
   }
-  u32 vconst(u16 op) {
+  RIVR_NOINLINE u32 vconst(u16 op) {
     u32 t = newV(RC_VEC);
     MInst m = mP(op);
     m.nd = 1;
@@ -2560,7 +2560,7 @@ struct Sel : ISel {
     return true;
   }
   // the compare of fused e into k2..k5 (2 + kr); its lanes' log2 bytes
-  u32 kcompare(Inst* e, u32 kr = 0) {
+  RIVR_NOINLINE u32 kcompare(Inst* e, u32 kr = 0) {
     u32 lb = laneBytes(e->ty), lg = lb == 1 ? 0 : lb == 2 ? 1
                                               : lb == 4   ? 2
                                                           : 3;
@@ -2595,7 +2595,7 @@ struct Sel : ISel {
   // with AVX, EVEX.128 with AVX-512: d = a op b, d = a shifted
   u32 x128() const { return evex() ? X_EVEX | X_V128 : vex() ? X_VEX | X_V128
                                                              : 0u; }
-  u32 xop(u16 op, u32 a, u32 b, i64 imm = 0) {
+  RIVR_NOINLINE u32 xop(u16 op, u32 a, u32 b, i64 imm = 0) {
     u32 d = newV(RC_VEC);
     if (vex()) {
       MInst& m = putRR(op, d, a);
@@ -2610,7 +2610,7 @@ struct Sel : ISel {
     m.imm = imm;
     return d;
   }
-  u32 xshift(u16 op, u32 a, i64 n, bool full = false) {
+  RIVR_NOINLINE u32 xshift(u16 op, u32 a, i64 n, bool full = false) {
     u32 d = newV(RC_VEC);
     if (vex()) {
       MInst& m = putI(op, d, a, n);
@@ -2627,7 +2627,7 @@ struct Sel : ISel {
   // pmovzx/pmovsx (SSE4.1 on), or the low bytes unpacked with zeros, or
   // with themselves and shifted back arithmetically (pcmpgtd's signs for
   // quads)
-  void extLoad(Inst* i, Inst* a, bool part) {
+  RIVR_NOINLINE void extLoad(Inst* i, Inst* a, bool part) {
     if (blkDone[i->id])
       return;
     u32 L = lane, s = lgBytes(i->size), d = v(i);
@@ -3048,7 +3048,7 @@ struct Sel : ISel {
     else
       vshuf2(add, d, x, y, 0, x128());
   }
-  u32 vfold128(u16 add, u32 cur, bool fl) {
+  RIVR_NOINLINE u32 vfold128(u16 add, u32 cur, bool fl) {
     if (evex()) {
       u16 sh = fl ? VSHUFF32X4 : VSHUFI32X4;
       u32 s1 = newV(RC_VEC), s2 = newV(RC_VEC);
@@ -3063,7 +3063,7 @@ struct Sel : ISel {
     }
     return cur;
   }
-  void vmem(Inst* i, Inst* a, Inst* b, u8 t, bool fl) {
+  RIVR_NOINLINE void vmem(Inst* i, Inst* a, Inst* b, u8 t, bool fl) {
     bool st = i->op == ::Op::VStore;
     Inst* cnt = i->args[st ? 2 : 1];
     bool part = !isC(cnt);
@@ -3108,7 +3108,7 @@ struct Sel : ISel {
     addrMode(a, m, st ? 0 : 1, 16);
     put(m);
   }
-  void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
+  RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
     if (a->op == ::Op::Const && splatZero(i)) {
       vm(putU(VZERO, v(i), 0));
       return;
@@ -3209,7 +3209,7 @@ struct Sel : ISel {
     else
       put2(PUNPCKLQDQ, v(i), v(i));
   }
-  void vcmp(Inst* i, Inst* a, Inst* b, u32 k, bool fl, bool f64) {
+  RIVR_NOINLINE void vcmp(Inst* i, Inst* a, Inst* b, u32 k, bool fl, bool f64) {
     if (i->op == ::Op::FEq || i->op == ::Op::FLt || i->op == ::Op::FLe) {
       u32 cc = i->op == ::Op::FEq ? 0 : i->op == ::Op::FLt ? 1
                                                            : 2;
@@ -3257,7 +3257,7 @@ struct Sel : ISel {
     putVmRRi(PSHUFD, s, e, 0xb1);
     vbin(PAND, v(i), e, s);
   }
-  void vfirst(Inst* i, Inst* a) {
+  RIVR_NOINLINE void vfirst(Inst* i, Inst* a) {
     u32 g = newV(), lb = laneBytes(a->ty);
     bool nx = a->op == ::Op::Not;
     Inst* y = nx ? a->args[0] : a;
@@ -3300,7 +3300,7 @@ struct Sel : ISel {
     if (lb > 1)
       put2i(SHRI, v(i), lgBytes(lb));
   }
-  void vred(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
+  RIVR_NOINLINE void vred(Inst* i, Inst* a, u32 k, bool fl, bool f64) {
     if ((fl && i->imm != (i64)::Op::FAdd) || (!fl && i->imm != (i64)::Op::Add))
       fatal("internal: x86 vector reduction of this lane type");
     if (!fl) {
@@ -3388,7 +3388,7 @@ struct Sel : ISel {
     }
   }
 
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 t = i->op == ::Op::VStore                                                                            ? b->ty
@@ -3825,7 +3825,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  void initMuxFold() {
+  RIVR_NOINLINE void initMuxFold() {
     muxFold.resize(f.nextId);
     muxFold.fill(0);
     for (Block* b : f.blocks)
@@ -4682,7 +4682,7 @@ struct Sel : ISel {
   }
   // d = a op b of values, or of registers ra, rb where a, b are null; a
   // folded load is the memory operand, the right one or reversed
-  void xop(u32 d, Inst* a, u32 ra, Inst* b, u32 rb, u32 op) {
+  RIVR_NOINLINE void xop(u32 d, Inst* a, u32 ra, Inst* b, u32 rb, u32 op) {
     bool ma = a && memLoad(a), mb = b && memLoad(b);
     if (ma || mb) {
       Inst* l = ma ? a : b;
@@ -4756,7 +4756,7 @@ struct Sel : ISel {
     default: return false;
     }
   }
-  void fconst32(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst32(u32 d, Inst* c) {
     bool s = c->ty == IT_F32;
     u64 bits = s ? (u64)(u32)c->imm : (u64)c->imm;
     if (!x87(d)) {
@@ -4824,7 +4824,7 @@ struct Sel : ISel {
       cwAt(XLDCW);
   }
   // d = a op the pool's f32 constant of these bits
-  void xopPool(u32 d, u32 a, u32 bits, u32 op) {
+  RIVR_NOINLINE void xopPool(u32 d, u32 a, u32 bits, u32 op) {
     MInst m = mRR(XOPM, d, a);
     m.aux = op | XK_F32 << 4;
     m.flags = MF_DATA;
@@ -4838,7 +4838,7 @@ struct Sel : ISel {
   // (the f32 constant by that bit's mask, beside them), exact at 64-bit
   // precision, which an f32 result switches to under -mieee (from 53 bits,
   // the sum would round twice); one rounding by the store to the type
-  void itof64(Inst* i) {
+  RIVR_NOINLINE void itof64(Inst* i) {
     bool u = !i->sign, p64 = u && ieee && i->ty == IT_F32;
     u32 t = newV(RC_X87);
     if (memLoad(i->args[0]) && memLoad(i->args[1])) {
@@ -4881,7 +4881,7 @@ struct Sel : ISel {
       round(i, t);
   }
   // d = the x87 value of kind k that the folded load l reads
-  void xldMem(u32 d, Inst* l, u32 k) {
+  RIVR_NOINLINE void xldMem(u32 d, Inst* l, u32 k) {
     MInst m = mLd(XLD, d, 0, 0);
     m.aux = k;
     if (dataAddr(l->args[0], m, l->size)) {
@@ -4907,7 +4907,7 @@ struct Sel : ISel {
   // with the top bit back where the signed conversion gives its indefinite
   // 2^63 (as the SSE sequence); a pair's halves at once
   Vec<u8> cvtDone;
-  void fist(Inst* i) {
+  RIVR_NOINLINE void fist(Inst* i) {
     if (!cvtDone.n) {
       cvtDone.resize(f.nextId);
       cvtDone.fill(0);
@@ -4970,7 +4970,7 @@ struct Sel : ISel {
     }
     put(m);
   }
-  void xcmp(Inst* x, Inst* y) {
+  RIVR_NOINLINE void xcmp(Inst* x, Inst* y) {
     MInst c = mP(XCMP);
     c.nu = 2;
     c.r[0] = reg(x);

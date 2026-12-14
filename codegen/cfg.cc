@@ -947,6 +947,8 @@ void Target::layoutFrame(MFunc& f, const FrameSpec& spec, FrameResult& res) {
   i64 off = spec.baseOff + alignUp(f.outArgs, spec.outAlign);
   auto placeSlots = [&]() {
     for (MSlot& s : f.slots) {
+      if (!s.size)
+        continue;
       off = alignUp(off, s.align);
       s.offset = off;
       off += s.size;

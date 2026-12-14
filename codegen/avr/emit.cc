@@ -394,31 +394,37 @@ struct AVREmitter : Emitter {
 
   void encode(const MInst& m, u8 st, i64 here) override {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    enum : u8 { EF_RR2 = 1,
+                EF_CMP,
+                EF_BIMM };
+    static constexpr EncTable<OP_COUNT> encTab = {
+        {ADD, 0x0C00u | 0x1C00u << 16, EF_RR2},
+        {SUB, 0x1800u | 0x0800u << 16, EF_RR2},
+        {AND, 0x2000u | 0x2000u << 16, EF_RR2},
+        {OR, 0x2800u | 0x2800u << 16, EF_RR2},
+        {EOR, 0x2400u | 0x2400u << 16, EF_RR2},
+        {CMP, 0x1400u | 0x0400u << 16, EF_CMP},
+        {ANDI, 0x2000u | 0x7000u << 16, EF_BIMM},
+        {ORI, 0x2800u | 0x6000u << 16, EF_BIMM},
+        {EORI, 0x2400u, EF_BIMM},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_RR2:
+        rr(v & 0xffff, lo(d), lo(b));
+        rr(v >> 16, hi(d), hi(b));
+        break;
+      case EF_CMP:
+        rr(v & 0xffff, lo(d), lo(a));
+        rr(v >> 16, hi(d), hi(a));
+        break;
+      case EF_BIMM: byteImm(v & 0xffff, v >> 16, d, m.imm); break;
+      }
+      return;
+    }
     switch (m.op) {
-    case ADD:
-      add(lo(d), lo(b));
-      adc(hi(d), hi(b));
-      break;
-    case SUB:
-      sub(lo(d), lo(b));
-      sbc(hi(d), hi(b));
-      break;
-    case AND:
-      andr(lo(d), lo(b));
-      andr(hi(d), hi(b));
-      break;
-    case OR:
-      orr(lo(d), lo(b));
-      orr(hi(d), hi(b));
-      break;
-    case EOR:
-      eor(lo(d), lo(b));
-      eor(hi(d), hi(b));
-      break;
     case ADDI: addImm(d, m.imm); break;
-    case ANDI: byteImm(0x2000, 0x7000, d, m.imm); break;
-    case ORI: byteImm(0x2800, 0x6000, d, m.imm); break;
-    case EORI: byteImm(0x2400, 0, d, m.imm); break;
     case NEG:
       neg(hi(d));
       neg(lo(d));
@@ -531,10 +537,6 @@ struct AVREmitter : Emitter {
       mov(hi(d), lo(d));
       mov(lo(d), 31);
       eor(1, 1);
-      break;
-    case CMP:
-      cp(lo(d), lo(a));
-      cpc(hi(d), hi(a));
       break;
     case CMPI: {
       u32 l = (u32)m.imm & 0xff, h = (u32)m.imm >> 8 & 0xff;

@@ -698,23 +698,90 @@ struct MipsEmitter : Emitter {
     u32 d = gpr(m.r[0]), a = gpr(m.r[1]), b = gpr(m.r[2]);
     u32 fmt = m.imm & 1 ? FMT_S : FMT_D;
     i64 im = m.imm;
+    enum : u8 { EF_R = 1,
+                EF_RSH,
+                EF_I,
+                EF_LD,
+                EF_ST,
+                EF_FLD,
+                EF_FST,
+                EF_F2,
+                EF_F1,
+                EF_SPEC3,
+                EF_MTC,
+                EF_MFC };
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {AND, 0x24, EF_R},
+        {OR, 0x25, EF_R},
+        {XOR, 0x26, EF_R},
+        {NOR, 0x27, EF_R},
+        {SLT, 0x2a, EF_R},
+        {SLTU, 0x2b, EF_R},
+        {MOVN, 0x0b, EF_R},
+        {MOVZ, 0x0a, EF_R},
+        {SLLV, 0x04 | 0x100, EF_RSH},
+        {SRLV, 0x06 | 0x100, EF_RSH},
+        {SRAV, 0x07 | 0x100, EF_RSH},
+        {ROTRV, 0x06 | 0x100 | 0x200, EF_RSH},
+        {ROTRV32, 0x06 | 0x200, EF_RSH},
+        {SLTI, 10, EF_I},
+        {SLTIU, 11, EF_I},
+        {ANDI, 12, EF_I},
+        {ORI, 13, EF_I},
+        {XORI, 14, EF_I},
+        {LB, 32, EF_LD},
+        {LBU, 36, EF_LD},
+        {LH, 33, EF_LD},
+        {LHU, 37, EF_LD},
+        {LW, 35, EF_LD},
+        {LWU, 39, EF_LD},
+        {LD, 55, EF_LD},
+        {SB, 40, EF_ST},
+        {SH, 41, EF_ST},
+        {SW, 43, EF_ST},
+        {SD, 63, EF_ST},
+        {LWC1, 49, EF_FLD},
+        {LDC1, 53, EF_FLD},
+        {SWC1, 57, EF_FST},
+        {SDC1, 61, EF_FST},
+        {FADD, 0, EF_F2},
+        {FSUB, 1, EF_F2},
+        {FMUL, 2, EF_F2},
+        {FDIV, 3, EF_F2},
+        {FNEG, 7, EF_F1},
+        {FABS, 5, EF_F1},
+        {FSQRT, 4, EF_F1},
+        {SEB, 0x10u << 6 | 0x20, EF_SPEC3},
+        {SEH, 0x18u << 6 | 0x20, EF_SPEC3},
+        {WSBH, 0x02u << 6 | 0x20, EF_SPEC3},
+        {DSBH, 0x02u << 6 | 0x24, EF_SPEC3},
+        {DSHD, 0x05u << 6 | 0x24, EF_SPEC3},
+        {MTC1, 4, EF_MTC},
+        {DMTC1, 5, EF_MTC},
+        {MFC1, 0, EF_MFC},
+        {DMFC1, 1, EF_MFC},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_R: b32(rtype(a, b, d, 0, v)); break;
+      case EF_RSH: b32(rtype(b, a, d, (v >> 9) & 1, (v & 0xff) | (w64 && (v & 0x100) ? 0x10u : 0u))); break;
+      case EF_I: b32(itype(v, a, d, im)); break;
+      case EF_LD: mem(v, d, a, m); break;
+      case EF_ST: mem(v, a, d, m); break;
+      case EF_FLD: mem(v, fpr(m.r[0]), a, m); break;
+      case EF_FST: mem(v, fpr(m.r[1]), d, m); break;
+      case EF_F2: b32(cop1(fmt, fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), v)); break;
+      case EF_F1: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), v)); break;
+      case EF_SPEC3: b32(31u << 26 | a << 16 | d << 11 | v); break;
+      case EF_MTC: b32(0x11u << 26 | v << 21 | a << 16 | fpr(m.r[0]) << 11); break;
+      case EF_MFC: b32(0x11u << 26 | v << 21 | d << 16 | fpr(m.r[1]) << 11); break;
+      }
+      return;
+    }
     switch (m.op) {
     case ADDU: addu(d, a, b); break;
     case SUBU: b32(rtype(a, b, d, 0, w64 ? 0x2f : 0x23)); break;
-    case AND:
-    case OR:
-    case XOR:
-    case NOR:
-    case SLT:
-    case SLTU: {
-      static const u8 fn[] = {0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b};
-      b32(rtype(a, b, d, 0, fn[m.op - AND]));
-      break;
-    }
-    // the value in rt, the count in rs
-    case SLLV: b32(rtype(b, a, d, 0, w64 ? 0x14 : 0x04)); break;
-    case SRLV: b32(rtype(b, a, d, 0, w64 ? 0x16 : 0x06)); break;
-    case SRAV: b32(rtype(b, a, d, 0, w64 ? 0x17 : 0x07)); break;
     case ADDIU:
       if (fits16(im)) {
         b32(itype(w64 ? 25 : 9, a, d, im));
@@ -724,11 +791,6 @@ struct MipsEmitter : Emitter {
       b32(itype(13, AT, AT, im));
       addu(d, a, AT);
       break;
-    case SLTI:
-    case SLTIU:
-    case ANDI:
-    case ORI:
-    case XORI: b32(itype(10 + (m.op - SLTI), a, d, im)); break;
     // n64: dsll, dsrl, dsra below 32, the 32 forms above
     case SLL:
     case SRL:
@@ -750,29 +812,6 @@ struct MipsEmitter : Emitter {
     case DIVU: b32(rtype(b, gpr(m.r[3]), 0, 0, 0x18 + (m.op - MULT) + (w64 && !m.aux ? 4 : 0))); break;
     case MFHI: b32(rtype(0, 0, d, 0, 0x10)); break;
     case MFLO: b32(rtype(0, 0, d, 0, 0x12)); break;
-    case LB:
-    case LBU:
-    case LH:
-    case LHU:
-    case LW:
-    case LWU:
-    case LD: {
-      static const u8 op[] = {32, 36, 33, 37, 35, 39, 55};
-      mem(op[m.op - LB], d, a, m);
-      break;
-    }
-    case SB:
-    case SH:
-    case SW:
-    case SD: {
-      static const u8 op[] = {40, 41, 43, 63};
-      mem(op[m.op - SB], a, d, m);
-      break;
-    }
-    case LWC1: mem(49, fpr(m.r[0]), a, m); break;
-    case LDC1: mem(53, fpr(m.r[0]), a, m); break;
-    case SWC1: mem(57, fpr(m.r[1]), d, m); break;
-    case SDC1: mem(61, fpr(m.r[1]), d, m); break;
     // lwxc1 fd, index(base) 0, ldxc1 1, swxc1 fs 8, sdxc1 9
     case LWXC1:
     case LDXC1: b32(cop1x(a, b, 0, fpr(m.r[0]), m.op - LWXC1)); break;
@@ -799,12 +838,6 @@ struct MipsEmitter : Emitter {
       longJump(dest(m), m.ds & DS_SLOT, here + 8);
       break;
     }
-    case FADD:
-    case FSUB:
-    case FMUL:
-    case FDIV:
-      b32(cop1(fmt, fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), m.op - FADD));
-      break;
     // madd.s 0x20, madd.d 0x21; msub, nmadd, nmsub 8 apart
     case FMADD:
     case FMSUB:
@@ -812,9 +845,6 @@ struct MipsEmitter : Emitter {
     case FNMSUB:
       b32(cop1x(fpr(m.r[3]), fpr(m.r[2]), fpr(m.r[1]), fpr(m.r[0]), 0x20 + 8 * (m.op - FMADD) + (fmt == FMT_D)));
       break;
-    case FNEG: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 7)); break;
-    case FABS: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 5)); break;
-    case FSQRT: b32(cop1(fmt, 0, fpr(m.r[1]), fpr(m.r[0]), 4)); break;
     case FCMP: fcmp(m, m.r[0], m.r[1]); break;
     // 1, then 0 where FCC0 disagrees: movf/movt on MIPS IV, else a branch
     // over it (the li parts c.cond and bc1t, a MIPS II hazard)
@@ -839,12 +869,6 @@ struct MipsEmitter : Emitter {
       break;
     }
     case TRUNC: b32(cop1((u32)im & 0xff, 0, fpr(m.r[1]), fpr(m.r[0]), im & 0x100 ? 9 : 13)); break;
-    case MTC1: b32(0x11u << 26 | 4u << 21 | a << 16 | fpr(m.r[0]) << 11); break;
-    case DMTC1: b32(0x11u << 26 | 5u << 21 | a << 16 | fpr(m.r[0]) << 11); break;
-    case MFC1: b32(0x11u << 26 | 0u << 21 | d << 16 | fpr(m.r[1]) << 11); break;
-    case DMFC1: b32(0x11u << 26 | 1u << 21 | d << 16 | fpr(m.r[1]) << 11); break;
-    case MOVN: b32(rtype(a, b, d, 0, 0x0b)); break;
-    case MOVZ: b32(rtype(a, b, d, 0, 0x0a)); break;
     case FMOVN: b32(cop1(fmt, b, fpr(m.r[1]), fpr(m.r[0]), 0x13)); break;
     case MOVT: b32(rtype(a, 1, d, 0, 0x01)); break;
     case PREF: mem(51, m.aux, d, m); break;
@@ -867,14 +891,7 @@ struct MipsEmitter : Emitter {
         b32(rtype(1, a, d, s & 31, s >= 32 ? 0x3e : 0x3a));
       break;
     }
-    case ROTRV: b32(rtype(b, a, d, 1, w64 ? 0x16 : 0x06)); break;
     case ROTR32: b32(rtype(1, a, d, (u32)im, 0x02)); break;
-    case ROTRV32: b32(rtype(b, a, d, 1, 0x06)); break;
-    case SEB: b32(31u << 26 | a << 16 | d << 11 | 0x10 << 6 | 0x20); break;
-    case SEH: b32(31u << 26 | a << 16 | d << 11 | 0x18 << 6 | 0x20); break;
-    case WSBH: b32(31u << 26 | a << 16 | d << 11 | 0x02 << 6 | 0x20); break;
-    case DSBH: b32(31u << 26 | a << 16 | d << 11 | 0x02 << 6 | 0x24); break;
-    case DSHD: b32(31u << 26 | a << 16 | d << 11 | 0x05 << 6 | 0x24); break;
     // ext / dext rt, rs, pos, size: msbd = size - 1
     case DEXT: {
       u32 pos = (u32)im & 0xff, size = (u32)(im >> 8) & 0xff;

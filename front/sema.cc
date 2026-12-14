@@ -1663,6 +1663,92 @@ void Sema::run() {
     errorAt(mainFn->loc, "'main' returns nothing or isize, the exit status");
 }
 
+void Sema::pushScope(Sym nm, Var* v) {
+  if (nm >= localHead.n) {
+    u32 old = localHead.n;
+    localHead.resize(nm + 1);
+    for (u32 i = old; i < localHead.n; i++)
+      localHead[i] = -1;
+  }
+  i32 idx = (i32)scope.n;
+  scope.push(ScopeEnt{nm, v, localHead[nm]});
+  localHead[nm] = idx;
+}
+
+void Sema::popScope(u32 mark) {
+  while (scope.n > mark) {
+    const ScopeEnt& e = scope.back();
+    localHead[e.name] = e.prev;
+    scope.pop();
+  }
+}
+
+Sema::Sema(Module& mod) : m(mod) {
+  symMain = strtab.intern("main");
+  symThis = strtab.intern("this");
+  symDiscard = strtab.intern("_");
+  symBase = strtab.intern(".base");
+  symVptr = strtab.intern(".vptr");
+  symF128 = strtab.intern("f128");
+  static const struct {
+    std::string_view n;
+    Type* Types::* t;
+  } prims[] = {
+      {"bool", &Types::tbool},
+      {"i8", &Types::ti8},
+      {"i16", &Types::ti16},
+      {"i32", &Types::ti32},
+      {"i64", &Types::ti64},
+      {"u8", &Types::tu8},
+      {"u16", &Types::tu16},
+      {"u32", &Types::tu32},
+      {"u64", &Types::tu64},
+      {"isize", &Types::tisize},
+      {"usize", &Types::tusize},
+      {"f16", &Types::tf16},
+      {"f32", &Types::tf32},
+      {"f64", &Types::tf64},
+  };
+  Sym ps[countof(prims)];
+  for (u32 k = 0; k < countof(prims); k++)
+    ps[k] = strtab.intern(prims[k].n);
+  primBySym.resize(strtab.size());
+  for (u32 k = 0; k < countof(prims); k++)
+    primBySym[ps[k]] = types.*(prims[k].t);
+  static const char* const names[BI_COUNT] = {"", "syscall", "sqrt", "abs", "min", "max", "fma", "clz", "ctz", "popcount", "bswap", "bitrev", "umulh", "smulh", "clmul", "clmulh", "crc32", "crc32c", "prefetch", "fround", "bitcast", "build_error", "stack_pointer", "program_counter", "eh_frame", "register_stack"};
+  for (u32 k = 0; k < BI_COUNT; k++)
+    symBuiltin[k] = strtab.intern(names[k]);
+  builtinBySym.resize(strtab.size());
+  builtinBySym.fill(0);
+  for (u32 k = 1; k < BI_COUNT; k++)
+    builtinBySym[symBuiltin[k]] = (u8)k;
+}
+
+Sema::Outside::Outside(Sema& x) : s(x), fn(x.fn), file(x.curFile), base(x.scopeBase), depth(x.depth), deferDepth(x.deferDepth) {
+  for (u32 i = x.scope.n; i-- > 0;)
+    x.localHead[x.scope[i].name] = x.scope[i].prev;
+  scope = static_cast<Vec<ScopeEnt>&&>(x.scope);
+  moved = static_cast<Vec<u8>&&>(x.moved);
+  defers = static_cast<Vec<Stmt*>&&>(x.defers);
+  x.scopeBase = 0;
+  x.deferDepth = 0;
+  x.depth++;
+}
+
+Sema::Outside::~Outside() {
+  s.popScope(0);
+  s.fn = fn;
+  s.curFile = file;
+  s.scopeBase = base;
+  s.depth = depth;
+  s.deferDepth = deferDepth;
+  s.scope = static_cast<Vec<ScopeEnt>&&>(scope);
+  for (u32 i = 0; i < s.scope.n; i++)
+    s.localHead[s.scope[i].name] = (i32)i;
+  s.moved = static_cast<Vec<u8>&&>(moved);
+  s.defers = static_cast<Vec<Stmt*>&&>(defers);
+}
+
 void sema(Module& m, u32 ptrBytes, u32 maxAlign, bool program, bool freestanding, const Target* tgt, bool checkAll) {
   types.init(ptrBytes, maxAlign);
   Sema s(m);

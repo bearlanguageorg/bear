@@ -203,21 +203,20 @@ void sha256(const u8* data, size_t len, u8 out[32]) {
   }
 }
 
-void put16le(Vec<u8>& b, u16 v) { putN(b, v, 2, false); }
-void put32le(Vec<u8>& b, u32 v) { putN(b, v, 4, false); }
-void put64le(Vec<u8>& b, u64 v) { putN(b, v, 8, false); }
-void put32be(Vec<u8>& b, u32 v) { putN(b, v, 4, true); }
-void put64be(Vec<u8>& b, u64 v) { putN(b, v, 8, true); }
+inline void put16le(Vec<u8>& b, u16 v) { put16(b, v); }
+inline void put32le(Vec<u8>& b, u32 v) { put32(b, v); }
+inline void put64le(Vec<u8>& b, u64 v) { put64(b, v); }
+RIVR_NOINLINE void put32be(Vec<u8>& b, u32 v) { putN(b, v, 4, true); }
+RIVR_NOINLINE void put64be(Vec<u8>& b, u64 v) { putN(b, v, 8, true); }
 
-void putName16(Vec<u8>& b, const char* s) {
+RIVR_NOINLINE void putName16(Vec<u8>& b, const char* s) {
   u8 buf[16] = {};
   for (u32 i = 0; i < 16 && s[i]; i++)
     buf[i] = (u8)s[i];
-  for (u32 i = 0; i < 16; i++)
-    b.push(buf[i]);
+  appendBytes(b, buf, 16);
 }
 
-void putUleb(Vec<u8>& b, u64 v) {
+RIVR_NOINLINE void putUleb(Vec<u8>& b, u64 v) {
   do {
     u8 byte = (u8)(v & 0x7f);
     v >>= 7;
@@ -227,35 +226,12 @@ void putUleb(Vec<u8>& b, u64 v) {
   } while (v);
 }
 
-void appendBytes(Vec<u8>& dst, const u8* src, u32 n) {
-  if (!n)
-    return;
-  dst.reserve(dst.n + n);
-  memcpy(dst.p + dst.n, src, n);
-  dst.n += n;
-}
-
-u32 addStr(Vec<u8>& tab, const char* s) {
+RIVR_NOINLINE u32 addMName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
   u32 o = tab.n;
-  while (*s)
-    tab.push((u8)*s++);
-  tab.push((u8)0);
+  if (*s != '.' && *T.symPrefix)
+    putStr(tab, T.symPrefix);
+  putZStr(tab, s);
   return o;
-}
-
-u32 addMName(Vec<u8>& tab, const ObjTarget& T, const char* s) {
-  u32 o = tab.n;
-  if (*s != '.')
-    for (const char* p = T.symPrefix; *p; p++)
-      tab.push((u8)*p);
-  while (*s)
-    tab.push((u8)*s++);
-  tab.push((u8)0);
-  return o;
-}
-
-std::string mName(const ObjTarget& T, const char* s) {
-  return *s == '.' ? std::string(s) : std::string(T.symPrefix) + s;
 }
 
 struct NList {
@@ -265,12 +241,12 @@ struct NList {
   u64 value;
 };
 
-void putNList(Vec<u8>& b, const NList& s) {
-  put32le(b, s.strx);
+RIVR_NOINLINE void putNList(Vec<u8>& b, const NList& s) {
+  put32(b, s.strx);
   b.push(s.type);
   b.push(s.sect);
-  put16le(b, s.desc);
-  put64le(b, s.value);
+  put16(b, s.desc);
+  put64(b, s.value);
 }
 
 struct MachSec {
@@ -1046,7 +1022,7 @@ bool writeMachoObject(const char* path, Obj& o, ObjTarget& T, bool debug) {
       } else {
         char buf[32];
         snprintf(buf, sizeof buf, "L_g%u", i);
-        nm = addStr(strtab, buf);
+        nm = putZStr(strtab, buf);
       }
       dataSym[i] = locals.n;
       locals.push(NList{nm, (u8)N_SECT, msect, 0, addr});

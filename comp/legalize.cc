@@ -53,7 +53,7 @@ struct Legalizer {
   Inst* h(Op op, Inst* a, Inst* b = nullptr) { return mk(op, HT, a, b); }
   Inst* w(Op op, Inst* a, Inst* b = nullptr) { return mk(op, IT_W, a, b); }
   // a word (a flag, a mask) as a half
-  Inst* toH(Inst* x, bool sign) {
+  RIVR_NOINLINE Inst* toH(Inst* x, bool sign) {
     if (HT == IT_W)
       return x;
     Inst* e = h(Op::Ext64, x);
@@ -66,7 +66,7 @@ struct Legalizer {
       parts.resize(old->id + 1);
     parts[old->id] = Pair{lo, hi};
   }
-  Pair P(Inst* v) {
+  RIVR_NOINLINE Pair P(Inst* v) {
     if (v->op == Op::Const && v->ty == WT)
       return Pair{kh(v->imm), kh(v->imm >> H)};
     if (v->id >= parts.n || !parts[v->id].lo)
@@ -74,26 +74,28 @@ struct Legalizer {
     return parts[v->id];
   }
   // the low word of an integer
-  Inst* word(Inst* v) {
+  RIVR_NOINLINE Inst* word(Inst* v) {
     if (v->ty == IT_W)
       return v;
     Inst* x = v->ty == WT ? P(v).lo : v;
     return x->ty == IT_W ? x : w(Op::Trunc64, x);
   }
   // shift amount as a word, taken modulo the width
-  Inst* amount(Inst* v) { return w(Op::And, word(v), kw(2 * H - 1)); }
+  RIVR_NOINLINE Inst* amount(Inst* v) { return w(Op::And, word(v), kw(2 * H - 1)); }
 
-  u32 helper(const std::string& name) {
+  RIVR_NOINLINE u32 helper(const char* a, const char* b = "", const char* c = "") {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%s%s%s", a, b, c);
     for (u32 n = 0; n < M.funcs.n; n++)
-      if (S(M.funcs[n]->name) == name)
+      if (S(M.funcs[n]->name) == std::string_view(buf))
         return n;
-    fatal("internal: runtime helper '%s' missing", name.c_str());
+    fatal("internal: runtime helper '%s' missing", buf);
   }
   // libgcc's mode suffix of the split type
   const char* mode() const { return H == 32 ? "di" : "si"; }
 
   // call with wide arguments split, a wide result split into Call and CallRes
-  Inst* call(u32 fn, Inst* const* args, u32 n, u8 ty, Inst* old, Inst* templ) {
+  RIVR_NOINLINE Inst* call(u32 fn, Inst* const* args, u32 n, u8 ty, Inst* old, Inst* templ) {
     Vec<Inst*> words;
     for (u32 j = 0; j < n; j++)
       if (args[j]->ty == WT) {
@@ -116,12 +118,12 @@ struct Legalizer {
     }
     return c;
   }
-  RIVR_NOINLINE Inst* callHelper(const std::string& name, Inst* old, u8 ty) {
-    return call(helper(name), old->args.p, old->args.n, ty, old, nullptr);
+  RIVR_NOINLINE Inst* callHelper(const char* a, const char* b, const char* c, Inst* old, u8 ty) {
+    return call(helper(a, b, c), old->args.p, old->args.n, ty, old, nullptr);
   }
 
   // all ones in the half where the count s (mod 2H) reaches the high half
-  Inst* highMask(Inst* s) { return toH(w(Op::Neg, w(Op::And, w(Op::ShrL, s, kw(lgH)), kw(1))), true); }
+  RIVR_NOINLINE Inst* highMask(Inst* s) { return toH(w(Op::Neg, w(Op::And, w(Op::ShrL, s, kw(lgH)), kw(1))), true); }
 
   // the count is a word, lowering truncates it
   RIVR_NOINLINE void rotate(Inst* i) {
@@ -159,7 +161,7 @@ struct Legalizer {
             h(Op::Or, h(Op::Shl, hi, t), h(Op::ShrL, h(Op::ShrL, lo, kw(1)), inv)));
   }
 
-  Pair shiftK(Op op, Pair a, u32 s) {
+  RIVR_NOINLINE Pair shiftK(Op op, Pair a, u32 s) {
     s &= 2 * H - 1;
     if (!s)
       return a;
@@ -174,18 +176,18 @@ struct Legalizer {
     Inst* lo = h(Op::Or, h(Op::ShrL, a.lo, kw(s)), h(Op::Shl, a.hi, kw(H - s)));
     return Pair{lo, h(op, a.hi, kw(s))};
   }
-  Pair addSub(Op op, Pair x, Pair y) {
+  RIVR_NOINLINE Pair addSub(Op op, Pair x, Pair y) {
     Inst* lo = h(op, x.lo, y.lo);
     // the carry against a variable y: x, often the loop-carried sum, dies at the add
     Inst* carry = op == Op::Add ? w(Op::LtU, lo, y.lo->op == Op::Const ? x.lo : y.lo) : w(Op::LtU, x.lo, y.lo);
     return Pair{lo, h(op, h(op, x.hi, y.hi), toH(carry, false))};
   }
-  Pair negate(Pair x) { return Pair{h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false))}; }
-  Pair andK(Pair x, i64 m) { return Pair{h(Op::And, x.lo, kh(m)), h(Op::And, x.hi, kh(m >> H))}; }
+  RIVR_NOINLINE Pair negate(Pair x) { return Pair{h(Op::Neg, x.lo), h(Op::Sub, h(Op::Neg, x.hi), toH(w(Op::Ne, x.lo, kh(0)), false))}; }
+  RIVR_NOINLINE Pair andK(Pair x, i64 m) { return Pair{h(Op::And, x.lo, kh(m)), h(Op::And, x.hi, kh(m >> H))}; }
 
   // by a constant power of two or its negation: masks and shifts, as
   // expand.cc's divConst on words; false for other divisors
-  bool divPow2(Inst* i) {
+  RIVR_NOINLINE bool divPow2(Inst* i) {
     Inst* b = i->args[1];
     if (b->op != Op::Const)
       return false;
@@ -357,7 +359,7 @@ struct Legalizer {
   Inst* expand(Inst* i) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    std::string sfx = mode();
+    const char* sfx = mode();
     switch (i->op) {
     case Op::Const: setPair(i, kh(i->imm), kh(i->imm >> H)); return nullptr;
     case Op::Arg: {
@@ -394,10 +396,11 @@ struct Legalizer {
       // own helper of the product, whose word products it selects itself,
       // and by a constant with multiply steps (FT_MULSTEP)
       // FT_MULDIV64: variables by the backend's inline helper call
+      const char* mulName = H == 32 ? "__muldi3" : "__mulsi3";
       bool k = a->op == Op::Const || b->op == Op::Const, steps = (M.features & FT_MULSTEP) && k;
-      bool wide = (M.features & FT_MULDIV64) && !k && S(f->name) != "__mul" + sfx + "3";
-      if ((!(M.features & FT_MUL) && !steps && !(M.ownHelpers && S(f->name) == "__mul" + sfx + "3")) || wide) {
-        callHelper("__mul" + sfx + "3", i, WT);
+      bool wide = (M.features & FT_MULDIV64) && !k && S(f->name) != std::string_view(mulName);
+      if ((!(M.features & FT_MUL) && !steps && !(M.ownHelpers && S(f->name) == std::string_view(mulName))) || wide) {
+        callHelper(mulName, "", "", i, WT);
         return nullptr;
       }
       Pair x = P(a), y = P(b);
@@ -535,7 +538,7 @@ struct Legalizer {
       const char* name = i->op == Op::DivS ? "__div" : i->op == Op::DivU ? "__udiv"
                                                    : i->op == Op::RemS   ? "__mod"
                                                                          : "__umod";
-      callHelper(name + sfx + "3", i, WT);
+      callHelper(name, sfx, "3", i, WT);
       return nullptr;
     }
     case Op::Eq:
@@ -627,15 +630,15 @@ struct Legalizer {
         r = mk(Op::IToF, dst, x.lo, x.hi);
         r->sign = i->sign;
       } else {
-        r = callHelper(std::string(i->sign ? "__float" : "__floatun") + sfx + (dst == IT_F32 ? "sf" : "df"), i, dst);
+        r = callHelper(i->sign ? "__float" : "__floatun", sfx, dst == IT_F32 ? "sf" : "df", i, dst);
       }
       return f16 ? mk(Op::FConv, IT_F16, r) : r;
     }
     case Op::FToI: {
       Inst* src = a->ty == IT_F16 ? mk(Op::FConv, IT_F32, a) : a;
-      std::string fm = src->ty == IT_F32 ? "sf" : "df";
+      const char* fm = src->ty == IT_F32 ? "sf" : "df";
       if (i->ty != WT)
-        return call(helper("__fixuns" + fm + "si"), &src, 1, IT_W, i, nullptr);
+        return call(helper("__fixuns", fm, "si"), &src, 1, IT_W, i, nullptr);
       if (cvt(src->ty)) {
         Inst *lo = h(Op::FToI, src), *hi = h(Op::FToI, src);
         lo->sign = hi->sign = i->sign;
@@ -644,7 +647,7 @@ struct Legalizer {
         setPair(i, lo, hi);
         return nullptr;
       }
-      call(helper((i->sign ? "__fix" : "__fixuns") + fm + sfx), &src, 1, WT, i, nullptr);
+      call(helper(i->sign ? "__fix" : "__fixuns", fm, sfx), &src, 1, WT, i, nullptr);
       return nullptr;
     }
     default: fatal("internal: cannot legalize %u-bit '%s'", 2 * H, opName(i->op));

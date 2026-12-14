@@ -81,13 +81,13 @@ struct Expander {
   [[gnu::noinline]] Inst* at(Inst* addr, u32 off) { return off ? w(Op::Add, addr, k(off)) : addr; }
   static u64 mask(u32 bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 
-  u32 helper(const char* name) {
+  RIVR_NOINLINE u32 helper(const char* name) {
     for (u32 n = 0; n < M.funcs.n; n++)
       if (S(M.funcs[n]->name) == std::string_view(name))
         return n;
     fatal("internal: runtime helper '%s' missing", name);
   }
-  Inst* call(const char* name, Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* call(const char* name, Inst* a, Inst* b) {
     Inst* c = raw(Op::Call, a, b);
     c->imm = helper(name);
     return c;
@@ -103,7 +103,7 @@ struct Expander {
     u32 wb;
   };
   Vec<Doubled> doubled;  // of the block
-  Inst* rotate(Inst* i) {
+  RIVR_NOINLINE Inst* rotate(Inst* i) {
     u32 wb = (u32)i->imm, n = 0;
     Inst* x0 = i->args[0];
     Inst* s = w(Op::And, i->args[1], k(wb - 1));
@@ -131,7 +131,7 @@ struct Expander {
     return wb < W ? w(Op::And, v, k((i64)mask(wb))) : v;
   }
 
-  Inst* bswap(Inst* x, u32 bytes) {
+  RIVR_NOINLINE Inst* bswap(Inst* x, u32 bytes) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
       Inst* b = w(Op::ShrL, x, k(8 * j));
@@ -146,7 +146,7 @@ struct Expander {
   // a wide access as bytes, in target order or reversed
   bool firstHigh(bool reversed) const { return M.bigEndian != reversed; }
   // sign: the top byte extends its sign
-  Inst* loadBytes(Inst* addr, u32 bytes, bool reversed, bool sign = false) {
+  RIVR_NOINLINE Inst* loadBytes(Inst* addr, u32 bytes, bool reversed, bool sign = false) {
     Inst* v = nullptr;
     for (u32 j = 0; j < bytes; j++) {
       Inst* b = raw(Op::Load, at(addr, j), nullptr);
@@ -158,7 +158,7 @@ struct Expander {
     }
     return v;
   }
-  void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed) {
+  RIVR_NOINLINE void storeBytes(Inst* addr, Inst* val, u32 bytes, bool reversed) {
     for (u32 j = 0; j < bytes; j++) {
       u32 sh = 8 * (firstHigh(reversed) ? bytes - 1 - j : j);
       Inst* s = raw(Op::Store, at(addr, j), w(Op::ShrL, val, k(sh)));
@@ -306,7 +306,7 @@ struct Expander {
   }
   // a product with a constant by at most budget instructions: the odd
   // part's chain and a shift, or the negated constant's and a negation
-  Inst* mulConst(Inst* x, u64 c, u32 budget) {
+  RIVR_NOINLINE Inst* mulConst(Inst* x, u64 c, u32 budget) {
     u64 neg = (0 - c) & mask(W);
     u32 t = (u32)__builtin_ctzll(c), tn = (u32)__builtin_ctzll(neg);
     u32 cp = mulCost(c >> t, budget) + (t > 0), cn = mulCost(neg >> tn, budget) + (tn > 0) + 1;
@@ -335,7 +335,7 @@ struct Expander {
 
   // a constant divisor's quotient or remainder by shifts or a
   // multiplication, null for other divisors
-  Inst* divConst(Inst* i) {
+  RIVR_NOINLINE Inst* divConst(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     u64 c = b->op == Op::Const ? (u64)b->imm & mask(W) : 0;
@@ -380,7 +380,7 @@ struct Expander {
   // a remainder weighs its quotient alone where a divide needs the same
   // product and difference after it (no FT_REM)
   Inst* remQuot = nullptr;
-  Inst* divFast(Inst* i) {
+  RIVR_NOINLINE Inst* divFast(Inst* i) {
     u32 mark = out.n;
     remQuot = nullptr;
     Inst* r = divConst(i);
@@ -412,7 +412,7 @@ struct Expander {
     return nullptr;
   }
 
-  Inst* divide(Inst* i) {
+  RIVR_NOINLINE Inst* divide(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     bool sign = i->op == Op::DivS || i->op == Op::RemS, rem = i->op == Op::RemS || i->op == Op::RemU;
     if (Inst* r = divConst(i))
@@ -473,7 +473,7 @@ struct Expander {
     return s;
   }
   // the low n bits at the top and ones below them, so that 0 counts n
-  Inst* clz(Inst* x, u32 n) {
+  RIVR_NOINLINE Inst* clz(Inst* x, u32 n) {
     Inst* norm;
     if (n < W)
       return clzSearch(w(Op::Or, w(Op::Shl, x, k(W - n)), k((i64)mask(W - n))), norm);
@@ -481,7 +481,7 @@ struct Expander {
     return w(Op::Add, s, w(Op::Xor, w(Op::ShrL, norm, k(W - 1)), k(1)));
   }
   // trailing zeros via clz(x & -x): x == 0 ? n : (n - 1) - clz(x & -x, n)
-  Inst* ctz(Inst* x, u32 n) {
+  RIVR_NOINLINE Inst* ctz(Inst* x, u32 n) {
     if (n < W)
       x = w(Op::And, x, k((i64)mask(n)));
     Inst* lsb = w(Op::And, x, w(Op::Neg, x));
@@ -502,7 +502,7 @@ struct Expander {
     return w(Op::Add, nz, w(Op::And, k(n + 1), w(Op::Neg, isz)));
   }
   // branchless SWAR parallel bit-count (Hacker's Delight, 2nd ed., Fig. 5-2)
-  Inst* popcnt(Inst* x, u32 n) {
+  RIVR_NOINLINE Inst* popcnt(Inst* x, u32 n) {
     if (n < W)
       x = w(Op::And, x, k((i64)mask(n)));
     u64 m1 = 0x5555555555555555ull & mask(n);
@@ -520,7 +520,7 @@ struct Expander {
     return n == 8 ? x : w(Op::And, x, k(0x7f));
   }
   // byte swap plus three SWAR intra-byte bit swaps
-  Inst* bitrev(Inst* x, u32 n) {
+  RIVR_NOINLINE Inst* bitrev(Inst* x, u32 n) {
     if (n > 8) {
       if (has(FT_BSWAP)) {
         Inst* s = raw(Op::Bswap, x, nullptr);
@@ -539,7 +539,7 @@ struct Expander {
     x = w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m2)), k(2)), w(Op::And, w(Op::ShrL, x, k(2)), k((i64)m2)));
     return w(Op::Or, w(Op::Shl, w(Op::And, x, k((i64)m4)), k(4)), w(Op::And, w(Op::ShrL, x, k(4)), k((i64)m4)));
   }
-  Inst* crc32(Inst* crc, Inst* val, u32 bytes, bool castagnoli) {
+  RIVR_NOINLINE Inst* crc32(Inst* crc, Inst* val, u32 bytes, bool castagnoli) {
     Inst* tbl = raw(Op::Global, nullptr, nullptr);
     tbl->imm = crc32Table(M, castagnoli);
     if (W > 32)
@@ -556,7 +556,7 @@ struct Expander {
     return crc;
   }
   // high word of unsigned word product without hardware multiply
-  Inst* mulHU(Inst* a, Inst* b) {
+  RIVR_NOINLINE Inst* mulHU(Inst* a, Inst* b) {
     u32 h = W / 2;
     Inst* hm = k((i64)mask(h));
     const char* fn = W == 64 ? "__muldi3" : W == 32 ? "__mulsi3"
@@ -570,7 +570,7 @@ struct Expander {
              w(Op::ShrL, mid, k(h)));
   }
   // carry-less multiplication over GF(2) by an inline loop over the multiplier's bits
-  Inst* clmul(Inst* a, Inst* b, u32 n, bool hi) {
+  RIVR_NOINLINE Inst* clmul(Inst* a, Inst* b, u32 n, bool hi) {
     if (n < W) {
       a = w(Op::And, a, k((i64)mask(n)));
       b = w(Op::And, b, k((i64)mask(n)));
@@ -709,7 +709,7 @@ struct Expander {
     return ins;
   }
 
-  void expandMemSet(Inst* i) {
+  RIVR_NOINLINE void expandMemSet(Inst* i) {
     Inst *dst = i->args[0], *val = i->args[1], *len = i->args[2];
     if (len->op == Op::Const && len->imm == 0)
       return;
@@ -757,7 +757,7 @@ struct Expander {
     f->cfgEpoch++;
   }
 
-  void expandMemCopy(Inst* i) {
+  RIVR_NOINLINE void expandMemCopy(Inst* i) {
     Inst *dst = i->args[0], *src = i->args[1], *len = i->args[2];
     if (len->op == Op::Const && len->imm == 0)
       return;
@@ -829,7 +829,7 @@ struct Expander {
   // and the 2/1 division by it (Möller and Granlund, "Improved division by
   // invariant integers", IEEE Trans. Computers 60(2), 2011, algorithms 2
   // and 4, as GMP's invert_limb and udiv_qrnnd_preinv); n / 0 is ~0, n % 0 n
-  Inst* divRecip(Inst* n, Inst* d, bool rem) {
+  RIVR_NOINLINE Inst* divRecip(Inst* n, Inst* d, bool rem) {
     Inst *x, *s;
     if (has(FT_CLZ)) {
       s = raw(Op::Clz, d, nullptr);
@@ -940,7 +940,7 @@ struct Expander {
   // With a high-word multiply the multiplier of the lowest constant cost
   // (a p <= W / 2 bit dividend: one MulHU, no shift); else, with 2p <= W,
   // the p-bit multiplier and the product's low word (Hacker's Delight 10-8)
-  Inst* divUnsigned(Inst* n, u64 d) {
+  RIVR_NOINLINE Inst* divUnsigned(Inst* n, u64 d) {
     u32 p = unsignedBits(n), sh, pre = 0;
     // n < 2^p <= 2d: the quotient is 0 or 1
     if (ceilLog2(d) >= p)
@@ -973,7 +973,7 @@ struct Expander {
   // the product's low word, m * n >> (s + sh) plus 1 where n is negative;
   // else floor(m * n / 2^W) as MULUH(m, n) minus m where n is negative
   // (m < 2^W: also its form with MULSH(m - 2^W, n) + n)
-  Inst* divSigned(Inst* n, i64 d) {
+  RIVR_NOINLINE Inst* divSigned(Inst* n, i64 d) {
     u64 ad = d < 0 ? (0 - (u64)d) & mask(W) : (u64)d;
     u32 s = signedBits(n), sh;
     Inst *neg = w(Op::ShrA, n, k(W - 1)), *q;
@@ -1000,7 +1000,7 @@ struct Expander {
   }
   // remainder without FT_REM: a - (a / b) * b, sharing an existing Div of the
   // same operands in the block (before or after i)
-  Inst* expandRem(Inst* i) {
+  RIVR_NOINLINE Inst* expandRem(Inst* i) {
     Inst *a = i->args[0], *b = i->args[1];
     Op divOp = i->op == Op::RemS ? Op::DivS : Op::DivU;
     auto match = [&](Inst* x) {
@@ -1036,7 +1036,7 @@ struct Expander {
   }
 
   // the replacement of i, or null to keep it
-  Inst* expand(Inst* i, Inst* next) {
+  RIVR_NOINLINE Inst* expand(Inst* i, Inst* next) {
     Inst* a = i->args.n ? i->args[0] : nullptr;
     switch (i->op) {
     case Op::RotL:

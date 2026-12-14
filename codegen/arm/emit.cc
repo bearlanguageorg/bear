@@ -930,61 +930,7 @@ void ARM::afterAlloc(MFunc& f) {
   foldCmpZero(*this, f, FLAGS, cf);
 }
 
-void ARM::finalize(MFunc& f) {
-  i64 off = alignUp(f.outArgs, 8);
-  i64 nVec = 0;
-  for (MSlot& s : f.slots) {
-    if (!s.size) {
-      if (s.align >= 16)
-        s.offset = nVec++;
-      continue;
-    }
-    off = alignUp(off, s.align);
-    s.offset = off;
-    off += s.size;
-  }
-  off = alignUp(off, 8);
-  Vec<std::pair<u32, i64>> saved;
-  for (u32 r = 0; r < NPHYS; r++)
-    if (ri.calleeSaved.has(r) && f.usedRegs.has(r)) {
-      saved.push(std::make_pair(r, off));
-      off += 8;
-    }
-  i64 lrOff = -1;
-  if (f.hasCalls) {
-    lrOff = off;
-    off += 8;
-  }
-  i64 F = alignUp(off, 16);
-  if (F > INT32_MAX)
-    fatal("stack frame of '%s' too large", S(f.name));
-  f.frameSize = F;
-  Vec<u8> need;
-  if (F || nVec)
-    computeFrameNeed(f, SP, saved, need);
-
-  if (!nVec) {
-    patchFrame(f, F, MF_HERE | MF_DBG | MF_DATA | MF_VOL);
-  } else {
-    for (MBlock& b : f.blocks) {
-      Vec<MInst> out;
-      out.reserve(b.insts.n);
-      for (MInst m : b.insts) {
-        if (m.flags & MF_FRAME)
-          m.imm += f.slots[m.sym].offset;
-        else if (m.flags & MF_INARG) {
-          out.push(mI(ADDI, X15, SP, F + m.imm));
-          out.push(mI(ADDVL, X15, X15, nVec));
-          m.r[isStore(m.op) ? 0 : 1] = X15;
-          m.imm = 0;
-        }
-        m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
-        out.push(m);
-      }
-      b.insts = std::move(out);
-    }
-  }
-  // pair adjacent scalar/vector loads and stores from the same base into ldp/stp
+RIVR_NOINLINE static void pairLoadsStores(ARM& T, MFunc& f, MBlock& b, Vec<MInst>& out, Vec<u32>& uses, Vec<u32>& defs, Vec<u8>& consumed) {
   auto pairInfo = [](u16 op, u16& pop, i64& sz, bool& st) -> bool {
     switch (op) {
     case LDRW:
@@ -1040,116 +986,154 @@ void ARM::finalize(MFunc& f) {
     default: return false;
     }
   };
+  out.reserve(b.insts.n);
+  consumed.resize(b.insts.n);
+  consumed.fill(0);
+  for (u32 j = 0; j < b.insts.n; j++) {
+    if (consumed[j])
+      continue;
+    const MInst& a = b.insts[j];
+    u16 pop;
+    i64 sz;
+    bool st;
+    bool paired = false;
+    if (pairInfo(a.op, pop, sz, st) && !a.index && !(a.aux & 3) && !a.cfi && !(a.flags & (MF_DATA | MF_VOL))) {
+      u32 ba = st ? a.r[0] : a.r[1], ra = st ? a.r[1] : a.r[0];
+      RegSet usedOrDef;
+      i64 stOff[8];
+      u8 stSz[8];
+      u32 nSt = 0, scanned = 0;
+      const u32 WIN = 8;
+      for (u32 k = j + 1; k < b.insts.n && scanned < WIN; k++) {
+        if (consumed[k] || (b.insts[k].flags & MF_DBG))
+          continue;
+        const MInst& c = b.insts[k];
+        if (c.op == a.op && !c.index && !(c.aux & 3) && !c.cfi && !(c.flags & (MF_DATA | MF_VOL))) {
+          u32 bc = st ? c.r[0] : c.r[1], rc = st ? c.r[1] : c.r[0];
+          i64 lo = a.imm < c.imm ? a.imm : c.imm;
+          bool ok = ba == bc && (a.imm - c.imm == sz || c.imm - a.imm == sz) && !(lo & (sz - 1)) &&
+                    lo >= -64 * sz && lo <= 63 * sz && (st || (E(ra) != E(rc) && ra != ba && !usedOrDef.has(rc)));
+          if (ok && !st)
+            for (u32 s = 0; s < nSt; s++)
+              if (!(stOff[s] + stSz[s] <= c.imm || c.imm + sz <= stOff[s])) {
+                ok = false;
+                break;
+              }
+          if (ok) {
+            u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
+            MInst p = mP(pop);
+            if (st) {
+              p.nu = 3;
+              p.r[0] = ba;
+              p.r[1] = r1;
+              p.r[2] = r2;
+            } else {
+              p.nd = 2;
+              p.nu = 1;
+              p.r[0] = r1;
+              p.r[1] = r2;
+              p.r[2] = ba;
+            }
+            p.imm = lo;
+            p.line = a.line;
+            p.file = a.file;
+            p.site = a.site;
+            if (st) {
+              b.insts[k] = p;
+            } else {
+              out.push(p);
+              consumed[k] = 1;
+            }
+            paired = true;
+            break;
+          }
+        }
+        scanned++;
+        bool clob = false;
+        uses.clear();
+        defs.clear();
+        instOperands(T, f, c, uses, defs, clob);
+        SchedInfo si;
+        T.schedInfo(c, si);
+        if (c.op == OP_ASM || c.op == OP_TABLE || clob || (c.flags & MF_VOL) || si.cls == OC_NONE || si.cls == OC_BRANCH)
+          break;
+        bool stop = false;
+        for (u32 d : defs)
+          if (d == ba || (st && d == ra))
+            stop = true;
+        if (stop)
+          break;
+        if (st) {
+          if (si.load || si.store) {
+            bool disjoint = si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
+                            si.bytes && (c.imm + si.bytes <= a.imm || a.imm + sz <= c.imm);
+            if (!disjoint)
+              break;
+          }
+        } else {
+          for (u32 u : uses)
+            if (u < NPHYS)
+              usedOrDef.set(u);
+          for (u32 d : defs)
+            if (d < NPHYS)
+              usedOrDef.set(d);
+          if (si.store) {
+            if (si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
+                si.bytes && nSt < countof(stOff)) {
+              stOff[nSt] = c.imm;
+              stSz[nSt] = si.bytes;
+              nSt++;
+            } else
+              break;
+          }
+        }
+      }
+    }
+    if (!paired)
+      out.push(a);
+  }
+}
+
+void ARM::finalize(MFunc& f) {
+  i64 nVec = 0;
+  for (MSlot& s : f.slots)
+    if (!s.size && s.align >= 16)
+      s.offset = nVec++;
+  FrameSpec spec;
+  spec.sp = SP;
+  spec.nPhys = NPHYS;
+  spec.maxFrame = INT32_MAX;
+  spec.order = FO_SLOTS_SAVED_RA;
+  spec.patch = !nVec;
+  spec.keepFlags = MF_HERE | MF_DBG | MF_DATA | MF_VOL;
+  FrameResult fr;
+  layoutFrame(f, spec, fr);
+  if (nVec) {
+    if (!fr.F)
+      computeFrameNeed(f, SP, fr.saved, fr.need);
+    for (MBlock& b : f.blocks) {
+      Vec<MInst> out;
+      out.reserve(b.insts.n);
+      for (MInst m : b.insts) {
+        if (m.flags & MF_FRAME)
+          m.imm += f.slots[m.sym].offset;
+        else if (m.flags & MF_INARG) {
+          out.push(mI(ADDI, X15, SP, fr.F + m.imm));
+          out.push(mI(ADDVL, X15, X15, nVec));
+          m.r[isStore(m.op) ? 0 : 1] = X15;
+          m.imm = 0;
+        }
+        m.flags &= MF_HERE | MF_DBG | MF_DATA | MF_VOL;
+        out.push(m);
+      }
+      b.insts = std::move(out);
+    }
+  }
   Vec<u32> uses, defs;
   Vec<u8> consumed;
   for (MBlock& b : f.blocks) {
     Vec<MInst> out;
-    out.reserve(b.insts.n);
-    consumed.resize(b.insts.n);
-    consumed.fill(0);
-    for (u32 j = 0; j < b.insts.n; j++) {
-      if (consumed[j])
-        continue;
-      const MInst& a = b.insts[j];
-      u16 pop;
-      i64 sz;
-      bool st;
-      bool paired = false;
-      if (pairInfo(a.op, pop, sz, st) && !a.index && !(a.aux & 3) && !a.cfi && !(a.flags & (MF_DATA | MF_VOL))) {
-        u32 ba = st ? a.r[0] : a.r[1], ra = st ? a.r[1] : a.r[0];
-        RegSet usedOrDef;
-        i64 stOff[8];
-        u8 stSz[8];
-        u32 nSt = 0, scanned = 0;
-        const u32 WIN = 8;
-        for (u32 k = j + 1; k < b.insts.n && scanned < WIN; k++) {
-          if (consumed[k] || (b.insts[k].flags & MF_DBG))
-            continue;
-          const MInst& c = b.insts[k];
-          if (c.op == a.op && !c.index && !(c.aux & 3) && !c.cfi && !(c.flags & (MF_DATA | MF_VOL))) {
-            u32 bc = st ? c.r[0] : c.r[1], rc = st ? c.r[1] : c.r[0];
-            i64 lo = a.imm < c.imm ? a.imm : c.imm;
-            bool ok = ba == bc && (a.imm - c.imm == sz || c.imm - a.imm == sz) && !(lo & (sz - 1)) &&
-                      lo >= -64 * sz && lo <= 63 * sz && (st || (E(ra) != E(rc) && ra != ba && !usedOrDef.has(rc)));
-            if (ok && !st)
-              for (u32 s = 0; s < nSt; s++)
-                if (!(stOff[s] + stSz[s] <= c.imm || c.imm + sz <= stOff[s])) {
-                  ok = false;
-                  break;
-                }
-            if (ok) {
-              u32 r1 = a.imm < c.imm ? ra : rc, r2 = a.imm < c.imm ? rc : ra;
-              MInst p = mP(pop);
-              if (st) {
-                p.nu = 3;
-                p.r[0] = ba;
-                p.r[1] = r1;
-                p.r[2] = r2;
-              } else {
-                p.nd = 2;
-                p.nu = 1;
-                p.r[0] = r1;
-                p.r[1] = r2;
-                p.r[2] = ba;
-              }
-              p.imm = lo;
-              p.line = a.line;
-              p.file = a.file;
-              p.site = a.site;
-              if (st) {
-                b.insts[k] = p;
-              } else {
-                out.push(p);
-                consumed[k] = 1;
-              }
-              paired = true;
-              break;
-            }
-          }
-          scanned++;
-          bool clob = false;
-          uses.clear();
-          defs.clear();
-          instOperands(*this, f, c, uses, defs, clob);
-          SchedInfo si;
-          schedInfo(c, si);
-          if (c.op == OP_ASM || c.op == OP_TABLE || clob || (c.flags & MF_VOL) || si.cls == OC_NONE || si.cls == OC_BRANCH)
-            break;
-          bool stop = false;
-          for (u32 d : defs)
-            if (d == ba || (st && d == ra))
-              stop = true;
-          if (stop)
-            break;
-          if (st) {
-            if (si.load || si.store) {
-              bool disjoint = si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
-                              si.bytes && (c.imm + si.bytes <= a.imm || a.imm + sz <= c.imm);
-              if (!disjoint)
-                break;
-            }
-          } else {
-            for (u32 u : uses)
-              if (u < NPHYS)
-                usedOrDef.set(u);
-            for (u32 d : defs)
-              if (d < NPHYS)
-                usedOrDef.set(d);
-            if (si.store) {
-              if (si.base >= 0 && c.r[si.base] == ba && !c.index && !(c.aux & 3) && !(c.flags & MF_DATA) &&
-                  si.bytes && nSt < countof(stOff)) {
-                stOff[nSt] = c.imm;
-                stSz[nSt] = si.bytes;
-                nSt++;
-              } else
-                break;
-            }
-          }
-        }
-      }
-      if (!paired)
-        out.push(a);
-    }
+    pairLoadsStores(*this, f, b, out, uses, defs, consumed);
     b.insts = std::move(out);
     // fold ldp/stp and single ldr/str [xN] + add/sub xN, xN, #imm into post-index
     out.clear();
@@ -1224,26 +1208,26 @@ void ARM::finalize(MFunc& f) {
     }
     b.insts = std::move(out);
   }
-  if (!F && !nVec)
+  if (!nVec) {
+    emitStandardFrame(f, fr, StdFrameOps{ADDI, STRX, LDRX, STRD, LDRD, STRX, LDRX, P_RET, P_TAIL, SP, X30, true});
     return;
+  }
   Vec<MInst> pro, epi;
-  if (nVec)
-    pro.push(mI(ADDVL, SP, SP, -nVec));
-  if (F)
-    pro.push(cfiDef(mI(SUBI, SP, SP, F), F));
-  if (lrOff >= 0)
-    pro.push(cfiSave(mS(STRX, SP, X30, lrOff), dwarfReg(X30), lrOff - F));
-  for (auto& s : saved)
-    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - F));
-  for (auto& s : saved)
+  pro.push(mI(ADDVL, SP, SP, -nVec));
+  if (fr.F)
+    pro.push(cfiDef(mI(SUBI, SP, SP, fr.F), fr.F));
+  if (fr.raOff >= 0)
+    pro.push(cfiSave(mS(STRX, SP, X30, fr.raOff), dwarfReg(X30), fr.raOff - fr.F));
+  for (auto& s : fr.saved)
+    pro.push(cfiSave(mS(ri.cls[s.first] == RC_FP ? STRD : STRX, SP, s.first, s.second), dwarfReg(s.first), s.second - fr.F));
+  for (auto& s : fr.saved)
     epi.push(cfiRestore(mI(ri.cls[s.first] == RC_FP ? LDRD : LDRX, s.first, SP, s.second), dwarfReg(s.first)));
-  if (lrOff >= 0)
-    epi.push(cfiRestore(mI(LDRX, X30, SP, lrOff), dwarfReg(X30)));
-  if (F)
-    epi.push(cfiDef(mI(ADDI, SP, SP, F), 0));
-  if (nVec)
-    epi.push(mI(ADDVL, SP, SP, nVec));
-  insertFrame(f, pro, epi, P_RET, P_TAIL, need);
+  if (fr.raOff >= 0)
+    epi.push(cfiRestore(mI(LDRX, X30, SP, fr.raOff), dwarfReg(X30)));
+  if (fr.F)
+    epi.push(cfiDef(mI(ADDI, SP, SP, fr.F), 0));
+  epi.push(mI(ADDVL, SP, SP, nVec));
+  insertFrame(f, pro, epi, P_RET, P_TAIL, fr.need);
 }
 
 // x0..x30 and sp are 0..31, v0..v31 are 64..95

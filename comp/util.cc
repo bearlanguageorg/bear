@@ -242,6 +242,38 @@ void put16(Vec<u8>& b, u64 v) { putN(b, v, 2, false); }
 void put32(Vec<u8>& b, u64 v) { putN(b, v, 4, false); }
 void put64(Vec<u8>& b, u64 v) { putN(b, v, 8, false); }
 
+void appendBytes(Vec<u8>& dst, const void* src, u32 n) {
+  if (!n)
+    return;
+  dst.reserve(dst.n + n);
+  memcpy(dst.p + dst.n, src, n);
+  dst.n += n;
+}
+
+void putStr(Vec<u8>& b, std::string_view s) { appendBytes(b, s.data(), (u32)s.size()); }
+
+u32 putZStr(Vec<u8>& b, std::string_view s) {
+  u32 o = b.n;
+  appendBytes(b, s.data(), (u32)s.size());
+  b.push((u8)0);
+  return o;
+}
+
+u32 putZStr(Vec<u8>& b, const char* s) { return putZStr(b, std::string_view(s)); }
+
+void putPad(Vec<u8>& b, u32 n) {
+  if (!n)
+    return;
+  b.reserve(b.n + n);
+  memset(b.p + b.n, 0, n);
+  b.n += n;
+}
+
+void padTo(Vec<u8>& b, u64 n) {
+  if (b.n < n)
+    putPad(b, (u32)(n - b.n));
+}
+
 static void msortRecBytes(u8* a, u8* tmp, u32 n, u32 es, bool (*less)(const void*, const void*, void*), void* ctx) {
   if (n <= 16) {
     for (u32 i = 1; i < n; i++) {

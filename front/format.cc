@@ -106,7 +106,7 @@ struct Fmt {
   bool isLineCmt(const Cmt& c) { return s[c.off + 1] == '/'; }
 
   // token offsets from their lines and columns, the comments between them
-  void scan() {
+  RIVR_NOINLINE void scan() {
     Vec<u32> ls;
     ls.push(0);
     for (u32 p = 0; p < n; p++)
@@ -269,7 +269,7 @@ struct Fmt {
   }
 
   // --- output ---
-  void pushLine(u32 lind, std::string_view code, std::string_view cmt) {
+  RIVR_NOINLINE void pushLine(u32 lind, std::string_view code, std::string_view cmt) {
     Line l{lind, (u32)cb.size(), 0, (u32)tb.size(), 0};
     cb += code;
     tb += cmt;
@@ -281,7 +281,7 @@ struct Fmt {
   // deeper (a head two): of the breaks that fill at least half of the line
   // the last at the lowest level (bracket depth, then operator precedence),
   // else the last that fits (or the first)
-  void flush(std::string_view cmt = {}) {
+  RIVR_NOINLINE void flush(std::string_view cmt = {}) {
     std::string_view c = cur;
     u32 start = 0, lind = curInd;
     while (lind + width(c.substr(start)) > COLS) {
@@ -316,7 +316,7 @@ struct Fmt {
     if (!cur.empty())
       pend = true;
   }
-  void put(std::string_view x, bool sp) {
+  RIVR_NOINLINE void put(std::string_view x, bool sp) {
     if (pend)
       flush();
     if (cur.empty()) {
@@ -351,7 +351,7 @@ struct Fmt {
     return !(p == T_RBRACK && (c == T_IDENT || c == T_FN || c == T_VOLATILE || (cf & FM_PREFIX)));
   }
   // the text of token kind k (fmt f), spaced after what precedes
-  void emit(std::string_view x, Tok k, u8 f) {
+  RIVR_NOINLINE void emit(std::string_view x, Tok k, u8 f) {
     put(x, space(lastK, lastF, k, f));
     if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE)
       depth++;
@@ -371,7 +371,7 @@ struct Fmt {
   // the comments up to token k's; at a statement's start blank lines
   // before them and between them and k stay (one), else lines they end
   // continue one level deeper (a head: two)
-  void comments(u32 k, bool start) {
+  RIVR_NOINLINE void comments(u32 k, bool start) {
     for (; ci < cfirst[k + 1]; ci++) {
       Cmt& c = cm[ci];
       std::string_view x(s + c.off, c.len);
@@ -395,14 +395,14 @@ struct Fmt {
     }
     blank |= start && nlb[k] > 1;
   }
-  void tok(u32 k) {
+  RIVR_NOINLINE void tok(u32 k) {
     comments(k, false);
     emit(text(k), t[k].k, t[k].fmt);
   }
 
   // tokens [a, b) on the line; of a literal over lines (items) an item
   // the source put on a new line starts one
-  void run(u32 a, u32 b, bool items = false) {
+  RIVR_NOINLINE void run(u32 a, u32 b, bool items = false) {
     for (u32 k = a, d = 0; k < b; k++) {
       Tok x = t[k].k;
       if (items && !d && (k == a || t[k - 1].k == T_COMMA)) {
@@ -447,7 +447,7 @@ struct Fmt {
   }
   // an if expression at k (before b): if (c) a else b where its branches are
   // single expressions, else as written; the last token's index
-  u32 ifExpr(u32 k, u32 b) {
+  RIVR_NOINLINE u32 ifExpr(u32 k, u32 b) {
     if (t[k + 1].k == T_LPAREN) {
       u32 m = match(k + 1);
       if (m + 1 < b && !continues(t[m + 1].k) && t[m + 1].k != T_LBRACE) {
@@ -501,7 +501,7 @@ struct Fmt {
   }
   // a literal, enum body or block in an expression at k: on the line, or
   // over lines when the source has them (a block: when it has statements)
-  u32 brace(u32 k) {
+  RIVR_NOINLINE u32 brace(u32 k) {
     u32 m = match(k);
     bool lit = t[k].fmt & FM_LIT;
     if (lit ? !nlb[k + 1] && cfirst[k + 2] == cfirst[k + 1] : !hasSemi(k + 1, m) && !hasCmt(k, m)) {
@@ -538,20 +538,20 @@ struct Fmt {
   }
 
   // --- statements ---
-  void line(Node* x) {
+  RIVR_NOINLINE void line(Node* x) {
     nl();
     cont = 0;
     lastK = T_EOF;
     comments(x->a, true);
     stmt(x);
   }
-  void open() {
+  RIVR_NOINLINE void open() {
     sym(T_LBRACE);
     ind++;
     nl();
     atStart = true;
   }
-  void close(u32 k) {
+  RIVR_NOINLINE void close(u32 k) {
     comments(k, true);
     ind--;
     blank = false;
@@ -563,7 +563,7 @@ struct Fmt {
       sym(T_RBRACE);
   }
   // b's statements in braces (a Block's own or one)
-  void blockBody(Node* b) {
+  RIVR_NOINLINE void blockBody(Node* b) {
     if (b->k != Node::Block) {
       open();
       line(b);
@@ -632,7 +632,7 @@ struct Fmt {
   }
   // the condition: in parentheses for a body without braces, else without
   // them unless a leading parenthesized part would become the condition
-  void condition(Node* x, bool braced) {
+  RIVR_NOINLINE void condition(Node* x, bool braced) {
     bool par = !braced;
     if (braced && x->paren && t[x->ca].k == T_LPAREN) {
       u32 m = match(x->ca);
@@ -644,7 +644,7 @@ struct Fmt {
     if (par)
       sym(T_RPAREN);
   }
-  void branch(Node* b, bool braced) {
+  RIVR_NOINLINE void branch(Node* b, bool braced) {
     if (braced) {
       blockBody(b);
       return;
@@ -654,7 +654,7 @@ struct Fmt {
     ind--;
     cont = 0;
   }
-  void stmt(Node* x) {
+  RIVR_NOINLINE void stmt(Node* x) {
     switch (x->k) {
     case Node::Run: run(x->a, x->b); break;
     case Node::Block: blockBody(x); break;
@@ -738,7 +738,7 @@ struct Fmt {
 
   // --- top level ---
   // a function's body: a block, a statement on the line or below
-  void fnBody(Node* b) {
+  RIVR_NOINLINE void fnBody(Node* b) {
     if (b->k == Node::Block)
       blockBody(b);
     else if (b->k == Node::Run)
@@ -759,7 +759,7 @@ struct Fmt {
     return k;
   }
   // struct or union members from '{' at k
-  u32 members(u32 k) {
+  RIVR_NOINLINE u32 members(u32 k) {
     u32 e = match(k);
     tok(k);
     if (e == k + 1 && !hasCmt(k, e)) {

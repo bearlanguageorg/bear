@@ -56,7 +56,7 @@ struct Unroller {
 
   // the loop of header h and its counter: one preheader, one latch whose
   // test is the only exit, no inner loops, nothing a copy cannot repeat
-  bool analyze(Block* h) {
+  RIVR_NOINLINE bool analyze(Block* h) {
     if (h->rem || f->domOrder[h->id] < 0 || h == f->blocks[0])
       return false;
     CountedLoop cl;
@@ -158,7 +158,7 @@ struct Unroller {
   }
   // the address streams that scale the counter by an invariant: each copy
   // of the body takes a pointer of its own for them (no constant offset)
-  u32 streams() {
+  RIVR_NOINLINE u32 streams() {
     Vec<Vec<u32>> keys;
     Vec<Inst*> ts;
     for (Block* b : body)
@@ -201,7 +201,7 @@ struct Unroller {
     return true;
   }
   // i + step cannot wrap while i < n
-  bool noWrap() {
+  RIVR_NOINLINE bool noWrap() {
     if (step == 1)
       return true;
     if (n->op != Op::Const)
@@ -225,7 +225,7 @@ struct Unroller {
 
   // i0 < n (0 < i0 for a countdown) holds on entry: a branch on it into H or a dominator of P, the
   // blocks between entered only from their dominator or over back edges
-  bool guarded(Inst* i0) {
+  RIVR_NOINLINE bool guarded(Inst* i0) {
     if (constTrips())
       return true;
     for (Block *c = H, *d = P;; c = d, d = f->blocks[(u32)f->domIdom[d->id]]) {
@@ -259,7 +259,7 @@ struct Unroller {
     }
   }
 
-  Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
+  RIVR_NOINLINE Inst* make(Block* b, Op op, u8 ty, Inst* a = nullptr, Inst* c = nullptr, Inst* d = nullptr) {
     Inst* i = f->newInst(op, ty, b, loc, a, c, d);
     b->insts.push(i);
     return i;
@@ -270,12 +270,12 @@ struct Unroller {
     b->insts.insert(b->insts.n - 1, x);
     return x;
   }
-  Inst* k(Block* b, i64 v) {
+  RIVR_NOINLINE Inst* k(Block* b, i64 v) {
     Inst* c = make(b, Op::Const, IT_W);
     c->imm = canonW(v, M.wordBits);
     return c;
   }
-  Inst* clone(Inst* i, Block* b) {
+  RIVR_NOINLINE Inst* clone(Inst* i, Block* b) {
     Inst* c = make(b, i->op, i->ty);
     c->size = i->size;
     c->sign = i->sign;
@@ -291,7 +291,7 @@ struct Unroller {
       c->imm = i->imm;
     return c;
   }
-  Block* block(u32& at) {
+  RIVR_NOINLINE Block* block(u32& at) {
     Block* b = f->newBlock(true, false);
     b->id = f->blocks.n;
     f->blocks.insert(at++, b);
@@ -302,12 +302,12 @@ struct Unroller {
     a->succs.push(b);
     b->preds.push(a);
   }
-  void br(Block* a, Block* t) {
+  RIVR_NOINLINE void br(Block* a, Block* t) {
     Inst* x = make(a, Op::Br, IT_VOID);
     x->tgt[0] = t;
     edge(a, t);
   }
-  void condbr(Block* a, Inst* c, Block* t, Block* e) {
+  RIVR_NOINLINE void condbr(Block* a, Inst* c, Block* t, Block* e) {
     Inst* x = make(a, Op::CondBr, IT_VOID, c);
     x->tgt[0] = t;
     x->tgt[1] = e;
@@ -324,7 +324,7 @@ struct Unroller {
 
   // the unrolled loop's steps: the trip count ceil((n - i0) / s) over K
   // (0 unless i0 < n), without overflow for every n - i0
-  Inst* steps(Block* b, u32 K) {
+  RIVR_NOINLINE Inst* steps(Block* b, u32 K) {
     Inst *i0 = iv->args[pk], *d = make(b, Op::Sub, IT_W, n, i0);
     if (step > 1) {
       Inst* q = make(b, Op::ShrL, IT_W, make(b, Op::Sub, IT_W, d, k(b, 1)), k(b, log2u((u64)step)));
@@ -340,7 +340,7 @@ struct Unroller {
   // Whether header phi p is an associative reduction that can be split across
   // K independent accumulators (integer Add/Xor/Or/And, or FP FAdd/FMul/FMA
   // under -fassociative-math).
-  bool reductionOp(Inst* p, Op& comb) {
+  RIVR_NOINLINE bool reductionOp(Inst* p, Op& comb) {
     if (p == iv)
       return false;
     Inst* acc = p->args[lk];
@@ -372,7 +372,7 @@ struct Unroller {
     return true;
   }
 
-  Inst* identityConst(Block* b, u8 ty, Op comb) {
+  RIVR_NOINLINE Inst* identityConst(Block* b, u8 ty, Op comb) {
     Inst* c = before(b, make(b, Op::Const, ty));
     if (comb == Op::And)
       c->imm = canonW(-1, M.wordBits);
@@ -428,7 +428,7 @@ struct Unroller {
     }
   }
 
-  void transform(u32 K, i32 room) {
+  RIVR_NOINLINE void transform(u32 K, i32 room) {
     loc = L->term()->loc;
     grd = !down && guarded(iv->args[pk]) && noWrap();
     if (down)
@@ -687,7 +687,7 @@ struct Unroller {
 
   // exact in-place unrolling when the trip count is a known multiple of K:
   // no entry guard, remainder loop, or extra counter
-  void transformExact(u32 K, i32 room) {
+  RIVR_NOINLINE void transformExact(u32 K, i32 room) {
     loc = L->term()->loc;
     for (Block* b : body)
       for (u32 k = 0; k < b->insts.n;) {

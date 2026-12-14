@@ -103,33 +103,29 @@ struct W {
   Vec<DwarfFix>* fix = nullptr;
   const Layout* L = nullptr;
   const Obj* o = nullptr;
-  void u8_(u64 v) { b.push((u8)v); }
+  RIVR_NOINLINE void u8_(u64 v) { b.push((u8)v); }
   // addresses in code or data and offsets into debug sections
-  void ref(u64 v, u32 size, u8 target, i64 addend) {
+  RIVR_NOINLINE void ref(u64 v, u32 size, u8 target, i64 addend) {
     if (fix)
       fix->push(DwarfFix{b.n, (u8)size, target, addend});
     putN(b, v, size, be);
   }
-  void text(u64 off) { ref(L->textVA + off, asz, DS_TEXT, (i64)off); }
+  RIVR_NOINLINE void text(u64 off) { ref(L->textVA + off, asz, DS_TEXT, (i64)off); }
   // the address of global g, relocated against its section
-  void global(u32 g) { ref(dataAddr(*o, *L, g), asz, (u8)(DS_RODATA + o->dataSec[g]), (i64)o->dataOff[g]); }
-  void secOff(u32 off, u8 sec) { ref(off, 4, sec, off); }
-  void u16_(u64 v) { putN(b, v, 2, be); }
-  void u32_(u64 v) { putN(b, v, 4, be); }
-  void addr(u64 v) { putN(b, v, asz, be); }
-  void str(const char* s) {
-    while (*s)
-      b.push((u8)*s++);
-    b.push((u8)0);
-  }
-  void uleb(u64 v) {
+  RIVR_NOINLINE void global(u32 g) { ref(dataAddr(*o, *L, g), asz, (u8)(DS_RODATA + o->dataSec[g]), (i64)o->dataOff[g]); }
+  RIVR_NOINLINE void secOff(u32 off, u8 sec) { ref(off, 4, sec, off); }
+  RIVR_NOINLINE void u16_(u64 v) { putN(b, v, 2, be); }
+  RIVR_NOINLINE void u32_(u64 v) { putN(b, v, 4, be); }
+  RIVR_NOINLINE void addr(u64 v) { putN(b, v, asz, be); }
+  RIVR_NOINLINE void str(const char* s) { putZStr(b, s); }
+  RIVR_NOINLINE void uleb(u64 v) {
     do {
       u8 c = v & 0x7f;
       v >>= 7;
       b.push((u8)(c | (v ? 0x80 : 0)));
     } while (v);
   }
-  void sleb(i64 v) {
+  RIVR_NOINLINE void sleb(i64 v) {
     for (;;) {
       u8 c = v & 0x7f;
       v >>= 7;
@@ -140,12 +136,12 @@ struct W {
     }
   }
   // a 32-bit length field, patched once the unit is complete
-  u32 lengthStart() {
+  RIVR_NOINLINE u32 lengthStart() {
     u32 at = b.n;
     u32_(0);
     return at;
   }
-  void lengthEnd(u32 at) { setN(&b[at], b.n - at - 4, 4, be); }
+  RIVR_NOINLINE void lengthEnd(u32 at) { setN(&b[at], b.n - at - 4, 4, be); }
 };
 
 enum Abbrev : u32 {

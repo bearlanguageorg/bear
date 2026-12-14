@@ -52,7 +52,7 @@ struct Sel : ISel {
   }
   // the access's base and index without shift are interchangeable: the
   // address register takes the pointer, as far as it is known
-  void classify() {
+  RIVR_NOINLINE void classify() {
     u32 n = f.nextId;
     Vec<u8> want, ptr;
     Vec<u32> up;
@@ -195,7 +195,7 @@ struct Sel : ISel {
     }
   }
   // the value in a register of class c, copied where it is in the other
-  u32 regc(Inst* i, u8 c) {
+  RIVR_NOINLINE u32 regc(Inst* i, u8 c) {
     if (isC(i) && !isFloatTy(i->ty)) {
       u32 t = newV(c);
       putU(MOVEI, t, i->imm);
@@ -251,7 +251,7 @@ struct Sel : ISel {
       x.index = dr(r.index);
     return x;
   }
-  void addBase(MInst& m, const Mem& x) {
+  RIVR_NOINLINE void addBase(MInst& m, const Mem& x) {
     m.imm = x.r.disp;
     if (x.r.slot >= 0) {
       m.flags |= MF_FRAME;
@@ -290,7 +290,7 @@ struct Sel : ISel {
     return true;
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     MInst m;
     m.nd = 1;
     m.r[0] = v(i);
@@ -307,7 +307,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     Inst* val = i->args[1];
     if (folded[val->id] == F_RMW) {
       update(i, val);
@@ -394,7 +394,7 @@ struct Sel : ISel {
     addIndex(m, x);
   }
   // d = a op [m], b the folded load after commuting; false without one
-  bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE bool aluMem(u16 op, Inst* d, Inst* a, Inst* b, bool commut) {
     if (commut && memLoad(a))
       std::swap(a, b);
     if (!memLoad(b))
@@ -409,7 +409,7 @@ struct Sel : ISel {
     return true;
   }
   // the store of u as one instruction on its memory
-  void update(Inst* s, Inst* u) {
+  RIVR_NOINLINE void update(Inst* s, Inst* u) {
     Inst* x = rmwOperand(u);
     bool imm = isC(x);
     MInst m = rmwInst(s, u, imm);
@@ -423,7 +423,7 @@ struct Sel : ISel {
   }
 
   // d = a op b in two-address form
-  void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut, bool dataSrc) {
+  RIVR_NOINLINE void alu(u16 rr, u16 ri, Inst* d, Inst* a, Inst* b, bool commut, bool dataSrc) {
     if (commut && isC(a) && !isC(b))
       std::swap(a, b);
     u32 rd = v(d);
@@ -438,14 +438,14 @@ struct Sel : ISel {
   }
   // add.l and sub.l into a data register setting X for the AddC or SubC
   // after them (kept though nothing else reads them)
-  void carry(u16 rm, u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(u16 rm, u16 rr, u16 ri, Inst* d, Inst* a, Inst* b) {
     if (!aluMem(rm, d, a, b, rr == ADD))
       alu(rr, ri, d, a, b, rr == ADD, false);
     cb->insts.back().flags |= MF_VOL;
   }
   // sums in address registers are lea where they scale, add a constant
   // or a slot address (three-address)
-  void add(Inst* i) {
+  RIVR_NOINLINE void add(Inst* i) {
     if (carryUser(i)) {
       carry(ADDM, ADD, ADDIX, i, i->args[0], i->args[1]);
       return;
@@ -475,7 +475,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void shift(Inst* i) {
+  RIVR_NOINLINE void shift(Inst* i) {
     static const u16 rr[] = {LSL, LSR, ASR}, ri[] = {LSLI, LSRI, ASRI};
     u32 k = (u32)i->op - (u32)::Op::Shl;
     Inst *a = i->args[0], *b = i->args[1];
@@ -585,7 +585,7 @@ struct Sel : ISel {
   }
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst j = mP(BCC);
     j.sym = t->tgt[0]->id;
@@ -608,7 +608,7 @@ struct Sel : ISel {
   // --- 68881: registers are extended precision; with the FPCR at double
   // precision (_start) every result is rounded once to 53 bits, then to its
   // format through memory, which also gives the format's exponent range ---
-  void round(u32 d, u8 ty) {
+  RIVR_NOINLINE void round(u32 d, u8 ty) {
     if (rndSlot < 0) {
       mf.slots.push(MSlot{8, 4, 0});
       rndSlot = (i32)mf.slots.n - 1;

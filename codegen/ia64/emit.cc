@@ -604,23 +604,23 @@ static u64 fld(u64 v, u32 pos, u32 bits) { return (v & ((1ull << bits) - 1)) << 
 static u64 opc(u64 o) { return o << 37; }
 static u64 fr(u32 r) { return r - F0; }
 
-static u64 aRRR(u32 x4, u32 x2b, u32 d, u32 a, u32 b) {
+RIVR_NOINLINE static u64 aRRR(u32 x4, u32 x2b, u32 d, u32 a, u32 b) {
   return opc(8) | fld(x4, 29, 4) | fld(x2b, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7);
 }
-static u64 aImm8(u32 x4, u32 x2b, u32 d, i64 imm, u32 b) {
+RIVR_NOINLINE static u64 aImm8(u32 x4, u32 x2b, u32 d, i64 imm, u32 b) {
   return opc(8) | fld(x4, 29, 4) | fld(x2b, 27, 2) | fld(d, 6, 7) | fld((u64)imm, 13, 7) | fld((u64)imm >> 7, 36, 1) | fld(b, 20, 7);
 }
-static u64 adds(u32 d, i64 imm, u32 a) {
+RIVR_NOINLINE static u64 adds(u32 d, i64 imm, u32 a) {
   u64 v = (u64)imm;
   return opc(8) | fld(2, 34, 2) | fld(d, 6, 7) | fld(v, 13, 7) | fld(v >> 7, 27, 6) | fld(v >> 13, 36, 1) | fld(a, 20, 7);
 }
-static u64 addl(u32 d, i64 imm, u32 r3 = 0) {
+RIVR_NOINLINE static u64 addl(u32 d, i64 imm, u32 r3 = 0) {
   u64 v = (u64)imm;
   return opc(9) | fld(d, 6, 7) | fld(v, 13, 7) | fld(r3, 20, 2) | fld(v >> 7, 27, 9) | fld(v >> 16, 22, 5) | fld(v >> 21, 36, 1);
 }
 // parallel cmp.or.andcm p1, p2 = a, b (or imm, b): eq/ne (A6/A8) or signed
 // compare against r0 (A7: 0 rel r3)
-static u64 cmpParOp(u32 rel, bool w32, bool imm, bool neg, u32 p1, u32 p2, i64 a, u32 b) {
+RIVR_NOINLINE static u64 cmpParOp(u32 rel, bool w32, bool imm, bool neg, u32 p1, u32 p2, i64 a, u32 b) {
   if (rel == CMP_EQ) {
     u64 x = opc(0xe) | fld((imm ? 2 : 0) + (w32 ? 1 : 0), 34, 2) | fld(1, 33, 1) | fld(neg ? 1 : 0, 12, 1) |
             fld(p1, 6, 6) | fld(p2, 27, 6) | fld(b, 20, 7);
@@ -637,7 +637,7 @@ static u64 cmpParOp(u32 rel, bool w32, bool imm, bool neg, u32 p1, u32 p2, i64 a
          fld(p1, 6, 6) | fld(p2, 27, 6) | fld(r3, 20, 7);
 }
 // cmp p1, p2 = a, b (or imm, b): relation eq, lt, ltu
-static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
+RIVR_NOINLINE static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
   static const u32 major[] = {0xe, 0xc, 0xd};
   u64 x = opc(major[rel]) | fld((imm ? 2 : 0) + (w32 ? 1 : 0), 34, 2) | fld(p1, 6, 6) | fld(p2, 27, 6) | fld(b, 20, 7);
   if (imm)
@@ -645,13 +645,13 @@ static u64 cmpOp(u32 rel, bool w32, bool imm, u32 p1, u32 p2, i64 a, u32 b) {
   return x | fld((u64)a, 13, 7);
 }
 // I-unit variable shifts: shr, shr.u (value r3, count r2), shl (value r2, count r3)
-static u64 iShift(u32 x2b, u32 x2c, u32 d, u32 r2, u32 r3) {
+RIVR_NOINLINE static u64 iShift(u32 x2b, u32 x2c, u32 d, u32 r2, u32 r3) {
   return opc(7) | fld(1, 36, 1) | fld(1, 33, 1) | fld(x2b, 28, 2) | fld(x2c, 30, 2) | fld(d, 6, 7) | fld(r2, 13, 7) | fld(r3, 20, 7);
 }
-static u64 extr(bool sign, u32 d, u32 a, u32 pos, u32 len) {
+RIVR_NOINLINE static u64 extr(bool sign, u32 d, u32 a, u32 pos, u32 len) {
   return opc(5) | fld(1, 34, 2) | fld(sign, 13, 1) | fld(pos, 14, 6) | fld(len - 1, 27, 6) | fld(a, 20, 7) | fld(d, 6, 7);
 }
-static u64 depz(u32 d, u32 a, u32 pos, u32 len) {
+RIVR_NOINLINE static u64 depz(u32 d, u32 a, u32 pos, u32 len) {
   return opc(5) | fld(1, 34, 2) | fld(1, 33, 1) | fld(a, 13, 7) | fld(63 - pos, 20, 6) | fld(len - 1, 27, 6) | fld(d, 6, 7);
 }
 static u64 shrp(u32 d, u32 a, u32 b, u32 n) { return opc(5) | fld(3, 34, 2) | fld(a, 13, 7) | fld(b, 20, 7) | fld(n, 27, 6) | fld(d, 6, 7); }
@@ -662,7 +662,7 @@ static u64 movToPfs(u32 a) { return opc(0) | fld(0x2a, 27, 6) | fld(64, 20, 7) |
 // M unit
 static u64 ldOp(u32 x6, u32 d, u32 a) { return opc(4) | fld(x6, 30, 6) | fld(d, 6, 7) | fld(a, 20, 7); }
 // post-increment forms by a 9-bit immediate (loads imm9b, stores imm9a)
-static u64 inc9(u64 x, i64 v, bool store) {
+RIVR_NOINLINE static u64 inc9(u64 x, i64 v, bool store) {
   u64 u = (u64)v;
   return x | fld(u, store ? 6 : 13, 7) | fld(u >> 7, 27, 1) | fld(u >> 8, 36, 1);
 }
@@ -674,16 +674,16 @@ static u64 setf(u32 x6, u32 d, u32 a) { return opc(6) | fld(1, 27, 1) | fld(x6, 
 static u64 allocOp(u32 d, u32 sof, u32 sol) { return opc(1) | fld(6, 33, 3) | fld(d, 6, 7) | fld(sof, 13, 7) | fld(sol, 20, 7); }
 static u64 breakM(u32 imm) { return opc(0) | fld(imm, 6, 20) | fld(imm >> 20, 36, 1); }
 // F unit: d = a * b + c (fma), a * b - c (fms), c - a * b (fnma); sf the status field
-static u64 fmaOp(u32 kind, u8 pc, u32 sf, u32 d, u32 a, u32 b, u32 c) {
+RIVR_NOINLINE static u64 fmaOp(u32 kind, u8 pc, u32 sf, u32 d, u32 a, u32 b, u32 c) {
   u32 major = 8 + 2 * kind + (pc == PC_D);
   return opc(major) | fld(pc == PC_S, 36, 1) | fld(sf, 34, 2) | fld(fr(d), 6, 7) | fld(fr(c), 13, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7);
 }
-static u64 fmerge(u32 x6, u32 d, u32 a, u32 b) { return opc(0) | fld(x6, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7); }
-static u64 fcmpOp(u32 rel, u32 p1, u32 p2, u32 a, u32 b) {
+RIVR_NOINLINE static u64 fmerge(u32 x6, u32 d, u32 a, u32 b) { return opc(0) | fld(x6, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7); }
+RIVR_NOINLINE static u64 fcmpOp(u32 rel, u32 p1, u32 p2, u32 a, u32 b) {
   return opc(4) | fld(rel == 2, 33, 1) | fld(rel == 1, 36, 1) | fld(p1, 6, 6) | fld(p2, 27, 6) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7);
 }
-static u64 fcvt(u32 x6, u32 d, u32 a, u32 sf = 0) { return opc(0) | fld(x6, 27, 6) | fld(sf, 34, 2) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7); }
-static u64 xma(u32 x2, u32 d, u32 a, u32 b) { return opc(0xe) | fld(1, 36, 1) | fld(x2, 34, 2) | fld(fr(d), 6, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7); }
+RIVR_NOINLINE static u64 fcvt(u32 x6, u32 d, u32 a, u32 sf = 0) { return opc(0) | fld(x6, 27, 6) | fld(sf, 34, 2) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7); }
+RIVR_NOINLINE static u64 xma(u32 x2, u32 d, u32 a, u32 b) { return opc(0xe) | fld(1, 36, 1) | fld(x2, 34, 2) | fld(fr(d), 6, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7); }
 static u64 frcpa(u32 d, u32 p, u32 a, u32 b, u32 sf = 0) { return opc(0) | fld(1, 33, 1) | fld(sf, 34, 2) | fld(fr(d), 6, 7) | fld(p, 27, 6) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7); }
 static u64 frsqrta(u32 d, u32 p, u32 a) { return opc(0) | fld(1, 33, 1) | fld(1, 36, 1) | fld(fr(d), 6, 7) | fld(p, 27, 6) | fld(fr(a), 20, 7); }
 // B unit, IP-relative displacements in bundles at bits 13-32 and 36
@@ -693,7 +693,7 @@ static u64 brInd(u32 b) { return opc(0) | fld(0x20, 27, 6) | fld(b, 13, 3); }
 static u64 brRet(u32 b) { return opc(0) | fld(0x21, 27, 6) | fld(4, 6, 3) | fld(1, 12, 1) | fld(b, 13, 3); }
 static u64 brCallInd(u32 b1, u32 b2) { return opc(1) | fld(b1, 6, 3) | fld(b2, 13, 3) | fld(1, 12, 1) | fld(1, 32, 3); }
 static u64 disp21(u64 x, i64 bundles) { return (x & ~(fld(~0ull, 13, 20) | fld(1, 36, 1))) | fld((u64)bundles, 13, 20) | fld((u64)bundles >> 20, 36, 1); }
-static void movl(u64& x, u64& l, u32 d, u64 v) {
+RIVR_NOINLINE static void movl(u64& x, u64& l, u32 d, u64 v) {
   x = opc(6) | fld(d, 6, 7) | fld(v, 13, 7) | fld(v >> 7, 27, 9) | fld(v >> 16, 22, 5) | fld(v >> 21, 21, 1) | fld(v >> 63, 36, 1);
   l = (v >> 22) & ((1ull << 41) - 1);
 }
@@ -1198,29 +1198,72 @@ struct IaEmitter : Emitter {
     return false;
   }
   u32 curBlock = 0;
-  void expand(const MInst& m) {
+  RIVR_NOINLINE void expand(const MInst& m) {
     cur = &m;
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
+    enum : u8 { EF_ARRR = 1,
+                EF_AIMM8,
+                EF_ISHIFT,
+                EF_I3MM,
+                EF_F3,
+                EF_F2,
+                EF_XMA,
+                EF_SETF,
+                EF_GETF };
+    static constexpr EncTable16<OP_COUNT> encTab = {
+        {ADD, 0 << 4 | 0, EF_ARRR},
+        {SUB, 1 << 4 | 1, EF_ARRR},
+        {AND, 3 << 4 | 0, EF_ARRR},
+        {OR, 3 << 4 | 2, EF_ARRR},
+        {XOR, 3 << 4 | 3, EF_ARRR},
+        {ANDCM, 3 << 4 | 1, EF_ARRR},
+        {SUBI, 9 << 4 | 1, EF_AIMM8},
+        {ANDI, 0xb << 4 | 0, EF_AIMM8},
+        {ORI, 0xb << 4 | 2, EF_AIMM8},
+        {XORI, 0xb << 4 | 3, EF_AIMM8},
+        {SHL, 0 << 4 | 1, EF_ISHIFT},
+        {SHR, 2 << 4 | 0 | 0x100, EF_ISHIFT},
+        {SHRU, 0 << 4 | 0 | 0x100, EF_ISHIFT},
+        // I3MM: bits 36..27 packed in low 10 bits, flag in bit 10 (1 => i0+mm, 0 => mm)
+        {PMPY2, (u16)((1u << 6 | 3u << 1) | 0x400), EF_I3MM},
+        {PMPYU16, (u16)((1u << 6 | 3u << 3 | 1u << 1) | 0x400), EF_I3MM},
+        {PMPY2R, (u16)((5u << 6 | 0x1au) | 0x400), EF_I3MM},
+        {MIX2R, (u16)(2u << 7 | 1u << 6 | 2u << 3), EF_I3MM},
+        {PACK2USS, (u16)(2u << 7 | 1u << 6), EF_I3MM},
+        {FPACK, 0x28, EF_F3},
+        {FMIN, 0x14, EF_F3},
+        {FMAX, 0x15, EF_F3},
+        {FMERGES, 0x10, EF_F3},
+        {FMERGENS, 0x11, EF_F3},
+        {FCVTFX, 0x1a, EF_F2},
+        {FCVTFXU, 0x1b, EF_F2},
+        {FCVTXF, 0x1c, EF_F2},
+        {XMAL, 0, EF_XMA},
+        {XMAHU, 2, EF_XMA},
+        {SETFSIG, 0x1c, EF_SETF},
+        {SETFD, 0x1f, EF_SETF},
+        {SETFS, 0x1e, EF_SETF},
+        {GETFSIG, 0x1c, EF_GETF},
+        {GETFD, 0x1f, EF_GETF},
+        {GETFS, 0x1e, EF_GETF},
+    };
+    if (m.op < OP_COUNT && encTab.fmt[m.op]) {
+      u32 v = encTab.base[m.op];
+      switch (encTab.fmt[m.op]) {
+      case EF_ARRR: addRW(U_A, aRRR(v >> 4, v & 15, d, a, b), d, a, b); break;
+      case EF_AIMM8: addRW(U_A, aImm8(v >> 4, v & 15, d, m.imm, a), d, a); break;
+      case EF_ISHIFT: addRW(U_I, iShift((v >> 4) & 3, v & 3, d, v & 0x100 ? b : a, v & 0x100 ? a : b), d, a, b, 3); break;
+      case EF_I3MM: addRW(U_I, opc(7) | ((u64)(v & 0x3ff) << 27) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, v & 0x400 ? 3 : 2); break;
+      case EF_F3: addRW(U_F, fmerge(v, d, a, b), d, a, b); break;
+      case EF_F2: addRW(U_F, fcvt(v, d, a), d, a); break;
+      case EF_XMA: addRW(U_F, xma(v, d, a, b), d, a, b); break;
+      case EF_SETF: addRW(U_M, setf(v, d, a), d, a).lat = 6; break;
+      case EF_GETF: addRW(U_M, getf(v, d, a), d, a).lat = 5; break;
+      }
+      return;
+    }
     switch (m.op) {
-    case ADD:
-    case SUB:
-    case AND:
-    case OR:
-    case XOR:
-    case ANDCM: {
-      static const u8 x4[] = {0, 1, 3, 3, 3, 3}, x2b[] = {0, 1, 0, 2, 3, 1};
-      addRW(U_A, aRRR(x4[m.op - ADD], x2b[m.op - ADD], d, a, b), d, a, b);
-      break;
-    }
     case ADDS: addImm(d, a, m.imm); break;
-    case SUBI:
-    case ANDI:
-    case ORI:
-    case XORI: {
-      static const u8 x4[] = {9, 0xb, 0xb, 0xb}, x2b[] = {1, 0, 2, 3};
-      addRW(U_A, aImm8(x4[m.op - SUBI], x2b[m.op - SUBI], d, m.imm, a), d, a);
-      break;
-    }
     case SHLADD:
       addRW(U_A, opc(8) | fld(4, 29, 4) | fld((u64)m.imm - 1, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b);
       break;
@@ -1265,9 +1308,6 @@ struct IaEmitter : Emitter {
       }
       break;
     }
-    case SHL: addRW(U_I, iShift(0, 1, d, a, b), d, a, b, 3); break;
-    case SHR: addRW(U_I, iShift(2, 0, d, b, a), d, a, b, 3); break;
-    case SHRU: addRW(U_I, iShift(0, 0, d, b, a), d, a, b, 3); break;
     case DEPZ:
     case EXTR:
     case EXTRU: {
@@ -1297,20 +1337,11 @@ struct IaEmitter : Emitter {
       addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB, 29, 4) | fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2);
       break;
     }
-    case PMPY2:
-    case PMPYU16: {
-      u64 sh = m.op == PMPYU16 ? fld(1, 28, 2) | fld(3, 30, 2) : fld(3, 28, 2);
-      addRW(U_I, opc(7) | fld(1, 33, 1) | sh | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 3);
-      break;
-    }
-    case PMPY2R: addRW(U_I, opc(7) | fld(5, 33, 3) | fld(0x1a, 27, 6) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 3); break;
     case DEP: {
       u32 pos = (u32)m.imm & 255, len = (u32)(m.imm >> 8) & 255;
       addRW(U_I, opc(4) | fld(63 - pos, 31, 6) | fld(len - 1, 27, 4) | fld(b, 20, 7) | fld(a, 13, 7) | fld(d, 6, 7), d, a, b, 1);
       break;
     }
-    case MIX2R: addRW(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2); break;
-    case PACK2USS: addRW(U_I, opc(7) | fld(2, 34, 2) | fld(1, 33, 1) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7), d, a, b, 2); break;
     case MUX2: addRW(U_I, opc(7) | fld(3, 34, 2) | fld(1, 33, 1) | fld(2, 30, 2) | fld(2, 28, 2) | fld((u64)m.imm & 255, 20, 8) | fld(a, 13, 7) | fld(d, 6, 7), d, a, ~0u, 3); break;
     case PSHLI:
     case PSHRI:
@@ -1379,9 +1410,6 @@ struct IaEmitter : Emitter {
       break;
     }
     case FPNEG: addRW(U_F, opc(1) | fld(0x11, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(a), 20, 7), d, a); break;
-    case FPACK: addRW(U_F, opc(0) | fld(0x28, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7), d, a, b); break;
-    case FMIN:
-    case FMAX: addRW(U_F, opc(0) | fld(m.op == FMIN ? 0x14 : 0x15, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7), d, a, b); break;
     case SETP: {
       u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
       Ins& x = add(U_A, addl(d, 1), pb);
@@ -1495,14 +1523,6 @@ struct IaEmitter : Emitter {
     case FMA:
     case FMS:
     case FNMA: fm(m.op - FMA, (u8)m.imm, 0, d, a, b, m.r[3]); break;
-    case FMERGES:
-    case FMERGENS: {
-      Ins& x = add(U_F, fmerge(m.op == FMERGES ? 0x10 : 0x11, d, a, b));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      break;
-    }
     case FCMP: {
       bool neg = m.aux & CMP_NOT;
       u32 pb = 6 + 2 * ((m.aux >> CMP_PAIR_SHIFT) & 7);
@@ -1522,43 +1542,6 @@ struct IaEmitter : Emitter {
         x.w(RES_P + pb + 1);
       }
       x.lat = 2;
-      break;
-    }
-    case FCVTFX:
-    case FCVTFXU:
-    case FCVTXF: {
-      static const u8 x6[] = {0x1a, 0x1b, 0x1c};
-      Ins& x = add(U_F, fcvt(x6[m.op - FCVTFX], d, a));
-      x.r(a);
-      x.w(d);
-      break;
-    }
-    case XMAL:
-    case XMAHU: {
-      Ins& x = add(U_F, xma(m.op == XMAL ? 0 : 2, d, a, b));
-      x.r(a);
-      x.r(b);
-      x.w(d);
-      break;
-    }
-    case SETFSIG:
-    case SETFD:
-    case SETFS: {
-      static const u8 x6[] = {0x1c, 0x1f, 0x1e};
-      Ins& x = add(U_M, setf(x6[m.op - SETFSIG], d, a));
-      x.r(a);
-      x.w(d);
-      x.lat = 6;
-      break;
-    }
-    case GETFSIG:
-    case GETFD:
-    case GETFS: {
-      static const u8 x6[] = {0x1c, 0x1f, 0x1e};
-      Ins& x = add(U_M, getf(x6[m.op - GETFSIG], d, a));
-      x.r(a);
-      x.w(d);
-      x.lat = 5;
       break;
     }
     // dynamic hints by the static probability (unknown: taken)
@@ -2238,7 +2221,7 @@ struct IaEmitter : Emitter {
           return true;
     return false;
   }
-  void close(bool stop) {
+  RIVR_NOINLINE void close(bool stop) {
     if (!n)
       return;
     u32 t = 0;
@@ -2260,7 +2243,7 @@ struct IaEmitter : Emitter {
       s = -1;
   }
   // the slot of x in the open bundle with stop before it or not, -1 if none
-  i32 fit(const Ins& x, bool stop, u32& nm) {
+  RIVR_NOINLINE i32 fit(const Ins& x, bool stop, u32& nm) {
     for (u32 j = (x.flags & SF_SLOT2) ? SLOTS - 1 : n; j < SLOTS; j++) {
       nm = 0;
       for (u32 t = 0; t < NT; t++) {
@@ -2291,7 +2274,7 @@ struct IaEmitter : Emitter {
     }
     return -1;
   }
-  void place(u32 idx) {
+  RIVR_NOINLINE void place(u32 idx) {
     Ins& x = ins[idx];
     bool stop = needStop(x);
     u32 nm = 0;
@@ -2347,7 +2330,7 @@ struct IaEmitter : Emitter {
     Vec<Write> group;
     bool forceStop, groupStore, groupAny;
   };
-  void save(Snap& s) {
+  RIVR_NOINLINE void save(Snap& s) {
     s.on = out.n;
     s.tn = tmplIdx.n;
     s.n = n;
@@ -2361,7 +2344,7 @@ struct IaEmitter : Emitter {
     s.groupStore = groupStore;
     s.groupAny = groupAny;
   }
-  void restore(const Snap& s) {
+  RIVR_NOINLINE void restore(const Snap& s) {
     out.resize(s.on);
     tmplIdx.resize(s.tn);
     if (s.on)
@@ -2377,7 +2360,7 @@ struct IaEmitter : Emitter {
       group.push(w);
   }
   // places the scheduled instructions of seq after p, cycle by cycle
-  void placeSeq(const Vec<u32>& seq, const Vec<u32>& meta, u32 p = 0) {
+  RIVR_NOINLINE void placeSeq(const Vec<u32>& seq, const Vec<u32>& meta, u32 p = 0) {
     Vec<u32> pre;
     while (p < seq.n) {
       u32 q = p + 1;
@@ -2394,7 +2377,7 @@ struct IaEmitter : Emitter {
   // in order issue: a group starts once the registers it reads are
   // ready and takes a cycle per two bundles (Itanium 2's dispersal)
   Vec<u32> readyAt;
-  u32 issueCycles(u32 from) {
+  RIVR_NOINLINE u32 issueCycles(u32 from) {
     readyAt.resize(RES_COUNT);
     readyAt.fill(0);
     u32 t = 0, start = 0, touched = 0;
@@ -2439,7 +2422,7 @@ struct IaEmitter : Emitter {
     return t;
   }
   // penalize Itanium 2 I0-only ops landing in a second I-slot of a group (split issue)
-  u32 i0Penalty(u32 fromB) const {
+  RIVR_NOINLINE u32 i0Penalty(u32 fromB) const {
     u32 pen = 0, iSlots = 0;
     auto scan = [&](const Bundle& bu, u32 t, u32 lim, bool endStop) {
       for (u32 s = 0; s < lim; s++) {
@@ -2467,7 +2450,7 @@ struct IaEmitter : Emitter {
   }
   // orders searched for cycles of up to PLACE_MAX instructions
   static const u32 PLACE_MAX = 8;
-  void placeCycle(const u32* xs, const u32* pre, u32 k) {
+  RIVR_NOINLINE void placeCycle(const u32* xs, const u32* pre, u32 k) {
     if (k == 1 || k > PLACE_MAX) {
       for (u32 j = 0; j < k; j++)
         place(xs[j]);
@@ -2574,7 +2557,7 @@ struct IaEmitter : Emitter {
   // fold a phi-copy latch block L (br.cloop L ... L: copies; br H) into H
   // when L's defs are dead at the loop exit: removes a taken branch per
   // iteration and exposes the self-loop to software pipelining
-  bool foldLoopLatch() {
+  RIVR_NOINLINE bool foldLoopLatch() {
     u32 nb = f.blocks.n;
     Vec<u32> refs, preds;
     refs.resize(nb);
@@ -3371,7 +3354,7 @@ struct IaEmitter : Emitter {
       }
     }
   }
-  void pipelineLoops() {
+  RIVR_NOINLINE void pipelineLoops() {
     bool any = false;
     for (u32 h = 0; h < f.blocks.n; h++) {
       Vec<MInst>& in = f.blocks[h].insts;
@@ -4528,7 +4511,7 @@ struct IaEmitter : Emitter {
       at--;
     return at;
   }
-  void applyKernel(u32 h, u32 P, u32 X, Vec<MInst>& kern, u32 S, bool isWhile = false, u8 wPred = 0) {
+  RIVR_NOINLINE void applyKernel(u32 h, u32 P, u32 X, Vec<MInst>& kern, u32 S, bool isWhile = false, u8 wPred = 0) {
     Vec<MInst>& in = f.blocks[h].insts;
     MInst ct = mP(isWhile ? WTOP : CTOP);
     ct.sym = h;
@@ -4571,7 +4554,7 @@ struct IaEmitter : Emitter {
   // ar.lc + 1 iterations are apart (r2 = iterations - 1, r3, r30, r31
   // scratch), else the original loop at a new block
   // minIter: fewer iterations (ar.lc + 1) run the original loop too
-  void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs, u32 minIter, bool isWhile = false) {
+  RIVR_NOINLINE void version(u32 h, u32 P, u32 X, const Vec<MInst>& orig, const Vec<Range>& rs, const Vec<std::pair<u32, u32>>& pairs, u32 minIter, bool isWhile = false) {
     u32 F = f.blocks.n;
     MBlock& fb = f.blocks.add();
     for (const MInst& m : orig)
@@ -5149,7 +5132,7 @@ struct IaEmitter : Emitter {
   // copy of the trace's tail from it on (after the code, jumping back
   // where the trace goes on), so the trace becomes one superblock; within
   // a budget, not for loop headers or blocks whose address is taken
-  void tailDuplicate() {
+  RIVR_NOINLINE void tailDuplicate() {
     u32 nb = f.blocks.n, budget = f.level >= 3 ? 1u << 6 : 1u << 4;
     // per block: the latest block branching to it, whether something else
     // (a table, a label address, a loop branch) refers to it
@@ -5337,7 +5320,7 @@ struct IaEmitter : Emitter {
   }
   // collapse consecutive fallthrough blocks branching to the same target on
   // parallel-compatible compares into one cmp.or.andcm group + single branch
-  void parallelCompares() {
+  RIVR_NOINLINE void parallelCompares() {
     u32 nb = f.blocks.n;
     Vec<u32> refs;
     refs.resize(nb);
@@ -5435,7 +5418,7 @@ struct IaEmitter : Emitter {
   }
   // rotate scratch predicate pairs p6/p7 .. p14/p15 across side-exit
   // compares in a superblock so consecutive branches schedule in parallel
-  void renamePreds(u32 b, u32 e) {
+  RIVR_NOINLINE void renamePreds(u32 b, u32 e) {
     if (b == e)
       return;
     for (u32 q = b; q <= e; q++)
@@ -5499,7 +5482,7 @@ struct IaEmitter : Emitter {
     }
   }
   // -O0: no if-conversion, pipelining or scheduling, program order
-  void runIa() {
+  RIVR_NOINLINE void runIa() {
     if (f.level)
       ifConvert();
     fallthrough();

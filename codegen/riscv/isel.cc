@@ -426,7 +426,7 @@ struct Sel : ISel {
   // arguments and results in a0-a7, fa0-fa7; P_RET aux bits like argBit
   static u32 argReg(const ArgLoc& l) { return l.fp ? FA0 + l.reg : A0 + l.reg; }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u8 fmt = fpFmt(a->ty);
@@ -480,7 +480,7 @@ struct Sel : ISel {
     }
   }
 
-  void rri(u16 opr, u16 opi, Inst* d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE void rri(u16 opr, u16 opi, Inst* d, Inst* a, Inst* b, bool commut) {
     if (cImm(b)) {
       putI(opi, v(d), reg(a), b->imm);
       return;
@@ -493,7 +493,7 @@ struct Sel : ISel {
     putR(opr, v(d), ra, rb);
   }
 
-  void setcc(Inst* d, ::Op op, Inst* a, Inst* b) {
+  RIVR_NOINLINE void setcc(Inst* d, ::Op op, Inst* a, Inst* b) {
     u32 rd = v(d);
     switch (op) {
     case ::Op::LtS: rri(SLT, SLTI, d, a, b, false); break;
@@ -575,7 +575,7 @@ struct Sel : ISel {
     putI(SRLI, rd, t, 32);
   }
 
-  void ext(Inst* d, Inst* a, bool sign) {
+  RIVR_NOINLINE void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d);
     if (!sign && bits == 16 && !zbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
       u32 s = (u32)a->args[1]->imm & 63;
@@ -650,7 +650,7 @@ struct Sel : ISel {
   }
   // x | (1 << n), x & ~(1 << n), x ^ (1 << n), and constants of one bit (all
   // but one for inv) beyond the 12-bit immediates
-  bool bitOp(Inst* d, Inst* a, Inst* b, u16 rr, u16 ri, bool inv) {
+  RIVR_NOINLINE bool bitOp(Inst* d, Inst* a, Inst* b, u16 rr, u16 ri, bool inv) {
     if (!zbs())
       return false;
     for (u32 k = 0; k < 2; k++, std::swap(a, b)) {
@@ -671,7 +671,7 @@ struct Sel : ISel {
   }
   // (x >> n) & 1, logical or arithmetic; a constant n below an extension's
   // width reads the bit of the extended value
-  bool bitExt(Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE bool bitExt(Inst* d, Inst* a, Inst* b) {
     if (!zbs())
       return false;
     if (isC(a))
@@ -693,7 +693,7 @@ struct Sel : ISel {
   // a compare with zero of x & (1 << n) or of x & 2^k, the and's only use:
   // bit n (k) of x into d (a new vreg for 0), for constants beyond andi's
   // unless small; 0 if a is no such test
-  u32 bitTest(Inst* a, bool small, u32 d = 0) {
+  RIVR_NOINLINE u32 bitTest(Inst* a, bool small, u32 d = 0) {
     if (!zbs() || a->op != ::Op::And || realUsers(a) != 1)
       return 0;
     for (u32 k = 0; k < 2; k++) {
@@ -731,7 +731,7 @@ struct Sel : ISel {
     m.imm = r.disp;
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -744,7 +744,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {SB, SH, SW, SD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -776,7 +776,7 @@ struct Sel : ISel {
   bool tailStack() override { return true; }
   void tailCall(Inst* i) override { stdTailCall(i, P_TAIL); }
 
-  void syscall(Inst* i) {
+  RIVR_NOINLINE void syscall(Inst* i) {
     Vec<u32> av;
     for (Inst* a : i->args)
       av.push(reg(a));
@@ -793,7 +793,7 @@ struct Sel : ISel {
   bool foldsSelect(Inst* c) override {
     return c->op == ::Op::Eq || c->op == ::Op::Ne || c->op == ::Op::LeS || c->op == ::Op::LeU;
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id, fb = t->tgt[1]->id;
     if (folded[c->id] && c->op == ::Op::VAll) {
@@ -898,7 +898,7 @@ struct Sel : ISel {
   static bool splat(Inst* x) { return x->op == ::Op::VSplat; }
 
   // a binary operation of a splat operand in its vi, vx or vf form
-  bool vxForm(Inst* i) {
+  RIVR_NOINLINE bool vxForm(Inst* i) {
     bool fl = isVecFloat(i->ty);
     for (const VxForm& x : vxForms) {
       if (x.op != i->op || x.fl != fl)
@@ -1022,7 +1022,7 @@ struct Sel : ISel {
   // v0 = the lanes that stop mask x: for a fused compare (or its not) the
   // compare again (eq: ne/eq; lts: le/lt), else the zero lanes of x
   // (nonzero ones of a not's operand)
-  void stopMask(Inst* x) {
+  RIVR_NOINLINE void stopMask(Inst* x) {
     bool nx = x->op == ::Op::Not;
     Inst* e = nx ? x->args[0] : x;
     if (fusedEq(e)) {
@@ -1132,7 +1132,7 @@ struct Sel : ISel {
     putI(ADDI, t, a, (i64)k * i->size);
     return t;
   }
-  void segLoad(Inst* i) {
+  RIVR_NOINLINE void segLoad(Inst* i) {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), bytes = (u32)i->imm * i->size;
     // unit-stride load + shift/mask for power-of-2 interleaved unsigned structures
     // of 2, 4 or 8 bytes when W = lg(bytes) is L or L + 1 (0 vsetvli switches)
@@ -1235,7 +1235,7 @@ struct Sel : ISel {
     }
     return false;
   }
-  void segStore(Inst* i) {
+  RIVR_NOINLINE void segStore(Inst* i) {
     u32 n = (u32)i->imm, L = lg(laneBytes(i->args[1]->ty)), s = lg(i->size), stride = 0;
     Vec<u32> rv;
     Vec<i64> sh;
@@ -1273,7 +1273,7 @@ struct Sel : ISel {
   // SEW: at most 2^15 lanes of 16 bits for VLEN 65536); bytes as 16-bit
   // lanes of their pairs' sums, the lanes past vl zero (tail undisturbed);
   // vl and vtype restored after (RVV 1.0 14.2, 3.4.3)
-  void exactSum(Inst* i, u32 s) {
+  RIVR_NOINLINE void exactSum(Inst* i, u32 s) {
     u32 x = reg(i->args[0]), vl = newV(), zz = newV(RC_VEC);
     putI(CSRR_VL, vl, ZERO, (i64)0xC20 - 4096);
     auto zero = [&](u32 d) {
@@ -1306,7 +1306,7 @@ struct Sel : ISel {
     putI(VSETVLI, ZERO, vl, vtype(lg(laneBytes(i->args[0]->ty)), (i32)lmul));
   }
 
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     if (i->op == ::Op::Mul && vmulFused.n && vmulFused[i->id])
@@ -2147,7 +2147,7 @@ struct Sel : ISel {
 
 // maximum simultaneously live RVV register groups across f, accounting for
 // folded splats/compares, segment fields, narrowing/widening temps and phis
-static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
+RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
   auto isVecVal = [&](Inst* i) {
     if (!isVecTy(i->ty) || sel.vmulFused[i->id])
       return false;

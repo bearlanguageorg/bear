@@ -73,7 +73,7 @@ struct Sel : ISel {
     return gpv;
   }
   // constants of more than three instructions load from read-only data
-  void liv(u32 d, i64 v) {
+  RIVR_NOINLINE void liv(u32 d, i64 v) {
     Vec<MInst> t;
     li(t, d, v);
     if (t.n > 3) {
@@ -98,7 +98,7 @@ struct Sel : ISel {
     m.sym = (u32)xslot;
     return m;
   }
-  u32 toFloat(u32 x) {
+  RIVR_NOINLINE u32 toFloat(u32 x) {
     u32 t = newV(RC_FP);
     if (fix()) {
       putR(ITOFT, t, x, FZERO);
@@ -108,7 +108,7 @@ struct Sel : ISel {
     put(atSlot(mI(LDT, t, SP, 0)));
     return t;
   }
-  void toInt(u32 d, u32 f) {
+  RIVR_NOINLINE void toInt(u32 d, u32 f) {
     if (fix()) {
       putR(FTOIT, d, f, ZERO);
       return;
@@ -119,7 +119,7 @@ struct Sel : ISel {
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
-  u32 poolEntry(u64 bits, u32 size) {
+  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
         return p.second;
@@ -134,7 +134,7 @@ struct Sel : ISel {
     return M.globals.n - 1;
   }
   // singles load in S format (lds widens them to the register format)
-  void fconst(u32 d, Inst* c) {
+  RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     u32 sz = c->ty == IT_F32 ? 4 : 8;
     MInst m = mI(sz == 4 ? LDS : LDT, d, gp(), 0);
     m.flags = MF_DATA;
@@ -203,7 +203,7 @@ struct Sel : ISel {
   }
 
   // Rc = a op b, a constant operand of 0..255 as the literal
-  void rri(u16 op, u32 d, Inst* a, Inst* b, bool commut) {
+  RIVR_NOINLINE void rri(u16 op, u32 d, Inst* a, Inst* b, bool commut) {
     if (isC(b) && fitsLit(b->imm)) {
       putI(op, d, reg(a), b->imm);
       return;
@@ -217,7 +217,7 @@ struct Sel : ISel {
   }
 
   // d = the compare as 0 or 1 (Eq and Ne both cmpeq)
-  void cmpInto(u32 d, ::Op op, Inst* a, Inst* b) {
+  RIVR_NOINLINE void cmpInto(u32 d, ::Op op, Inst* a, Inst* b) {
     u16 o = op == ::Op::LtS ? CMPLT : op == ::Op::LeS ? CMPLE
                                   : op == ::Op::LtU   ? CMPULT
                                   : op == ::Op::LeU   ? CMPULE
@@ -278,7 +278,7 @@ struct Sel : ISel {
 
   // a trapping operation's result never takes a source's register (software
   // completion reads them again): P_KEEP keeps them live past it
-  void trapping(u16 op, u32 d, u32 a, u32 b) {
+  RIVR_NOINLINE void trapping(u16 op, u32 d, u32 a, u32 b) {
     putR(op, d, a, b);
     if (!ieee)
       return;
@@ -299,7 +299,7 @@ struct Sel : ISel {
     return t;
   }
 
-  void fop(Inst* i) {
+  RIVR_NOINLINE void fop(Inst* i) {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     bool s = a->ty == IT_F32;
@@ -385,7 +385,7 @@ struct Sel : ISel {
     return (i32)m;
   }
 
-  void ext(Inst* d, Inst* a, bool sign) {
+  RIVR_NOINLINE void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d), ra = reg(a);
     if (sign && bits == 32) {
       putR(ADDL, rd, ZERO, ra);
@@ -454,7 +454,7 @@ struct Sel : ISel {
   }
 
   // BWX: ldbu and ldwu zero extend, sextb and sextw sign extend; ldl sign extends
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     bool f = isFloatTy(i->ty);
     u32 sz = i->size;
     u16 op = f ? (sz == 4 ? LDS : LDT) : sz == 1 ? LDBU
@@ -473,7 +473,7 @@ struct Sel : ISel {
       putI(ZAPNOT, v(i), d, 15);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STB, STW, STL, STQ};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2

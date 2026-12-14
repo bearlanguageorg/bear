@@ -151,7 +151,7 @@ struct Inliner {
   explicit Inliner(IRModule& m) : M(m) {}
 
   // cost of g's blocks reachable under call's constant arguments
-  u32 callCost(IRFunc* g, Inst* call, u32 full) {
+  RIVR_NOINLINE u32 callCost(IRFunc* g, Inst* call, u32 full) {
     if (g->blocks.n <= 1 || full <= TINY_SMALL || full > 8 * SMALL)
       return full;
     bool hasConst = false;
@@ -237,7 +237,7 @@ struct Inliner {
   Block* block(IRFunc* f) { return f->newBlock(true, false); }
 
   // replaces call in f by a copy of g's body; returns whether g can return
-  bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
+  RIVR_NOINLINE bool inlineCall(IRFunc* f, Inst* call, IRFunc* g) {
     if (g->blocks[0]->preds.n)
       fatal("internal: inlined entry block with predecessors");
     Block* b = call->bb;
@@ -556,7 +556,7 @@ struct Inliner {
 
   // by block of f (ids renumbered): on a cycle of the CFG, a strongly
   // connected component (Tarjan) of several blocks or a self loop
-  void cyclic(IRFunc* f, Vec<u8>& in) {
+  RIVR_NOINLINE void cyclic(IRFunc* f, Vec<u8>& in) {
     u32 n = f->blocks.n;
     for (u32 k = 0; k < n; k++)
       f->blocks[k]->id = k;
@@ -582,7 +582,7 @@ struct Inliner {
   }
 
   // strongly connected components of the call graph, callees first (Tarjan)
-  void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
+  RIVR_NOINLINE void components(Vec<u32>& comp, Vec<Vec<u32>>& sccs) {
     u32 n = M.funcs.n;
     Vec<Vec<u32>> calls;
     calls.resize(n);
@@ -615,7 +615,7 @@ struct Inliner {
 
   // clones g with each (paramIdx, funcIdx) in spec replaced by Op::Func(funcIdx)
   // and direct CallInds on those parameters devirtualized to Op::Call
-  IRFunc* cloneFunc(IRFunc* g, const Vec<std::pair<u32, u32>>& spec, u32 id) {
+  RIVR_NOINLINE IRFunc* cloneFunc(IRFunc* g, const Vec<std::pair<u32, u32>>& spec, u32 id) {
     IRFunc* nf = M.A.make<IRFunc>();
     nf->name = strtab.intern(std::string(strtab.str(g->name)) + "$s" + std::to_string(id));
     nf->loc = g->loc;
@@ -736,7 +736,7 @@ struct Inliner {
   // specializes callees whose function-pointer parameters are called via
   // CallInd when call sites pass a constant Op::Func, exposing direct calls
   // for the inliner that follows
-  void specializeCalls() {
+  RIVR_NOINLINE void specializeCalls() {
     if (M.size || M.level < 2)
       return;
     u32 origN = M.funcs.n;
@@ -810,7 +810,7 @@ struct Inliner {
 
   // outlines the slow path of non-recursive functions with a small single-block
   // early return so the fast path can inline into callers
-  void splitEarlyReturn(Vec<u8>& coldFn) {
+  RIVR_NOINLINE void splitEarlyReturn(Vec<u8>& coldFn) {
     if (M.size || M.level < 2)
       return;
     u32 origN = M.funcs.n;

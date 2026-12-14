@@ -295,7 +295,7 @@ struct Sel : ISel {
     return m;
   }
   // a doubleword between the register files (through memory without direct moves)
-  u32 toFpr(u32 x) {
+  RIVR_NOINLINE u32 toFpr(u32 x) {
     u32 t = newV(RC_FP);
     if (fmove())
       putI(MTVSRD, t, x, 0);
@@ -306,7 +306,7 @@ struct Sel : ISel {
     }
     return t;
   }
-  u32 toGpr(u32 f, u32 t) {
+  RIVR_NOINLINE u32 toGpr(u32 f, u32 t) {
     if (fmove())
       putI(MFVSRD, t, f, 0);
     else {
@@ -317,7 +317,7 @@ struct Sel : ISel {
     return t;
   }
   // d = m ? y : x for a mask m of all zeros or ones
-  void blend(u32 d, u32 x, u32 y, u32 m) {
+  RIVR_NOINLINE void blend(u32 d, u32 x, u32 y, u32 m) {
     u32 t = newV(), u = newV();
     putR(XOR, t, x, y);
     putR(AND, u, t, m);
@@ -326,7 +326,7 @@ struct Sel : ISel {
 
   // 64-bit conversions to f32 or from u64 without ISA 2.06's fcfids,
   // fcfidu and fcfidus, from the signed fcfid (POWER4, e5500)
-  void itof(Inst* i) {
+  RIVR_NOINLINE void itof(Inst* i) {
     u32 x = reg(i->args[0]);
     bool sg = i->ty == IT_F32;
     u32 y = x, e = 0;
@@ -374,7 +374,7 @@ struct Sel : ISel {
   }
   // unsigned: from 2^63 on fctidz saturates to 2^63 - 1, then the
   // conversion of x - 2^63 plus 2^63
-  void ftou(Inst* i) {
+  RIVR_NOINLINE void ftou(Inst* i) {
     u32 x = reg(i->args[0]), a = newV(RC_FP), c = newV(RC_FP), s = newV(RC_FP), b = newV(RC_FP);
     putI(FCTIDZ, a, x, 0);
     poolLoad(c, 0x43e0000000000000ull, false);
@@ -391,7 +391,7 @@ struct Sel : ISel {
 
   // constant pool entry in read-only data, deduplicated by width and bits
   Vec<std::pair<u64, u32>> pool;
-  u32 poolEntry(u64 bits, u32 size) {
+  RIVR_NOINLINE u32 poolEntry(u64 bits, u32 size) {
     for (auto& p : pool)
       if (p.first == bits && M.globals[p.second].data.n == size)
         return p.second;
@@ -407,7 +407,7 @@ struct Sel : ISel {
   }
   // the table holds the targets' offsets from its start; its address is
   // TOC-relative (64-bit) or comes from LR, saved like for calls
-  void jumpTable(Inst* i) {
+  RIVR_NOINLINE void jumpTable(Inst* i) {
     u32 t = newV(), s = newV(), e = newV(), q = newV();
     putSym(P_LAB, t, table(i->bb));
     mf.hasCalls |= w32;
@@ -426,12 +426,12 @@ struct Sel : ISel {
   }
   // address of data: TOC-relative (64-bit), absolute or PC-relative (32-bit
   // pic, its bcl uses LR, saved like for calls)
-  void la(u32 d, u32 sym, bool func = false) {
+  RIVR_NOINLINE void la(u32 d, u32 sym, bool func = false) {
     putSym(func ? P_LAF : P_LA, d, sym);
     if (w32 && pic)
       mf.hasCalls = true;
   }
-  void poolLoad(u32 d, u64 bits, bool single) {
+  RIVR_NOINLINE void poolLoad(u32 d, u64 bits, bool single) {
     u32 g = poolEntry(bits, single ? 4 : 8);
     MInst m = mI(single ? LFS : LFD, d, R2, 0);
     m.aux = 1;
@@ -509,14 +509,14 @@ struct Sel : ISel {
       putMov(dst, reg(a));
   }
 
-  void rr(u16 op, Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void rr(u16 op, Inst* d, Inst* a, Inst* b) {
     u32 ra = reg(a), rb = reg(b);
     putR(op, v(d), ra, rb);
   }
 
   // addc, addic and subfc setting CA for the AddC or SubC after them (kept
   // though nothing else reads them); adde, and a - k - !CA as a + ~k + CA
-  void carry(Inst* d, Inst* a, Inst* b) {
+  RIVR_NOINLINE void carry(Inst* d, Inst* a, Inst* b) {
     if ((d->op == ::Op::Add || d->op == ::Op::AddC) && isC(a))
       std::swap(a, b);
     bool c = isC(b);
@@ -538,7 +538,7 @@ struct Sel : ISel {
       m.flags |= MF_VOL;
     put(m);
   }
-  u32 kreg(i64 k) {
+  RIVR_NOINLINE u32 kreg(i64 k) {
     u32 t = newV();
     li(cb->insts, t, k);
     return t;
@@ -626,7 +626,7 @@ struct Sel : ISel {
       return false;
     return r.y || (fits16(r.k) && (!fitsU16((i64)K) || (r.lsb && r.lsb + r.width < r.bits)));
   }
-  void insert(Inst* i, const Insert& r) {
+  RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : newV();
     if (!r.y)
       li(cb->insts, s, r.k);
@@ -642,7 +642,7 @@ struct Sel : ISel {
       return mI(RLWINM, d, a, ((32 - n - len) & 31) | ((31 - n) & 31) << 8);
     return n ? mI(CLRRDI, d, a, n) : mI(CLRLDI, d, a, 64 - len);
   }
-  bool emitShiftMask(Inst* i, Inst* a, u32 n, u32 len) {
+  RIVR_NOINLINE bool emitShiftMask(Inst* i, Inst* a, u32 n, u32 len) {
     if ((a->op != ::Op::ShrL && a->op != ::Op::ShrA && a->op != ::Op::Shl) || !isC(a->args[1]))
       return false;
     u32 bits = w32 ? 32 : 64;
@@ -774,7 +774,7 @@ struct Sel : ISel {
     return true;
   }
 
-  void load(Inst* i) {
+  RIVR_NOINLINE void load(Inst* i) {
     static const u16 ops[][4] = {{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -797,7 +797,7 @@ struct Sel : ISel {
       putI(ext, v(i), v(i), 0);
   }
 
-  void store(Inst* i) {
+  RIVR_NOINLINE void store(Inst* i) {
     static const u16 ops[] = {STB, STH, STW, STD};
     u32 k = i->size == 1 ? 0 : i->size == 2 ? 1
                            : i->size == 4   ? 2
@@ -1185,7 +1185,7 @@ struct Sel : ISel {
     put(m);
     flagsSet(c, (u8)bit);
   }
-  void branch(Inst* t) {
+  RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     MInst b = mP(BC);
     b.sym = t->tgt[0]->id;
@@ -1244,7 +1244,7 @@ struct Sel : ISel {
   static u32 lg(u32 bytes) { return bytes == 1 ? 0 : bytes == 2 ? 1
                                                  : bytes == 4   ? 2
                                                                 : 3; }
-  void vmem(MInst& m, Inst* a, u32 baseIdx) {
+  RIVR_NOINLINE void vmem(MInst& m, Inst* a, u32 baseIdx) {
     Addr r = address(a, 16);
     if ((m.op == LXV || m.op == STXV) && !r.index) {
       if (r.slot >= 0) {
@@ -1273,7 +1273,7 @@ struct Sel : ISel {
   // vspltis, once per block and value
   u32 splatBlock = ~0u;
   Vec<MInst> splats;
-  u32 vsplti(u32 k, i64 c) {
+  RIVR_NOINLINE u32 vsplti(u32 k, i64 c) {
     if (splatBlock != (u32)(cb - &mf.blocks[0]))
       splats.clear();
     splatBlock = (u32)(cb - &mf.blocks[0]);
@@ -1292,7 +1292,7 @@ struct Sel : ISel {
     return t;
   }
   // a shift count in every lane: vspltis with counts modulo the lane width
-  u32 vcount(u32 k, u32 c) {
+  RIVR_NOINLINE u32 vcount(u32 k, u32 c) {
     if (k < 3)
       return vsplti(k, k == 2 && c >= 16 ? (i64)c - 32 : (i64)c);
     if (c < 16 || c >= 48)
@@ -1359,7 +1359,7 @@ struct Sel : ISel {
     return top->op == ::Op::And && realUsers(top) == 1 && (u = realUser(top))->op == ::Op::VAll &&
            u->bb == c->bb && allNonNeg(top, c->bb);
   }
-  u32 emitOrTree(Inst* x, Inst*& negOne) {
+  RIVR_NOINLINE u32 emitOrTree(Inst* x, Inst*& negOne) {
     if (isNonNeg(x)) {
       negOne = x->args[0];
       return reg(x->args[1]);
@@ -1388,7 +1388,7 @@ struct Sel : ISel {
   }
   // VAll's condition in cr6: every lane of a fused compare true, or none of
   // the mask's lanes equal to zero (MF_VOL: the record kept for cr6 alone)
-  u32 allLanes(Inst* c) {
+  RIVR_NOINLINE u32 allLanes(Inst* c) {
     Inst* m = c->args[0];
     if (m->op == ::Op::And && allNonNeg(m, c->bb)) {
       Inst* negOne = nullptr;
@@ -1460,7 +1460,7 @@ struct Sel : ISel {
   // lanes of 1 << s bytes extended to 1 << L into d: merges with zeros or
   // signed unpacks of the high half (big-endian numbering) or the low one,
   // the first by hi, the others where the previous left the lanes
-  void widen(u32 d, u32 x, u32 s, u32 L, bool sign, bool hi) {
+  RIVR_NOINLINE void widen(u32 d, u32 x, u32 s, u32 L, bool sign, bool hi) {
     u32 z = sign ? 0 : vsplti(2, 0);
     for (; s < L; s++, hi = be) {
       u32 t = s + 1 == L ? d : newV(RC_VEC);
@@ -1473,7 +1473,7 @@ struct Sel : ISel {
   }
   // VUnpack: part j's elements of x, one half per level (big endian the
   // high one for a clear bit, little endian the low one)
-  void unpack(Inst* i, u32 x) {
+  RIVR_NOINLINE void unpack(Inst* i, u32 x) {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
     for (u32 l = s; l < L; l++) {
       bool bit = (u64)i->imm >> (L - 1 - l) & 1;
@@ -1490,7 +1490,7 @@ struct Sel : ISel {
   // them into a general register (big endian shifted to the top); AltiVec
   // permutes the aligned vectors of the first and the last byte (one if
   // aligned to n) by lvsl (lvsr little endian)
-  void extLoad(Inst* i, Inst* a) {
+  RIVR_NOINLINE void extLoad(Inst* i, Inst* a) {
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), n = 16u >> (L - s), x = newV(RC_VEC);
     if (vsx()) {
       u32 g = newV();
@@ -1522,7 +1522,7 @@ struct Sel : ISel {
   // a VStore of narrower elements: the lanes packed modulo with themselves
   // repeat their n bytes over the vector, stored from a general register
   // (POWER8) or as the words at the address aligned to n (AltiVec stvewx)
-  void truncStore(Inst* i, Inst* a, Inst* b) {
+  RIVR_NOINLINE void truncStore(Inst* i, Inst* a, Inst* b) {
     u32 L = lg(laneBytes(b->ty)), s = lg(i->size), n = 16u >> (L - s), x = reg(b);
     for (u32 w = L; w > s; w--) {
       u32 t = newV(RC_VEC);
@@ -1570,7 +1570,7 @@ struct Sel : ISel {
   // the doubleword holding each (mfvsrd reads the first in big-endian
   // numbering, which holds the bytes 0 to 7 on big endian, 8 to 15 reversed
   // on little endian), shifted down
-  void partStore(Inst* i, Inst* a, u32 x) {
+  RIVR_NOINLINE void partStore(Inst* i, Inst* a, u32 x) {
     u32 ra = reg(a), sw = 0;
     u32 g[2] = {};
     for (u32 o = 0; o < i->size;) {
@@ -1617,7 +1617,7 @@ struct Sel : ISel {
     put(m);
   }
 
-  void vinst(Inst* i) {
+  RIVR_NOINLINE void vinst(Inst* i) {
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
       return;

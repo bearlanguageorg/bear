@@ -1065,7 +1065,7 @@ struct Vectorizer : VecBase {
                                                                              : (u8)IT_V64; }
   bool lanesFit(u32 bytes) { return vbytes() == 0 || vbytes() >= 2 * bytes; }
   // the lane ops of the body under lane type lane
-  bool opsFit() {
+  RIVR_NOINLINE bool opsFit() {
     if (!U.caps[lane - IT_V8])
       return false;
     if (!redsFit() || !groupsFit() || (dotOnly() && !reds.n))
@@ -1113,7 +1113,7 @@ struct Vectorizer : VecBase {
   static bool isNonNegF16(Inst* k) { return k->op == Op::Const && k->ty == IT_F16 && (u64)k->imm <= 0x7c00u; }
   // f16 loops whose only float ops are max(x, k) with non-negative finite f16 k
   // (0x0000..0x7c00): signed 16-bit integer SMax matches IEEE f16 order
-  bool isF16MaxLoop() {
+  RIVR_NOINLINE bool isF16MaxLoop() {
     if (flane != IT_VF32 || U.caps[IT_VF16 - IT_V8] || mixed || reds.n || groups.n || !mem.n ||
         !(U.caps[IT_V16 - IT_V8] & VC_SMIN))
       return false;
@@ -1179,7 +1179,7 @@ struct Vectorizer : VecBase {
   }
   // floats: their accesses' lanes; integers: the narrowest lanes, at least
   // the widest access, that compute every value as the scalar code
-  bool chooseLane() {
+  RIVR_NOINLINE bool chooseLane() {
     if (flane != IT_V8) {
       // f16 arithmetic in f16 lanes where the unit has them, else f32 lanes
       // of converted f16 elements
@@ -1216,7 +1216,7 @@ struct Vectorizer : VecBase {
   // strided accesses of an array, stride and kind form groups from their
   // lowest offset on, within a structure of st elements; stores write every
   // field once. Loads that read a gap at the end leave one element more.
-  bool interleave() {
+  RIVR_NOINLINE bool interleave() {
     grp.resize(mem.n);
     grp.fill(~0u);
     auto like = [&](const Mem& a, const Mem& b) {
@@ -1260,7 +1260,7 @@ struct Vectorizer : VecBase {
   // else permuted where the unit has byte permutes, or loaded at the
   // structure width and narrowed into lanes (VC_NARROW)
   bool packedNarrow(const Group& g) const { return !g.seg && !g.perm && !g.dotb && !g.store && g.st * g.sz > S; }
-  bool narrowFits(const Group& g) {
+  RIVR_NOINLINE bool narrowFits(const Group& g) {
     u32 w = g.st * g.sz;
     if (g.store || isVecFloat(lane) || !U.bytes || (w & (w - 1)) || w <= S || w > M.wordBits / 8 || !lanesFit(w))
       return false;
@@ -1277,7 +1277,7 @@ struct Vectorizer : VecBase {
   // weighted linear combination in i16 lanes whose pairwise products cannot
   // saturate vpmaddubsw (either signed i8 coeffs directly, or unsigned u8
   // coeffs with pixels biased by -128 via xor 0x80)
-  bool dotbFits(Group& g, u32 gi) {
+  RIVR_NOINLINE bool dotbFits(Group& g, u32 gi) {
     if (g.store || g.sz != 1 || (g.st != 2 && g.st != 4) || g.sign)
       return false;
     if (S != 2 || isVecFloat(lane) || !U.bytes || U.bytes < 16 || !(caps() & VC_DOTB) || mixed)
@@ -1426,7 +1426,7 @@ struct Vectorizer : VecBase {
     }
     return false;
   }
-  bool groupsFit() {
+  RIVR_NOINLINE bool groupsFit() {
     u32 c = caps();
     dotDead.clear();
     dotDead.resize(f->nextId);
@@ -1453,7 +1453,7 @@ struct Vectorizer : VecBase {
   }
   // fields of sz bytes into lanes of S: floats as they are, integers extended
   // (signed ones placed at the lanes' top and shifted back) or truncated
-  bool permFits(const Group& g) {
+  RIVR_NOINLINE bool permFits(const Group& g) {
     if (!U.perm || !U.bytes || S > U.perm || g.sz > S || mixed || (isVecFloat(lane) && U.fpBytes))
       return false;
     if (g.store && window(g) < U.perm && !U.permPart)
@@ -1479,7 +1479,7 @@ struct Vectorizer : VecBase {
   // the control of source q for field pos of a load (top: the field at the
   // lanes' top), or of piece q from field pos for a store, the window's
   // bytes from their first source; false if it has no byte
-  bool permCtl(const Group& g, u32 pos, bool top, u32 q, Vec<u8>& c) {
+  RIVR_NOINLINE bool permCtl(const Group& g, u32 pos, bool top, u32 q, Vec<u8>& c) {
     u32 PB = U.perm, sz = g.sz, ss = g.st * sz, w = window(g), lo = top ? S - sz : 0;
     bool be = M.bigEndian, any = false;
     c.resize(PB);
@@ -1508,7 +1508,7 @@ struct Vectorizer : VecBase {
     return any;
   }
   // the permutes of field pos of a load
-  u32 permOps(const Group& g, u32 pos, bool top) {
+  RIVR_NOINLINE u32 permOps(const Group& g, u32 pos, bool top) {
     Vec<u8> c;
     u32 n = 0;
     for (u32 q = 0; q < pieces(g); q++)
@@ -1518,7 +1518,7 @@ struct Vectorizer : VecBase {
   bool top(const Group& g, Inst* x) const { return x->sign && S > g.sz; }
   // the loads of permuted groups read past their last field: elements left
   // to the scalar loop
-  void permTail() {
+  RIVR_NOINLINE void permTail() {
     for (const Group& g : groups) {
       if (g.dotb) {
         if (!(g.used >> (g.st - 1) & 1) && tail < 1)
@@ -1535,7 +1535,7 @@ struct Vectorizer : VecBase {
     }
   }
   // the index of control c among the loop's (added if new)
-  u32 ctlIndex(const Vec<u8>& c) {
+  RIVR_NOINLINE u32 ctlIndex(const Vec<u8>& c) {
     u32 PB = U.perm, n = ctlBytes.n / PB;
     for (u32 j = 0; j < n; j++) {
       bool eq = true;
@@ -1550,7 +1550,7 @@ struct Vectorizer : VecBase {
     return n;
   }
   // the controls of the permuted groups
-  u32 permCtls() {
+  RIVR_NOINLINE u32 permCtls() {
     ctlBytes.clear();
     ctlInst.clear();
     Vec<u8> c;
@@ -1572,7 +1572,7 @@ struct Vectorizer : VecBase {
     return false;
   }
   // a read-only vector constant in .rodata, deduplicated by prefix and bytes
-  Inst* rodataVec(Vec<u8>&& data, u8 ty, u32 sz, u32 lanes, std::string_view pfx, Block* at = nullptr) {
+  RIVR_NOINLINE Inst* rodataVec(Vec<u8>&& data, u8 ty, u32 sz, u32 lanes, std::string_view pfx, Block* at = nullptr) {
     if (!at)
       at = G;
     u32 gi = 0, align = U.align > U.bytes ? U.align : U.bytes;
@@ -1603,7 +1603,7 @@ struct Vectorizer : VecBase {
   }
   // the control vector of bytes c (repeated in each block), a constant of
   // the module, in G
-  Inst* ctl(const Vec<u8>& c) {
+  RIVR_NOINLINE Inst* ctl(const Vec<u8>& c) {
     u32 j = ctlIndex(c);
     if (ctlInst[j])
       return ctlInst[j];
@@ -1628,7 +1628,7 @@ struct Vectorizer : VecBase {
                                                                                              : r.op->op; }
   // the accumulator's identity in lanes: all ones for And, else zero
   // (+0.0 for float sums: reassociation ignores the sign of zero, as GCC's)
-  Inst* ident(const Red& r) {
+  RIVR_NOINLINE Inst* ident(const Red& r) {
     if (!isFloat(r))
       return make(G, Op::VSplat, lane, k(G, r.op->op == Op::And ? -1 : 0));
     Inst* z = make(G, Op::Const, r.phi->ty);
@@ -1645,7 +1645,7 @@ struct Vectorizer : VecBase {
   };
   // float sums (FAdd, FSub): partial sums in lanes when associative, or
   // ordered IEEE-754 sum onto a scalar accumulator when the unit has VC_OREDF
-  bool reduction(Inst* r, const Vec<DepCand>& deps) {
+  RIVR_NOINLINE bool reduction(Inst* r, const Vec<DepCand>& deps) {
     bool fl = (r->ty == IT_F32 || r->ty == IT_F64) &&
               (M.assoc || (U.caps[(r->ty == IT_F32 ? IT_VF32 : IT_VF64) - IT_V8] & VC_OREDF));
     if (r->ty != IT_W && !fl)
@@ -1756,7 +1756,7 @@ struct Vectorizer : VecBase {
         return false;
     return true;
   }
-  bool redsFit() {
+  RIVR_NOINLINE bool redsFit() {
     flushAt = 0;
     for (u32 q = 0; q < reds.n; q++) {
       const Red& r = reds[q];
@@ -1828,7 +1828,7 @@ struct Vectorizer : VecBase {
   // the body from E: the blocks reached without passing H, at most MAXB, no
   // cycles, entered only from H, left only by the latch's branch back to H
   static const u32 MAXB = 16;
-  bool region() {
+  RIVR_NOINLINE bool region() {
     for (u32 k = 0; k < f->blocks.n; k++)
       f->blocks[k]->id = k;
     Vec<u8> st;  // 1 on the search path, 2 done
@@ -1894,7 +1894,7 @@ struct Vectorizer : VecBase {
   }
   // whether every path from E to L passes a block of blocked (by R index):
   // in topological order, the blocks reached avoiding them
-  bool cuts(const Vec<u8>& blocked) {
+  RIVR_NOINLINE bool cuts(const Vec<u8>& blocked) {
     Vec<u8> seen;
     seen.resize(R.n);
     for (u32 j = 0; j < R.n; j++) {
@@ -1910,7 +1910,7 @@ struct Vectorizer : VecBase {
   // that every path accesses (masked loads: not yet); a location stored in
   // them needs a store on every path and no load of it, the lanes' last
   // values are stored once, at its last store (masked stores: not yet)
-  bool predicated() {
+  RIVR_NOINLINE bool predicated() {
     slast.resize(mem.n);
     slast.fill(~0u);
     if (!masked)
@@ -1960,7 +1960,7 @@ struct Vectorizer : VecBase {
     P = splitEdges(M, f, H, ks, nullptr, H->term()->loc);
   }
 
-  bool analyze(Block* h) {
+  RIVR_NOINLINE bool analyze(Block* h) {
     CountedLoop cl;
     if (!irMatchHeaderTest(h, cl, true))
       return false;
@@ -2208,7 +2208,7 @@ struct Vectorizer : VecBase {
   // operations cost one, widening accesses one per halving of the lanes,
   // compares and selects their mask operations; setup: the guards of both
   // fixed width loops, six per overlap check, the splats
-  u32 vcost(Inst* x) {
+  RIVR_NOINLINE u32 vcost(Inst* x) {
     if (dotDead.n && dotDead[x->id]) {
       for (const Group& g : groups)
         if (g.dotb && g.dotRoot == x)
@@ -2267,7 +2267,7 @@ struct Vectorizer : VecBase {
     }
     return n;
   }
-  bool profitable() {
+  RIVR_NOINLINE bool profitable() {
     u64 sc = 2, vc = 2, L = (vbytes() ? vbytes() : 16) / S, K = rolled;
     for (Inst* x : seq) {
       if (dbg(x) || x->op == Op::Const || x->op == Op::Br || (x->op == Op::Phi && x->bb == H) || x == inc || x == cmp ||
@@ -2396,7 +2396,7 @@ struct Vectorizer : VecBase {
     fatal("internal: vectorizer access missing");
   }
   // base + (idx + off) * bytes + disp, elements of bytes bytes apart
-  Inst* saddr(Block* b, Inst* base, u32 bytes, i64 disp, Inst* idx, i64 off) {
+  RIVR_NOINLINE Inst* saddr(Block* b, Inst* base, u32 bytes, i64 disp, Inst* idx, i64 off) {
     Inst* a = make(b, Op::Add, IT_W, use(base, b), make(b, Op::Mul, IT_W, idx, k(b, bytes)));
     disp += off * (i64)bytes;
     return disp ? make(b, Op::Add, IT_W, a, k(b, disp)) : a;
@@ -2417,7 +2417,7 @@ struct Vectorizer : VecBase {
   // iteration i + d overlaps s of iteration i for d * B in (ds - do - szo,
   // ds - do + szs); vectors keep that order for d < 0 only with o first,
   // the body's order for d = 0, no order for d > 0 or of two stores
-  bool sameArray(u32 s, u32 o) {
+  RIVR_NOINLINE bool sameArray(u32 s, u32 o) {
     const Mem &q = mem[s], &p = mem[o];
     i64 B = (i64)(q.st * q.sz);
     if (B != (i64)(p.st * p.sz) || ((q.rev || p.rev) && q.st != p.st))
@@ -2445,7 +2445,7 @@ struct Vectorizer : VecBase {
 
   // store and access pairs: false if a dependence makes vectorizing wrong;
   // with emit, the runtime checks of overlaps and alignment
-  bool checks(bool emit, Vec<Inst*>& unsafe) {
+  RIVR_NOINLINE bool checks(bool emit, Vec<Inst*>& unsafe) {
     if (emit)
       noAliasPair = true;
     Inst* spans[ELEM_SIZES] = {};
@@ -2599,7 +2599,7 @@ struct Vectorizer : VecBase {
   // and extensions that are the lanes; those with other users become vector
   // induction variables stepped by a * lanes (strength reduction, Allen,
   // Cocke and Kennedy, "Reduction of operator strength", 1981)
-  void affine() {
+  RIVR_NOINLINE void affine() {
     aff.resize(f->nextId);
     aff.fill(0);
     coef.resize(f->nextId);
@@ -2658,7 +2658,7 @@ struct Vectorizer : VecBase {
         }
   }
 
-  bool feasible() {
+  RIVR_NOINLINE bool feasible() {
     Vec<Inst*> none;
     nchecks = 0;
     if (!checks(false, none))
@@ -3068,7 +3068,7 @@ struct Vectorizer : VecBase {
     }
     return make(b, Op::Xor, lane, ev, make(b, Op::And, lane, make(b, Op::Xor, lane, tv, ev), m));
   }
-  Inst* select(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* select(Block* b, Inst* x) {
     Inst* m = condMask(b, x->args[0]);
     return mixed ? make(b, Op::Add, vty(x), vec(x->args[2]), m) : blend(b, m, x->args[1], x->args[2]);
   }
@@ -3103,7 +3103,7 @@ struct Vectorizer : VecBase {
     return false;
   }
   // a join's phi: its operands chosen by the masks of their edges
-  Inst* phiSel(Block* b, Inst* x) {
+  RIVR_NOINLINE Inst* phiSel(Block* b, Inst* x) {
     u32 n = x->args.n;
     Inst* v = nullptr;
     for (u32 k = n - 1; k-- > 0;)
@@ -3112,7 +3112,7 @@ struct Vectorizer : VecBase {
     return v ? v : vec(x->args[n - 1]);
   }
   // the sum of the lanes of term t (a product: of its operands' lanes)
-  Inst* dot(Block* b, Inst* t) {
+  RIVR_NOINLINE Inst* dot(Block* b, Inst* t) {
     if (t->op == Op::FMul && role[t->id] == 1)
       return make(b, Op::VDot, t->ty, vec(t->args[0]), vec(t->args[1]));
     if (!oneSplat) {
@@ -3124,7 +3124,7 @@ struct Vectorizer : VecBase {
   }
   // a reduction's chain node: what the operations on each lane's path
   // combined (null: nothing, the identity); the root's goes to the accumulator
-  void delta(Block* b, Inst* x) {
+  RIVR_NOINLINE void delta(Block* b, Inst* x) {
     u32 id = chain[x->id];
     Red& r = reds[id];
     if (r.dep != ~0u)
@@ -3214,7 +3214,7 @@ struct Vectorizer : VecBase {
   static bool sameAt(const Mem& a, const Mem& b) { return same(a, b) && a.disp == b.disp && a.sz == b.sz && a.st == b.st; }
   // a load after an aliasing store in the vector body: cannot pre-load ahead
   // of later copies (VUnpack) or carry a previous aligned vector (VRealign)
-  bool loadAfterStore(u32 j) {
+  RIVR_NOINLINE bool loadAfterStore(u32 j) {
     u32 pj = vpos(j);
     const Mem& p = mem[j];
     for (u32 s = 0; s < mem.n; s++) {
@@ -3246,7 +3246,7 @@ struct Vectorizer : VecBase {
   }
   // the streams of the vector loops from index i: those of loads not at the
   // peeled array, their permute controls (the address modulo the vector)
-  void openStreams(Inst* i) {
+  RIVR_NOINLINE void openStreams(Inst* i) {
     streams.clear();
     for (u32 j = 0; ral && j < mem.n; j++) {
       Mem m = streamOf(j);
@@ -3273,7 +3273,7 @@ struct Vectorizer : VecBase {
   }
   // the vector at a of a load: aligned, or realigned by its stream from the
   // previous aligned vector and the one of its last byte (never a later one)
-  Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY, bool noStream = false) {
+  RIVR_NOINLINE Inst* vload(Block* b, const Mem& m, Inst* a, Inst* vl, u8 ty, u8 tc = TC_ANY, bool noStream = false) {
     if (tc == TC_ANY && m.op)
       tc = m.op->tc;
     Stream* s = nullptr;
@@ -3305,21 +3305,21 @@ struct Vectorizer : VecBase {
     return s->v;
   }
   // a scalable accumulator's vl lanes summed exactly into a word
-  Inst* sum(Block* b, Inst* acc, Inst* vl) {
+  RIVR_NOINLINE Inst* sum(Block* b, Inst* acc, Inst* vl) {
     Inst* s = make(b, Op::VRed, IT_W, acc, vl);
     s->imm = (i64)Op::Add;
     s->aux = 1;
     return s;
   }
   // whole vectors of a scalable unit: a VLen of more than twice its lanes
-  Inst* vlen(Block* b) {
+  RIVR_NOINLINE Inst* vlen(Block* b) {
     Inst* v = make(b, Op::VLen, IT_W, k(b, WHOLE));
     v->imm = S;
     return v;
   }
   // a fixed width accumulator's lanes combined: VRed in registers (VC_RED) or
   // stored to a stack slot and loaded back one by one
-  Inst* lanes(Block* b, const Red& r) {
+  RIVR_NOINLINE Inst* lanes(Block* b, const Red& r) {
     if (isFloat(r) && (caps() & VC_RED)) {
       Inst* s = make(b, Op::VRed, r.phi->ty, r.acc, k(b, vbytes() / S));
       s->imm = (i64)Op::FAdd;
@@ -3327,7 +3327,7 @@ struct Vectorizer : VecBase {
     }
     return lanes(b, r.acc, comb(r), false);
   }
-  Inst* lanes(Block* b, Inst* acc, Op comb, bool exact = true) {
+  RIVR_NOINLINE Inst* lanes(Block* b, Inst* acc, Op comb, bool exact = true) {
     if (!isVecFloat(lane) && comb == Op::Add && (caps() & VC_RED)) {
       Inst* s = make(b, Op::VRed, IT_W, acc, k(b, vbytes() / S));
       s->imm = (i64)Op::Add;
@@ -3363,7 +3363,7 @@ struct Vectorizer : VecBase {
 
   // a group member of the body: the structures loaded at the first, a field
   // from them; stored at the last member
-  void member(Block* b, Inst* x, Inst* idx, i64 off, Inst* vl) {
+  RIVR_NOINLINE void member(Block* b, Inst* x, Inst* idx, i64 off, Inst* vl) {
     u32 mi = memIdx(x);
     Group& g = groups[grp[mi]];
     u32 w = 8 * g.sz, whole = g.st * w, bits = 8 * S;
@@ -3518,7 +3518,7 @@ struct Vectorizer : VecBase {
 
   // a member of a permuted group: the sources loaded at the first, a field
   // permuted from them; the pieces permuted from the fields and stored at the last
-  void permMember(Block* b, const Group& g, Inst* x, u32 mi, Inst* idx, i64 off) {
+  RIVR_NOINLINE void permMember(Block* b, const Group& g, Inst* x, u32 mi, Inst* idx, i64 off) {
     u8 gtc = groupTc(grp[mi]);
     Inst* a = x == (x->op == Op::Load ? g.first : g.last) ? saddr(b, g.base, g.st * g.sz, g.start, idx, off) : nullptr;
     auto at = [&](u32 q) { return srcOff(g, q) ? make(b, Op::Add, IT_W, a, k(b, srcOff(g, q))) : a; };
@@ -3564,7 +3564,7 @@ struct Vectorizer : VecBase {
 
   // weighted horizontal sum of fixed-width accumulator acc: sum_j w[j] * acc[j]
   // where w[j] = L - j (post-update) or L - 1 - j (pre-update)
-  Inst* weightedLanes(Block* b, Inst* acc, bool pre) {
+  RIVR_NOINLINE Inst* weightedLanes(Block* b, Inst* acc, bool pre) {
     u32 n = vbytes() / S;
     if (caps() & VC_MUL) {
       Vec<u8> data;
@@ -3597,7 +3597,7 @@ struct Vectorizer : VecBase {
   // fixed width: the induction variables' first vectors from the counter's
   // i0 + j: constants j (i0 + j for a constant i0) loaded from .rodata,
   // plus i0 (with peeling the counter a); their steps a * lanes
-  void inductions(Inst* a) {
+  RIVR_NOINLINE void inductions(Inst* a) {
     u32 L = vbytes() / S;
     i64 c = a->op == Op::Const ? a->imm : 0;
     Vec<u8> data;
@@ -3635,7 +3635,7 @@ struct Vectorizer : VecBase {
   // one vector of the body for elements idx + off of vl lanes: the blocks in
   // order, each under the OR of its incoming edges' masks unless every path
   // passes it, an edge's mask its block's AND its branch's condition
-  void body(Block* b, Inst* idx, i64 off, Inst* vl) {
+  RIVR_NOINLINE void body(Block* b, Inst* idx, i64 off, Inst* vl) {
     curB = b;
     curIdx = idx;
     curVl = vl;
@@ -3819,7 +3819,7 @@ struct Vectorizer : VecBase {
 
   // whether elements i .. i + count - 1 exist, as the scalar loop counts, and
   // the tail's elements after them (at least one: count 0); ordered: i <= n known
-  Inst* fits(Block* b, Inst* i, u32 count, bool ordered = false) {
+  RIVR_NOINLINE Inst* fits(Block* b, Inst* i, u32 count, bool ordered = false) {
     if (tail)
       count += count ? tail : tail + 1;
     if (!count)
@@ -3830,7 +3830,7 @@ struct Vectorizer : VecBase {
     return ordered ? ge : make(b, Op::And, IT_W, make(b, cmp->op, IT_W, i, nv), ge);
   }
   // the same for a count in a word
-  Inst* fitsV(Block* b, Inst* i, Inst* count, bool ordered = false) {
+  RIVR_NOINLINE Inst* fitsV(Block* b, Inst* i, Inst* count, bool ordered = false) {
     Inst* c = tail ? make(b, Op::Add, IT_W, count, k(b, tail)) : count;
     Inst* nv = use(n, b);
     Inst* rem = make(b, Op::Sub, IT_W, nv, i);
@@ -3842,7 +3842,7 @@ struct Vectorizer : VecBase {
   // per step (copies 0): cur tests the first step; afterwards cur is the
   // exit and i the index there. Scalable units: one whole vector (copies 1)
   // of VLen(WHOLE) lanes for narrow sums, whose lanes stay defined
-  void loop(Block*& cur, Inst*& i, u32 copies, Inst* start) {
+  RIVR_NOINLINE void loop(Block*& cur, Inst*& i, u32 copies, Inst* start) {
     u32 lanes = vbytes() / S;
     bool whole = copies && !U.bytes;
     u32 step = copies * lanes;
@@ -4168,7 +4168,7 @@ struct Vectorizer : VecBase {
 
   // the vector loops from G and cur (peeled: from H's counter), ending in a
   // branch to after; returns the index there, result the reductions
-  Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
+  RIVR_NOINLINE Inst* vectors(Block*& cur, bool pl, Block* after, Vec<Inst*>& result) {
     Inst *i = pl ? iv : use(i0, G), *iStart = i;
     openStreams(i);
     // accumulators: lanes from the identity (fixed width, narrow sums), or
@@ -4883,7 +4883,7 @@ struct EarlyExit : VecBase {
   // likely still in the store buffer, and a vector load spanning several
   // such stores cannot take it from there (no store to load forwarding) but
   // waits for them, while each scalar load lies within one store.
-  bool recentlyStored() {
+  RIVR_NOINLINE bool recentlyStored() {
     const u32 WINDOW = 256;
     Vec<Block*> rpo;
     Vec<i32> order, idom;
@@ -5175,7 +5175,7 @@ struct EarlyExit : VecBase {
   // runs at most kc steps (the rent) before the vector loop E; where the
   // copy would leave, the original step at its index does instead. Without
   // a cost for words from lanes, attempts on fixed units are cheap: none
-  void probe(Block* E, Inst* ei, u32 kc) {
+  RIVR_NOINLINE void probe(Block* E, Inst* ei, u32 kc) {
     u32 pk = 0;
     while (H->preds[pk] != P)
       pk++;
@@ -5232,7 +5232,7 @@ struct EarlyExit : VecBase {
   // and the and of the conditions' continue masks. First-faulting units load first
   // (first-faulting, the lanes below the bound), then work on the lanes all
   // loads read: their number is got
-  Inst* body(Block* VB, Inst* vi, Inst*& got) {
+  RIVR_NOINLINE Inst* body(Block* VB, Inst* vi, Inst*& got) {
     bool part = ff;
     Inst* vl;
     if (part) {
@@ -5489,7 +5489,7 @@ struct SLP {
 
   static bool isC(Inst* x) { return x->op == Op::Const; }
 
-  void reindex() {
+  RIVR_NOINLINE void reindex() {
     pos.resize(f->nextId);
     seg.resize(f->nextId);
     segStart.clear();
@@ -5608,7 +5608,7 @@ struct SLP {
     return nullptr;
   }
 
-  bool pairableOp(Op o) const {
+  RIVR_NOINLINE bool pairableOp(Op o) const {
     u32 cap = M.vec.caps[curVecTy - IT_V8];
     if (isVecFloat(curVecTy)) {
       switch (o) {
@@ -5662,7 +5662,7 @@ struct SLP {
     return n;
   }
 
-  i32 build(Inst* const* vs, u32 w, u32 depth, i32& sc, i32& vc) {
+  RIVR_NOINLINE i32 build(Inst* const* vs, u32 w, u32 depth, i32& sc, i32& vc) {
     if (Inst* r = findBundle(vs, w)) {
       Node n = makeNode(N_REUSE, vs, w);
       n.reused = r;
@@ -5889,7 +5889,7 @@ struct SLP {
     return segStart[curSeg];
   }
 
-  Inst* emit(i32 idx) {
+  RIVR_NOINLINE Inst* emit(i32 idx) {
     Node& n = nodes[(u32)idx];
     if (n.emitted)
       return n.emitted;
@@ -5990,7 +5990,7 @@ struct SLP {
 
   // Extend a vector producer across a private temporary to its scalar
   // consumers. The destination stores may be in any order, even overlapping.
-  bool convertSlot(Inst* st) {
+  RIVR_NOINLINE bool convertSlot(Inst* st) {
     Inst *slot = st->args[0], *v = st->args[1], *vl = st->args.back();
     if (st->imm || st->vol || st->size != 4 || !isC(vl) || vl->imm != M.vec.bytes / 4 ||
         f->slots[slot->imm].size != M.vec.bytes || !fitsI32(v))
@@ -6122,7 +6122,7 @@ struct SLP {
     return any;
   }
 
-  bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
+  RIVR_NOINLINE bool runConfig(Block* b, u8 scalarTy, u8 vecTy, u8 elemBytes, u8 w) {
     Vec<Inst*> stores;
     for (Inst* a : b->insts)
       if (!a->dead && a->op == Op::Store && !a->vol && a->size == elemBytes && a->args[1]->ty == scalarTy)

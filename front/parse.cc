@@ -268,13 +268,13 @@ struct Parser {
         return;
     }
   }
-  Expr* mk(EK k, Loc l) {
+  RIVR_NOINLINE Expr* mk(EK k, Loc l) {
     Expr* e = A.make<Expr>();
     e->k = k;
     e->loc = l;
     return e;
   }
-  Stmt* mks(SK k, Loc l) {
+  RIVR_NOINLINE Stmt* mks(SK k, Loc l) {
     Stmt* s = A.make<Stmt>();
     s->k = k;
     s->loc = l;
@@ -282,7 +282,7 @@ struct Parser {
   }
 
   // cast: the type of an 'as', after which '<' may compare
-  TypeExpr* type(bool cast = false) {
+  RIVR_NOINLINE TypeExpr* type(bool cast = false) {
     TypeExpr* te = A.make<TypeExpr>();
     te->loc = cur().loc;
     if (is(T_STAR))
@@ -378,7 +378,7 @@ struct Parser {
     return true;
   }
   // at '<': skip '< type, ... >' (or '<>'), memoized per token index
-  bool skipAngleArgs(u32& outN) {
+  RIVR_NOINLINE bool skipAngleArgs(u32& outN) {
     u32 pos = i;
     if (!angleMemo.n)
       angleMemo.resize(t.n);
@@ -413,7 +413,7 @@ struct Parser {
   // only before a token that continues no comparison (C#'s rule, ECMA-334
   // "Grammar ambiguities"). Comparisons do not chain, so only several before
   // an operand, f(a < b, c > (d)), may compare: a declared generic decides
-  bool typeArgsAhead(Sym s, bool expr) {
+  RIVR_NOINLINE bool typeArgsAhead(Sym s, bool expr) {
     u32 save = i, taken = gtTaken, n = 0;
     bool ok = skipAngleArgs(n);
     Tok f = cur().k;
@@ -428,7 +428,7 @@ struct Parser {
     gtTaken = taken;
     return ok;
   }
-  void skipParams() {
+  RIVR_NOINLINE void skipParams() {
     cur().fmt |= FM_ANGLE;
     while (!is(T_GT) && !is(T_EOF))
       i++;
@@ -464,7 +464,7 @@ struct Parser {
 
   Expr* expr() { return binary(1); }
 
-  Expr* binary(int minp) {
+  RIVR_NOINLINE Expr* binary(int minp) {
     Expr* l = castExpr();
     for (;;) {
       Tok op = cur().k;
@@ -484,7 +484,7 @@ struct Parser {
     }
   }
 
-  Expr* castExpr() {
+  RIVR_NOINLINE Expr* castExpr() {
     Expr* e = unary();
     while (is(T_AS)) {
       Expr* c = mk(EK::Cast, cur().loc);
@@ -496,7 +496,7 @@ struct Parser {
     return e;
   }
 
-  Expr* unary() {
+  RIVR_NOINLINE Expr* unary() {
     Loc l = cur().loc;
     Tok k = cur().k;
     if (k == T_MINUS || k == T_BANG || k == T_TILDE || k == T_STAR || k == T_AMP)
@@ -532,7 +532,7 @@ struct Parser {
     return postfix(primary());
   }
 
-  Expr* postfix(Expr* e) {
+  RIVR_NOINLINE Expr* postfix(Expr* e) {
     for (;;) {
       if (is(T_LBRACK)) {
         Expr* x = mk(EK::Index, cur().loc);
@@ -576,7 +576,7 @@ struct Parser {
     }
   }
   // '...pack' among a call's arguments: the pack's elements
-  void spread(Vec<Expr*>& args) {
+  RIVR_NOINLINE void spread(Vec<Expr*>& args) {
     i++;
     Token& p = expect(T_IDENT);
     if (p.k != T_IDENT)
@@ -592,7 +592,7 @@ struct Parser {
     }
   }
 
-  Expr* primary() {
+  RIVR_NOINLINE Expr* primary() {
     Token& tk = cur();
     Loc l = tk.loc;
     switch (tk.k) {
@@ -708,7 +708,7 @@ struct Parser {
   }
   // at '{': a struct literal, designated ('.') or positional: values
   // separated by ',' with no ';' or assignment among them (else a block)
-  bool structLitAhead() {
+  RIVR_NOINLINE bool structLitAhead() {
     if (at(i + 1).k == T_DOT)
       return true;
     if (!matchEnd.n)
@@ -748,7 +748,7 @@ struct Parser {
     return comma;
   }
   // { .name = value, ... } or { value, ... }, one kind throughout
-  Expr* structLit() {
+  RIVR_NOINLINE Expr* structLit() {
     Expr* e = mk(EK::StructLit, cur().loc);
     t[i++].fmt |= FM_LIT;
     Vec<Expr*> vs;
@@ -776,7 +776,7 @@ struct Parser {
   }
 
   // statement with error recovery, always makes progress
-  Stmt* stmtRecover() {
+  RIVR_NOINLINE Stmt* stmtRecover() {
     u32 before = i, outer = stmtStart;
     stmtStart = i;
     Stmt* s = stmt();
@@ -790,7 +790,7 @@ struct Parser {
     return s;
   }
 
-  Stmt* block() {
+  RIVR_NOINLINE Stmt* block() {
     Stmt* s = mks(SK::Block, cur().loc);
     expect(T_LBRACE);
     u32 base = stmtBuf.n;
@@ -849,7 +849,7 @@ struct Parser {
 
   // a parenthesized condition may be followed by a single statement, an
   // unparenthesized one needs a block
-  Expr* cond() {
+  RIVR_NOINLINE Expr* cond() {
     if (is(T_LPAREN)) {
       u32 j = i, depth = 0;
       for (; j < t.n && t[j].k != T_EOF; j++)
@@ -870,7 +870,7 @@ struct Parser {
     return e;
   }
 
-  Stmt* wrap(Stmt* one) {
+  RIVR_NOINLINE Stmt* wrap(Stmt* one) {
     Stmt* b = mks(SK::Block, one->loc);
     u32 base = stmtBuf.n;
     addStmt(stmtBuf, one);
@@ -881,14 +881,14 @@ struct Parser {
 
   // block or single statement, the latter gets its own scope; a single
   // expression followed by end gives the value without ';'
-  Stmt* body(Tok end = T_EOF) {
+  RIVR_NOINLINE Stmt* body(Tok end = T_EOF) {
     if (is(T_LBRACE) && !(end != T_EOF && at(i + 1).k != T_RBRACE && structLitAhead()))
       return block();
     tailEnd = end;
     return wrap(stmt());
   }
 
-  Stmt* ifStmt(Tok end) {
+  RIVR_NOINLINE Stmt* ifStmt(Tok end) {
     Stmt* s = mks(SK::If, cur().loc);
     expect(T_IF);
     s->e = cond();
@@ -899,7 +899,7 @@ struct Parser {
   }
 
   // if as a value: each branch is a block or a single expression
-  Stmt* exprBody() {
+  RIVR_NOINLINE Stmt* exprBody() {
     if (is(T_LBRACE) && at(i + 1).k != T_RBRACE && !structLitAhead()) {
       cur().fmt |= FM_EXPR;
       return block();
@@ -909,7 +909,7 @@ struct Parser {
     s->tail = true;
     return wrap(s);
   }
-  Stmt* ifExpr() {
+  RIVR_NOINLINE Stmt* ifExpr() {
     Stmt* s = mks(SK::If, cur().loc);
     expect(T_IF);
     s->e = cond();
@@ -954,7 +954,7 @@ struct Parser {
     return at(j + 1).k == T_LPAREN;
   }
   // the result type of a function, a list of several separated by ','
-  TypeExpr* resultType() {
+  RIVR_NOINLINE TypeExpr* resultType() {
     TypeExpr* r = type();
     if (!is(T_COMMA))
       return r;
@@ -970,7 +970,7 @@ struct Parser {
   }
 
   // skip over a type without diagnostics, false if it is not one
-  bool skipType() {
+  RIVR_NOINLINE bool skipType() {
     if (accept(T_STAR) || accept(T_VOLATILE))
       return skipType();
     if (accept(T_FN)) {
@@ -1024,7 +1024,7 @@ struct Parser {
   }
 
   // C-like declaration: a type followed by a name and '=' or ';'
-  bool startsDecl() {
+  RIVR_NOINLINE bool startsDecl() {
     Tok k = cur().k;
     if (k != T_IDENT && k != T_STAR && k != T_LBRACK && k != T_VOLATILE && k != T_FN)
       return false;
@@ -1051,7 +1051,7 @@ struct Parser {
   // zeroed), or several from a call: [const] [type | auto] name, ... = call;
   // (a name alone takes its result's type, '_' discards it). T a, b = x; of
   // a local call x is decided by sema (its results), else it is a list
-  Stmt* decl(bool top = false) {
+  RIVR_NOINLINE Stmt* decl(bool top = false) {
     Stmt* s = mks(SK::Let, cur().loc);
     s->mut = !accept(T_CONST);
     if (!accept(T_AUTO))
@@ -1122,7 +1122,7 @@ struct Parser {
     return all;
   }
 
-  Stmt* stmt() {
+  RIVR_NOINLINE Stmt* stmt() {
     Loc l = cur().loc;
     Tok end = tailEnd;
     tailEnd = T_EOF;
@@ -1215,7 +1215,7 @@ struct Parser {
   }
 
   // asm [volatile] ( code_expr, ... [: out_list [: in_list [: clobber_list]]] );
-  Stmt* asmStmt(Loc l) {
+  RIVR_NOINLINE Stmt* asmStmt(Loc l) {
     Stmt* s = mks(SK::Asm, l);
     AsmStmt* a = A.make<AsmStmt>();
     s->asm_ = a;
@@ -1273,7 +1273,7 @@ struct Parser {
 
   // switch e { case 1, 2: stmts  default: stmts }, no fallthrough; typed:
   // inline switch e { case i32, *_: stmts ... } on e's type
-  Stmt* switchStmt(Loc l, bool typed) {
+  RIVR_NOINLINE Stmt* switchStmt(Loc l, bool typed) {
     Stmt* s = mks(typed ? SK::TypeSwitch : SK::Switch, l);
     i++;
     s->e = cond();
@@ -1329,7 +1329,7 @@ struct Parser {
 
   // inline for ([const] auto a : pack) body: the body parsed once per
   // element, a block that declares a = pack.k first
-  Stmt* inlineFor(Loc l) {
+  RIVR_NOINLINE Stmt* inlineFor(Loc l) {
     i += 2;
     Stmt* s = mks(SK::Inline, l);
     expect(T_LPAREN);
@@ -1370,7 +1370,7 @@ struct Parser {
   }
 
   // an expression or assignment statement, ending with ';' when semi
-  Stmt* simple(Loc l, Tok end, bool semi) {
+  RIVR_NOINLINE Stmt* simple(Loc l, Tok end, bool semi) {
     Expr* e = expr();
     Stmt* s;
     Tok op = compoundOp(cur().k);
@@ -1427,7 +1427,7 @@ struct Parser {
 
   // for (init; cond; step) body: a block of init and a while with the step,
   // which continue runs too; a missing condition is true
-  Stmt* forStmt(Loc l) {
+  RIVR_NOINLINE Stmt* forStmt(Loc l) {
     i++;
     expect(T_LPAREN);
     Stmt* b = mks(SK::Block, l);
@@ -1457,7 +1457,7 @@ struct Parser {
     return b;
   }
 
-  Func* func() {
+  RIVR_NOINLINE Func* func() {
     Func* f = A.make<Func>();
     f->inlineHint = accept(T_INLINE);
     f->loc = cur().loc;
@@ -1488,7 +1488,7 @@ struct Parser {
   }
   // (params) of f, after 'this' of a member function of d; a variadic
   // generic's last is its pack, '...name'
-  void params(Func* f, StructDecl* d) {
+  RIVR_NOINLINE void params(Func* f, StructDecl* d) {
     expect(T_LPAREN);
     Vec<Param> ps;
     if (d) {
@@ -1523,7 +1523,7 @@ struct Parser {
     expect(T_RPAREN);
     f->params = A.slice(ps);
   }
-  void packParams(Func* f, StructDecl* d, Vec<Param>& ps) {
+  RIVR_NOINLINE void packParams(Func* f, StructDecl* d, Vec<Param>& ps) {
     Loc l = cur().loc;
     i++;
     Token& n = expect(T_IDENT);
@@ -1555,7 +1555,7 @@ struct Parser {
   // [private] Name(...) {...}; [private] ~Name() {...} }, union likewise:
   // members are public unless private; the member functions are functions
   // of the module, named Name.member
-  StructDecl* structDecl() {
+  RIVR_NOINLINE StructDecl* structDecl() {
     StructDecl* d = A.make<StructDecl>();
     d->isUnion = accept(T_UNION);
     if (!d->isUnion)
@@ -1671,7 +1671,7 @@ struct Parser {
 
   // [flags] enum [base] Name { Item [= value], ... }; flags is no keyword
   bool flagsEnum() { return is(T_IDENT) && cur().sym == symFlags && at(i + 1).k == T_ENUM; }
-  EnumDecl* enumDecl() {
+  RIVR_NOINLINE EnumDecl* enumDecl() {
     EnumDecl* d = A.make<EnumDecl>();
     if (flagsEnum()) {
       d->flags = true;
@@ -1709,7 +1709,7 @@ struct Parser {
 
   // a generic declaration: checked for its syntax (into a scratch module),
   // its tokens kept for the instances
-  bool generic(bool pub) {
+  RIVR_NOINLINE bool generic(bool pub) {
     u32 nameAt;
     Vec<Sym> ps;
     if (!(is(T_STRUCT) || is(T_UNION) || is(T_FN) || is(T_INLINE)) || !genericHeader(t, i, nameAt, ps))

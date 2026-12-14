@@ -75,22 +75,6 @@ struct Out {
   RIVR_NOINLINE void word(u64 v) { putN(b, v, is64 ? 8 : 4, be); }
 };
 
-u32 addStr(Vec<u8>& tab, const char* s) {
-  u32 o = tab.n;
-  while (*s)
-    tab.push((u8)*s++);
-  tab.push((u8)0);
-  return o;
-}
-
-void append(Vec<u8>& dst, const Vec<u8>& src) {
-  if (!src.n)
-    return;
-  dst.reserve(dst.n + src.n);
-  memcpy(dst.p + dst.n, src.p, src.n);
-  dst.n += src.n;
-}
-
 struct Sec {
   u32 name, type;
   u64 flags, addr, off, size;
@@ -122,29 +106,42 @@ struct ElfFile {
   Vec<Sym> locals, globals;
   Vec<Vec<u8>> owned;  // generated section contents
 
-  explicit ElfFile(ObjTarget& t) : T(t), be(t.bigEndian), is64(t.is64) {
+  RIVR_NOINLINE explicit ElfFile(ObjTarget& t) : T(t), be(t.bigEndian), is64(t.is64) {
     shstr.push((u8)0);
     str.push((u8)0);
     secs.push(Sec{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, nullptr, false});
   }
-  u16 section(const char* name, u32 type, u64 flags, u64 addr, u64 size, u64 align, const Vec<u8>* data) {
-    secs.push(Sec{addStr(shstr, name), type, flags, addr, 0, size, 0, 0, align, 0, data, false});
+  RIVR_NOINLINE u16 section(const char* name, u32 type, u64 flags, u64 addr, u64 size, u64 align, const Vec<u8>* data) {
+    secs.push(Sec{putZStr(shstr, name), type, flags, addr, 0, size, 0, 0, align, 0, data, false});
     return (u16)(secs.n - 1);
   }
-  u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size, u8 other = 0) {
-    locals.push(Sym{*name ? addStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size, other});
+  RIVR_NOINLINE u32 addCName(Vec<u8>& tab, const char* s) const {
+    u32 o = tab.n;
+    if (*s != '.' && *T.symPrefix)
+      putStr(tab, T.symPrefix);
+    putZStr(tab, s);
+    return o;
+  }
+  RIVR_NOINLINE u32 local(const char* name, u8 type, u16 shndx, u64 value, u64 size, u8 other = 0) {
+    locals.push(Sym{*name ? putZStr(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size, other});
+    return locals.n;
+  }
+  RIVR_NOINLINE u32 localC(const char* name, u8 type, u16 shndx, u64 value, u64 size, u8 other = 0) {
+    locals.push(Sym{*name ? addCName(str, name) : 0, (u8)(STB_LOCAL << 4 | type), shndx, value, size, other});
     return locals.n;
   }
   // global symbol indices follow all locals, they are final after the last local
-  u32 global(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size, u8 other = STV_DEFAULT) {
-    globals.push(Sym{addStr(str, name), (u8)(bind << 4 | type), shndx, value, size, other});
+  RIVR_NOINLINE u32 global(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size, u8 other = STV_DEFAULT) {
+    globals.push(Sym{putZStr(str, name), (u8)(bind << 4 | type), shndx, value, size, other});
+    return globals.n - 1;
+  }
+  RIVR_NOINLINE u32 globalC(const char* name, u8 bind, u8 type, u16 shndx, u64 value, u64 size, u8 other = STV_DEFAULT) {
+    globals.push(Sym{addCName(str, name), (u8)(bind << 4 | type), shndx, value, size, other});
     return globals.n - 1;
   }
   u32 globalIndex(u32 g) const { return 1 + locals.n + g; }
-  // a function's or data object's name as the target's C compiler writes it (local .L names stay)
-  std::string cName(const char* s) const { return *s == '.' ? s : std::string(T.symPrefix) + s; }
 
-  void symbol(Out& st, const Sym& s) {
+  RIVR_NOINLINE void symbol(Out& st, const Sym& s) {
     if (is64) {
       st.u32_(s.name);
       st.u8_(s.info);
@@ -162,7 +159,7 @@ struct ElfFile {
     }
   }
   // ELF64 keeps p_flags next to p_type, ELF32 after p_memsz
-  void phdr(Out& o, const Seg& s) {
+  RIVR_NOINLINE void phdr(Out& o, const Seg& s) {
     o.u32_(s.type);
     if (is64)
       o.u32_(s.flags);
@@ -176,7 +173,7 @@ struct ElfFile {
     o.word(s.type == PT_LOAD ? T.pageSize : 16);
   }
 
-  void finish(Vec<u8>& out, u16 type, u64 entry, const Vec<Seg>& segs) {
+  RIVR_NOINLINE void finish(Vec<u8>& out, u16 type, u64 entry, const Vec<Seg>& segs) {
     u32 ehsize = is64 ? 64 : 52, phsize = is64 ? 56 : 32, shsize = is64 ? 64 : 40;
     Out st{Vec<u8>(), be, is64};
     symbol(st, Sym{0, 0, 0, 0, 0});
@@ -193,13 +190,12 @@ struct ElfFile {
     sy.info = 1 + locals.n;
     sy.entsize = is64 ? 24 : 16;
     section(".strtab", SHT_STRTAB, 0, 0, str.n, 1, &str);
-    u32 nShs = addStr(shstr, ".shstrtab");
+    u32 nShs = putZStr(shstr, ".shstrtab");
     secs.push(Sec{nShs, SHT_STRTAB, 0, 0, 0, shstr.n, 0, 0, 1, 0, &shstr, false});
 
     Out img{Vec<u8>(), be, is64};
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', (u8)(is64 ? 2 : 1), (u8)(be ? 2 : 1), 1, T.elfOsabi};
-    for (u8 c : ident)
-      img.u8_(c);
+    appendBytes(img.b, ident, 16);
     img.u16_(type);
     img.u16_(T.elfMachine);
     img.u32_(1);
@@ -220,7 +216,7 @@ struct ElfFile {
       if (!s.fixed || !s.data)
         continue;
       padTo(img.b, s.off);
-      append(img.b, *s.data);
+      appendBytes(img.b, *s.data);
     }
     for (Sec& s : secs) {
       if (s.fixed || !s.type)
@@ -228,7 +224,7 @@ struct ElfFile {
       padTo(img.b, alignUp(img.b.n, s.align < 8 ? 8 : s.align));
       s.off = img.b.n;
       if (s.data)
-        append(img.b, *s.data);
+        appendBytes(img.b, *s.data);
     }
     padTo(img.b, alignUp(img.b.n, 8));
     setN(&img.b[shoffPos], img.b.n, is64 ? 8 : 4, be);
@@ -261,27 +257,27 @@ void addSymbols(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 te
   dataSym.fill(0);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (!o.dataExport[g] && o.dataSec[g] != Global::NONE)
-      dataSym[g] = e.local(e.cName(S(o.dataName[g])).c_str(), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      dataSym[g] = e.localC(S(o.dataName[g]), STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
   funcSym.resize(o.funcs.n);
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && o.funcs[i].local)
-      funcSym[i] = e.local(e.cName(S(o.funcs[i].name)).c_str(), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size, o.funcs[i].other);
+      funcSym[i] = e.localC(S(o.funcs[i].name), STT_FUNC, textIdx, textVA + o.funcs[i].off, o.funcs[i].size, o.funcs[i].other);
 }
 
 void addGlobals(ElfFile& e, const Obj& o, u16 textIdx, const u16* secIdx, u64 textVA, const Layout& L, u8 startBind,
                 Vec<u32>& funcSym, Vec<u32>* dataSym, u8 funcOther = STV_DEFAULT) {
   if (o.startSize)
-    e.global(e.cName(e.T.startSym).c_str(), startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
+    e.globalC(e.T.startSym, startBind, STT_FUNC, textIdx, textVA + o.startOff, o.startSize);
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
-      u32 s = e.global(e.cName(S(o.dataName[g])).c_str(), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
+      u32 s = e.globalC(S(o.dataName[g]), STB_GLOBAL, STT_OBJECT, secIdx[o.dataSec[g]], dataAddr(o, L, g), o.dataSize[g]);
       if (dataSym)
         (*dataSym)[g] = e.globalIndex(s);
     }
   for (u32 i = 0; i < o.funcs.n; i++)
     if (o.funcs[i].emitted && !o.funcs[i].local)
-      funcSym[i] = e.globalIndex(e.global(e.cName(S(o.funcs[i].name)).c_str(), STB_GLOBAL, STT_FUNC, textIdx,
-                                          textVA + o.funcs[i].off, o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)));
+      funcSym[i] = e.globalIndex(e.globalC(S(o.funcs[i].name), STB_GLOBAL, STT_FUNC, textIdx,
+                                           textVA + o.funcs[i].off, o.funcs[i].size, (u8)(funcOther | o.funcs[i].other)));
 }
 
 // one RELA entry: offset, symbol and type, addend; a REL entry instead
@@ -523,9 +519,9 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
   Vec<DynSym> dsyms;
   Vec<u8> dynstr;
   dynstr.push((u8)0);
-  u32 soOff = soname ? addStr(dynstr, soname) : 0;
+  u32 soOff = soname ? putZStr(dynstr, soname) : 0;
   // relSegSym: the local section symbol first (dynamic symbol 1)
-  u32 nlocal = 1 + T.relSegSym, segName = T.relSegSym ? addStr(dynstr, "__text_seg") : 0;
+  u32 nlocal = 1 + T.relSegSym, segName = T.relSegSym ? putZStr(dynstr, "__text_seg") : 0;
   // MIPS: the data last, in the order of their global GOT entries
   bool mips = T.mipsDynamic;
   Vec<u32> dataDyn;
@@ -533,14 +529,14 @@ void buildElfShared(Vec<u8>& out, Obj& o, ObjTarget& T, const char* soname, bool
   auto funcSyms = [&]() {
     for (u32 i = 0; i < o.funcs.n; i++)
       if (o.funcs[i].emitted && !o.funcs[i].local)
-        dsyms.push(DynSym{true, i, addStr(dynstr, e.cName(S(o.funcs[i].name)).c_str())});
+        dsyms.push(DynSym{true, i, e.addCName(dynstr, S(o.funcs[i].name))});
   };
   if (mips)
     funcSyms();
   u32 gotsym = dsyms.n + nlocal, ngot = 0;
   for (u32 g = 0; g < o.dataOff.n; g++)
     if (o.dataExport[g] && o.dataSec[g] != Global::NONE) {
-      dsyms.push(DynSym{false, g, addStr(dynstr, e.cName(S(o.dataName[g])).c_str())});
+      dsyms.push(DynSym{false, g, e.addCName(dynstr, S(o.dataName[g]))});
       dataDyn[g] = dsyms.n + nlocal - 1;
       ngot++;
     }
