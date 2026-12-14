@@ -3,86 +3,25 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.alloc;
 
 pub fn exit(i64 code) {
     krnl_exit(code);
 }
 
-pub const i64 PROT_READ = 1;
-pub const i64 PROT_WRITE = 2;
 pub const *u8 OS_NAME = "krnl";
 
 pub fn *u8 map(i64 n, i64 prot) return krnl_map(n, prot);
 pub fn i64 protect(*u8 p, i64 n, i64 prot) return krnl_protect(p, n, prot);
 pub fn i64 unmap(*u8 p, i64 n) return krnl_unmap(p, n);
 
-const i64 HEAD = 16;
-const i64 MIN_SLOT = 32;
-const i64 NCLASSES = 8;
-const i64 MAX_SMALL = (MIN_SLOT << (NCLASSES - 1)) - HEAD;
-
 // Keep initial buffers in the slab allocator and large transfers below the mapping limit.
 pub const isize IO_STACK_BYTES = 8192;
 pub const isize IO_BUFFER_BYTES = MAX_SMALL as isize;
 pub const isize IO_BULK_BYTES = 64 * 1024;
 
-const i64 SLAB_BYTES = 65536;
-
-[NCLASSES]*u8 free_head, slab_cur, slab_end;
-
-pub fn *u8 alloc(i64 n) {
-    i64 max_n = if (sizeof(usize) == 4) 0x7fffffff - HEAD else (1 << 60);
-    if (n < 0 || n > max_n)
-        return null;
-    if n <= MAX_SMALL {
-        i64 need = n + HEAD, slot = MIN_SLOT, c = 0;
-        while slot < need {
-            slot <<= 1;
-            c += 1;
-        }
-        *u8 blk = free_head[c];
-        if blk != null {
-            free_head[c] = *(blk as **u8);
-        } else if slab_cur[c] != slab_end[c] {
-            blk = slab_cur[c];
-            slab_cur[c] = &blk[slot];
-        } else {
-            blk = map(SLAB_BYTES, PROT_READ | PROT_WRITE);
-            if (blk == null)
-                return null;
-            slab_cur[c] = &blk[slot];
-            slab_end[c] = &blk[SLAB_BYTES];
-        }
-        *(blk as *i64) = c;
-        return &blk[HEAD];
-    }
-    i64 total = n + HEAD;
-    *u8 p = map(total, PROT_READ | PROT_WRITE);
-    if (p == null)
-        return null;
-    *(p as *i64) = total;
-    &p[HEAD]
-}
-
-pub fn free(*u8 p) {
-    if (p == null)
-        return;
-    *u8 blk = &p[-HEAD];
-    i64 tag = *(blk as *i64);
-    if tag >= 0 && tag < NCLASSES {
-        *(blk as **u8) = free_head[tag];
-        free_head[tag] = blk;
-    } else {
-        unmap(blk, tag);
-    }
-}
-
 pub fn abort() {
     exit(134);
-}
-
-pub struct Utsname {
-    [65]u8 sysname, nodename, release, version, machine, domainname;
 }
 
 fn copy_cstr(*u8 dst, *u8 src) {
@@ -105,9 +44,6 @@ pub fn i64 uname(*Utsname out) {
 }
 
 pub fn i64 sethostname(*u8 name, isize n) return -38;
-
-pub const i64 CLOCK_REALTIME = 0;
-pub const i64 CLOCK_MONOTONIC = 1;
 
 pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
     if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
@@ -155,7 +91,8 @@ pub fn i64 clock_gettime(i64 clk, *i64 sec, *i64 nsec) {
 }
 
 pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) {
-    if (sec < 0) return -22;
+    if (sec < 0)
+        return -22;
     [24]u8 buf;
     i64 len = 0;
     i64 v = sec;
@@ -178,7 +115,8 @@ pub fn i64 clock_settime(i64 clk, i64 sec, i64 nsec) {
     }
     buf[len] = '\n';
     len = len + 1;
-    if (krnl_writefile("/proc/rtc", &buf[0], len) < 0) return -5;
+    if (krnl_writefile("/proc/rtc", &buf[0], len) < 0)
+        return -5;
     0
 }
 
@@ -201,77 +139,94 @@ pub fn sync() {
     krnl_writefile("/dev/blk0.ctl", "sync", 4);
 }
 
-pub const u64 MS_RDONLY = 1 << 0;
-pub const u64 MS_NOSUID = 1 << 1;
-pub const u64 MS_NODEV = 1 << 2;
-pub const u64 MS_NOEXEC = 1 << 3;
-pub const u64 MS_SYNCHRONOUS = 1 << 4;
-pub const u64 MS_REMOUNT = 1 << 5;
-pub const u64 MS_NOATIME = 1 << 10;
-pub const u64 MS_BIND = 1 << 12;
-pub const u64 MS_MOVE = 1 << 13;
-
-pub const i64 MNT_FORCE = 1;
-pub const i64 MNT_DETACH = 2;
-
 fn bool cstr_eq(*u8 a, *u8 b) {
-    if (a == null || b == null) return false;
+    if (a == null || b == null)
+        return false;
     isize i = 0;
     while a[i] != 0 && b[i] != 0 {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
         i += 1;
     }
     a[i] == 0 && b[i] == 0
 }
 
 pub fn i64 mount(*u8 src, *u8 tgt, *u8 fstype, u64 flags, *u8 data) {
-    if (tgt == null) return -22;
-    if (fstype != null && (cstr_eq(fstype, "nfs") || cstr_eq(fstype, "nfs4"))) {
-        if (src == null) return -22;
+    if (tgt == null)
+        return -22;
+    if fstype != null && (cstr_eq(fstype, "nfs") || cstr_eq(fstype, "nfs4")) {
+        if (src == null)
+            return -22;
         // Parse "ip:/export" or "ip:port:/export" -> "mount ip port /export"
         [160]u8 cmd;
-        cmd[0] = 'm'; cmd[1] = 'o'; cmd[2] = 'u'; cmd[3] = 'n'; cmd[4] = 't'; cmd[5] = ' ';
+        cmd[0] = 'm';
+        cmd[1] = 'o';
+        cmd[2] = 'u';
+        cmd[3] = 'n';
+        cmd[4] = 't';
+        cmd[5] = ' ';
         isize p = 6;
         isize i = 0;
-        while (src[i] != 0 && src[i] != ':' && p < 48) { cmd[p] = src[i]; p += 1; i += 1; }
-        cmd[p] = ' '; p += 1;
-        if (src[i] == ':') i += 1;
+        while src[i] != 0 && src[i] != ':' && p < 48 {
+            cmd[p] = src[i];
+            p += 1;
+            i += 1;
+        }
+        cmd[p] = ' ';
+        p += 1;
+        if (src[i] == ':')
+            i += 1;
         // Check if next segment is numeric port followed by ':'
         isize port_start = i;
-        while (src[i] >= '0' && src[i] <= '9') i += 1;
-        if (i > port_start && src[i] == ':') {
-            for (isize k = port_start; k < i && p < 64; k += 1) { cmd[p] = src[k]; p += 1; }
+        while (src[i] >= '0' && src[i] <= '9')
+            i += 1;
+        if i > port_start && src[i] == ':' {
+            for (isize k = port_start; k < i && p < 64; k += 1) {
+                cmd[p] = src[k];
+                p += 1;
+            }
             i += 1;
         } else {
             i = port_start;
-            cmd[p] = '2'; cmd[p + 1] = '0'; cmd[p + 2] = '4'; cmd[p + 3] = '9'; p += 4;
+            cmd[p] = '2';
+            cmd[p + 1] = '0';
+            cmd[p + 2] = '4';
+            cmd[p + 3] = '9';
+            p += 4;
         }
-        cmd[p] = ' '; p += 1;
-        if (src[i] == 0) {
-            cmd[p] = '/'; p += 1;
+        cmd[p] = ' ';
+        p += 1;
+        if src[i] == 0 {
+            cmd[p] = '/';
+            p += 1;
         } else {
-            while (src[i] != 0 && p < 158) { cmd[p] = src[i]; p += 1; i += 1; }
+            while src[i] != 0 && p < 158 {
+                cmd[p] = src[i];
+                p += 1;
+                i += 1;
+            }
         }
         cmd[p] = 0;
         i64 wr = krnl_writefile("/nfs/ctl", &cmd[0], p as i64);
-        if (wr < 0) return wr;
-        if (!cstr_eq(tgt, "/nfs")) {
+        if (wr < 0)
+            return wr;
+        if !cstr_eq(tgt, "/nfs") {
             *u8 npath = "/nfs";
             return krnl_ring_call(12, 0, tgt as usize as u64, krnl_cstrlen(tgt), 0, 0,
-                                  npath as usize as u64, 4);
+                npath as usize as u64, 4);
         }
         return 0;
     }
-    if (src != null) {
+    if (src != null)
         return krnl_ring_call(12, 0, tgt as usize as u64, krnl_cstrlen(tgt), 0, 0,
-                              src as usize as u64, krnl_cstrlen(src) as u64);
-    }
+            src as usize as u64, krnl_cstrlen(src) as u64);
     -22
 }
 
 pub fn i64 umount2(*u8 tgt, i64 flags) {
-    if (tgt == null) return -22;
-    if (cstr_eq(tgt, "/nfs")) {
+    if (tgt == null)
+        return -22;
+    if cstr_eq(tgt, "/nfs") {
         i64 wr = krnl_writefile("/nfs/ctl", "umount", 6);
         return if (wr < 0) wr else 0;
     }
@@ -279,6 +234,7 @@ pub fn i64 umount2(*u8 tgt, i64 flags) {
 }
 
 u64 g_krnl_umask = 0o22;
+
 pub fn i64 umask(i64 mask) {
     i64 prev = g_krnl_umask as i64;
     g_krnl_umask = (mask as u64) & 0o777;

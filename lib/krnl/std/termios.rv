@@ -4,58 +4,10 @@
 
 import sys;
 import std.io;
+import std.term;
 
-pub const u32 TERM_ECHO = 0x0008;
 const u32 KRNL_ICANON = 0x0002;
 const u32 KRNL_ISIG = 0x0001;
-
-pub const *u8 TERM_RIS = "\x1bc";
-pub const *u8 TERM_HOME = "\x1b[H";
-pub const *u8 TERM_CLEAR = "\x1b[2J";
-pub const *u8 TERM_CLEAR_SCROLL = "\x1b[3J";
-pub const *u8 TERM_CLEAR_SCREEN = "\x1b[H\x1b[2J";
-pub const *u8 TERM_CLEAR_ALL = "\x1b[H\x1b[2J\x1b[3J";
-pub const *u8 TERM_CLEAR_EOL = "\x1b[K";
-pub const *u8 TERM_CLEAR_LINE = "\x1b[2K";
-pub const *u8 TERM_ALT_ON = "\x1b[?1049h";
-pub const *u8 TERM_ALT_OFF = "\x1b[?1049l";
-pub const *u8 TERM_CURSOR_HIDE = "\x1b[?25l";
-pub const *u8 TERM_CURSOR_SHOW = "\x1b[?25h";
-pub const *u8 TERM_REV_ON = "\x1b[7m";
-pub const *u8 TERM_SGR_RESET = "\x1b[0m";
-
-pub const i32 KEY_EOF = -1;
-pub const i32 KEY_CTRL_B = 2;
-pub const i32 KEY_CTRL_C = 3;
-pub const i32 KEY_CTRL_D = 4;
-pub const i32 KEY_CTRL_F = 6;
-pub const i32 KEY_BS = 8;
-pub const i32 KEY_CTRL_U = 21;
-pub const i32 KEY_ESC = 27;
-pub const i32 KEY_DEL_BS = 127;
-
-pub const i32 KEY_UP = 256;
-pub const i32 KEY_DOWN = 257;
-pub const i32 KEY_RIGHT = 258;
-pub const i32 KEY_LEFT = 259;
-pub const i32 KEY_HOME = 260;
-pub const i32 KEY_END = 261;
-pub const i32 KEY_PGUP = 262;
-pub const i32 KEY_PGDN = 263;
-pub const i32 KEY_DEL = 264;
-
-pub struct Termios {
-    u32 c_iflag, c_oflag, c_cflag, c_lflag;
-    u8 c_line;
-    [32]u8 c_cc;
-    u32 c_ispeed, c_ospeed;
-    [16]u8 pad;
-    bool ppc;
-}
-
-pub struct Winsize {
-    u16 ws_row, ws_col, ws_xpixel, ws_ypixel;
-}
 
 u32 g_cons_lflag = KRNL_ICANON | TERM_ECHO | KRNL_ISIG;
 
@@ -100,56 +52,6 @@ pub fn bool winsize(i64 fd, *Winsize ws) {
 
 pub fn isize, isize term_size(i64 fd, isize def_rows, isize def_cols) {
     return def_rows, def_cols;
-}
-
-pub fn i32 decode_esc(i32 k2, i32 k3, i32 k4) {
-    if k2 == '[' || k2 == 'O' {
-        if (k3 == 'A')
-            return KEY_UP;
-        if (k3 == 'B')
-            return KEY_DOWN;
-        if (k3 == 'C')
-            return KEY_RIGHT;
-        if (k3 == 'D')
-            return KEY_LEFT;
-        if (k3 == 'H')
-            return KEY_HOME;
-        if (k3 == 'F')
-            return KEY_END;
-    }
-    if k2 == '[' && k4 == '~' {
-        if (k3 == '1' || k3 == '7')
-            return KEY_HOME;
-        if (k3 == '3')
-            return KEY_DEL;
-        if (k3 == '4' || k3 == '8')
-            return KEY_END;
-        if (k3 == '5')
-            return KEY_PGUP;
-        if (k3 == '6')
-            return KEY_PGDN;
-    }
-    0
-}
-
-pub fn i32 read_key_fd(i64 fd) {
-    u8 ch = 0;
-    if (read(fd, &ch, 1) != 1)
-        return KEY_EOF;
-    if (ch != KEY_ESC as u8)
-        return ch as i32;
-    u8 k2 = 0, k3 = 0, k4 = 0;
-    if (read(fd, &k2, 1) != 1)
-        return KEY_ESC;
-    if (k2 != '[' && k2 != 'O')
-        return KEY_ESC;
-    if (read(fd, &k3, 1) != 1)
-        return KEY_ESC;
-    if (k2 == '[' && k3 >= '1' && k3 <= '8')
-        if (read(fd, &k4, 1) != 1)
-            return KEY_ESC;
-    i32 key = decode_esc(k2 as i32, k3 as i32, k4 as i32);
-    if (key != 0) key else KEY_ESC
 }
 
 pub struct Tty {

@@ -7,15 +7,9 @@ import sys;
 import std.errno;
 import std.int;
 import std.io;
+import std.ip;
 import std.string;
 import std.vector;
-
-pub const i64 AF_INET = 2;
-pub const i64 SHUT_RD = 0;
-pub const i64 SHUT_WR = 1;
-pub const i64 SHUT_RDWR = 2;
-pub const i64 MSG_DONTWAIT = 0x40;
-pub const i64 MSG_NOSIGNAL = 0x4000;
 
 // pack an IPv4 sockaddr_in (16 bytes): host-endian sin_family, big-endian port and address
 fn pack_addr(*u8 a, u32 ip, u16 port) {
@@ -23,37 +17,6 @@ fn pack_addr(*u8 a, u32 ip, u16 port) {
     *(a as *u16) = AF_INET as u16;
     store_be16(&a[2], port);
     store_be32(&a[4], ip);
-}
-
-// dotted-quad IPv4 ("a.b.c.d") into host-order u32
-pub fn bool parse_ipv4(Str s, *u32 out) {
-    u32 ip = 0;
-    isize i = 0;
-    for (isize part = 0; part < 4; part += 1) {
-        if part > 0 {
-            if (i >= s.n || s.p[i] != '.')
-                return false;
-            i += 1;
-        }
-        if (i >= s.n || !is_digit(s.p[i]))
-            return false;
-        u32 v = 0;
-        isize digits = 0;
-        while i < s.n && is_digit(s.p[i]) {
-            v = v * 10 + (s.p[i] - '0') as u32;
-            if (v > 255)
-                return false;
-            i += 1;
-            digits += 1;
-        }
-        if (digits > 3)
-            return false;
-        ip = ip << 8 | v;
-    }
-    if (i != s.n)
-        return false;
-    *out = ip;
-    true
 }
 
 // read a small config file into out
@@ -386,16 +349,6 @@ pub struct DnsRecord {
     u32 ttl;
     [256]u8 name;
     [256]u8 value;
-}
-
-pub fn format_ipv4(u32 ip, *String out) {
-    out.clear();
-    for (i32 i = 0; i < 4; i += 1) {
-        if (i > 0)
-            out.push('.');
-        u32 oct = (ip >> ((3 - i) * 8) as u32) & 0xff;
-        out.append_u64(oct as u64);
-    }
 }
 
 pub fn ipv4_to_arpa(u32 ip, *String out) {

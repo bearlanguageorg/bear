@@ -5,58 +5,10 @@
 import sys;
 import std.io;
 import std.int;
+import std.ip;
 import std.string;
 
-pub const i64 AF_INET = 2;
 pub const i64 AF_INET6 = 10;
-pub const i64 SHUT_RD = 0;
-pub const i64 SHUT_WR = 1;
-pub const i64 SHUT_RDWR = 2;
-pub const i64 MSG_DONTWAIT = 0x40;
-pub const i64 MSG_NOSIGNAL = 0x4000;
-
-pub fn bool parse_ipv4(Str s, *u32 out) {
-    u32 acc = 0;
-    isize pos = 0;
-    for (isize oct = 0; oct < 4; oct += 1) {
-        if (pos >= s.n)
-            return false;
-        u32 v = 0;
-        isize digs = 0;
-        while pos < s.n && s.p[pos] >= '0' && s.p[pos] <= '9' {
-            v = v * 10 + (s.p[pos] - '0') as u32;
-            if (v > 255)
-                return false;
-            digs += 1;
-            pos += 1;
-        }
-        if (digs == 0)
-            return false;
-        acc = (acc << 8) | v;
-        if oct < 3 {
-            if (pos >= s.n || s.p[pos] != '.')
-                return false;
-            pos += 1;
-        }
-    }
-    if (pos != s.n)
-        return false;
-    *out = acc;
-    true
-}
-
-pub fn format_ipv4(u32 ip, *String out) {
-    for (isize i = 3; i >= 0; i -= 1) {
-        u32 b = (ip >> (i * 8)) & 0xff;
-        if (b >= 100)
-            out.push(('0' as u32 + b / 100) as u8);
-        if (b >= 10)
-            out.push(('0' as u32 + (b / 10) % 10) as u8);
-        out.push(('0' as u32 + b % 10) as u8);
-        if (i > 0)
-            out.push('.');
-    }
-}
 
 fn isize append_cstr(*u8 dst, isize pos, isize cap, *u8 src) {
     isize i = 0;

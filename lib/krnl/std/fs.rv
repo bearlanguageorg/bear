@@ -4,55 +4,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 import sys;
+import std.fs_common;
 import std.io;
 import std.string;
 
-pub const u32 S_IFMT = 0xf000;
-pub const u32 S_IFDIR = 0x4000;
-pub const u32 S_IFREG = 0x8000;
-pub const u32 S_IFLNK = 0xa000;
-
-pub const u8 DT_UNKNOWN = 0;
-pub const u8 DT_DIR = 4;
-pub const u8 DT_REG = 8;
-pub const u8 DT_LNK = 10;
-
 pub const bool CAN_CHOWN = false, CAN_SET_TIMES = false;
-pub const i64 UTIME_NOW = 0x3fffffff;
-pub const i64 UTIME_OMIT = 0x3ffffffe;
-
-pub struct Statx {
-    u32 mask, blksize;
-    u64 attributes;
-    u32 nlink, uid, gid;
-    u16 mode, spare0;
-    u64 ino, size, blocks, attr_mask;
-    i64 atime_sec;
-    u32 atime_nsec;
-    i32 atime_pad;
-    i64 btime_sec;
-    u32 btime_nsec;
-    i32 btime_pad;
-    i64 ctime_sec;
-    u32 ctime_nsec;
-    i32 ctime_pad;
-    i64 mtime_sec;
-    u32 mtime_nsec;
-    i32 mtime_pad;
-    u32 rdev_major, rdev_minor, dev_major, dev_minor;
-    [14]u64 tail;
-}
-
-pub struct Stat {
-    u32 mode, nlink, uid, gid;
-    u64 ino, size, blocks;
-    i64 mtime_sec;
-    u32 mtime_nsec;
-
-    fn bool is_dir() return (mode & S_IFMT) == S_IFDIR;
-    fn bool is_reg() return (mode & S_IFMT) == S_IFREG;
-    fn bool is_link() return (mode & S_IFMT) == S_IFLNK;
-}
 
 fn bool has_prefix(*u8 s, *u8 pfx, isize n) {
     for (isize i = 0; i < n; i += 1)
@@ -145,63 +101,6 @@ pub fn i64 statx(*u8 path, bool nofollow, *Statx sx) {
         }
     }
     0
-}
-
-fn i64 do_stat(*u8 path, bool nofollow, *Stat st) {
-    Statx sx;
-    i64 r = statx(path, nofollow, &sx);
-    if (r < 0)
-        return r;
-    st.mode = sx.mode as u32;
-    st.nlink = sx.nlink;
-    st.uid = sx.uid;
-    st.gid = sx.gid;
-    st.ino = sx.ino;
-    st.size = sx.size;
-    st.blocks = sx.blocks;
-    st.mtime_sec = sx.mtime_sec;
-    st.mtime_nsec = sx.mtime_nsec;
-    0
-}
-
-pub fn i64 stat(*u8 path, *Stat st) return do_stat(path, false, st);
-pub fn i64 lstat(*u8 path, *Stat st) return do_stat(path, true, st);
-
-pub fn bool is_dir(*u8 path) {
-    Stat st;
-    stat(path, &st) == 0 && st.is_dir()
-}
-
-pub fn bool is_dots(*u8 name) return name[0] == '.' &&
-    (name[1] == 0 || (name[1] == '.' && name[2] == 0));
-
-pub fn Str base_name(Str s) {
-    isize end = s.n;
-    while (end > 0 && s.p[end - 1] == '/')
-        end -= 1;
-    isize start = end;
-    while (start > 0 && s.p[start - 1] != '/')
-        start -= 1;
-    s.slice(start, end)
-}
-
-pub fn Str base_name(*u8 path) {
-    Str s(path);
-    base_name(s)
-}
-
-pub fn path_join(*String out, *u8 dir, *u8 name) {
-    out.append(dir);
-    if (out.len() > 0 && out.at(out.len() - 1) != '/')
-        out.push('/');
-    out.append(name);
-}
-
-pub fn path_join(*String out, *u8 dir, Str name) {
-    out.append(dir);
-    if (out.len() > 0 && out.at(out.len() - 1) != '/')
-        out.push('/');
-    out.append(name);
 }
 
 pub fn i64 mkdir(*u8 path, i64 mode) {
@@ -379,10 +278,6 @@ pub fn i64 truncate_file(*u8 path, i64 len) {
 
 pub fn i64 ftruncate(i64 fd, i64 len) return krnl_ftruncate(fd, len);
 pub fn i64 mknod(*u8 path, u32 mode, u64 dev) return -38;
-
-pub struct StatFs {
-    u64 f_type, f_bsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree;
-}
 
 // Both services report used/total pairs of unsigned 32-bit counters.
 fn bool statfs_field(*u8 text, *isize pos, *u8 prefix, *u64 value) {
